@@ -53,7 +53,7 @@ func TestGameSessionSignalSend_should_throttle_before_any_db_work(t *testing.T) 
 	assert.Equal(t, float64(30), limiter.burst)
 }
 
-func TestSignalRateLimited_should_round_retry_after_up(t *testing.T) {
+func TestTooManyRequests_should_round_retry_after_up(t *testing.T) {
 	tests := []struct {
 		name  string
 		retry time.Duration
@@ -65,7 +65,7 @@ func TestSignalRateLimited_should_round_retry_after_up(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := signalRateLimited(tt.retry)
+			err := tooManyRequests("slow down", tt.retry)
 			var withHeaders huma.HeadersError
 			require.ErrorAs(t, err, &withHeaders)
 

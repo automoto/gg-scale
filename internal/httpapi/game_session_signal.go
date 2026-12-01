@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -23,8 +21,8 @@ import (
 const (
 	maxGameSessionSignalBytes = 65536
 	maxSignalsPerMinute       = 30
-	// Match the burst to the sustained per-minute allowance so a large session
-	// can exchange its initial offers without an artificial ten-signal ceiling.
+	// The limit is per sender and per host (in-memory). It refills at 30 per
+	// minute, and a full bucket lets a sender send up to 30 signals at once.
 	signalBurst         = maxSignalsPerMinute
 	signalRatePerSecond = maxSignalsPerMinute / 60.0
 )
@@ -53,17 +51,6 @@ func registerSignalCounter(reg prometheus.Registerer, name, help string) prometh
 		panic(err)
 	}
 	return counter
-}
-
-func signalRateLimited(retryAfter time.Duration) error {
-	retrySeconds := int(math.Ceil(retryAfter.Seconds()))
-	if retrySeconds < 1 {
-		retrySeconds = 1
-	}
-	return huma.ErrorWithHeaders(
-		huma.Error429TooManyRequests("signal rate limit exceeded"),
-		http.Header{"Retry-After": []string{strconv.Itoa(retrySeconds)}},
-	)
 }
 
 // gameSessionSignalRequest carries one negotiation signal. The field
@@ -166,7 +153,7 @@ func gameSessionSignalSend(d Deps) func(context.Context, *gameSessionSignalSendI
 			if metrics.throttled != nil {
 				metrics.throttled.Inc()
 			}
-			return nil, signalRateLimited(decision.RetryAfter)
+			return nil, tooManyRequests("signal rate limit exceeded", decision.RetryAfter)
 		}
 
 		var signalID int64
