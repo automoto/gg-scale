@@ -239,7 +239,8 @@ type Config struct {
 	// RelaySharedSecretNext is an additional secret accepted (but not used to
 	// sign) during a rotation. Configure it alongside RelaySharedSecret on every
 	// issuer and relay node, promote it to RELAY_SHARED_SECRET, then clear it
-	// after one credential TTL so in-flight credentials never break.
+	// after at least RelayMaxSession, because long sessions refresh with
+	// credentials signed by the old secret for that long.
 	RelaySharedSecretNext string `env:"RELAY_SHARED_SECRET_NEXT" envFile:"true"`
 	// RelayMinPort/RelayMaxPort bound the UDP ports the relay allocates for
 	// relayed media, so the firewall can open only that range instead of the
