@@ -76,8 +76,12 @@ func (c *CachedEpochValidator) SetHealthy(healthy bool) {
 	c.mu.Unlock()
 }
 
-// Invalidate drops one player after an epoch bump or player deletion.
+// Invalidate drops one player after an epoch bump or player deletion. It does
+// nothing on a nil cache.
 func (c *CachedEpochValidator) Invalidate(playerID int64) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	delete(c.entries, playerID)
 	c.generation++

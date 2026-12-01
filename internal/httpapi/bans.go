@@ -52,10 +52,7 @@ func NewSessionEpochCache(pool *db.Pool, ttl time.Duration, reg prometheus.Regis
 // dropCachedEpochs removes players from this process's epoch cache after a
 // committed epoch bump, so this host does not wait for its own notification.
 func dropCachedEpochs(d Deps, playerIDs ...int64) {
-	c, ok := d.SessionEpochValidator.(*playerauth.CachedEpochValidator)
-	if !ok || c == nil {
-		return
-	}
+	c, _ := d.SessionEpochValidator.(*playerauth.CachedEpochValidator)
 	for _, id := range playerIDs {
 		c.Invalidate(id)
 	}

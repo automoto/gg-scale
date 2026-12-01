@@ -290,6 +290,7 @@ func NewRouter(d Deps) http.Handler {
 		reg.MustRegister(collectors.NewGoCollector())
 		reg.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	}
+	epochCache, _ := d.SessionEpochValidator.(*playerauth.CachedEpochValidator)
 	if d.Pool != nil {
 		d.playerInviter = newPlayerInviter(d, reg)
 	}
@@ -399,6 +400,7 @@ func NewRouter(d Deps) http.Handler {
 				ManagementTokenCache: tokenDeps.Cache,
 				OriginsChanged:       d.origins.drop,
 				APIKeyCache:          d.APIKeyCache,
+				SessionEpochCache:    epochCache,
 				Limiter:              d.Limiter,
 				RateLimitOverrides:   d.RateLimitOverrides,
 				ConnectionEnvMax:     d.RealtimeMaxPerTenant,
@@ -429,6 +431,7 @@ func NewRouter(d Deps) http.Handler {
 				ProxyTrust:           d.ProxyTrust,
 				Registry:             reg,
 				Metrics:              d.Metrics,
+				SessionEpochCache:    epochCache,
 				TwoFactor:            d.TwoFactor,
 				VerifySigningKey:     d.EmailVerifySigningKey,
 				EnqueuePasswordReset: passwordResetEnqueuer(d, jobs.PasswordResetSurfacePlayerAccount),

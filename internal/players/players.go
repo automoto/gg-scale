@@ -22,6 +22,7 @@ import (
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/observability"
+	"github.com/automoto/gg-scale/internal/playerauth"
 	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/signedcookie"
 	"github.com/automoto/gg-scale/internal/sso"
@@ -77,6 +78,9 @@ type Deps struct {
 	// behind a trusted reverse proxy. nil = RemoteAddr only.
 	ProxyTrust *ratelimit.ProxyTrust
 	Registry   prometheus.Registerer
+	// SessionEpochCache (may be nil) is this process's player epoch cache. An
+	// epoch bump drops the player from it once the write commits.
+	SessionEpochCache *playerauth.CachedEpochValidator
 	// Metrics carries the business counters. nil is a no-op (unit tests).
 	Metrics *observability.Metrics
 	// TwoFactor encrypts TOTP secrets and signs the 2FA pending cookie.
@@ -92,12 +96,13 @@ type Deps struct {
 
 // Handler owns player UI HTTP routes.
 type Handler struct {
-	pool     *db.Pool
-	mailer   mailer.Mailer
-	mailFrom string
-	cfg      Config
-	now      func() time.Time
-	metrics  *observability.Metrics
+	pool       *db.Pool
+	mailer     mailer.Mailer
+	mailFrom   string
+	cfg        Config
+	now        func() time.Time
+	metrics    *observability.Metrics
+	epochCache *playerauth.CachedEpochValidator
 	// verifySigningKey signs the short-lived verify-pending cookie and is shared
 	// across processes and the control panel.
 	verifySigningKey     []byte
@@ -215,6 +220,7 @@ func newHandler(d Deps) *Handler {
 		cfg:                  d.Config,
 		now:                  time.Now,
 		metrics:              d.Metrics,
+		epochCache:           d.SessionEpochCache,
 		verifySigningKey:     append([]byte(nil), d.VerifySigningKey...),
 		twoFactor:            d.TwoFactor,
 		enqueuePasswordReset: d.EnqueuePasswordReset,

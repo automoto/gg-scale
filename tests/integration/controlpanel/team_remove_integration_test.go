@@ -20,6 +20,7 @@ import (
 	"github.com/automoto/gg-scale/internal/controlpanel"
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/mailer"
+	"github.com/automoto/gg-scale/internal/playerauth"
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/verifycode"
@@ -47,6 +48,11 @@ func addTeamOwner(t *testing.T, p tokenPanel, email string) teamOwner {
 // now and reloads only every 10 s.
 func secondPanelServer(t *testing.T, p tokenPanel) *httptest.Server {
 	t.Helper()
+	return panelServerWithEpochCache(t, p, nil)
+}
+
+func panelServerWithEpochCache(t *testing.T, p tokenPanel, epochs *playerauth.CachedEpochValidator) *httptest.Server {
+	t.Helper()
 	pool := db.NewPool(p.raw)
 	authz, err := rbac.NewAuthorizer(pool)
 	require.NoError(t, err)
@@ -58,8 +64,9 @@ func secondPanelServer(t *testing.T, p tokenPanel) *httptest.Server {
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Mailer: noopMailer, RBAC: authz, CredentialCipher: credCipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
-		Config:           controlpanel.Config{Mount: true},
+		VerifySigningKey:  []byte(testEmailVerifySigningKey),
+		SessionEpochCache: epochs,
+		Config:            controlpanel.Config{Mount: true},
 	}))
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)

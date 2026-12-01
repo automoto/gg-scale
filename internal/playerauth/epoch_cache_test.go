@@ -195,3 +195,9 @@ func TestCachedEpochValidator_should_count_each_load_outcome_once(t *testing.T) 
 		})
 	}
 }
+
+func TestCachedEpochValidator_should_ignore_invalidation_on_a_nil_cache(t *testing.T) {
+	var cache *CachedEpochValidator
+
+	assert.NotPanics(t, func() { cache.Invalidate(1) })
+}

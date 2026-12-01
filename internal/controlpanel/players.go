@@ -479,6 +479,7 @@ func (h *Handler) playerToggleDisableHandler(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "update failed", http.StatusInternalServerError)
 		return
 	}
+	h.epochCache.Invalidate(playerID)
 	code := flashPlayerDisabled
 	if enable {
 		code = flashPlayerReenabled
@@ -526,6 +527,7 @@ func (h *Handler) playerRequestDeleteHandler(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "delete request failed", http.StatusInternalServerError)
 		return
 	}
+	h.epochCache.Invalidate(playerID)
 	target := pathTenantsPrefix + strconv.FormatInt(tenantID, 10) +
 		"/projects/" + strconv.FormatInt(projectID, 10) +
 		"/players/" + strconv.FormatInt(playerID, 10)
@@ -648,6 +650,7 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 	session, _ := sessionFromContext(r.Context())
 	ctx := db.WithTenant(r.Context(), tenantID)
 
+	var bumped []int64
 	err = h.pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		row, err := q.GetPlayerForProject(ctx, sqlcgen.GetPlayerForProjectParams{
@@ -676,7 +679,7 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 		}); err != nil {
 			return err
 		}
-		bumped, err := q.BumpAccountPlayerEpochsInTenant(ctx, sqlcgen.BumpAccountPlayerEpochsInTenantParams{
+		bumped, err = q.BumpAccountPlayerEpochsInTenant(ctx, sqlcgen.BumpAccountPlayerEpochsInTenantParams{
 			TenantID: tenantID, PlayerAccountID: acctID,
 		})
 		if err != nil {
@@ -700,6 +703,9 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		webutil.InternalError(w, "player ban toggle", err)
 		return
+	}
+	for _, id := range bumped {
+		h.epochCache.Invalidate(id)
 	}
 	if ban {
 		h.metrics.BanIssued(observability.BanScopeTenant)
