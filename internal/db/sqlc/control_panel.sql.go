@@ -90,6 +90,7 @@ WHERE id = $1
   AND (disabled_at IS NULL OR disabled_by = 'tenant')
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // A platform disable supersedes an existing self-disable: it promotes
 // disabled_by to 'platform' in place, with no re-enable window. The original
 // disabled_at is kept. 0 rows only when already platform-disabled or gone.
@@ -110,6 +111,7 @@ WHERE id = $1
   AND disabled_at IS NULL
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Tenant self-disable; 0 rows means already disabled or gone.
 func (q *Queries) DisableTenantBySelf(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.Exec(ctx, disableTenantBySelf, id)
@@ -128,6 +130,7 @@ WHERE id = $1
   AND disabled_at IS NOT NULL
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 func (q *Queries) EnableTenantByPlatformAdmin(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.Exec(ctx, enableTenantByPlatformAdmin, id)
 	if err != nil {
@@ -145,6 +148,7 @@ WHERE id = $1
   AND disabled_by = 'tenant'
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // A tenant admin can only undo a self-disable; 0 rows on a platform disable.
 func (q *Queries) EnableTenantByTenantAdmin(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.Exec(ctx, enableTenantByTenantAdmin, id)
@@ -341,6 +345,7 @@ type SetTenantTierByIDRow struct {
 	NewTier int16
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Platform-admin direct tier changes may move in either direction. Capture the
 // prior tier under the same row lock so the audit record cannot race another
 // administrator's update.

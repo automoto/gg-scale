@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/ratelimit"
@@ -129,6 +130,9 @@ func SetInviteLimits(ctx context.Context, pool *db.Pool, overrides ratelimit.Ove
 	err := pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if err := lockProject(ctx, q, projectID); err != nil {
+			return err
+		}
+		if err := cacheinvalidation.NotifyOverrides(ctx, tx, tenantID); err != nil {
 			return err
 		}
 		if err := setInviteOverride(ctx, q, actor, tenantID, projectID, ratelimit.OverrideKindInviteInviter, inviterPerHour, secondsPerHour); err != nil {

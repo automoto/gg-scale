@@ -274,6 +274,7 @@ WHERE id = current_setting('app.tenant_id', true)::bigint
   AND tier < $1
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Auto-applied on tier-upgrade approval. The direction check and write are one
 // atomic operation so a stale request can never lower the current tier.
 func (q *Queries) SetTenantTierIfUpgrade(ctx context.Context, tier int16) (int64, error) {

@@ -14,6 +14,7 @@ DELETE FROM connection_limit_overrides
 WHERE tenant_id = $1
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 func (q *Queries) DeleteConnectionLimitOverride(ctx context.Context, tenantID int64) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteConnectionLimitOverride, tenantID)
 	if err != nil {
@@ -59,6 +60,7 @@ type UpsertConnectionLimitOverrideParams struct {
 	UpdatedBy *int64
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 func (q *Queries) UpsertConnectionLimitOverride(ctx context.Context, arg UpsertConnectionLimitOverrideParams) error {
 	_, err := q.db.Exec(ctx, upsertConnectionLimitOverride,
 		arg.TenantID,

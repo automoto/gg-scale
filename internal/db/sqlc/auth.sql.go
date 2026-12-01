@@ -100,6 +100,7 @@ type CompletePlayerPasswordResetParams struct {
 	CodeHash     []byte
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Sets the new password, clears the challenge, and bumps the session epoch so
 // every outstanding access token (possibly an attacker's) dies immediately.
 // A proven reset also restarts the lifetime budget and drops any lockout:
@@ -688,6 +689,7 @@ WHERE id = $1
 RETURNING delete_requested_at
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Self-service delete request: disables the player (keeping an earlier
 // suspension timestamp intact) and stamps delete_requested_at with the same
 // now() so cancel can tell the two apart. The purge sweep hard-deletes the
@@ -827,6 +829,7 @@ WHERE id = $1
   AND disabled_at IS NULL
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Self-service disable: the epoch bump revokes live access tokens through the
 // middleware gate. 0 rows = already disabled or gone.
 func (q *Queries) SetPlayerDisabledSelf(ctx context.Context, id int64) (int64, error) {

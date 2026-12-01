@@ -12,6 +12,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/auditlog"
 	"github.com/automoto/gg-scale/internal/billing"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/projectadmin"
@@ -176,6 +177,9 @@ func (h *Handler) setTenantTier(ctx context.Context, actorID, tenantID int64, ta
 			return nil
 		}
 		changed = true
+		if err := cacheinvalidation.NotifyAPIKeys(tctx, tx, tenantID); err != nil {
+			return err
+		}
 		direction := "upgrade"
 		if row.NewTier < row.OldTier {
 			direction = "downgrade"

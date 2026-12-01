@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/gamesession"
 	"github.com/automoto/gg-scale/internal/projectadmin"
@@ -190,6 +191,8 @@ func (h *Handler) setTenantConnectionOverride(ctx context.Context, actorID, tena
 		return errConnectionBurstRatio
 	}
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		// The key lookup returns the connection limits, so the key cache
+		// holds them: each change notifies the other hosts on commit.
 		q := sqlcgen.New(tx)
 		if sustained == 0 {
 			rows, err := q.DeleteConnectionLimitOverride(ctx, tenantID)
@@ -199,12 +202,18 @@ func (h *Handler) setTenantConnectionOverride(ctx context.Context, actorID, tena
 			if rows == 0 {
 				return nil
 			}
+			if err := cacheinvalidation.NotifyAPIKeys(ctx, tx, tenantID); err != nil {
+				return err
+			}
 			return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.connection_limit.clear",
 				strconv.FormatInt(tenantID, 10), map[string]any{"tenant_id": tenantID})
 		}
 		if err := q.UpsertConnectionLimitOverride(ctx, sqlcgen.UpsertConnectionLimitOverrideParams{
 			TenantID: tenantID, Sustained: sustained, Ceiling: ceiling, UpdatedBy: &actorID,
 		}); err != nil {
+			return err
+		}
+		if err := cacheinvalidation.NotifyAPIKeys(ctx, tx, tenantID); err != nil {
 			return err
 		}
 		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.connection_limit.set",
@@ -233,6 +242,9 @@ func (h *Handler) setTenantAPIOverride(ctx context.Context, actorID, tenantID in
 		return errIncompleteLimit
 	}
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		if err := cacheinvalidation.NotifyOverrides(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		q := sqlcgen.New(tx)
 		if rate == 0 && burst == 0 {
 			if err := q.DeleteRateLimitOverride(ctx, sqlcgen.DeleteRateLimitOverrideParams{
@@ -287,6 +299,9 @@ func (h *Handler) setTenantRecipientInviteOverride(ctx context.Context, actorID,
 		return errInvalidLimit
 	}
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		if err := cacheinvalidation.NotifyOverrides(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		q := sqlcgen.New(tx)
 		if burst == 0 {
 			if err := q.DeleteRateLimitOverride(ctx, sqlcgen.DeleteRateLimitOverrideParams{
@@ -314,8 +329,9 @@ func (h *Handler) setTenantRecipientInviteOverride(ctx context.Context, actorID,
 }
 
 // invalidateOverrides drops the tenant's cached overrides so a just-written
-// change takes effect immediately on this process (other cluster nodes converge
-// within the cache TTL). No-op when the store doesn't cache.
+// change takes effect immediately on this process (other cluster nodes drop
+// them when the commit's notification arrives). No-op when the store doesn't
+// cache.
 func (h *Handler) invalidateOverrides(tenantID int64) {
 	if inv, ok := h.overrides.(ratelimit.OverrideInvalidator); ok {
 		inv.Invalidate(tenantID)

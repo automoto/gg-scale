@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/mailer"
+	"github.com/automoto/gg-scale/internal/playerauth"
 	"github.com/automoto/gg-scale/internal/players"
 	"github.com/automoto/gg-scale/internal/sso"
 	"github.com/automoto/gg-scale/internal/sso/ssotest"
@@ -38,6 +39,11 @@ type ssoSite struct {
 // one stands in for a later provider so the tests can give one account two
 // connections.
 func startSSOSite(t *testing.T) ssoSite {
+	t.Helper()
+	return startSSOSiteWithEpochCache(t, nil)
+}
+
+func startSSOSiteWithEpochCache(t *testing.T, epochs *playerauth.CachedEpochValidator) ssoSite {
 	t.Helper()
 	pool, raw := startPlayersDB(t)
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
@@ -64,12 +70,13 @@ func startSSOSite(t *testing.T) ssoSite {
 	}
 	root := chi.NewRouter()
 	root.Mount("/v1/players", players.New(players.Deps{
-		Pool:             pool,
-		Mailer:           noopMailer,
-		MailFrom:         "noreply@test",
-		Config:           players.Config{Mount: true, SSOProviders: providers},
-		TwoFactor:        cipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
+		Pool:              pool,
+		Mailer:            noopMailer,
+		MailFrom:          "noreply@test",
+		Config:            players.Config{Mount: true, SSOProviders: providers},
+		TwoFactor:         cipher,
+		SessionEpochCache: epochs,
+		VerifySigningKey:  []byte(testEmailVerifySigningKey),
 	}))
 	handler = root
 	return ssoSite{url: srv.URL, raw: raw, fake: fake}

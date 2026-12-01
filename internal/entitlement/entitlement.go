@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
@@ -258,6 +259,9 @@ FOR NO KEY UPDATE`)
 		if diff.oldTier != diff.newTier {
 			//nolint:gosec // bounded to 0..3 by validateState
 			if _, err := q.SetTenantTierExact(tctx, int16(diff.newTier)); err != nil {
+				return err
+			}
+			if err := cacheinvalidation.NotifyAPIKeys(tctx, tx, tenantID); err != nil {
 				return err
 			}
 		}

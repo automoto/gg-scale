@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/observability"
@@ -1300,7 +1301,7 @@ func (h *Handler) accountProjectDeleteCancel(w http.ResponseWriter, r *http.Requ
 // tenant scope. An already-pending request (0 rows) is a benign double
 // submit, also when another surface won the race.
 func (h *Handler) requestProjectPlayerDelete(ctx context.Context, accountID uuid.UUID, lp LinkedProject) error {
-	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(lp.TenantID, 10)); err != nil {
 			return err
 		}
@@ -1315,6 +1316,9 @@ func (h *Handler) requestProjectPlayerDelete(ctx context.Context, accountID uuid
 		if err != nil {
 			return err
 		}
+		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, lp.PlayerID); err != nil {
+			return err
+		}
 		if _, err = q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 			ProjectID: lp.ProjectID,
 			PlayerID:  lp.PlayerID,
@@ -1324,6 +1328,11 @@ func (h *Handler) requestProjectPlayerDelete(ctx context.Context, accountID uuid
 		return auditlog.Write(ctx, tx, lp.PlayerID, "account.player.delete_request", "",
 			map[string]any{"scheduled_purge_at": ts.Time.Add(h.deleteGrace())})
 	})
+	if err != nil {
+		return err
+	}
+	h.epochCache.Invalidate(lp.PlayerID)
+	return nil
 }
 
 // cancelProjectPlayerDelete clears a pending delete request under the
@@ -1353,7 +1362,7 @@ func (h *Handler) cancelProjectPlayerDelete(ctx context.Context, accountID uuid.
 // account guard inside UnlinkPlayerFromAccount makes a lost race (admin
 // re-linked meanwhile, or a double submit) a no-op rather than an error.
 func (h *Handler) unlinkProjectPlayer(ctx context.Context, accountID uuid.UUID, lp LinkedProject) error {
-	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(lp.TenantID, 10)); err != nil {
 			return err
 		}
@@ -1365,12 +1374,20 @@ func (h *Handler) unlinkProjectPlayer(ctx context.Context, accountID uuid.UUID, 
 		if err != nil || n == 0 {
 			return err
 		}
+		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, lp.PlayerID); err != nil {
+			return err
+		}
 		_, err = q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 			ProjectID: lp.ProjectID,
 			PlayerID:  lp.PlayerID,
 		})
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	h.epochCache.Invalidate(lp.PlayerID)
+	return nil
 }
 
 // --- verify-pending cookie (account variant) -------------------------------

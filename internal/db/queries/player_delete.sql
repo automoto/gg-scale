@@ -4,6 +4,7 @@
 -- per tenant under Pool.Q. The account guard stops one account from deleting
 -- another account's player.
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: RequestPlayerDeleteByAccount :one
 -- Portal-side delete request: disables the player (keeping an earlier
 -- suspension timestamp intact) and stamps delete_requested_at with the same
@@ -58,6 +59,7 @@ ORDER BY id
 LIMIT sqlc.arg(batch)
 FOR UPDATE;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: HardDeletePlayers :execrows
 -- The point of no return: FK cascades remove sessions, presence, leaderboard
 -- entries, storage objects, matchmaking tickets, invites, and hosted game

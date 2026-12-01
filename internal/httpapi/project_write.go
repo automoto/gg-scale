@@ -390,12 +390,18 @@ func playerWriteResult(ctx context.Context, d Deps, p managementtoken.Principal,
 
 func setPlayerDisabled(ctx context.Context, d Deps, p managementtoken.Principal, in *projectSetPlayerDisabledInput) (projectPlayer, error) {
 	err := projectadmin.SetPlayerDisabled(ctx, d.Pool, p.TenantID, p.ProjectID, in.PlayerID, in.Body.Disabled, time.Now(), projectActor(p))
+	if err == nil {
+		dropCachedEpochs(d, in.PlayerID)
+	}
 	return playerWriteResult(ctx, d, p, in.PlayerID, err)
 }
 
 func requestProjectPlayerDelete(ctx context.Context, d Deps, p managementtoken.Principal, in *ProjectPlayerPath) (projectPlayer, error) {
 	_, err := projectadmin.RequestPlayerDelete(ctx, d.Pool, p.TenantID, p.ProjectID, in.PlayerID,
 		deleteGrace(d), projectActor(p))
+	if err == nil {
+		dropCachedEpochs(d, in.PlayerID)
+	}
 	return playerWriteResult(ctx, d, p, in.PlayerID, err)
 }
 

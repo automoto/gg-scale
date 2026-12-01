@@ -43,6 +43,7 @@ WHERE id = current_setting('app.tenant_id', true)::bigint
   AND tier <> $1
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Declarative entitlement apply: converge on an exact class in either
 // direction (downgrades rely on the existing grace path). 0 rows = no-op.
 // Runs in tenant RLS context.

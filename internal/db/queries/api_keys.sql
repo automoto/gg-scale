@@ -17,6 +17,7 @@ JOIN tenants t ON t.id = k.tenant_id
 LEFT JOIN connection_limit_overrides cl ON cl.tenant_id = k.tenant_id
 WHERE k.key_hash = $1;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: RevokeAPIKey :exec
 UPDATE api_keys
 SET revoked_at = now()
@@ -88,6 +89,7 @@ SELECT scopes, project_id, revoked_at, key_type
 FROM api_keys
 WHERE id = $1 AND tenant_id = current_setting('app.tenant_id', true)::bigint;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: SetAPIKeyScopes :exec
 UPDATE api_keys
 SET scopes = sqlc.arg(scopes)::text[]

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
@@ -101,6 +102,9 @@ func SetPlayerDisabled(ctx context.Context, pool *db.Pool, tenantID, projectID, 
 			// The guarded UPDATE skips players with a pending deletion.
 			return playerGone(ctx, q, tenantID, projectID, playerID, ErrPlayerDeletePending)
 		}
+		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, playerID); err != nil {
+			return err
+		}
 		return actor.Audit(ctx, tx, tenantID, projectID, action, strconv.FormatInt(playerID, 10), nil)
 	})
 }
@@ -122,6 +126,9 @@ func RequestPlayerDelete(ctx context.Context, pool *db.Pool, tenantID, projectID
 			return err
 		}
 		purgeAt = requestedAt.Time.Add(grace)
+		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, playerID); err != nil {
+			return err
+		}
 		if _, err := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 			ProjectID: projectID, PlayerID: playerID,
 		}); err != nil {

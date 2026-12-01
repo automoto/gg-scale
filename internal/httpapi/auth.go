@@ -23,6 +23,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/auditlog"
 	"github.com/automoto/gg-scale/internal/auth"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/customtoken"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
@@ -702,6 +703,10 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 					if err := q.BumpPlayerSessionEpoch(ctx, row.PlayerID); err != nil {
 						return err
 					}
+					if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, row.PlayerID); err != nil {
+						return err
+					}
+					playerID = row.PlayerID
 					reuseDetected = true
 					return auditlog.Write(ctx, tx, row.PlayerID, "auth.refresh_reuse", "", nil)
 				}
@@ -739,6 +744,7 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 			return nil, serverError(ctx, "refresh: tx", err)
 		}
 		if reuseDetected {
+			dropCachedEpochs(d, playerID)
 			return nil, huma.Error401Unauthorized("invalid refresh")
 		}
 

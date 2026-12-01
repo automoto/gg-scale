@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/gamesession"
@@ -498,7 +499,7 @@ func (h *Handler) approveChangeRequestHandler(w http.ResponseWriter, r *http.Req
 			handled = false
 			return nil
 		}
-		if aerr := h.applyChangeRequest(tctx, q, applied, session.User.ID); aerr != nil {
+		if aerr := h.applyChangeRequest(tctx, tx, applied, session.User.ID); aerr != nil {
 			return aerr
 		}
 		return auditlog.WritePlatform(tctx, tx, session.User.ID, auditChangeRequestApprove,
@@ -529,7 +530,8 @@ func (h *Handler) approveChangeRequestHandler(w http.ResponseWriter, r *http.Req
 	h.redirectChangeAdmin(w, r, flashRequestApproved)
 }
 
-func (h *Handler) applyChangeRequest(ctx context.Context, q *sqlcgen.Queries, req sqlcgen.GetTenantChangeRequestByIDRow, actorID int64) error {
+func (h *Handler) applyChangeRequest(ctx context.Context, tx sqlcgen.DBTX, req sqlcgen.GetTenantChangeRequestByIDRow, actorID int64) error {
+	q := sqlcgen.New(tx)
 	switch {
 	case req.Kind == changeKindTierUpgrade && req.RequestedTier != nil:
 		n, err := q.SetTenantTierIfUpgrade(ctx, *req.RequestedTier)
@@ -539,7 +541,7 @@ func (h *Handler) applyChangeRequest(ctx context.Context, q *sqlcgen.Queries, re
 		if n == 0 {
 			return errNotAnUpgrade
 		}
-		return nil
+		return cacheinvalidation.NotifyAPIKeys(ctx, tx, req.TenantID)
 	case req.Kind == changeKindFeature && req.Feature != nil:
 		return q.UpsertTenantFeatureGrant(ctx, sqlcgen.UpsertTenantFeatureGrantParams{
 			Feature:    *req.Feature,

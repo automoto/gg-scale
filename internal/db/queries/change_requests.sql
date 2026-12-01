@@ -56,6 +56,7 @@ SET status = 'denied',
     review_reason = sqlc.narg(review_reason)
 WHERE id = $1 AND status = 'pending';
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: SetTenantTierIfUpgrade :execrows
 -- Auto-applied on tier-upgrade approval. The direction check and write are one
 -- atomic operation so a stale request can never lower the current tier.

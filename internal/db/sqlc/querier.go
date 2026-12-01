@@ -33,15 +33,18 @@ type Querier interface {
 	//     after the player self-verifies a different address can't silently
 	//     replace (and re-mark verified) their real email.
 	BindPlayerLinkedEmail(ctx context.Context, arg BindPlayerLinkedEmailParams) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Bump every player of an account within a tenant (tenant-ban path), so all
-	// their live JWTs are rejected at server-verify immediately.
-	BumpAccountPlayerEpochsInTenant(ctx context.Context, arg BumpAccountPlayerEpochsInTenantParams) error
+	// their live JWTs are rejected at server-verify immediately. Returns the
+	// bumped player ids so the caller can drop their cached epochs.
+	BumpAccountPlayerEpochsInTenant(ctx context.Context, arg BumpAccountPlayerEpochsInTenantParams) ([]int64, error)
 	// Atomic increment + conditional lockout. The previous read-then-write
 	// pattern was TOCTOU-racy: N parallel failed logins all read the same value
 	// and wrote N+1, so 10 simultaneous wrong passwords landed at login_failures=1
 	// and the lockout never fired. UPDATE...RETURNING serialises under the row
 	// lock pgx already takes.
 	BumpControlPanelLoginFailure(ctx context.Context, arg BumpControlPanelLoginFailureParams) (BumpControlPanelLoginFailureRow, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Single player (project disable path).
 	BumpPlayerSessionEpoch(ctx context.Context, id int64) error
 	// Cancelling a claimed-but-not-yet-committed ticket is allowed: the worker's
@@ -94,6 +97,7 @@ type Querier interface {
 	// swept) won't match the WHERE and are excluded — the caller compares
 	// rows-affected and deallocates the orphan server when 0.
 	CommitMatchmakerTickets(ctx context.Context, arg CommitMatchmakerTicketsParams) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Sets the new password, clears the challenge, and bumps the session epoch so
 	// every outstanding access token (possibly an attacker's) dies immediately.
 	// A proven reset also restarts the lifetime budget and drops any lockout:
@@ -156,9 +160,6 @@ type Querier interface {
 	// Queued, unclaimed, unexpired tickets in the same bucket as a ticket. Uses
 	// matchmaking_tickets_queued_idx.
 	CountQueuedTicketsLike(ctx context.Context, arg CountQueuedTicketsLikeParams) (int64, error)
-	// Signals this player has sent into this session in the trailing minute; the
-	// handler rejects once it reaches the per-minute cap.
-	CountRecentGameSessionSignals(ctx context.Context, arg CountRecentGameSessionSignalsParams) (int64, error)
 	// key_type is a security boundary (the token-route per-IP limiter exempts
 	// secret keys), so it is an explicit parameter — never the column default.
 	CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (CreateAPIKeyRow, error)
@@ -228,6 +229,7 @@ type Querier interface {
 	DeleteAllGameSessionPeers(ctx context.Context, sessionID string) error
 	// Invite rows cascade only after all roster and matchmaking references are gone.
 	DeleteClosedParties(ctx context.Context, retention pgtype.Interval) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	DeleteConnectionLimitOverride(ctx context.Context, tenantID int64) (int64, error)
 	DeleteControlPanelMembership(ctx context.Context, arg DeleteControlPanelMembershipParams) error
 	// Removes a membership row but refuses to delete the actor's own row. The
@@ -288,6 +290,7 @@ type Querier interface {
 	DeletePlayerGameSessionSignals(ctx context.Context, ids []int64) error
 	// Clear one axis override so the class ladder applies again.
 	DeleteQuotaOverride(ctx context.Context, arg DeleteQuotaOverrideParams) error
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	DeleteRateLimitOverride(ctx context.Context, arg DeleteRateLimitOverrideParams) error
 	DeleteTenantPlayerBan(ctx context.Context, arg DeleteTenantPlayerBanParams) (int64, error)
 	// GC (River job, leader-elected): drop matched/cancelled/failed tickets
@@ -306,16 +309,20 @@ type Querier interface {
 	DeleteUnclaimedMatchmakerMatch(ctx context.Context, id string) (int64, error)
 	DenyTenantChangeRequest(ctx context.Context, arg DenyTenantChangeRequestParams) (int64, error)
 	DenyTenantSignupRequest(ctx context.Context, arg DenyTenantSignupRequestParams) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// A platform disable supersedes an existing self-disable: it promotes
 	// disabled_by to 'platform' in place, with no re-enable window. The original
 	// disabled_at is kept. 0 rows only when already platform-disabled or gone.
 	DisableTenantByPlatformAdmin(ctx context.Context, id int64) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Tenant self-disable; 0 rows means already disabled or gone.
 	DisableTenantBySelf(ctx context.Context, id int64) (int64, error)
 	// Declarative entitlement apply: switch a tenant-level grant off in place so
 	// the row survives (audit trail, later re-enable). Runs in tenant RLS context.
 	DisableTenantFeatureGrant(ctx context.Context, arg DisableTenantFeatureGrantParams) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	EnableTenantByPlatformAdmin(ctx context.Context, id int64) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// A tenant admin can only undo a self-disable; 0 rows on a platform disable.
 	EnableTenantByTenantAdmin(ctx context.Context, id int64) (int64, error)
 	// TTL enforcement: unclaimed queued tickets past expires_at flip to 'failed'
@@ -574,6 +581,7 @@ type Querier interface {
 	// The tenant's billing tier, used to show the correct compiled default on the
 	// rate-limits page (enforcement keys off the same tier via the API key).
 	GetTenantTier(ctx context.Context, id int64) (int16, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// The point of no return: FK cascades remove sessions, presence, leaderboard
 	// entries, storage objects, matchmaking tickets, invites, and hosted game
 	// sessions; audit_log rows survive with actor_user_id set NULL.
@@ -833,11 +841,6 @@ type Querier interface {
 	// Transaction-scoped advisory lock serializing session creation per project
 	// so the open-session cap can't be raced past. Released on commit/rollback.
 	LockProjectForGameSessionCreate(ctx context.Context, projectID int64) error
-	// Serializes a player's concurrent signal sends within the transaction so the
-	// per-minute count+insert below can't be raced past the cap under READ
-	// COMMITTED. player_id (project_players.id) is globally unique, so the lock
-	// key never collides across tenants. Released on commit/rollback.
-	LockSignalRate(ctx context.Context, fromPlayerID int64) error
 	// Transaction-scoped advisory lock serializing concurrent writes (put/delete)
 	// to a single storage object so the read-modify-write of the tenant byte
 	// counter can't be raced past. Released on commit/rollback.
@@ -871,6 +874,10 @@ type Querier interface {
 	// game_mode: that column is developer-supplied free text, so labelling the
 	// Prometheus gauges with it would make the series count unbounded.
 	MatchmakerQueueStats(ctx context.Context) ([]MatchmakerQueueStatsRow, error)
+	// Queues one cache-invalidation notification per payload. Inside a
+	// transaction Postgres delivers them only on commit, so a rolled-back write
+	// sends nothing.
+	NotifyCacheInvalidation(ctx context.Context, arg NotifyCacheInvalidationParams) error
 	// Read-only validity probe for the GET form page; ConsumeControlPanelPasswordReset
 	// is the single-use gate on the actual POST.
 	PeekControlPanelPasswordReset(ctx context.Context, tokenHash []byte) (int64, error)
@@ -939,11 +946,13 @@ type Querier interface {
 	// the link's tenant (same pattern as UnlinkPlayerFromAccount); the sweep runs
 	// per tenant under Pool.Q. The account guard stops one account from deleting
 	// another account's player.
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Portal-side delete request: disables the player (keeping an earlier
 	// suspension timestamp intact) and stamps delete_requested_at with the same
 	// now() so cancel can tell the two apart. 0 rows = not this account's player
 	// or already pending.
 	RequestPlayerDeleteByAccount(ctx context.Context, arg RequestPlayerDeleteByAccountParams) (pgtype.Timestamptz, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Admin-side delete request: disables the player (keeping an earlier
 	// suspension timestamp intact) and stamps delete_requested_at with the same
 	// now() so cancel can tell the two apart. Marks the request as the admin's,
@@ -951,6 +960,7 @@ type Querier interface {
 	// and keeps its time stamp, so the purge time does not move. 0 rows = gone or
 	// already the admin's.
 	RequestPlayerDeleteInProject(ctx context.Context, arg RequestPlayerDeleteInProjectParams) (pgtype.Timestamptz, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Self-service delete request: disables the player (keeping an earlier
 	// suspension timestamp intact) and stamps delete_requested_at with the same
 	// now() so cancel can tell the two apart. The purge sweep hard-deletes the
@@ -1012,6 +1022,7 @@ type Querier interface {
 	// the survivors of a short commit go back to waiting without an attempt bump.
 	// Drifted tickets (cancelled/failed) are no longer 'queued' and are skipped.
 	ReturnMatchmakerTicketsByID(ctx context.Context, arg ReturnMatchmakerTicketsByIDParams) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	RevokeAPIKey(ctx context.Context, id int64) error
 	// Reuse-detection response: nuke every live session for the player in this
 	// project. Paired with BumpPlayerSessionEpoch so outstanding access tokens die
@@ -1049,6 +1060,7 @@ type Querier interface {
 	RevokeSupersededPlayerInvitations(ctx context.Context, arg RevokeSupersededPlayerInvitationsParams) error
 	// Platform-admin search by email prefix. Bounded LIMIT keeps the scan cheap.
 	SearchPlayerAccounts(ctx context.Context, arg SearchPlayerAccountsParams) ([]SearchPlayerAccountsRow, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	SetAPIKeyScopes(ctx context.Context, arg SetAPIKeyScopesParams) error
 	SetAllocationStatus(ctx context.Context, arg SetAllocationStatusParams) error
 	SetAllowedOrigins(ctx context.Context, arg SetAllowedOriginsParams) error
@@ -1071,11 +1083,13 @@ type Querier interface {
 	SetPlayerAccountTOTPLastUsedStep(ctx context.Context, arg SetPlayerAccountTOTPLastUsedStepParams) (int64, error)
 	SetPlayerAccountVerificationCode(ctx context.Context, arg SetPlayerAccountVerificationCodeParams) error
 	SetPlayerDisabled(ctx context.Context, arg SetPlayerDisabledParams) error
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Project-level disable (NOT tenant-wide — a tenant-wide ban lives in
 	// tenant_player_bans). Bumps session_epoch so live JWTs are rejected at
 	// server-verify immediately. A pending delete request owns the disabled
 	// state: 0 rows on an existing player means "cancel the deletion first".
 	SetPlayerDisabledInProject(ctx context.Context, arg SetPlayerDisabledInProjectParams) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Self-service disable: the epoch bump revokes live access tokens through the
 	// middleware gate. 0 rows = already disabled or gone.
 	SetPlayerDisabledSelf(ctx context.Context, id int64) (int64, error)
@@ -1099,14 +1113,17 @@ type Querier interface {
 	SetTenantEnforceQuotas(ctx context.Context, arg SetTenantEnforceQuotasParams) error
 	SetTenantPublicJoining(ctx context.Context, enabled bool) error
 	SetTenantStorageNotifiedThreshold(ctx context.Context, arg SetTenantStorageNotifiedThresholdParams) error
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Platform-admin direct tier changes may move in either direction. Capture the
 	// prior tier under the same row lock so the audit record cannot race another
 	// administrator's update.
 	SetTenantTierByID(ctx context.Context, arg SetTenantTierByIDParams) (SetTenantTierByIDRow, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Declarative entitlement apply: converge on an exact class in either
 	// direction (downgrades rely on the existing grace path). 0 rows = no-op.
 	// Runs in tenant RLS context.
 	SetTenantTierExact(ctx context.Context, tier int16) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Auto-applied on tier-upgrade approval. The direction check and write are one
 	// atomic operation so a stale request can never lower the current tier.
 	SetTenantTierIfUpgrade(ctx context.Context, tier int16) (int64, error)
@@ -1158,6 +1175,7 @@ type Querier interface {
 	// At most one write per minute for each token.
 	TouchManagementTokenLastUsed(ctx context.Context, id int64) error
 	TouchPlayerAccountConnection(ctx context.Context, arg TouchPlayerAccountConnectionParams) error
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	// Player-initiated, non-destructive unlink. The row and its game data stay;
 	// the account link goes inactive and player-credential auth is blocked
 	// (unlinked_at filters on the auth queries). The epoch bump kills live access
@@ -1186,6 +1204,7 @@ type Querier interface {
 	UpdateProjectSteamAuthConfig(ctx context.Context, arg UpdateProjectSteamAuthConfigParams) (int64, error)
 	UpdateRemoteConfig(ctx context.Context, arg UpdateRemoteConfigParams) (int64, error)
 	UpdateTenantCustomTokenPublicKey(ctx context.Context, arg UpdateTenantCustomTokenPublicKeyParams) (int64, error)
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	UpsertConnectionLimitOverride(ctx context.Context, arg UpsertConnectionLimitOverrideParams) error
 	// Starts (or restarts) enrollment. The WHERE guard makes this a no-op for a
 	// confirmed credential — zero rows means "already enabled", so a stray setup
@@ -1207,6 +1226,7 @@ type Querier interface {
 	// Write one axis override. Platform-admin only (directly or via an approved
 	// change request); the axis CHECK constraint rejects unknown axes.
 	UpsertQuotaOverride(ctx context.Context, arg UpsertQuotaOverrideParams) error
+	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 	UpsertRateLimitOverride(ctx context.Context, arg UpsertRateLimitOverrideParams) error
 	// Auto-applied on feature-request approval. Tenant-level grant (project_id
 	// NULL); runs in tenant RLS context.

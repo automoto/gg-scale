@@ -322,6 +322,7 @@ type RequestPlayerDeleteInProjectParams struct {
 	TenantID  int64
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Admin-side delete request: disables the player (keeping an earlier
 // suspension timestamp intact) and stamps delete_requested_at with the same
 // now() so cancel can tell the two apart. Marks the request as the admin's,
@@ -353,6 +354,7 @@ type SetPlayerDisabledInProjectParams struct {
 	TenantID   int64
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Project-level disable (NOT tenant-wide — a tenant-wide ban lives in
 // tenant_player_bans). Bumps session_epoch so live JWTs are rejected at
 // server-verify immediately. A pending delete request owns the disabled
