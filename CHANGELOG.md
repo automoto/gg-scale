@@ -5,45 +5,10 @@ All notable changes to ggscale are recorded here. The format is based on
 pre-1.0, so breaking changes may land in minor releases. Server and SDK (Go + C#) wire types are
 released in lockstep.
 
-Unreleased work is listed under `[Unreleased]` until the release is tagged.
-Sections older than `v0.9.6` predate the tag rule, and not all of them match a
-tag.
-
-
-## [Unreleased]
-
-### Added
-
-- Add `RELAY_MAX_SESSION` (default `24h`, must be >= `RELAY_CRED_TTL`) for the
-  standalone and embedded relay. Allocate needs an unexpired credential.
-  Refresh, CreatePermission and ChannelBind accept an expired one until
-  `expires + RELAY_MAX_SESSION`.
-- Add relay node `weight` (0..100, default 100) on
-  `POST /v1/admin/relay-nodes` and `PATCH /v1/admin/relay-nodes/{id}` with
-  `{"weight": n}`.
-- Relay credentials list one relay, chosen by weighted rendezvous hashing on
-  `m:<match_id>` or `p:<tenant>:<player>`. The `?region=` parameter picks the
-  region, else the server `APP_REGION`. If the region has no relay, the choice
-  falls back to all regions, then to the embedded relay.
-- Add `move_from=<turn url>`. When it names a draining node, the request skips
-  the monthly relay-session meter. The rate limit still applies. Anyone who
-  knows a draining node's public TURN URL can do this while it drains. This is
-  accepted.
-- Send `{"type":"relay.draining","payload":{"turn_urls":[...],"move_by":"<RFC3339 UTC>"}}`
-  to every connected socket when a relay probe goes from active to draining.
-  `move_by` is now + 10 minutes.
-- Add `ggscale-server turn-check <turn-url-a> <turn-url-b>`. It reads
-  `RELAY_SHARED_SECRET` or `RELAY_SHARED_SECRET_FILE`, and `RELAY_REALM`. It
-  uses UDP only, prints `turn-check ok <a> <b> <rtt>`, and exits 1 with the
-  failed step. In the image the binary is `/ggscale-server`.
-
-### Changed
-
-- Secret rotation: keep the old secret in `RELAY_SHARED_SECRET_NEXT` for at
-  least `RELAY_MAX_SESSION`, not one `RELAY_CRED_TTL`.
-- During a rolling API deploy, hosts on the old binary drop the broadcast
-  envelope, so their players get no `relay.draining` notice and fall back to
-  failure recovery. Deploy the API before relying on the notice.
+There is no Unreleased section. A section is written when the release is
+tagged. Work that is merged but not tagged yet is recorded in the pull request
+and in the planning document for that work. Sections older than `v0.9.6`
+predate this rule, and not all of them match a tag.
 
 
 ## [v0.9.64] - 2026-09-28
