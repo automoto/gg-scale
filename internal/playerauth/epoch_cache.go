@@ -2,14 +2,12 @@ package playerauth
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
-
-// DefaultSessionEpochCacheTTL is the default SESSION_EPOCH_CACHE_TTL.
-const DefaultSessionEpochCacheTTL = 30 * time.Second
 
 const sessionEpochCacheMaxEntries = 10000
 
@@ -53,7 +51,7 @@ func NewCachedEpochValidator(inner EpochValidator, ttl time.Duration, reg promet
 	if reg != nil {
 		requests := prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "ggscale_session_epoch_cache_requests_total",
-			Help: "Player session-epoch checks served from cache, reloaded, or bypassed.",
+			Help: "Player session-epoch checks by result: hit, miss, reload, bypass, disabled, revoked, or error.",
 		}, []string{"result"})
 		if err := reg.Register(requests); err != nil {
 			if already, ok := err.(prometheus.AlreadyRegisteredError); ok {
@@ -82,14 +80,6 @@ func (c *CachedEpochValidator) SetHealthy(healthy bool) {
 func (c *CachedEpochValidator) Invalidate(playerID int64) {
 	c.mu.Lock()
 	delete(c.entries, playerID)
-	c.generation++
-	c.mu.Unlock()
-}
-
-// InvalidateAll drops every player, used when the notification stream resets.
-func (c *CachedEpochValidator) InvalidateAll() {
-	c.mu.Lock()
-	clear(c.entries)
 	c.generation++
 	c.mu.Unlock()
 }
@@ -126,16 +116,18 @@ func (c *CachedEpochValidator) currentEpoch(ctx context.Context, playerID int64,
 		c.record("hit")
 		return entry.epoch, nil
 	}
-	if found && tokenEpoch != nil && *tokenEpoch > entry.epoch {
-		c.record("reload")
-	} else {
-		c.record("miss")
-	}
-
 	epoch, err := c.inner.CurrentEpoch(ctx, playerID)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrRevoked):
+		c.record("revoked")
+		return 0, err
+	case err != nil:
 		c.record("error")
 		return 0, err
+	case found && tokenEpoch != nil && *tokenEpoch > entry.epoch:
+		c.record("reload")
+	default:
+		c.record("miss")
 	}
 	c.mu.Lock()
 	if c.healthy && c.generation == generation {

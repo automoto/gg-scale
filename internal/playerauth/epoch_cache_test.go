@@ -2,10 +2,13 @@ package playerauth
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -167,4 +170,28 @@ func TestCachedEpochValidator_should_not_store_a_read_that_raced_invalidation(t 
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), epoch)
 	assert.Equal(t, 2, loader.callCount())
+}
+
+func TestCachedEpochValidator_should_count_each_load_outcome_once(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want map[string]float64
+	}{
+		{"success", nil, map[string]float64{"miss": 1, "revoked": 0, "error": 0}},
+		{"revoked", ErrRevoked, map[string]float64{"miss": 0, "revoked": 1, "error": 0}},
+		{"other error", errors.New("db down"), map[string]float64{"miss": 0, "revoked": 0, "error": 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := NewCachedEpochValidator(&epochLoader{epoch: 1, err: tt.err}, time.Minute, prometheus.NewRegistry())
+			cache.SetHealthy(true)
+
+			_, _ = cache.CurrentEpoch(context.Background(), 7)
+
+			for label, want := range tt.want {
+				assert.Equal(t, want, testutil.ToFloat64(cache.requests.WithLabelValues(label)), label)
+			}
+		})
+	}
 }

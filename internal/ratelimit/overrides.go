@@ -185,14 +185,6 @@ func (c *CachedOverrideStore) SetHealthy(healthy bool) {
 	c.mu.Unlock()
 }
 
-// InvalidateAll drops every tenant when the notification stream resets.
-func (c *CachedOverrideStore) InvalidateAll() {
-	c.mu.Lock()
-	clear(c.cache)
-	c.generation++
-	c.mu.Unlock()
-}
-
 // APILimit implements OverrideStore with caching.
 func (c *CachedOverrideStore) APILimit(ctx context.Context, tenantID int64) (Limits, bool, error) {
 	key := "api:" + strconv.FormatInt(tenantID, 10)
