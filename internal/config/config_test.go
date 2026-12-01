@@ -525,6 +525,19 @@ func TestLoad_should_refuse_a_negative_management_token_cache_ttl(t *testing.T) 
 	assert.ErrorContains(t, err, "MANAGEMENT_TOKEN_CACHE_TTL")
 }
 
+func TestLoad_should_refuse_a_relay_max_session_shorter_than_the_credential_ttl(t *testing.T) {
+	// Arrange
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("RELAY_MAX_SESSION", "1m")
+
+	// Act
+	_, err := config.Load()
+
+	// Assert
+	assert.ErrorContains(t, err, "RELAY_MAX_SESSION")
+}
+
 func TestLoad_should_default_the_management_token_cache_max_entries_to_10000(t *testing.T) {
 	// Arrange
 	clearEnv(t)

@@ -554,7 +554,7 @@ func run() error {
 		logger.Warn("p2p relay disabled: FEATURE_P2P_RELAY_ENABLED=false")
 	}
 	if cfg.FeatureP2PRelayEnabled && cfg.RelaySharedSecret != "" {
-		relayIssuer = relay.NewIssuerWithSecrets(cfg.RelaySecrets(), cfg.RelayRealm, cfg.RelayCredTTL)
+		relayIssuer = relay.NewIssuerWithSecrets(cfg.RelaySecrets(), cfg.RelayRealm, cfg.RelayCredTTL).WithMaxSession(cfg.RelayMaxSession)
 		relayIssuer.SetSTUNURLs(cfg.RelaySTUNURLs)
 		relayIssuer.SetTenantCapInCredentials(cfg.RelayCredTenantCap)
 		var embedded *relaynode.Node

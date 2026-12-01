@@ -233,6 +233,9 @@ type Config struct {
 	RelayRealm        string        `env:"RELAY_REALM" envDefault:"ggscale"`
 	RelaySharedSecret string        `env:"RELAY_SHARED_SECRET" envFile:"true"`
 	RelayCredTTL      time.Duration `env:"RELAY_CRED_TTL" envDefault:"5m"`
+	// RelayMaxSession is how long after its credential expires a session on
+	// the embedded relay can still refresh. Must be >= RelayCredTTL.
+	RelayMaxSession time.Duration `env:"RELAY_MAX_SESSION" envDefault:"24h"`
 	// RelaySharedSecretNext is an additional secret accepted (but not used to
 	// sign) during a rotation. Configure it alongside RelaySharedSecret on every
 	// issuer and relay node, promote it to RELAY_SHARED_SECRET, then clear it
