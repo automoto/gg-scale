@@ -122,6 +122,31 @@ func TestListener_should_mark_caches_down_during_reconnect_backoff(t *testing.T)
 	assert.Positive(t, keys.flushes)
 }
 
+type failingRelay struct {
+	calls  int
+	cancel context.CancelFunc
+}
+
+func (r *failingRelay) ListenChannelReady(context.Context, string, func(), func(string)) error {
+	r.calls++
+	if r.calls == 3 {
+		r.cancel()
+	}
+	return errors.New("connection refused")
+}
+
+func TestListener_should_keep_cached_api_keys_while_reconnects_fail(t *testing.T) {
+	keys := &fakeKeys{}
+	ctx, cancel := context.WithCancel(context.Background())
+	relay := &failingRelay{cancel: cancel}
+	listener := New(relay, keys, &fakeOverrides{}, &fakeEpochs{}, nil)
+	listener.retryMin = time.Millisecond
+
+	listener.Run(ctx)
+
+	assert.Zero(t, keys.flushes)
+}
+
 type fakeRelay struct {
 	calls            int
 	firstReady       chan struct{}

@@ -80,8 +80,9 @@ func (l *Listener) Healthy() bool {
 }
 
 // Run listens and reconnects with backoff until ctx is cancelled. Caches are
-// flushed both when a connection drops and when a new one becomes ready, so a
-// notification missed during the gap cannot leave stale entries behind.
+// flushed when a new connection becomes ready, so a notification missed during
+// the gap cannot leave stale entries behind. While down, API keys keep their
+// ordinary TTL instead of sending every lookup to a struggling database.
 func (l *Listener) Run(ctx context.Context) {
 	defer l.setDown()
 	backoff := l.retryMin
@@ -133,9 +134,6 @@ func (l *Listener) setDown() {
 	l.healthy.Store(false)
 	if l.metrics.ready != nil {
 		l.metrics.ready.Set(0)
-	}
-	if l.keys != nil {
-		l.keys.InvalidateAll()
 	}
 	if l.overrides != nil {
 		l.overrides.SetHealthy(false)
