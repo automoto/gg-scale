@@ -172,6 +172,9 @@ type Deps struct {
 	// RelayNodes picks the relay URLs each credential set lists. nil lists
 	// none, so credential requests get 503.
 	RelayNodes RelayNodeSelector
+	// RelayRegion is the relay region used when a credential request names
+	// none. It is the server's APP_REGION.
+	RelayRegion string
 	// RelayNodeAdmin backs the platform-admin relay node routes. They mount
 	// only when it and PlatformAdminToken are both set.
 	RelayNodeAdmin RelayNodeAdmin

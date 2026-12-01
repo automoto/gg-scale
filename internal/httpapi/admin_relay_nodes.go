@@ -17,7 +17,7 @@ var platformAdminSecurity = []map[string][]string{{"PlatformAdminToken": {}}}
 // RelayNodeSelector picks the relay URLs for a credential request.
 // relaynode.Selector implements it.
 type RelayNodeSelector interface {
-	Select(ctx context.Context, region string) (relaynode.Selection, error)
+	Select(ctx context.Context, region, key string) (relaynode.Selection, error)
 }
 
 // RelayNodeAdmin is the relay node registry the admin routes manage.

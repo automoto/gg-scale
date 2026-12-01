@@ -63,12 +63,55 @@ type stubRelayNodes struct {
 	err error
 }
 
-func (s stubRelayNodes) Select(context.Context, string) (relaynode.Selection, error) {
+func (s stubRelayNodes) Select(context.Context, string, string) (relaynode.Selection, error) {
 	return s.sel, s.err
 }
 
+// recordingRelayNodes keeps the region and key of its last Select.
+type recordingRelayNodes struct{ region, key string }
+
+func (r *recordingRelayNodes) Select(_ context.Context, region, key string) (relaynode.Selection, error) {
+	r.region, r.key = region, key
+	return relaynode.Selection{URLs: []string{"turn:a:3478"}}, nil
+}
+
+func selectForRequest(t *testing.T, relayRegion string, in relayCredentialsInput) *recordingRelayNodes {
+	t.Helper()
+	rec := &recordingRelayNodes{}
+	d := Deps{RelayNodes: rec, RelayRegion: relayRegion}
+
+	_, err := selectRelayNodesFor(t.Context(), d, &in, 1, 42)
+
+	require.NoError(t, err)
+	return rec
+}
+
+func TestRelayCredentials_should_key_by_match_when_match_id_is_set(t *testing.T) {
+	rec := selectForRequest(t, "", relayCredentialsInput{MatchID: "mm_1"})
+
+	assert.Equal(t, "m:mm_1", rec.key)
+}
+
+func TestRelayCredentials_should_key_by_player_without_a_match(t *testing.T) {
+	rec := selectForRequest(t, "", relayCredentialsInput{})
+
+	assert.Equal(t, "p:1:42", rec.key)
+}
+
+func TestRelayCredentials_should_use_the_server_region_when_none_is_given(t *testing.T) {
+	rec := selectForRequest(t, "us-east", relayCredentialsInput{})
+
+	assert.Equal(t, "us-east", rec.region)
+}
+
+func TestRelayCredentials_should_prefer_the_requested_region(t *testing.T) {
+	rec := selectForRequest(t, "us-east", relayCredentialsInput{Region: "eu-west"})
+
+	assert.Equal(t, "eu-west", rec.region)
+}
+
 func TestSelectRelayNodes_should_return_503_without_a_selector(t *testing.T) {
-	_, err := selectRelayNodes(t.Context(), Deps{}, "us-east")
+	_, err := selectRelayNodes(t.Context(), Deps{}, "us-east", "k")
 
 	assert.Equal(t, http.StatusServiceUnavailable, wrappedHumaStatus(t, err))
 }
@@ -76,7 +119,7 @@ func TestSelectRelayNodes_should_return_503_without_a_selector(t *testing.T) {
 func TestSelectRelayNodes_should_return_503_when_no_node_is_eligible(t *testing.T) {
 	d := Deps{RelayNodes: stubRelayNodes{err: relaynode.ErrNoEligibleNodes}}
 
-	_, err := selectRelayNodes(t.Context(), d, "us-east")
+	_, err := selectRelayNodes(t.Context(), d, "us-east", "k")
 
 	assert.Equal(t, http.StatusServiceUnavailable, wrappedHumaStatus(t, err))
 }
@@ -93,7 +136,7 @@ func wrappedHumaStatus(t *testing.T, err error) int {
 func TestSelectRelayNodes_should_set_retry_after_on_503(t *testing.T) {
 	d := Deps{RelayNodes: stubRelayNodes{err: relaynode.ErrNoEligibleNodes}}
 
-	_, err := selectRelayNodes(t.Context(), d, "us-east")
+	_, err := selectRelayNodes(t.Context(), d, "us-east", "k")
 
 	var he huma.HeadersError
 	require.ErrorAs(t, err, &he)
@@ -105,7 +148,7 @@ func TestSelectRelayNodes_should_count_a_refusal_in_the_metric(t *testing.T) {
 	metrics := observability.NewMetrics(reg)
 	d := Deps{RelayNodes: stubRelayNodes{err: relaynode.ErrNoEligibleNodes}, Metrics: metrics}
 
-	_, _ = selectRelayNodes(t.Context(), d, "us-east")
+	_, _ = selectRelayNodes(t.Context(), d, "us-east", "k")
 
 	assert.InDelta(t, 1, counterValue(t, reg, "ggscale_relay_no_eligible_nodes_total"), 0)
 }
@@ -126,7 +169,7 @@ func counterValue(t *testing.T, reg *prometheus.Registry, name string) float64 {
 func TestSelectRelayNodes_should_return_500_on_a_store_error(t *testing.T) {
 	d := Deps{RelayNodes: stubRelayNodes{err: errors.New("db down")}}
 
-	_, err := selectRelayNodes(t.Context(), d, "us-east")
+	_, err := selectRelayNodes(t.Context(), d, "us-east", "k")
 
 	assert.Equal(t, http.StatusInternalServerError, humaStatus(t, err))
 }
@@ -135,7 +178,7 @@ func TestSelectRelayNodes_should_return_the_selection(t *testing.T) {
 	want := relaynode.Selection{URLs: []string{"turn:a:3478"}, Region: "us-east"}
 	d := Deps{RelayNodes: stubRelayNodes{sel: want}}
 
-	got, err := selectRelayNodes(t.Context(), d, "us-east")
+	got, err := selectRelayNodes(t.Context(), d, "us-east", "k")
 
 	require.NoError(t, err)
 	assert.Equal(t, want, got)

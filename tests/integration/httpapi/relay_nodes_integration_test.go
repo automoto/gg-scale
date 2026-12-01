@@ -410,7 +410,7 @@ func TestRelayNodes_should_serve_only_the_requested_region_when_it_has_a_node(t 
 	assert.Equal(t, []string{"turn:eu.example.com:3478"}, creds.URLs)
 }
 
-func TestRelayNodes_should_serve_every_eligible_node_for_an_unknown_region(t *testing.T) {
+func TestRelayNodes_should_serve_one_node_for_an_unknown_region(t *testing.T) {
 	f := newRelayNodesFixture(t, "relay-nodes-unknown")
 	f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:us.example.com:3478")
 	f.register(t, "eu-west", newFakeLifecycle(t, "active").url(), "turn:eu.example.com:3478")
@@ -418,10 +418,10 @@ func TestRelayNodes_should_serve_every_eligible_node_for_an_unknown_region(t *te
 
 	_, creds := f.credentials(t, "ap-south")
 
-	assert.Equal(t, []any{2, ""}, []any{len(creds.URLs), creds.Region})
+	assert.Len(t, creds.URLs, 1)
 }
 
-func TestRelayNodes_should_serve_every_eligible_node_without_a_region(t *testing.T) {
+func TestRelayNodes_should_serve_one_node_without_a_region(t *testing.T) {
 	f := newRelayNodesFixture(t, "relay-nodes-empty")
 	f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:us.example.com:3478")
 	f.register(t, "eu-west", newFakeLifecycle(t, "active").url(), "turn:eu.example.com:3478")
@@ -429,24 +429,23 @@ func TestRelayNodes_should_serve_every_eligible_node_without_a_region(t *testing
 
 	_, creds := f.credentials(t, "")
 
-	assert.ElementsMatch(t, []string{"turn:us.example.com:3478", "turn:eu.example.com:3478"}, creds.URLs)
+	assert.Contains(t, [][]string{{"turn:us.example.com:3478"}, {"turn:eu.example.com:3478"}}, creds.URLs)
 }
 
-func TestRelayNodes_should_shuffle_url_order_between_calls(t *testing.T) {
-	f := newRelayNodesFixture(t, "relay-nodes-shuffle")
+func TestRelayNodes_should_serve_the_same_node_to_the_same_player(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-sticky")
 	for _, host := range []string{"a", "b", "c"} {
 		f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:"+host+".example.com:3478")
 	}
 	f.probe(t)
-	orders := map[string]bool{}
+	_, first := f.credentials(t, "us-east")
+	require.Len(t, first.URLs, 1)
 
-	for range 8 {
+	for range 3 {
 		code, creds := f.credentials(t, "us-east")
 		require.Equal(t, http.StatusOK, code)
-		orders[strings.Join(creds.URLs, ",")] = true
+		assert.Equal(t, first.URLs, creds.URLs)
 	}
-
-	assert.Greater(t, len(orders), 1)
 }
 
 func TestRelayNodes_should_never_advertise_or_probe_a_retired_node(t *testing.T) {

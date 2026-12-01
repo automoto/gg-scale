@@ -739,6 +739,7 @@ func run() error {
 		ServerList:   serverListRegistry,
 		RelayIssuer:  relayIssuer,
 		RelayNodes:   relaySelector,
+		RelayRegion:  cfg.AppRegion,
 		RelayMeter:   relaymeter.New(appPool, m, cfg.MailFrom),
 		ControlPanel: controlpanel.Config{
 			Mount:                      cfg.ControlPanelEnabled,

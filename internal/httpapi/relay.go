@@ -37,7 +37,7 @@ const (
 // region.
 type relayCredentialsInput struct {
 	MatchID string `query:"match_id" example:"mm_5f3a9c1d2e4b6a70"`
-	Region  string `query:"region" maxLength:"64" example:"us-east" doc:"Preferred relay region, matched case-insensitively. With no eligible relay node in it, or when omitted, every eligible node is listed."`
+	Region  string `query:"region" maxLength:"64" example:"us-east" doc:"Preferred relay region, matched case-insensitively. Defaults to the server region. With no eligible relay node in it, any region may serve."`
 }
 
 // relayCredentialsOutput carries the TURN-REST credentials. The password field
@@ -53,8 +53,8 @@ func registerRelay(api huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/v1/relay/credentials",
 		Summary:     "Issue short-lived TURN-REST relay credentials",
-		Description: "Returns credentials plus the TURN URLs of the relay nodes that are currently eligible, " +
-			"preferring the requested region. Responds 503 when no relay node is eligible.",
+		Description: "Returns credentials plus the TURN URLs of one eligible relay node, the same node for every " +
+			"player of a match, preferring the requested region. Responds 503 when no relay node is eligible.",
 		Tags:     []string{"P2P & TURN Relay"},
 		Security: playerSecurity,
 	}, relayCredentials(d))
@@ -125,7 +125,7 @@ func relayCredentials(d Deps) func(context.Context, *relayCredentialsInput) (*re
 		}
 		// Picked before metering so a request with nowhere to dial never
 		// consumes the allowance.
-		sel, err := selectRelayNodes(ctx, d, in.Region)
+		sel, err := selectRelayNodesFor(ctx, d, in, tenantID, playerID)
 		if err != nil {
 			return nil, err
 		}
@@ -154,15 +154,30 @@ func relayCredentials(d Deps) func(context.Context, *relayCredentialsInput) (*re
 	}
 }
 
-// selectRelayNodes picks the relay URLs for one credential set. No eligible
-// node is a 503 with Retry-After of one probe interval, the soonest a node can
-// become eligible.
-func selectRelayNodes(ctx context.Context, d Deps, region string) (relaynode.Selection, error) {
+// selectRelayNodesFor picks the relay node for a request. The key is the match
+// when there is one, so a match's players share a relay, else the player. The
+// region is the requested one, else the server's.
+func selectRelayNodesFor(ctx context.Context, d Deps, in *relayCredentialsInput, tenantID, playerID int64) (relaynode.Selection, error) {
+	region := in.Region
+	if region == "" {
+		region = d.RelayRegion
+	}
+	key := fmt.Sprintf("p:%d:%d", tenantID, playerID)
+	if in.MatchID != "" {
+		key = "m:" + in.MatchID
+	}
+	return selectRelayNodes(ctx, d, region, key)
+}
+
+// selectRelayNodes picks the relay URLs for one credential set: one node,
+// stable per key. No eligible node is a 503 with Retry-After of one probe
+// interval, the soonest a node can become eligible.
+func selectRelayNodes(ctx context.Context, d Deps, region, key string) (relaynode.Selection, error) {
 	if d.RelayNodes == nil {
 		d.Metrics.RelayNoEligibleNodes()
 		return relaynode.Selection{}, noEligibleRelayNodes()
 	}
-	sel, err := d.RelayNodes.Select(ctx, region)
+	sel, err := d.RelayNodes.Select(ctx, region, key)
 	if errors.Is(err, relaynode.ErrNoEligibleNodes) {
 		d.Metrics.RelayNoEligibleNodes()
 		return relaynode.Selection{}, noEligibleRelayNodes()

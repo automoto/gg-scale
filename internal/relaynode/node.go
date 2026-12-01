@@ -1,7 +1,8 @@
 // Package relaynode is the API server's registry of standalone relay nodes.
 // A platform admin registers and retires nodes; a periodic probe reads each
 // node's GET /lifecycle; relay credentials list only the nodes that are
-// eligible, preferring the client's region.
+// eligible; each credential set lists one of them, picked by weight and
+// stable per match, preferring the client's region.
 package relaynode
 
 import (
