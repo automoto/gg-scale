@@ -1106,6 +1106,8 @@ type Querier interface {
 	SetPlayerVerificationCodeByID(ctx context.Context, arg SetPlayerVerificationCodeByIDParams) error
 	SetProjectPublicJoining(ctx context.Context, arg SetProjectPublicJoiningParams) error
 	SetPublicSignupEnabled(ctx context.Context, arg SetPublicSignupEnabledParams) error
+	// No row for an unknown or retired node.
+	SetRelayNodeWeight(ctx context.Context, arg SetRelayNodeWeightParams) (RelayNode, error)
 	// Flip the per-tenant enforcement flag. Used by provisioning when the operator
 	// has enabled quota enforcement for new tenants. player_count is maintained
 	// for unenforced tenants too, so flipping this on later is safe as long as

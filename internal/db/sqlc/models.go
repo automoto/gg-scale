@@ -820,6 +820,7 @@ type RelayNode struct {
 	LastActiveAllocations *int64
 	CreatedAt             pgtype.Timestamptz
 	UpdatedAt             pgtype.Timestamptz
+	Weight                int32
 }
 
 type RelaySessionUsage struct {

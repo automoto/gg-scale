@@ -16,6 +16,7 @@ import (
 var expectedV1Paths = []string{
 	"/v1/account/remote-addrs",
 	"/v1/admin/relay-nodes",
+	"/v1/admin/relay-nodes/{id}",
 	"/v1/admin/relay-nodes/{id}/retire",
 	"/v1/auth/anonymous",
 	"/v1/auth/custom-token",

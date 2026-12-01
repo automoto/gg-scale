@@ -40,6 +40,7 @@ func (s *Store) Create(ctx context.Context, spec Spec) (Node, error) {
 			Region:       spec.Region,
 			TurnUrls:     spec.TURNURLs,
 			LifecycleUrl: spec.LifecycleURL,
+			Weight:       int32(spec.Weight), //nolint:gosec // validated to 0..100 above
 		})
 		return qerr
 	})
@@ -125,12 +126,34 @@ func (s *Store) Retire(ctx context.Context, id int64) (Node, error) {
 	return toNode(row), nil
 }
 
+// SetWeight changes a known node's weight. It returns ErrInvalid outside 0 to
+// 100, and ErrNotFound for an unknown or retired id.
+func (s *Store) SetWeight(ctx context.Context, id int64, weight int) (Node, error) {
+	if err := ValidateWeight(weight); err != nil {
+		return Node{}, err
+	}
+	var row sqlcgen.RelayNode
+	err := s.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		var qerr error
+		row, qerr = sqlcgen.New(tx).SetRelayNodeWeight(ctx, sqlcgen.SetRelayNodeWeightParams{ID: id, Weight: int32(weight)}) //nolint:gosec // validated to 0..100
+		return qerr
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Node{}, ErrNotFound
+	}
+	if err != nil {
+		return Node{}, err
+	}
+	return toNode(row), nil
+}
+
 // PriorProbe is a node's stored probe result just before a new one replaced
 // it.
 type PriorProbe struct {
-	At    *time.Time
-	OK    bool
-	Error *string
+	At             *time.Time
+	OK             bool
+	Error          *string
+	LifecycleState *string
 }
 
 // RecordProbe stores one probe result and returns the result it replaced,
@@ -159,7 +182,7 @@ func (s *Store) RecordProbe(ctx context.Context, id int64, r Result) (prior Prio
 	if err != nil {
 		return PriorProbe{}, false, err
 	}
-	return PriorProbe{At: timePtr(row.PrevProbeAt), OK: row.PrevProbeOk, Error: row.PrevProbeError}, true, nil
+	return PriorProbe{At: timePtr(row.PrevProbeAt), OK: row.PrevProbeOk, Error: row.PrevProbeError, LifecycleState: row.PrevLifecycleState}, true, nil
 }
 
 // toNode converts a row. Eligible is left false: only a query that computes
@@ -171,6 +194,7 @@ func toNode(row sqlcgen.RelayNode) Node {
 		TURNURLs:              row.TurnUrls,
 		LifecycleURL:          row.LifecycleUrl,
 		State:                 row.State,
+		Weight:                int(row.Weight),
 		LastProbeAt:           timePtr(row.LastProbeAt),
 		LastProbeOK:           row.LastProbeOk,
 		LastProbeError:        row.LastProbeError,

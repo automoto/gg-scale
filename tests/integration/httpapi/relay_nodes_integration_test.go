@@ -501,3 +501,65 @@ func TestRelayNodes_should_report_eligibility_in_the_admin_list(t *testing.T) {
 	require.Len(t, out.Nodes, 1)
 	assert.True(t, out.Nodes[0].Eligible)
 }
+
+func (f *relayNodesFixture) registerBody(t *testing.T, body string) relaynode.Node {
+	t.Helper()
+	resp, out := f.admin(t, http.MethodPost, "/v1/admin/relay-nodes", body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(out))
+	var n relaynode.Node
+	require.NoError(t, json.Unmarshal(out, &n))
+	return n
+}
+
+func TestRelayNodes_should_register_with_weight_100_when_omitted(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-default")
+	body := fmt.Sprintf(`{"region":"us-east","turn_urls":["turn:a.example.com:3478"],"lifecycle_url":%q}`, newFakeLifecycle(t, "active").url())
+
+	n := f.registerBody(t, body)
+
+	assert.Equal(t, 100, n.Weight)
+}
+
+func TestRelayNodes_should_register_with_the_given_weight(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-given")
+	body := fmt.Sprintf(`{"region":"us-east","turn_urls":["turn:a.example.com:3478"],"lifecycle_url":%q,"weight":0}`, newFakeLifecycle(t, "active").url())
+
+	n := f.registerBody(t, body)
+
+	assert.Equal(t, 0, n.Weight)
+}
+
+func TestRelayNodes_should_set_the_weight(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-set")
+	id := f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:a.example.com:3478")
+
+	resp, body := f.admin(t, http.MethodPatch, fmt.Sprintf("/v1/admin/relay-nodes/%d", id), `{"weight":10}`)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var n relaynode.Node
+	require.NoError(t, json.Unmarshal(body, &n))
+	assert.Equal(t, 10, n.Weight)
+	nodes, err := f.store.List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	assert.Equal(t, 10, nodes[0].Weight)
+}
+
+func TestRelayNodes_should_refuse_a_weight_for_a_retired_node(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-retired")
+	id := f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:a.example.com:3478")
+	f.admin(t, http.MethodPost, fmt.Sprintf("/v1/admin/relay-nodes/%d/retire", id), "")
+
+	resp, _ := f.admin(t, http.MethodPatch, fmt.Sprintf("/v1/admin/relay-nodes/%d", id), `{"weight":10}`)
+
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+func TestRelayNodes_should_refuse_a_weight_of_101(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-101")
+	id := f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:a.example.com:3478")
+
+	resp, _ := f.admin(t, http.MethodPatch, fmt.Sprintf("/v1/admin/relay-nodes/%d", id), `{"weight":101}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+}

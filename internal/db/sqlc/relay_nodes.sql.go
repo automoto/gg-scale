@@ -12,19 +12,25 @@ import (
 )
 
 const createRelayNode = `-- name: CreateRelayNode :one
-INSERT INTO relay_nodes (region, turn_urls, lifecycle_url)
-VALUES ($1, $2::text[], $3)
-RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at
+INSERT INTO relay_nodes (region, turn_urls, lifecycle_url, weight)
+VALUES ($1, $2::text[], $3, $4)
+RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
 `
 
 type CreateRelayNodeParams struct {
 	Region       string
 	TurnUrls     []string
 	LifecycleUrl string
+	Weight       int32
 }
 
 func (q *Queries) CreateRelayNode(ctx context.Context, arg CreateRelayNodeParams) (RelayNode, error) {
-	row := q.db.QueryRow(ctx, createRelayNode, arg.Region, arg.TurnUrls, arg.LifecycleUrl)
+	row := q.db.QueryRow(ctx, createRelayNode,
+		arg.Region,
+		arg.TurnUrls,
+		arg.LifecycleUrl,
+		arg.Weight,
+	)
 	var i RelayNode
 	err := row.Scan(
 		&i.ID,
@@ -39,12 +45,13 @@ func (q *Queries) CreateRelayNode(ctx context.Context, arg CreateRelayNodeParams
 		&i.LastActiveAllocations,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Weight,
 	)
 	return i, err
 }
 
 const listEligibleRelayNodes = `-- name: ListEligibleRelayNodes :many
-SELECT id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at
+SELECT id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
 FROM relay_nodes
 WHERE state = 'known'
   AND last_probe_ok
@@ -77,6 +84,7 @@ func (q *Queries) ListEligibleRelayNodes(ctx context.Context, maxAgeSeconds floa
 			&i.LastActiveAllocations,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Weight,
 		); err != nil {
 			return nil, err
 		}
@@ -89,7 +97,7 @@ func (q *Queries) ListEligibleRelayNodes(ctx context.Context, maxAgeSeconds floa
 }
 
 const listKnownRelayNodes = `-- name: ListKnownRelayNodes :many
-SELECT id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at
+SELECT id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
 FROM relay_nodes
 WHERE state = 'known'
 ORDER BY id
@@ -117,6 +125,7 @@ func (q *Queries) ListKnownRelayNodes(ctx context.Context) ([]RelayNode, error) 
 			&i.LastActiveAllocations,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Weight,
 		); err != nil {
 			return nil, err
 		}
@@ -129,7 +138,7 @@ func (q *Queries) ListKnownRelayNodes(ctx context.Context) ([]RelayNode, error) 
 }
 
 const listRelayNodes = `-- name: ListRelayNodes :many
-SELECT relay_nodes.id, relay_nodes.region, relay_nodes.turn_urls, relay_nodes.lifecycle_url, relay_nodes.state, relay_nodes.last_probe_at, relay_nodes.last_probe_ok, relay_nodes.last_probe_error, relay_nodes.last_lifecycle_state, relay_nodes.last_active_allocations, relay_nodes.created_at, relay_nodes.updated_at,
+SELECT relay_nodes.id, relay_nodes.region, relay_nodes.turn_urls, relay_nodes.lifecycle_url, relay_nodes.state, relay_nodes.last_probe_at, relay_nodes.last_probe_ok, relay_nodes.last_probe_error, relay_nodes.last_lifecycle_state, relay_nodes.last_active_allocations, relay_nodes.created_at, relay_nodes.updated_at, relay_nodes.weight,
        (state = 'known'
         AND last_probe_ok
         AND last_lifecycle_state = 'active'
@@ -167,6 +176,7 @@ func (q *Queries) ListRelayNodes(ctx context.Context, maxAgeSeconds float64) ([]
 			&i.RelayNode.LastActiveAllocations,
 			&i.RelayNode.CreatedAt,
 			&i.RelayNode.UpdatedAt,
+			&i.RelayNode.Weight,
 			&i.Eligible,
 		); err != nil {
 			return nil, err
@@ -181,7 +191,7 @@ func (q *Queries) ListRelayNodes(ctx context.Context, maxAgeSeconds float64) ([]
 
 const recordRelayNodeProbe = `-- name: RecordRelayNodeProbe :one
 WITH prev AS (
-    SELECT n.id, n.last_probe_at, n.last_probe_ok, n.last_probe_error
+    SELECT n.id, n.last_probe_at, n.last_probe_ok, n.last_probe_error, n.last_lifecycle_state
     FROM relay_nodes AS n
     WHERE n.id = $5
       AND n.state = 'known'
@@ -198,7 +208,8 @@ FROM prev
 WHERE r.id = prev.id
 RETURNING prev.last_probe_at AS prev_probe_at,
           prev.last_probe_ok AS prev_probe_ok,
-          prev.last_probe_error AS prev_probe_error
+          prev.last_probe_error AS prev_probe_error,
+          prev.last_lifecycle_state AS prev_lifecycle_state
 `
 
 type RecordRelayNodeProbeParams struct {
@@ -210,9 +221,10 @@ type RecordRelayNodeProbeParams struct {
 }
 
 type RecordRelayNodeProbeRow struct {
-	PrevProbeAt    pgtype.Timestamptz
-	PrevProbeOk    bool
-	PrevProbeError *string
+	PrevProbeAt        pgtype.Timestamptz
+	PrevProbeOk        bool
+	PrevProbeError     *string
+	PrevLifecycleState *string
 }
 
 // Stores what the probe read; a probe that read nothing clears the lifecycle
@@ -228,7 +240,12 @@ func (q *Queries) RecordRelayNodeProbe(ctx context.Context, arg RecordRelayNodeP
 		arg.NodeID,
 	)
 	var i RecordRelayNodeProbeRow
-	err := row.Scan(&i.PrevProbeAt, &i.PrevProbeOk, &i.PrevProbeError)
+	err := row.Scan(
+		&i.PrevProbeAt,
+		&i.PrevProbeOk,
+		&i.PrevProbeError,
+		&i.PrevLifecycleState,
+	)
 	return i, err
 }
 
@@ -237,7 +254,7 @@ UPDATE relay_nodes
 SET state = 'retired',
     updated_at = CASE WHEN state = 'retired' THEN updated_at ELSE now() END
 WHERE id = $1
-RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at
+RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
 `
 
 // Retiring is idempotent and keeps the row. A retired node is never probed
@@ -258,6 +275,43 @@ func (q *Queries) RetireRelayNode(ctx context.Context, id int64) (RelayNode, err
 		&i.LastActiveAllocations,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Weight,
+	)
+	return i, err
+}
+
+const setRelayNodeWeight = `-- name: SetRelayNodeWeight :one
+UPDATE relay_nodes
+SET weight = $1,
+    updated_at = now()
+WHERE id = $2
+  AND state = 'known'
+RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
+`
+
+type SetRelayNodeWeightParams struct {
+	Weight int32
+	ID     int64
+}
+
+// No row for an unknown or retired node.
+func (q *Queries) SetRelayNodeWeight(ctx context.Context, arg SetRelayNodeWeightParams) (RelayNode, error) {
+	row := q.db.QueryRow(ctx, setRelayNodeWeight, arg.Weight, arg.ID)
+	var i RelayNode
+	err := row.Scan(
+		&i.ID,
+		&i.Region,
+		&i.TurnUrls,
+		&i.LifecycleUrl,
+		&i.State,
+		&i.LastProbeAt,
+		&i.LastProbeOk,
+		&i.LastProbeError,
+		&i.LastLifecycleState,
+		&i.LastActiveAllocations,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Weight,
 	)
 	return i, err
 }

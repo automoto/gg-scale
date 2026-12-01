@@ -51,6 +51,19 @@ func (f *fakeRelayNodeAdmin) Retire(_ context.Context, id int64) (relaynode.Node
 	return relaynode.Node{}, relaynode.ErrNotFound
 }
 
+func (f *fakeRelayNodeAdmin) SetWeight(_ context.Context, id int64, weight int) (relaynode.Node, error) {
+	if err := relaynode.ValidateWeight(weight); err != nil {
+		return relaynode.Node{}, err
+	}
+	for i := range f.nodes {
+		if f.nodes[i].ID == id && f.nodes[i].State == relaynode.StateKnown {
+			f.nodes[i].Weight = weight
+			return f.nodes[i], nil
+		}
+	}
+	return relaynode.Node{}, relaynode.ErrNotFound
+}
+
 func newAdminRouter(token string) http.Handler {
 	return httpapi.NewRouter(httpapi.Deps{
 		Version: "v1", PlatformAdminToken: token, RelayNodeAdmin: &fakeRelayNodeAdmin{},

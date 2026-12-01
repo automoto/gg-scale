@@ -1,6 +1,15 @@
 -- name: CreateRelayNode :one
-INSERT INTO relay_nodes (region, turn_urls, lifecycle_url)
-VALUES (sqlc.arg(region), sqlc.arg(turn_urls)::text[], sqlc.arg(lifecycle_url))
+INSERT INTO relay_nodes (region, turn_urls, lifecycle_url, weight)
+VALUES (sqlc.arg(region), sqlc.arg(turn_urls)::text[], sqlc.arg(lifecycle_url), sqlc.arg(weight))
+RETURNING *;
+
+-- name: SetRelayNodeWeight :one
+-- No row for an unknown or retired node.
+UPDATE relay_nodes
+SET weight = sqlc.arg(weight),
+    updated_at = now()
+WHERE id = sqlc.arg(id)
+  AND state = 'known'
 RETURNING *;
 
 -- name: ListRelayNodes :many
@@ -35,7 +44,7 @@ RETURNING *;
 -- concurrent probers each see the result the other wrote and a change is
 -- logged once. No row when the node was retired since it was listed.
 WITH prev AS (
-    SELECT n.id, n.last_probe_at, n.last_probe_ok, n.last_probe_error
+    SELECT n.id, n.last_probe_at, n.last_probe_ok, n.last_probe_error, n.last_lifecycle_state
     FROM relay_nodes AS n
     WHERE n.id = sqlc.arg(node_id)
       AND n.state = 'known'
@@ -52,7 +61,8 @@ FROM prev
 WHERE r.id = prev.id
 RETURNING prev.last_probe_at AS prev_probe_at,
           prev.last_probe_ok AS prev_probe_ok,
-          prev.last_probe_error AS prev_probe_error;
+          prev.last_probe_error AS prev_probe_error,
+          prev.last_lifecycle_state AS prev_lifecycle_state;
 
 -- name: ListEligibleRelayNodes :many
 -- Eligible: known, last probe succeeded, reported active, and probed within
