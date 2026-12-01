@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/webutil"
@@ -114,6 +115,9 @@ func (h *Handler) disableTenantHandler(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		changed = true
+		if err := cacheinvalidation.NotifyAPIKeys(tctx, tx, tenantID); err != nil {
+			return err
+		}
 		return auditlog.WritePlatform(tctx, tx, session.User.ID, "control_panel.tenant.disable",
 			strconv.FormatInt(tenantID, 10), map[string]any{"tenant_id": tenantID, "disabled_by": disabledBy})
 	})
@@ -164,6 +168,9 @@ func (h *Handler) enableTenantHandler(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		changed = true
+		if err := cacheinvalidation.NotifyAPIKeys(tctx, tx, tenantID); err != nil {
+			return err
+		}
 		return auditlog.WritePlatform(tctx, tx, session.User.ID, "control_panel.tenant.enable",
 			strconv.FormatInt(tenantID, 10), map[string]any{"tenant_id": tenantID})
 	})

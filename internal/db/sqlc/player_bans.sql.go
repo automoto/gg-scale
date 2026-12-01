@@ -11,11 +11,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const bumpAccountPlayerEpochsInTenant = `-- name: BumpAccountPlayerEpochsInTenant :exec
+const bumpAccountPlayerEpochsInTenant = `-- name: BumpAccountPlayerEpochsInTenant :many
 UPDATE project_players
 SET session_epoch = session_epoch + 1
 WHERE tenant_id = $1
   AND player_account_id = $2
+RETURNING id
 `
 
 type BumpAccountPlayerEpochsInTenantParams struct {
@@ -24,10 +25,26 @@ type BumpAccountPlayerEpochsInTenantParams struct {
 }
 
 // Bump every player of an account within a tenant (tenant-ban path), so all
-// their live JWTs are rejected at server-verify immediately.
-func (q *Queries) BumpAccountPlayerEpochsInTenant(ctx context.Context, arg BumpAccountPlayerEpochsInTenantParams) error {
-	_, err := q.db.Exec(ctx, bumpAccountPlayerEpochsInTenant, arg.TenantID, arg.PlayerAccountID)
-	return err
+// their live JWTs are rejected at server-verify immediately. Returns the
+// bumped player ids so the caller can drop their cached epochs.
+func (q *Queries) BumpAccountPlayerEpochsInTenant(ctx context.Context, arg BumpAccountPlayerEpochsInTenantParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, bumpAccountPlayerEpochsInTenant, arg.TenantID, arg.PlayerAccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const bumpPlayerSessionEpoch = `-- name: BumpPlayerSessionEpoch :exec

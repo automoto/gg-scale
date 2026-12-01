@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/cache"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/ratelimit"
@@ -233,6 +234,9 @@ func UpdateAPIKeyFeatures(ctx context.Context, pool *db.Pool, authz *rbac.Author
 		if err := q.SetAPIKeyScopes(ctx, sqlcgen.SetAPIKeyScopesParams{ID: apiKeyID, Scopes: applyManagedScopes(row.Scopes, desired)}); err != nil {
 			return fmt.Errorf("set api key scopes: %w", err)
 		}
+		if err := cacheinvalidation.NotifyAPIKeys(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		for _, change := range changes {
 			action := "control_panel.api_key.scope_revoke"
 			if change.Grant {
@@ -268,6 +272,9 @@ func RevokeAPIKey(ctx context.Context, pool *db.Pool, authz *rbac.Authorizer, st
 		}
 		if err := q.RevokeAPIKey(ctx, apiKeyID); err != nil {
 			return fmt.Errorf("revoke api key: %w", err)
+		}
+		if err := cacheinvalidation.NotifyAPIKeys(ctx, tx, tenantID); err != nil {
+			return err
 		}
 		if err := authz.RemoveAPIKeyRolesTx(ctx, tx, apiKeyID); err != nil {
 			return fmt.Errorf("rbac api key revoke: %w", err)

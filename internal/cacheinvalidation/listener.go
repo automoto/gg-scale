@@ -153,11 +153,11 @@ func (l *Listener) handle(payload string) {
 		return
 	}
 	switch {
-	case e.Kind == "api_key" && e.TenantID > 0 && l.keys != nil:
+	case e.Kind == kindAPIKey && e.TenantID > 0 && l.keys != nil:
 		l.keys.Invalidate(e.TenantID)
-	case e.Kind == "override" && e.TenantID > 0 && l.overrides != nil:
+	case e.Kind == kindOverride && e.TenantID > 0 && l.overrides != nil:
 		l.overrides.Invalidate(e.TenantID)
-	case e.Kind == "session_epoch" && e.PlayerID > 0 && l.epochs != nil:
+	case e.Kind == kindSessionEpoch && e.PlayerID > 0 && l.epochs != nil:
 		l.epochs.Invalidate(e.PlayerID)
 	default:
 		l.record(e.Kind, "ignored")

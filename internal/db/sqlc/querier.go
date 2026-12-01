@@ -34,8 +34,9 @@ type Querier interface {
 	//     replace (and re-mark verified) their real email.
 	BindPlayerLinkedEmail(ctx context.Context, arg BindPlayerLinkedEmailParams) (int64, error)
 	// Bump every player of an account within a tenant (tenant-ban path), so all
-	// their live JWTs are rejected at server-verify immediately.
-	BumpAccountPlayerEpochsInTenant(ctx context.Context, arg BumpAccountPlayerEpochsInTenantParams) error
+	// their live JWTs are rejected at server-verify immediately. Returns the
+	// bumped player ids so the caller can drop their cached epochs.
+	BumpAccountPlayerEpochsInTenant(ctx context.Context, arg BumpAccountPlayerEpochsInTenantParams) ([]int64, error)
 	// Atomic increment + conditional lockout. The previous read-then-write
 	// pattern was TOCTOU-racy: N parallel failed logins all read the same value
 	// and wrote N+1, so 10 simultaneous wrong passwords landed at login_failures=1
@@ -863,6 +864,10 @@ type Querier interface {
 	// game_mode: that column is developer-supplied free text, so labelling the
 	// Prometheus gauges with it would make the series count unbounded.
 	MatchmakerQueueStats(ctx context.Context) ([]MatchmakerQueueStatsRow, error)
+	// Queues one cache-invalidation notification per payload. Inside a
+	// transaction Postgres delivers them only on commit, so a rolled-back write
+	// sends nothing.
+	NotifyCacheInvalidation(ctx context.Context, arg NotifyCacheInvalidationParams) error
 	// Read-only validity probe for the GET form page; ConsumeControlPanelPasswordReset
 	// is the single-use gate on the actual POST.
 	PeekControlPanelPasswordReset(ctx context.Context, tokenHash []byte) (int64, error)

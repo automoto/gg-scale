@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/observability"
@@ -675,9 +676,13 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 		}); err != nil {
 			return err
 		}
-		if err := q.BumpAccountPlayerEpochsInTenant(ctx, sqlcgen.BumpAccountPlayerEpochsInTenantParams{
+		bumped, err := q.BumpAccountPlayerEpochsInTenant(ctx, sqlcgen.BumpAccountPlayerEpochsInTenantParams{
 			TenantID: tenantID, PlayerAccountID: acctID,
-		}); err != nil {
+		})
+		if err != nil {
+			return err
+		}
+		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, bumped...); err != nil {
 			return err
 		}
 		action := "control_panel.player.tenant_unban"

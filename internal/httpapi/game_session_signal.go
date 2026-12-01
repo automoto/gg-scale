@@ -196,25 +196,26 @@ func gameSessionSignalSend(d Deps) func(context.Context, *gameSessionSignalSendI
 			})
 			return qerr
 		})
-		if err != nil {
-			// The send did not commit, so restore its token. Use a non-cancelled
-			// context because a request deadline may be the failure being undone.
-			if refunder, ok := d.Limiter.(ratelimit.Refunder); ok {
-				if refundErr := refunder.Refund(context.WithoutCancel(ctx), bucket, signalRatePerSecond, signalBurst); refundErr != nil {
-					if metrics.refundErrors != nil {
-						metrics.refundErrors.Inc()
-					}
-					slog.ErrorContext(ctx, "game session signal rate-limit refund", "err", refundErr, "player_id", fromID)
-				}
-			}
+		if err == nil {
+			return &gameSessionSignalSendOutput{Body: gameSessionSignalSendResult{ID: signalID}}, nil
 		}
-		switch {
-		case errors.Is(err, errGameSessionForbidden):
+
+		// The send did not commit, so restore its token. Use a non-cancelled
+		// context because a request deadline may be the failure being undone.
+		var refundErr error
+		if refunder, ok := d.Limiter.(ratelimit.Refunder); ok {
+			refundErr = refunder.Refund(context.WithoutCancel(ctx), bucket, signalRatePerSecond, signalBurst)
+		}
+		if refundErr != nil && metrics.refundErrors != nil {
+			metrics.refundErrors.Inc()
+		}
+		if refundErr != nil {
+			slog.ErrorContext(ctx, "game session signal rate-limit refund", "err", refundErr, "player_id", fromID)
+		}
+		if errors.Is(err, errGameSessionForbidden) {
 			return nil, huma.Error404NotFound("not found")
-		case err != nil:
-			return nil, serverError(ctx, "game session signal send", err)
 		}
-		return &gameSessionSignalSendOutput{Body: gameSessionSignalSendResult{ID: signalID}}, nil
+		return nil, serverError(ctx, "game session signal send", err)
 	}
 }
 

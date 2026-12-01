@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/playerauth"
 	"github.com/automoto/gg-scale/internal/projectadmin"
@@ -195,6 +196,9 @@ func disablePlayer(d Deps) func(context.Context, *disableInput) (*struct{}, erro
 			if _, qerr := q.SetPlayerDisabledSelf(ctx, me); qerr != nil {
 				return qerr
 			}
+			if qerr := cacheinvalidation.NotifySessionEpochs(ctx, tx, me); qerr != nil {
+				return qerr
+			}
 			if _, qerr := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 				ProjectID: projectID, PlayerID: me,
 			}); qerr != nil {
@@ -205,6 +209,7 @@ func disablePlayer(d Deps) func(context.Context, *disableInput) (*struct{}, erro
 		if err != nil {
 			return nil, serverError(ctx, "disable: tx", err)
 		}
+		dropCachedEpochs(d, me)
 		return nil, nil
 	}
 }
@@ -244,6 +249,9 @@ func requestPlayerDelete(d Deps) func(context.Context, *disableInput) (*deleteRe
 			}
 			out.Body.DeleteRequestedAt = requestedAt.Time
 			out.Body.ScheduledPurgeAt = requestedAt.Time.Add(deleteGrace(d))
+			if qerr := cacheinvalidation.NotifySessionEpochs(ctx, tx, me); qerr != nil {
+				return qerr
+			}
 			if _, qerr := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 				ProjectID: projectID, PlayerID: me,
 			}); qerr != nil {
@@ -258,6 +266,7 @@ func requestPlayerDelete(d Deps) func(context.Context, *disableInput) (*deleteRe
 		if err != nil {
 			return nil, serverError(ctx, "delete request: tx", err)
 		}
+		dropCachedEpochs(d, me)
 		return out, nil
 	}
 }

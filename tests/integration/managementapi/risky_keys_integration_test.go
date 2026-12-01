@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/cache/memory"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
+	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/rbac"
@@ -266,4 +268,33 @@ func TestCreateSecretAPIKey_tool_should_return_a_secret_key(t *testing.T) {
 
 	value, _ := structured(res)["api_key"].(string)
 	assert.Equal(t, []any{false, true}, []any{isError(res), strings.HasPrefix(value, "ggs_")}, resultText(res))
+}
+
+func TestRevokeAPIKey_should_notify_other_hosts_to_drop_the_tenant_keys(t *testing.T) {
+	f := newFixture(t)
+	id := f.createdKeyID()
+	tok := f.scopedToken("keys:revoke")
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	payloads := make(chan string, 8)
+	listenDone := make(chan error, 1)
+	go func() {
+		listenDone <- db.NewPool(f.owner).ListenChannelReady(ctx, cacheinvalidation.Channel,
+			func() { close(ready) }, func(payload string) { payloads <- payload })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-listenDone
+	})
+	<-ready
+
+	got := f.do(tok, http.MethodPost, keyPath(id, "/revoke"), "")
+
+	require.Equal(t, http.StatusOK, got.status, got.raw)
+	select {
+	case payload := <-payloads:
+		assert.JSONEq(t, `{"kind":"api_key","tenant_id":`+strconv.FormatInt(f.tenantA, 10)+`}`, payload)
+	case <-time.After(time.Second):
+		t.Fatal("no cache invalidation within one second")
+	}
 }

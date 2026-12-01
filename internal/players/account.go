@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/observability"
@@ -1315,6 +1316,9 @@ func (h *Handler) requestProjectPlayerDelete(ctx context.Context, accountID uuid
 		if err != nil {
 			return err
 		}
+		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, lp.PlayerID); err != nil {
+			return err
+		}
 		if _, err = q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 			ProjectID: lp.ProjectID,
 			PlayerID:  lp.PlayerID,
@@ -1363,6 +1367,9 @@ func (h *Handler) unlinkProjectPlayer(ctx context.Context, accountID uuid.UUID, 
 			PlayerAccountID: toPgUUID(accountID),
 		})
 		if err != nil || n == 0 {
+			return err
+		}
+		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, lp.PlayerID); err != nil {
 			return err
 		}
 		_, err = q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{

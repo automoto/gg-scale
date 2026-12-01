@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/observability"
@@ -195,6 +196,7 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 		email := in.Body.Email
 
 		var badCode, lockedAfterAttempt bool
+		var resetPlayerID int64
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			row, qerr := q.GetPlayerPasswordResetState(ctx, sqlcgen.GetPlayerPasswordResetStateParams{
@@ -245,6 +247,10 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 				badCode = true
 				return nil
 			}
+			if qerr := cacheinvalidation.NotifySessionEpochs(ctx, tx, row.ID); qerr != nil {
+				return qerr
+			}
+			resetPlayerID = row.ID
 			if _, qerr := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 				ProjectID: projectID, PlayerID: row.ID,
 			}); qerr != nil {
@@ -270,6 +276,7 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 			d.Metrics.Verification(observability.VerifyInvalid)
 			return nil, huma.Error400BadRequest("invalid email or code")
 		}
+		dropCachedEpochs(d, resetPlayerID)
 		return nil, nil
 	}
 }

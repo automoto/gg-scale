@@ -49,6 +49,18 @@ func NewSessionEpochCache(pool *db.Pool, ttl time.Duration, reg prometheus.Regis
 	return playerauth.NewCachedEpochValidator(epochValidator{pool}, ttl, reg)
 }
 
+// dropCachedEpochs removes players from this process's epoch cache after a
+// committed epoch bump, so this host does not wait for its own notification.
+func dropCachedEpochs(d Deps, playerIDs ...int64) {
+	c, ok := d.SessionEpochValidator.(*playerauth.CachedEpochValidator)
+	if !ok || c == nil {
+		return
+	}
+	for _, id := range playerIDs {
+		c.Invalidate(id)
+	}
+}
+
 // playerTenantBanned reports whether the player's linked account is banned
 // in its tenant. Runs in a tenant Pool.Q (project_players RLS-filtered). An
 // anonymous / unlinked player can't be tenant-banned, so it returns false.

@@ -11,6 +11,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 )
@@ -160,6 +161,9 @@ func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz) (i
 		return 0, err
 	}
 	if _, err := q.HardDeletePlayers(ctx, ids); err != nil {
+		return 0, err
+	}
+	if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, ids...); err != nil {
 		return 0, err
 	}
 	if freed > 0 {
