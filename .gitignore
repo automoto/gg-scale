@@ -57,3 +57,4 @@ package.json
 package-lock.json
 package.json
 .kimi-code/
+/cmd/ggscale-server/ggscale-server
