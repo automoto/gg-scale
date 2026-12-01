@@ -278,6 +278,7 @@ SET password_reset_locked_until = sqlc.arg(locked_until)
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: CompletePlayerPasswordReset :execrows
 -- Sets the new password, clears the challenge, and bumps the session epoch so
 -- every outstanding access token (possibly an attacker's) dies immediately.
@@ -323,6 +324,7 @@ WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: SetPlayerDisabledSelf :execrows
 -- Self-service disable: the epoch bump revokes live access tokens through the
 -- middleware gate. 0 rows = already disabled or gone.
@@ -334,6 +336,7 @@ WHERE id = sqlc.arg(id)
   AND deleted_at IS NULL
   AND disabled_at IS NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: RequestPlayerDeleteSelf :one
 -- Self-service delete request: disables the player (keeping an earlier
 -- suspension timestamp intact) and stamps delete_requested_at with the same

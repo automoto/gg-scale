@@ -23,6 +23,7 @@ type DeleteRateLimitOverrideParams struct {
 	ProjectID *int64
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 func (q *Queries) DeleteRateLimitOverride(ctx context.Context, arg DeleteRateLimitOverrideParams) error {
 	_, err := q.db.Exec(ctx, deleteRateLimitOverride, arg.TenantID, arg.Kind, arg.ProjectID)
 	return err
@@ -155,6 +156,7 @@ type UpsertRateLimitOverrideParams struct {
 	UpdatedBy *int64
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 func (q *Queries) UpsertRateLimitOverride(ctx context.Context, arg UpsertRateLimitOverrideParams) error {
 	_, err := q.db.Exec(ctx, upsertRateLimitOverride,
 		arg.TenantID,

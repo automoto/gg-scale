@@ -248,6 +248,7 @@ SET player_account_id = sqlc.arg(player_account_id),
 WHERE id = sqlc.arg(id)
   AND deleted_at IS NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: UnlinkPlayerFromAccount :execrows
 -- Player-initiated, non-destructive unlink. The row and its game data stay;
 -- the account link goes inactive and player-credential auth is blocked

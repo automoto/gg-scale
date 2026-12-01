@@ -1,3 +1,4 @@
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: SetTenantTierExact :execrows
 -- Declarative entitlement apply: converge on an exact class in either
 -- direction (downgrades rely on the existing grace path). 0 rows = no-op.

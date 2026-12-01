@@ -5,6 +5,7 @@ SELECT sustained, ceiling
 FROM connection_limit_overrides
 WHERE tenant_id = $1;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: UpsertConnectionLimitOverride :exec
 INSERT INTO connection_limit_overrides (tenant_id, sustained, ceiling, updated_by, updated_at)
 VALUES ($1, $2, $3, sqlc.narg(updated_by), now())
@@ -14,6 +15,7 @@ DO UPDATE SET sustained = EXCLUDED.sustained,
               updated_by = EXCLUDED.updated_by,
               updated_at = now();
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: DeleteConnectionLimitOverride :execrows
 DELETE FROM connection_limit_overrides
 WHERE tenant_id = $1;

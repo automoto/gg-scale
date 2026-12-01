@@ -19,6 +19,7 @@ FROM tenants
 WHERE id = $1
   AND deleted_at IS NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: DisableTenantBySelf :execrows
 -- Tenant self-disable; 0 rows means already disabled or gone.
 UPDATE tenants
@@ -28,6 +29,7 @@ WHERE id = sqlc.arg(id)
   AND deleted_at IS NULL
   AND disabled_at IS NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: DisableTenantByPlatformAdmin :execrows
 -- A platform disable supersedes an existing self-disable: it promotes
 -- disabled_by to 'platform' in place, with no re-enable window. The original
@@ -39,6 +41,7 @@ WHERE id = sqlc.arg(id)
   AND deleted_at IS NULL
   AND (disabled_at IS NULL OR disabled_by = 'tenant');
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: EnableTenantByTenantAdmin :execrows
 -- A tenant admin can only undo a self-disable; 0 rows on a platform disable.
 UPDATE tenants
@@ -48,6 +51,7 @@ WHERE id = sqlc.arg(id)
   AND deleted_at IS NULL
   AND disabled_by = 'tenant';
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: EnableTenantByPlatformAdmin :execrows
 UPDATE tenants
 SET disabled_at = NULL,
@@ -56,6 +60,7 @@ WHERE id = sqlc.arg(id)
   AND deleted_at IS NULL
   AND disabled_at IS NOT NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: SetTenantTierByID :one
 -- Platform-admin direct tier changes may move in either direction. Capture the
 -- prior tier under the same row lock so the audit record cannot race another

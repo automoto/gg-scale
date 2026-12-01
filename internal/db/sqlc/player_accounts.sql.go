@@ -912,6 +912,7 @@ type UnlinkPlayerFromAccountParams struct {
 	PlayerAccountID pgtype.UUID
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Player-initiated, non-destructive unlink. The row and its game data stay;
 // the account link goes inactive and player-credential auth is blocked
 // (unlinked_at filters on the auth queries). The epoch bump kills live access

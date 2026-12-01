@@ -61,6 +61,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND u.id = sqlc.arg(id)
   AND u.deleted_at IS NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: SetPlayerDisabledInProject :execrows
 -- Project-level disable (NOT tenant-wide — a tenant-wide ban lives in
 -- tenant_player_bans). Bumps session_epoch so live JWTs are rejected at
@@ -75,6 +76,7 @@ WHERE id = sqlc.arg(id)
   AND deleted_at IS NULL
   AND delete_requested_at IS NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: RequestPlayerDeleteInProject :one
 -- Admin-side delete request: disables the player (keeping an earlier
 -- suspension timestamp intact) and stamps delete_requested_at with the same

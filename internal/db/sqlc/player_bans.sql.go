@@ -24,6 +24,7 @@ type BumpAccountPlayerEpochsInTenantParams struct {
 	PlayerAccountID pgtype.UUID
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Bump every player of an account within a tenant (tenant-ban path), so all
 // their live JWTs are rejected at server-verify immediately. Returns the
 // bumped player ids so the caller can drop their cached epochs.
@@ -53,6 +54,7 @@ SET session_epoch = session_epoch + 1
 WHERE id = $1
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Single player (project disable path).
 func (q *Queries) BumpPlayerSessionEpoch(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, bumpPlayerSessionEpoch, id)

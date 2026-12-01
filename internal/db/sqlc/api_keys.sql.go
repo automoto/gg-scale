@@ -304,6 +304,7 @@ SET revoked_at = now()
 WHERE id = $1 AND tenant_id = current_setting('app.tenant_id', true)::bigint
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 func (q *Queries) RevokeAPIKey(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, revokeAPIKey, id)
 	return err
@@ -320,6 +321,7 @@ type SetAPIKeyScopesParams struct {
 	ID     int64
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 func (q *Queries) SetAPIKeyScopes(ctx context.Context, arg SetAPIKeyScopesParams) error {
 	_, err := q.db.Exec(ctx, setAPIKeyScopes, arg.Scopes, arg.ID)
 	return err

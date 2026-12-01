@@ -92,7 +92,10 @@ type Config struct {
 	// Cache times. Each app instance has its own caches and PostgreSQL is
 	// the source of truth. Committed API-key, override, and epoch writes
 	// invalidate every host through LISTEN/NOTIFY. TTLs remain the fallback
-	// when that stream is unavailable. SessionEpochCacheTTL also accepts 0.
+	// when that stream is unavailable. SQL run by hand against the database
+	// does not notify, so other hosts keep stale entries until API_KEY_CACHE_TTL,
+	// RATE_LIMIT_OVERRIDE_CACHE_TTL, or SESSION_EPOCH_CACHE_TTL ends.
+	// SessionEpochCacheTTL also accepts 0.
 	//
 	// APIKeyCacheTTL is how long an API key lookup is kept. It bounds how
 	// long a revoked key, a disabled tenant, or a changed scope, tier or

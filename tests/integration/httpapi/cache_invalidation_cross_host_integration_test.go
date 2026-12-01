@@ -193,3 +193,43 @@ func TestCacheInvalidation_should_notify_each_player_epoch_on_tenant_ban(t *test
 
 	assert.JSONEq(t, fmt.Sprintf(`{"kind":"session_epoch","player_id":%d}`, playerID), first)
 }
+
+func TestCacheInvalidation_should_notify_api_key_when_a_platform_admin_changes_a_tenant(t *testing.T) {
+	tests := []struct {
+		name string
+		seed string
+		path string
+		form url.Values
+	}{
+		{"tier change", ``, "/settings/tier", url.Values{"tier": {"1"}}},
+		{"disable", ``, "/settings/disable", url.Values{}},
+		{"enable", `UPDATE tenants SET disabled_at = now(), disabled_by = 'platform' WHERE id = $1`, "/settings/enable", url.Values{}},
+		{"connection limit set", ``, "/rate-limits/connections", url.Values{"sustained": {"250000"}, "ceiling": {"500000"}}},
+		{"connection limit clear",
+			`INSERT INTO connection_limit_overrides (tenant_id, sustained, ceiling) VALUES ($1, 250000, 500000)`,
+			"/rate-limits/connections", url.Values{"sustained": {""}, "ceiling": {""}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := startCluster(t)
+			tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "cp-tenant-notify")
+			seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", true)
+			if tc.seed != "" {
+				_, err := c.bootstrapPool.Exec(t.Context(), tc.seed, tenantID)
+				require.NoError(t, err)
+			}
+			srv := newControlPanelIntegrationServer(t, c, controlpanel.DisabledBootstrap())
+			cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+			tc.form.Set("_csrf", csrf)
+			target := fmt.Sprintf("%s/v1/control-panel/tenants/%d%s", srv.URL, tenantID, tc.path)
+
+			first := firstInvalidation(t, c.bootstrapPool, func() {
+				resp := postForm(t, noRedirectClient(), target, tc.form, cookie)
+				resp.Body.Close()
+				require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+			})
+
+			assert.JSONEq(t, fmt.Sprintf(`{"kind":"api_key","tenant_id":%d}`, tenantID), first)
+		})
+	}
+}

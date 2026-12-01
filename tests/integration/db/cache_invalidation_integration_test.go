@@ -106,20 +106,6 @@ func TestCacheInvalidation_should_not_deliver_notifications_of_a_rolled_back_wri
 	assert.Equal(t, invalidationEvent{Kind: "override", TenantID: 99}, nextInvalidation(t, events))
 }
 
-func TestCacheInvalidation_should_not_notify_on_tenant_player_count_change(t *testing.T) {
-	pool := startMigrated(t)
-	ctx := context.Background()
-	var tenantID int64
-	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO tenants (name) VALUES ('cache-player-count') RETURNING id`).Scan(&tenantID))
-	events := listenInvalidations(t, pool)
-
-	_, err := pool.Exec(ctx, `UPDATE tenants SET player_count = player_count + 1 WHERE id = $1`, tenantID)
-	require.NoError(t, err)
-	commitNotify(t, pool, 99)
-
-	assert.Equal(t, invalidationEvent{Kind: "override", TenantID: 99}, nextInvalidation(t, events))
-}
-
 func seedCacheProject(t *testing.T, pool *pgxpool.Pool) (tenantID, projectID, playerID int64) {
 	t.Helper()
 	ctx := context.Background()

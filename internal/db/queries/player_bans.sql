@@ -40,12 +40,14 @@ JOIN player_accounts a ON a.id = b.player_account_id
 WHERE b.tenant_id = sqlc.arg(tenant_id)
 ORDER BY b.created_at DESC;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: BumpPlayerSessionEpoch :exec
 -- Single player (project disable path).
 UPDATE project_players
 SET session_epoch = session_epoch + 1
 WHERE id = sqlc.arg(id);
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: BumpAccountPlayerEpochsInTenant :many
 -- Bump every player of an account within a tenant (tenant-ban path), so all
 -- their live JWTs are rejected at server-verify immediately. Returns the

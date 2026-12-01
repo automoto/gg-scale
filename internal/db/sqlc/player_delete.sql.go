@@ -61,6 +61,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = ANY($1::bigint[])
 `
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // The point of no return: FK cascades remove sessions, presence, leaderboard
 // entries, storage objects, matchmaking tickets, invites, and hosted game
 // sessions; audit_log rows survive with actor_user_id set NULL.
@@ -150,6 +151,7 @@ type RequestPlayerDeleteByAccountParams struct {
 // the link's tenant (same pattern as UnlinkPlayerFromAccount); the sweep runs
 // per tenant under Pool.Q. The account guard stops one account from deleting
 // another account's player.
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Portal-side delete request: disables the player (keeping an earlier
 // suspension timestamp intact) and stamps delete_requested_at with the same
 // now() so cancel can tell the two apart. 0 rows = not this account's player
