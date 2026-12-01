@@ -76,6 +76,7 @@ WHERE state = 'known'
 ORDER BY id;
 
 -- name: RelayNodeDraining :one
+-- True when a known node that reports draining lists the TURN URL.
 SELECT EXISTS (SELECT 1 FROM relay_nodes
   WHERE state = 'known' AND last_lifecycle_state = 'draining'
     AND sqlc.arg(turn_url)::text = ANY(turn_urls));

@@ -255,6 +255,7 @@ SELECT EXISTS (SELECT 1 FROM relay_nodes
     AND $1::text = ANY(turn_urls))
 `
 
+// True when a known node that reports draining lists the TURN URL.
 func (q *Queries) RelayNodeDraining(ctx context.Context, turnUrl string) (bool, error) {
 	row := q.db.QueryRow(ctx, relayNodeDraining, turnUrl)
 	var exists bool

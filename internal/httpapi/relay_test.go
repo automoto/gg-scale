@@ -216,6 +216,28 @@ func TestRelayCredentials_should_set_retry_after_when_throttled(t *testing.T) {
 	assert.Equal(t, "5", he.GetHeaders().Get("Retry-After"))
 }
 
+func TestRelayCredentials_should_still_rate_limit_a_move(t *testing.T) {
+	auth, err := rbac.NewMemoryAuthorizer()
+	require.NoError(t, err)
+	auth.OverrideFeatureForTest(rbac.FeatureP2PRelay, true)
+	m := &fakeRelayMeter{}
+	checker := &countingMoveChecker{}
+	d := Deps{RBAC: auth, Limiter: denyLimiter{retryAfter: time.Second}, RelayMeter: m, RelayMoveChecker: checker}
+	ctx := playerauth.WithID(db.WithProject(db.WithTenant(t.Context(), 1), 7), 42)
+
+	_, err = relayCredentials(d)(ctx, &relayCredentialsInput{MoveFrom: "turn:old:3478"})
+
+	assert.Equal(t, http.StatusTooManyRequests, wrappedHumaStatus(t, err))
+	assert.Equal(t, []int{0, 0, 0}, []int{checker.calls, m.allowCalls, m.capCalls})
+}
+
+type countingMoveChecker struct{ calls int }
+
+func (c *countingMoveChecker) Draining(context.Context, string) (bool, error) {
+	c.calls++
+	return true, nil
+}
+
 type fakeRelayMeter struct {
 	allowErr             error
 	allowCalls, capCalls int
