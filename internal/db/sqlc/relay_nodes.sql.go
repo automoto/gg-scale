@@ -249,6 +249,19 @@ func (q *Queries) RecordRelayNodeProbe(ctx context.Context, arg RecordRelayNodeP
 	return i, err
 }
 
+const relayNodeDraining = `-- name: RelayNodeDraining :one
+SELECT EXISTS (SELECT 1 FROM relay_nodes
+  WHERE state = 'known' AND last_lifecycle_state = 'draining'
+    AND $1::text = ANY(turn_urls))
+`
+
+func (q *Queries) RelayNodeDraining(ctx context.Context, turnUrl string) (bool, error) {
+	row := q.db.QueryRow(ctx, relayNodeDraining, turnUrl)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const retireRelayNode = `-- name: RetireRelayNode :one
 UPDATE relay_nodes
 SET state = 'retired',

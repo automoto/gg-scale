@@ -805,6 +805,7 @@ func run() error {
 		EntitlementAPIToken:             entitlementToken,
 		PlatformAdminToken:              cfg.PlatformAdminToken,
 		RelayNodeAdmin:                  relayNodes,
+		RelayMoveChecker:                relayNodes,
 		ManagementAPIEnabled:            cfg.FeatureManagementAPIEnabled,
 		ManagementTokenRatePerSecond:    float64(cfg.ManagementTokenRatePerSecond),
 		ManagementTokenBurst:            float64(cfg.ManagementTokenRateBurst),

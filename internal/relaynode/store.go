@@ -75,6 +75,17 @@ func (s *Store) List(ctx context.Context) ([]Node, error) {
 	return nodes, nil
 }
 
+// Draining reports whether a known node that is draining lists turnURL.
+func (s *Store) Draining(ctx context.Context, turnURL string) (bool, error) {
+	var draining bool
+	err := s.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		var qerr error
+		draining, qerr = sqlcgen.New(tx).RelayNodeDraining(ctx, turnURL)
+		return qerr
+	})
+	return draining, err
+}
+
 // Known returns the nodes the probe job reads.
 func (s *Store) Known(ctx context.Context) ([]Node, error) {
 	return s.list(ctx, func(q *sqlcgen.Queries) ([]sqlcgen.RelayNode, error) { return q.ListKnownRelayNodes(ctx) })

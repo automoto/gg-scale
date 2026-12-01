@@ -41,7 +41,6 @@ import (
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/realtime"
 	"github.com/automoto/gg-scale/internal/relay"
-	"github.com/automoto/gg-scale/internal/relaymeter"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/serverlist"
 	"github.com/automoto/gg-scale/internal/steamauth"
@@ -183,7 +182,10 @@ type Deps struct {
 	PlatformAdminToken string
 	// RelayMeter enforces the per-class monthly relay-session allowance at
 	// credential issuance. nil disables metering (unit tests).
-	RelayMeter *relaymeter.Meter
+	RelayMeter RelayMeter
+	// RelayMoveChecker says whether a TURN URL belongs to a draining node.
+	// nil treats every move_from as a new session.
+	RelayMoveChecker RelayMoveChecker
 
 	ControlPanel          controlpanel.Config
 	ControlPanelBootstrap *controlpanel.Bootstrap

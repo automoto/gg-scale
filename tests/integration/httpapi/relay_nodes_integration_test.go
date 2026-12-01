@@ -147,6 +147,11 @@ func (f *relayNodesFixture) credentials(t *testing.T, region string) (int, relay
 	if region != "" {
 		path += "?region=" + region
 	}
+	return f.credentialsAt(t, path)
+}
+
+func (f *relayNodesFixture) credentialsAt(t *testing.T, path string) (int, relay.Credentials) {
+	t.Helper()
 	resp, body := authedReq(t, http.MethodPost, f.srv.URL+path, f.apiKey, f.access, nil)
 	var creds relay.Credentials
 	if resp.StatusCode == http.StatusOK {
@@ -561,4 +566,44 @@ func TestRelayNodes_should_refuse_a_weight_of_101(t *testing.T) {
 	resp, _ := f.admin(t, http.MethodPatch, fmt.Sprintf("/v1/admin/relay-nodes/%d", id), `{"weight":101}`)
 
 	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+}
+
+// newAtCapFixture returns a fixture whose tenant is at its monthly session allowance,
+// with one active node and one draining node.
+func newAtCapFixture(t *testing.T, name string) (f *relayNodesFixture, drainingURL string) {
+	t.Helper()
+	f = newRelayNodesFixture(t, name, func(d *httpapi.Deps) {
+		d.RelayMeter = relaymeter.New(d.Pool, nil, "")
+		d.RelayMoveChecker = relaynode.NewStore(d.Pool)
+	})
+	_, err := f.c.bootstrapPool.Exec(t.Context(),
+		`UPDATE tenants SET enforce_quotas = true WHERE name = $1`, "tenant-"+name)
+	require.NoError(t, err)
+	_, err = f.c.bootstrapPool.Exec(t.Context(),
+		`INSERT INTO relay_session_usage (tenant_id, month, sessions)
+		 SELECT id, date_trunc('month', now() AT TIME ZONE 'UTC')::date, 1000 FROM tenants WHERE name = $1`,
+		"tenant-"+name)
+	require.NoError(t, err)
+	activeURL, _, activeLC := startLifecycleRelay(t, f.issuer)
+	f.register(t, "us-east", activeLC, activeURL)
+	drainingURL = "turn:draining.example.com:3478"
+	f.register(t, "us-east", newFakeLifecycle(t, "draining").url(), drainingURL)
+	f.probe(t)
+	return f, drainingURL
+}
+
+func TestRelayNodes_should_issue_a_move_from_a_draining_relay_at_the_cap(t *testing.T) {
+	f, drainingURL := newAtCapFixture(t, "relay-move-cap")
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+drainingURL)
+
+	assert.Equal(t, http.StatusOK, code)
+}
+
+func TestRelayNodes_should_refuse_a_move_from_an_active_relay_at_the_cap(t *testing.T) {
+	f, _ := newAtCapFixture(t, "relay-move-active")
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from=turn:unknown.example.com:3478")
+
+	assert.Equal(t, http.StatusForbidden, code)
 }

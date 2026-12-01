@@ -74,3 +74,8 @@ WHERE state = 'known'
   AND last_lifecycle_state = 'active'
   AND last_probe_at > now() - make_interval(secs => sqlc.arg(max_age_seconds)::double precision)
 ORDER BY id;
+
+-- name: RelayNodeDraining :one
+SELECT EXISTS (SELECT 1 FROM relay_nodes
+  WHERE state = 'known' AND last_lifecycle_state = 'draining'
+    AND sqlc.arg(turn_url)::text = ANY(turn_urls));

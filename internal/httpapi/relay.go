@@ -36,8 +36,9 @@ const (
 // (server browser, direct invites). Region prefers the relay nodes of one
 // region.
 type relayCredentialsInput struct {
-	MatchID string `query:"match_id" example:"mm_5f3a9c1d2e4b6a70"`
-	Region  string `query:"region" maxLength:"64" example:"us-east" doc:"Preferred relay region, matched case-insensitively. Defaults to the server region. With no eligible relay node in it, any region may serve."`
+	MatchID  string `query:"match_id" example:"mm_5f3a9c1d2e4b6a70"`
+	MoveFrom string `query:"move_from" maxLength:"512" doc:"TURN URL of the relay the client is moving off. When that relay is draining, the request does not count as a new relay session."`
+	Region   string `query:"region" maxLength:"64" example:"us-east" doc:"Preferred relay region, matched case-insensitively. Defaults to the server region. With no eligible relay node in it, any region may serve."`
 }
 
 // relayCredentialsOutput carries the TURN-REST credentials. The password field
@@ -45,6 +46,19 @@ type relayCredentialsInput struct {
 // they can authenticate against the relay — not a secret-at-rest leak.
 type relayCredentialsOutput struct {
 	Body relay.Credentials
+}
+
+// RelayMeter counts relay sessions against the monthly allowance.
+// *relaymeter.Meter implements it.
+type RelayMeter interface {
+	Allow(ctx context.Context, tenantID int64) (*int64, error)
+	Cap(ctx context.Context, tenantID int64) (*int64, error)
+}
+
+// RelayMoveChecker reports whether a TURN URL belongs to a draining relay
+// node. relaynode.Store implements it.
+type RelayMoveChecker interface {
+	Draining(ctx context.Context, turnURL string) (bool, error)
 }
 
 func registerRelay(api huma.API, d Deps) {
@@ -129,19 +143,9 @@ func relayCredentials(d Deps) func(context.Context, *relayCredentialsInput) (*re
 		if err != nil {
 			return nil, err
 		}
-		// Monthly session allowance: refuses only new issuance — in-flight
-		// TURN sessions are unaffected. It also resolves the tenant's per-node
-		// allocation cap, which the credential carries to the relay.
-		var allocCap *int64
-		if d.RelayMeter != nil {
-			if allocCap, err = d.RelayMeter.Allow(ctx, tenantID); err != nil {
-				var qe *quota.ErrQuotaExceeded
-				if errors.As(err, &qe) {
-					d.Metrics.QuotaRejection(qe.Axis)
-					return nil, huma.Error403Forbidden("relay session allowance for this month is used up")
-				}
-				return nil, huma.Error500InternalServerError("internal error")
-			}
+		allocCap, err := meterRelayIssue(ctx, d, in, tenantID)
+		if err != nil {
+			return nil, err
 		}
 		creds, err := d.RelayIssuer.IssueWithTenantCap(tenantID, playerID, allocCap)
 		if err != nil {
@@ -152,6 +156,39 @@ func relayCredentials(d Deps) func(context.Context, *relayCredentialsInput) (*re
 		d.Metrics.RelayCredentialIssued()
 		return &relayCredentialsOutput{Body: *creds}, nil
 	}
+}
+
+// meterRelayIssue applies the monthly session allowance, which refuses only
+// new issuance: in-flight TURN sessions are unaffected. It also resolves the
+// tenant's per-node allocation cap, which the credential carries to the relay.
+// A move off a draining relay is not a new session, so it reads the cap only.
+func meterRelayIssue(ctx context.Context, d Deps, in *relayCredentialsInput, tenantID int64) (*int64, error) {
+	if d.RelayMeter == nil {
+		return nil, nil
+	}
+	if in.MoveFrom != "" && d.RelayMoveChecker != nil {
+		draining, err := d.RelayMoveChecker.Draining(ctx, in.MoveFrom)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		if draining {
+			allocCap, err := d.RelayMeter.Cap(ctx, tenantID)
+			if err != nil {
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			return allocCap, nil
+		}
+	}
+	allocCap, err := d.RelayMeter.Allow(ctx, tenantID)
+	var qe *quota.ErrQuotaExceeded
+	if errors.As(err, &qe) {
+		d.Metrics.QuotaRejection(qe.Axis)
+		return nil, huma.Error403Forbidden("relay session allowance for this month is used up")
+	}
+	if err != nil {
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	return allocCap, nil
 }
 
 // selectRelayNodesFor picks the relay node for a request. The key is the match

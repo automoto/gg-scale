@@ -250,3 +250,18 @@ func TestAllow_unknown_tenant_errors(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, errors.As(err, new(*quota.ErrQuotaExceeded)), "missing tenant is an internal error, not a quota rejection")
 }
+
+func TestMeter_Cap_should_return_the_cap_without_counting(t *testing.T) {
+	at := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	m, owner, _ := newTestMeter(t, at)
+	seedUsage(t, owner, enforcedTenant, monthStart(at), 7)
+
+	allocCap, err := m.Cap(context.Background(), enforcedTenant)
+
+	require.NoError(t, err)
+	assert.Equal(t, quota.LimitsForClass(0).RelayAllocationsPerNode, *allocCap)
+	var sessions int64
+	require.NoError(t, owner.QueryRow(context.Background(),
+		`SELECT sessions FROM relay_session_usage WHERE tenant_id = $1`, enforcedTenant).Scan(&sessions))
+	assert.Equal(t, int64(7), sessions)
+}

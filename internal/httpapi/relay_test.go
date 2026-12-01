@@ -16,6 +16,7 @@ import (
 	"github.com/automoto/gg-scale/internal/matchmaker"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/playerauth"
+	"github.com/automoto/gg-scale/internal/quota"
 	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/relaynode"
@@ -213,4 +214,70 @@ func TestRelayCredentials_should_set_retry_after_when_throttled(t *testing.T) {
 	var he huma.HeadersError
 	require.ErrorAs(t, err, &he)
 	assert.Equal(t, "5", he.GetHeaders().Get("Retry-After"))
+}
+
+type fakeRelayMeter struct {
+	allowErr             error
+	allowCalls, capCalls int
+}
+
+func (f *fakeRelayMeter) Allow(context.Context, int64) (*int64, error) {
+	f.allowCalls++
+	return nil, f.allowErr
+}
+
+func (f *fakeRelayMeter) Cap(context.Context, int64) (*int64, error) {
+	f.capCalls++
+	return nil, nil
+}
+
+type fakeMoveChecker struct{ draining bool }
+
+func (f fakeMoveChecker) Draining(context.Context, string) (bool, error) { return f.draining, nil }
+
+func TestRelayCredentials_should_not_count_a_move_from_a_draining_relay(t *testing.T) {
+	m := &fakeRelayMeter{}
+	d := Deps{RelayMeter: m, RelayMoveChecker: fakeMoveChecker{draining: true}}
+
+	_, err := meterRelayIssue(t.Context(), d, &relayCredentialsInput{MoveFrom: "turn:old:3478"}, 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, []int{0, 1}, []int{m.allowCalls, m.capCalls})
+}
+
+func TestRelayCredentials_should_count_a_move_from_an_active_relay(t *testing.T) {
+	m := &fakeRelayMeter{}
+	d := Deps{RelayMeter: m, RelayMoveChecker: fakeMoveChecker{draining: false}}
+
+	_, err := meterRelayIssue(t.Context(), d, &relayCredentialsInput{MoveFrom: "turn:old:3478"}, 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, []int{1, 0}, []int{m.allowCalls, m.capCalls})
+}
+
+func TestRelayCredentials_should_count_a_request_without_move_from(t *testing.T) {
+	m := &fakeRelayMeter{}
+	d := Deps{RelayMeter: m, RelayMoveChecker: fakeMoveChecker{draining: true}}
+
+	_, err := meterRelayIssue(t.Context(), d, &relayCredentialsInput{}, 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, []int{1, 0}, []int{m.allowCalls, m.capCalls})
+}
+
+func TestRelayCredentials_should_issue_a_move_for_a_tenant_at_its_cap(t *testing.T) {
+	m := &fakeRelayMeter{allowErr: &quota.ErrQuotaExceeded{Axis: quota.AxisRelaySessions}}
+	d := Deps{RelayMeter: m, RelayMoveChecker: fakeMoveChecker{draining: true}}
+
+	_, err := meterRelayIssue(t.Context(), d, &relayCredentialsInput{MoveFrom: "turn:old:3478"}, 1)
+
+	assert.NoError(t, err)
+}
+
+func TestRelayCredentials_should_refuse_a_new_session_at_the_cap(t *testing.T) {
+	m := &fakeRelayMeter{allowErr: &quota.ErrQuotaExceeded{Axis: quota.AxisRelaySessions}}
+
+	_, err := meterRelayIssue(t.Context(), Deps{RelayMeter: m}, &relayCredentialsInput{}, 1)
+
+	assert.Equal(t, http.StatusForbidden, humaStatus(t, err))
 }

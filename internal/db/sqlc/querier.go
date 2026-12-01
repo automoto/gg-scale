@@ -913,6 +913,7 @@ type Querier interface {
 	RecordRelayNodeProbe(ctx context.Context, arg RecordRelayNodeProbeParams) (RecordRelayNodeProbeRow, error)
 	// Single use: the row is deleted as it is read. Runs with no tenant set.
 	RedeemRealtimeTicket(ctx context.Context, ticketHash []byte) (RedeemRealtimeTicketRow, error)
+	RelayNodeDraining(ctx context.Context, turnUrl string) (bool, error)
 	ReleaseAllocation(ctx context.Context, id int64) error
 	// Worker-driven release of one failed group: the resolver (allocator,
 	// session creator) failed. Bump allocation_attempts; flip to 'failed' on
