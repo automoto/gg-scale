@@ -216,3 +216,69 @@ func TestHubPushMany_should_send_once_per_player(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, w.Writes(), 1)
 }
+
+func TestHub_Broadcast_should_reach_every_local_socket_without_a_relay(t *testing.T) {
+	h := realtime.NewHub()
+	writers := []*fakeWriter{{}, {}, {}}
+	defer h.Register(1, 10, writers[0])()
+	defer h.Register(1, 11, writers[1])()
+	defer h.Register(2, 10, writers[2])()
+
+	err := h.Broadcast(context.Background(), realtime.Message{Type: "relay.draining", Payload: json.RawMessage(`{"x":1}`)})
+
+	require.NoError(t, err)
+	for _, w := range writers {
+		require.Eventually(t, func() bool { return len(w.Writes()) == 1 }, time.Second, time.Millisecond)
+		assert.JSONEq(t, `{"type":"relay.draining","payload":{"x":1}}`, string(w.Writes()[0]))
+	}
+}
+
+func TestHub_Broadcast_should_send_one_notify_with_a_relay(t *testing.T) {
+	a, _, relay := twoHosts(t)
+	defer a.Register(1, 10, &fakeWriter{})()
+	defer a.Register(2, 11, &fakeWriter{})()
+
+	err := a.Broadcast(context.Background(), realtime.Message{Type: "relay.draining"})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, relay.count())
+	relay.mu.Lock()
+	payload := relay.notified[0]
+	relay.mu.Unlock()
+	var env map[string]any
+	require.NoError(t, json.Unmarshal([]byte(payload), &env))
+	assert.Equal(t, true, env["a"])
+}
+
+func TestDeliverRelayed_should_deliver_a_broadcast_to_every_local_socket(t *testing.T) {
+	a, b, _ := twoHosts(t)
+	writers := []*fakeWriter{{}, {}, {}}
+	defer a.Register(1, 10, writers[0])()
+	defer b.Register(1, 11, writers[1])()
+	defer b.Register(2, 12, writers[2])()
+
+	err := a.Broadcast(context.Background(), realtime.Message{Type: "relay.draining"})
+
+	require.NoError(t, err)
+	for _, w := range writers {
+		require.Eventually(t, func() bool { return len(w.Writes()) == 1 }, time.Second, time.Millisecond)
+	}
+	assert.Never(t, func() bool { return len(writers[0].Writes()) > 1 }, 50*time.Millisecond, time.Millisecond)
+}
+
+func TestDeliverRelayed_should_not_let_a_slow_socket_block_a_broadcast(t *testing.T) {
+	a, b, _ := twoHosts(t)
+	slow := &blockingWriter{release: make(chan struct{})}
+	time.AfterFunc(2*time.Second, func() { close(slow.release) })
+	defer b.Register(1, 10, slow)()
+	writers := []*fakeWriter{{}, {}}
+	defer b.Register(1, 11, writers[0])()
+	defer b.Register(2, 12, writers[1])()
+
+	err := a.Broadcast(context.Background(), realtime.Message{Type: "relay.draining"})
+
+	require.NoError(t, err)
+	for _, w := range writers {
+		assert.Eventually(t, func() bool { return len(w.Writes()) == 1 }, 200*time.Millisecond, time.Millisecond)
+	}
+}

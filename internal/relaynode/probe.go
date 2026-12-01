@@ -146,6 +146,14 @@ func transportFailure(err error) string {
 	return FailureConnection
 }
 
+// MoveWindow is how long players have to leave a draining relay.
+const MoveWindow = 10 * time.Minute
+
+// DrainNotifier is told once when a node goes from active to draining.
+type DrainNotifier interface {
+	RelayDraining(ctx context.Context, n Node, moveBy time.Time)
+}
+
 // ProbeStore is the part of Store the Monitor needs.
 type ProbeStore interface {
 	Known(ctx context.Context) ([]Node, error)
@@ -161,11 +169,18 @@ type Monitor struct {
 	store  ProbeStore
 	prober *Prober
 	logger *slog.Logger
+	drain  DrainNotifier
 }
 
 // NewMonitor returns a Monitor.
 func NewMonitor(store ProbeStore, prober *Prober, logger *slog.Logger) *Monitor {
 	return &Monitor{store: store, prober: prober, logger: logger}
+}
+
+// WithDrainNotifier sets who is told when a node starts to drain.
+func (m *Monitor) WithDrainNotifier(d DrainNotifier) *Monitor {
+	m.drain = d
+	return m
 }
 
 // ProbeAll probes every known node concurrently and records each result. It
@@ -187,6 +202,7 @@ func (m *Monitor) ProbeAll(ctx context.Context) error {
 			}
 			if recorded {
 				m.logTransition(ctx, n, prior, r)
+				m.notifyDrain(ctx, n, prior, r)
 			}
 		})
 	}
@@ -232,4 +248,18 @@ func (m *Monitor) logTransition(ctx context.Context, n Node, prior PriorProbe, r
 	}
 	m.logger.WarnContext(ctx, "relay node probe failed",
 		"node_id", n.ID, "lifecycle_url", n.LifecycleURL, "reason", r.Failure, "detail", r.Detail)
+}
+
+// notifyDrain tells the notifier when r is the first draining result after
+// an active one. Like logTransition, it relies on the store handing each
+// prior to one writer, so the notice goes out once.
+func (m *Monitor) notifyDrain(ctx context.Context, n Node, prior PriorProbe, r Result) {
+	if m.drain == nil || prior.LifecycleState == nil {
+		return
+	}
+	if *prior.LifecycleState != string(lifecycle.StateActive) || r.State != string(lifecycle.StateDraining) {
+		return
+	}
+	m.logger.InfoContext(ctx, "relay node draining: notifying players", "node_id", n.ID)
+	m.drain.RelayDraining(ctx, n, time.Now().Add(MoveWindow))
 }

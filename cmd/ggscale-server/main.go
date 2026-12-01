@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -253,6 +254,36 @@ func newRelayLifecycle(rc *config.RelayConfig, srv *relay.Server) *lifecycle.Con
 			}
 		},
 	})
+}
+
+// relayDrainNotice is the realtime message that tells clients to move off a
+// draining relay before moveBy.
+func relayDrainNotice(n relaynode.Node, moveBy time.Time) (realtime.Message, error) {
+	payload, err := json.Marshal(struct {
+		TURNURLs []string `json:"turn_urls"`
+		MoveBy   string   `json:"move_by"`
+	}{n.TURNURLs, moveBy.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return realtime.Message{}, err
+	}
+	return realtime.Message{Type: "relay.draining", Payload: payload}, nil
+}
+
+// relayDrainBroadcaster sends the relay.draining notice to every connected
+// player.
+type relayDrainBroadcaster struct {
+	hub    *realtime.Hub
+	logger *slog.Logger
+}
+
+func (b relayDrainBroadcaster) RelayDraining(ctx context.Context, n relaynode.Node, moveBy time.Time) {
+	msg, err := relayDrainNotice(n, moveBy)
+	if err == nil {
+		err = b.hub.Broadcast(ctx, msg)
+	}
+	if err != nil {
+		b.logger.WarnContext(ctx, "relay.draining notice not sent", "node_id", n.ID, "err", err)
+	}
 }
 
 // embeddedRelayNode is the relay running inside the API server, advertised
@@ -612,7 +643,8 @@ func run() error {
 	}
 	// River stops only through its graceful Stop in stopRiver, so its context
 	// never cancels.
-	relayMonitor := relaynode.NewMonitor(relayNodes, relaynode.NewProber(cfg.RelayProbeToken, relaynode.DefaultProbeTimeout), logger)
+	relayMonitor := relaynode.NewMonitor(relayNodes, relaynode.NewProber(cfg.RelayProbeToken, relaynode.DefaultProbeTimeout), logger).
+		WithDrainNotifier(relayDrainBroadcaster{hub: hub, logger: logger})
 	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, fleetMgr, m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
 	if stopRiver != nil {
 		defer stopRiver()
