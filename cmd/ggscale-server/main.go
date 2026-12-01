@@ -180,7 +180,7 @@ func runRelayCommand() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	issuer := relay.NewIssuerWithSecrets(rc.Secrets(), rc.Realm, rc.CredTTL)
+	issuer := relay.NewIssuerWithSecrets(rc.Secrets(), rc.Realm, rc.CredTTL).WithMaxSession(rc.MaxSession)
 	srv, err := relay.NewServer(relay.ServerConfig{
 		PublicIP:             rc.PublicIP,
 		BindAddr:             rc.BindAddr,
