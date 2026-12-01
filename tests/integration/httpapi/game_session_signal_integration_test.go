@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,20 +113,31 @@ func TestGameSessionSignals_should_throttle_burst_before_db_insert(t *testing.T)
 		map[string]any{"public_addr": addr("5.6.7.8", 9001)})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
-	for i := range 30 {
+	// The bucket holds 30 and refills one token every 2s, so a slow runner can
+	// earn extra sends while the burst is in flight. Send until throttled and
+	// allow for the refill instead of assuming the burst takes under 2s.
+	const burst, maxSends = 30, 60
+	started := time.Now()
+	accepted := 0
+	for i := range maxSends {
 		resp, body = sendTestSignal(t, srv.URL, sess.SessionID, "signal-burst", hostToken, guestID, i)
-		require.Equal(t, http.StatusCreated, resp.StatusCode, string(body))
+		if resp.StatusCode != http.StatusCreated {
+			break
+		}
+		accepted++
 	}
-	resp, body = sendTestSignal(t, srv.URL, sess.SessionID, "signal-burst", hostToken, guestID, 30)
+	refilled := int(time.Since(started).Seconds() / 2)
 
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, string(body))
 	retry, err := strconv.Atoi(resp.Header.Get("Retry-After"))
 	require.NoError(t, err)
 	assert.Positive(t, retry)
+	assert.GreaterOrEqual(t, accepted, burst)
+	assert.LessOrEqual(t, accepted, burst+refilled+1)
 	var stored int
 	require.NoError(t, c.bootstrapPool.QueryRow(t.Context(),
 		`SELECT count(*) FROM game_session_signal WHERE session_id = $1`, sess.SessionID).Scan(&stored))
-	assert.Equal(t, 30, stored)
+	assert.Equal(t, accepted, stored)
 }
 
 func TestGameSessionSignals_should_refund_tokens_for_failed_sends(t *testing.T) {
