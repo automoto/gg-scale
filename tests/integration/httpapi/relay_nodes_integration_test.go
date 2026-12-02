@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -570,7 +571,7 @@ func TestRelayNodes_should_refuse_a_weight_of_101(t *testing.T) {
 
 // newAtCapFixture returns a fixture whose tenant is at its monthly session allowance,
 // with one active node and one draining node.
-func newAtCapFixture(t *testing.T, name string) (f *relayNodesFixture, drainingURL string) {
+func newAtCapFixture(t *testing.T, name string) (f *relayNodesFixture, activeURL, drainingURL string) {
 	t.Helper()
 	f = newRelayNodesFixture(t, name, func(d *httpapi.Deps) {
 		d.RelayMeter = relaymeter.New(d.Pool, nil, "")
@@ -589,19 +590,27 @@ func newAtCapFixture(t *testing.T, name string) (f *relayNodesFixture, drainingU
 	drainingURL = "turn:draining.example.com:3478"
 	f.register(t, "us-east", newFakeLifecycle(t, "draining").url(), drainingURL)
 	f.probe(t)
-	return f, drainingURL
+	return f, activeURL, drainingURL
 }
 
 func TestRelayNodes_should_issue_a_move_from_a_draining_relay_at_the_cap(t *testing.T) {
-	f, drainingURL := newAtCapFixture(t, "relay-move-cap")
+	f, _, drainingURL := newAtCapFixture(t, "relay-move-cap")
 
-	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+drainingURL)
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+url.QueryEscape(drainingURL))
 
 	assert.Equal(t, http.StatusOK, code)
 }
 
 func TestRelayNodes_should_refuse_a_move_from_an_active_relay_at_the_cap(t *testing.T) {
-	f, _ := newAtCapFixture(t, "relay-move-active")
+	f, activeURL, _ := newAtCapFixture(t, "relay-move-active")
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+url.QueryEscape(activeURL))
+
+	assert.Equal(t, http.StatusForbidden, code)
+}
+
+func TestRelayNodes_should_refuse_a_move_from_an_unknown_relay_at_the_cap(t *testing.T) {
+	f, _, _ := newAtCapFixture(t, "relay-move-unknown")
 
 	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from=turn:unknown.example.com:3478")
 
