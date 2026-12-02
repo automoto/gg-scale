@@ -141,7 +141,7 @@ func TestSelect_should_never_pick_a_weight_0_node(t *testing.T) {
 	}
 }
 
-func TestSelect_should_keep_most_keys_when_a_weight_changes(t *testing.T) {
+func TestSelect_should_keep_every_key_on_unchanged_nodes_when_a_weight_changes(t *testing.T) {
 	pick := func(w3 int, key string) string {
 		sel := relaynode.NewSelector(fixedSource(
 			weighted(1, "us-east", 100, "turn:a:3478"),
@@ -153,7 +153,7 @@ func TestSelect_should_keep_most_keys_when_a_weight_changes(t *testing.T) {
 		return got.URLs[0]
 	}
 	const keys = 3000
-	onUnchanged, moved := 0, 0
+	moved := 0
 
 	for i := range keys {
 		key := fmt.Sprintf("m:%d", i)
@@ -161,13 +161,38 @@ func TestSelect_should_keep_most_keys_when_a_weight_changes(t *testing.T) {
 		if before == "turn:c:3478" {
 			continue
 		}
-		onUnchanged++
 		if pick(50, key) != before {
 			moved++
 		}
 	}
 
-	assert.Less(t, float64(moved)/float64(onUnchanged), 0.20)
+	assert.Zero(t, moved)
+}
+
+func TestSelect_should_only_move_keys_from_old_nodes_to_the_new_node_in_a_canary_step(t *testing.T) {
+	pick := func(wOld, wNew int, key string) string {
+		sel := relaynode.NewSelector(fixedSource(
+			weighted(1, "us-east", wOld, "turn:a:3478"),
+			weighted(2, "us-east", wOld, "turn:b:3478"),
+			weighted(3, "us-east", wNew, "turn:c:3478"),
+		), nil)
+		got, err := sel.Select(t.Context(), "us-east", key)
+		require.NoError(t, err)
+		return got.URLs[0]
+	}
+	movedToNew := 0
+
+	for i := range 3000 {
+		key := fmt.Sprintf("m:%d", i)
+		before, after := pick(100, 1, key), pick(50, 50, key)
+		if before == after {
+			continue
+		}
+		require.Equal(t, "turn:c:3478", after, "key %s moved between old nodes", key)
+		movedToNew++
+	}
+
+	assert.Positive(t, movedToNew)
 }
 
 func TestSelect_should_fall_back_to_all_regions_when_the_region_has_only_weight_0(t *testing.T) {
