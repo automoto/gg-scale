@@ -321,7 +321,7 @@ func (s *Server) authHandler(iss *Issuer) pionturn.AuthHandler {
 		// Resolve the HMAC password from the complete expiring username. Pion's
 		// user ID is stable across credential renewal so Refresh,
 		// CreatePermission, and ChannelBind keep finding the live allocation.
-		tenantID, playerID, pw, ok := iss.authForUsername(username)
+		tenantID, playerID, pw, ok := iss.authForUsername(username, attrs.Method)
 		if !ok {
 			s.authFailures.Add(1)
 			return "", nil, false

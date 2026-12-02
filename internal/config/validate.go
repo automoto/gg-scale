@@ -414,6 +414,9 @@ func (c *Config) checkFields() error {
 			return fmt.Errorf("%s %q: must be a positive duration", d.name, d.val)
 		}
 	}
+	if c.RelayMaxSession < c.RelayCredTTL {
+		return fmt.Errorf("RELAY_MAX_SESSION %q: must be >= RELAY_CRED_TTL (%s)", c.RelayMaxSession, c.RelayCredTTL)
+	}
 
 	for _, d := range c.cacheTimes() {
 		if d.val <= 0 {

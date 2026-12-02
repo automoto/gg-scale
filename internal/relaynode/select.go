@@ -2,8 +2,10 @@ package relaynode
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
-	"math/rand/v2"
+	"hash/fnv"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -48,45 +50,64 @@ func NewSelector(eligible EligibleFunc, embedded *Node) *Selector {
 	return &Selector{eligible: eligible, embedded: embedded, now: time.Now}
 }
 
-// Select returns the URLs of every eligible node in region, in shuffled node
-// order. region is matched case-insensitively. With no eligible node in
-// region, or no region, it falls back to every eligible node. Each node's URLs
-// keep their registered order, so a client that tries them in order still
-// prefers that node's first transport. When the eligible nodes cannot be read,
-// the embedded relay is served alone if there is one.
-func (s *Selector) Select(ctx context.Context, region string) (Selection, error) {
+// Select returns the URLs of one node, chosen by weighted rendezvous hashing
+// on key, so every caller with the same key gets the same node while the
+// eligible set and weights stay the same. Candidates are the eligible nodes in
+// region (matched case-insensitively) with weight above 0. With none, or no
+// region, they are every such node plus the embedded relay at weight 100. The
+// node's URLs keep their registered order. When the eligible nodes cannot be
+// read, the embedded relay is served alone if there is one.
+func (s *Selector) Select(ctx context.Context, region, key string) (Selection, error) {
 	nodes, err := s.nodes(ctx)
 	if err != nil && s.embedded == nil {
 		return Selection{}, err
 	}
 	region = strings.ToLower(strings.TrimSpace(region))
 	var candidates []Node
-	if region != "" {
-		for _, n := range nodes {
-			if n.Region == region {
-				candidates = append(candidates, n)
-			}
+	for _, n := range nodes {
+		if n.Weight > 0 && region != "" && n.Region == region {
+			candidates = append(candidates, n)
 		}
 	}
 	if len(candidates) == 0 {
-		candidates = slices.Clone(nodes)
+		for _, n := range nodes {
+			if n.Weight > 0 {
+				candidates = append(candidates, n)
+			}
+		}
 		if s.embedded != nil {
-			candidates = append(candidates, *s.embedded)
+			e := *s.embedded
+			e.ID, e.Weight = 0, MaxWeight
+			candidates = append(candidates, e)
 		}
 	}
 	if len(candidates) == 0 {
 		return Selection{}, ErrNoEligibleNodes
 	}
-	//nolint:gosec // G404: the shuffle only spreads load across relay nodes; no secret depends on it
-	rand.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })
-	sel := Selection{Region: candidates[0].Region}
-	for _, n := range candidates {
-		if n.Region != sel.Region {
-			sel.Region = ""
+	best, bestScore := candidates[0], score(candidates[0], key)
+	for _, n := range candidates[1:] {
+		if sc := score(n, key); sc > bestScore {
+			best, bestScore = n, sc
 		}
-		sel.URLs = append(sel.URLs, n.TURNURLs...)
 	}
-	return sel, nil
+	return Selection{URLs: slices.Clone(best.TURNURLs), Region: best.Region}, nil
+}
+
+// score is the weighted rendezvous score of n for key: the highest wins, and
+// a node wins a share of keys in proportion to its weight.
+func score(n Node, key string) float64 {
+	h := fnv.New64a()
+	h.Write([]byte(key))
+	h.Write([]byte{0})
+	_ = binary.Write(h, binary.BigEndian, n.ID)
+	// FNV-1a barely mixes a final differing byte into the high bits, so nodes
+	// with adjacent IDs would score almost alike. fmix64 spreads it.
+	x := h.Sum64()
+	x ^= x >> 33
+	x *= 0xff51afd7ed558ccd
+	x ^= x >> 33
+	u := (float64(x>>11) + 0.5) / (1 << 53)
+	return float64(n.Weight) / -math.Log(u)
 }
 
 // nodes returns the eligible nodes, reusing a read younger than cacheTTL. The

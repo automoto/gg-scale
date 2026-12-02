@@ -233,10 +233,14 @@ type Config struct {
 	RelayRealm        string        `env:"RELAY_REALM" envDefault:"ggscale"`
 	RelaySharedSecret string        `env:"RELAY_SHARED_SECRET" envFile:"true"`
 	RelayCredTTL      time.Duration `env:"RELAY_CRED_TTL" envDefault:"5m"`
+	// RelayMaxSession is how long after its credential expires a session on
+	// the embedded relay can still refresh. Must be >= RelayCredTTL.
+	RelayMaxSession time.Duration `env:"RELAY_MAX_SESSION" envDefault:"24h"`
 	// RelaySharedSecretNext is an additional secret accepted (but not used to
 	// sign) during a rotation. Configure it alongside RelaySharedSecret on every
 	// issuer and relay node, promote it to RELAY_SHARED_SECRET, then clear it
-	// after one credential TTL so in-flight credentials never break.
+	// after at least RelayMaxSession, because long sessions refresh with
+	// credentials signed by the old secret for that long.
 	RelaySharedSecretNext string `env:"RELAY_SHARED_SECRET_NEXT" envFile:"true"`
 	// RelayMinPort/RelayMaxPort bound the UDP ports the relay allocates for
 	// relayed media, so the firewall can open only that range instead of the

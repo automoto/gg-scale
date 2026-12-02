@@ -92,3 +92,20 @@ func TestRelayNodeMonitors_should_log_a_token_mismatch_once_across_servers(t *te
 
 	assert.Equal(t, 1, strings.Count(logs.String(), "RELAY_PROBE_TOKEN"))
 }
+
+func TestRelayNodeProbe_should_return_the_previous_lifecycle_state(t *testing.T) {
+	_, raw := startJobsDB(t)
+	ctx := context.Background()
+	store := relaynode.NewStore(appRolePool(t, raw))
+	n, err := store.Create(ctx, relaynode.Spec{Region: "us-east", TURNURLs: []string{"turn:a.example.com:3478"}, LifecycleURL: "http://10.0.0.5:9091/lifecycle", Weight: 100})
+	require.NoError(t, err)
+	_, _, err = store.RecordProbe(ctx, n.ID, relaynode.Result{OK: true, State: "active"})
+	require.NoError(t, err)
+
+	prior, recorded, err := store.RecordProbe(ctx, n.ID, relaynode.Result{OK: true, State: "draining"})
+
+	require.NoError(t, err)
+	require.True(t, recorded)
+	require.NotNil(t, prior.LifecycleState)
+	assert.Equal(t, "active", *prior.LifecycleState)
+}

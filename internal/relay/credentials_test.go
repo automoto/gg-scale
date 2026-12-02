@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -264,4 +265,50 @@ func TestVerify_should_accept_credential_from_issuer_clock_ahead_when_ttl_is_one
 	_, _, err = verifier.Verify(creds.Username, creds.Password)
 
 	assert.NoError(t, err)
+}
+
+// issuedAt issues a credential with the issuer clock at base, then moves the
+// clock to now.
+func issuedAt(t *testing.T, iss *relay.Issuer, base, now time.Time) *relay.Credentials {
+	t.Helper()
+	relay.SetIssuerClock(iss, func() time.Time { return base })
+	creds, err := iss.Issue(1, 42)
+	require.NoError(t, err)
+	relay.SetIssuerClock(iss, func() time.Time { return now })
+	return creds
+}
+
+func TestAuthForUsername_should_refuse_an_expired_credential_on_allocate(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	iss := relay.NewIssuer("shared-secret", "ggscale", 5*time.Minute).WithMaxSession(24 * time.Hour)
+	creds := issuedAt(t, iss, base, base.Add(6*time.Minute))
+
+	assert.False(t, relay.AuthForUsername(iss, creds.Username, stun.MethodAllocate))
+}
+
+func TestAuthForUsername_should_accept_an_expired_credential_on_refresh_within_max_session(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	iss := relay.NewIssuer("shared-secret", "ggscale", 5*time.Minute).WithMaxSession(24 * time.Hour)
+	creds := issuedAt(t, iss, base, base.Add(6*time.Hour))
+
+	for _, method := range []stun.Method{stun.MethodRefresh, stun.MethodCreatePermission, stun.MethodChannelBind} {
+		assert.True(t, relay.AuthForUsername(iss, creds.Username, method), method.String())
+	}
+}
+
+func TestAuthForUsername_should_refuse_refresh_past_max_session(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	iss := relay.NewIssuer("shared-secret", "ggscale", 5*time.Minute).WithMaxSession(24 * time.Hour)
+	expires := base.Add(5 * time.Minute)
+	creds := issuedAt(t, iss, base, expires.Add(24*time.Hour+time.Second))
+
+	assert.False(t, relay.AuthForUsername(iss, creds.Username, stun.MethodRefresh))
+}
+
+func TestAuthForUsername_should_still_refuse_a_far_future_expiry_on_refresh(t *testing.T) {
+	const secret = "shared-secret"
+	iss := relay.NewIssuer(secret, "ggscale", 5*time.Minute).WithMaxSession(24 * time.Hour)
+	creds := credentialsExpiringAt(secret, time.Now().Add(2*time.Hour), 1, 42)
+
+	assert.False(t, relay.AuthForUsername(iss, creds.Username, stun.MethodRefresh))
 }

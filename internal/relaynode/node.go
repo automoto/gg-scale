@@ -1,7 +1,8 @@
 // Package relaynode is the API server's registry of standalone relay nodes.
 // A platform admin registers and retires nodes; a periodic probe reads each
 // node's GET /lifecycle; relay credentials list only the nodes that are
-// eligible, preferring the client's region.
+// eligible; each credential set lists one of them, picked by weight and
+// stable per match, preferring the client's region.
 package relaynode
 
 import (
@@ -27,6 +28,9 @@ const (
 	StateRetired = "retired"
 )
 
+// MaxWeight is the highest node weight, and the default.
+const MaxWeight = 100
+
 const (
 	maxRegionLen       = 64
 	maxTURNURLs        = 16
@@ -47,6 +51,9 @@ type Spec struct {
 	Region       string
 	TURNURLs     []string
 	LifecycleURL string
+	// Weight is the share of new credentials the node gets, 0 to 100. 0 means
+	// none.
+	Weight int
 }
 
 // Validate reports a wrapped ErrInvalid for the first bad field.
@@ -64,6 +71,14 @@ func (s Spec) Validate() error {
 	}
 	if err := validateLifecycleURL(s.LifecycleURL); err != nil {
 		return fmt.Errorf("%w: lifecycle_url: %v", ErrInvalid, err)
+	}
+	return ValidateWeight(s.Weight)
+}
+
+// ValidateWeight reports a wrapped ErrInvalid for a weight outside 0..100.
+func ValidateWeight(w int) error {
+	if w < 0 || w > MaxWeight {
+		return fmt.Errorf("%w: weight: must be 0 to %d", ErrInvalid, MaxWeight)
 	}
 	return nil
 }
@@ -113,6 +128,8 @@ type Node struct {
 	TURNURLs     []string `json:"turn_urls" example:"turn:relay-1.example.com:3478?transport=udp"`
 	LifecycleURL string   `json:"lifecycle_url" example:"http://10.0.0.5:9091/lifecycle"`
 	State        string   `json:"state" enum:"known,retired" example:"known"`
+	// Weight is the share of new credentials the node gets, 0 to 100.
+	Weight int `json:"weight" minimum:"0" maximum:"100" example:"100"`
 	// Eligible reports whether credentials currently advertise this node.
 	Eligible    bool       `json:"eligible" example:"true"`
 	LastProbeAt *time.Time `json:"last_probe_at" example:"2026-10-26T12:00:00Z"`

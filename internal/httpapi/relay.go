@@ -36,8 +36,9 @@ const (
 // (server browser, direct invites). Region prefers the relay nodes of one
 // region.
 type relayCredentialsInput struct {
-	MatchID string `query:"match_id" example:"mm_5f3a9c1d2e4b6a70"`
-	Region  string `query:"region" maxLength:"64" example:"us-east" doc:"Preferred relay region, matched case-insensitively. With no eligible relay node in it, or when omitted, every eligible node is listed."`
+	MatchID  string `query:"match_id" example:"mm_5f3a9c1d2e4b6a70"`
+	MoveFrom string `query:"move_from" maxLength:"512" doc:"TURN URL of the relay the client is moving off. When that relay is draining, the request does not count as a new relay session."`
+	Region   string `query:"region" maxLength:"64" example:"us-east" doc:"Preferred relay region, matched case-insensitively. Defaults to the server region. With no eligible relay node in it, any region may serve."`
 }
 
 // relayCredentialsOutput carries the TURN-REST credentials. The password field
@@ -47,14 +48,27 @@ type relayCredentialsOutput struct {
 	Body relay.Credentials
 }
 
+// RelayMeter counts relay sessions against the monthly allowance.
+// *relaymeter.Meter implements it.
+type RelayMeter interface {
+	Allow(ctx context.Context, tenantID int64) (*int64, error)
+	Cap(ctx context.Context, tenantID int64) (*int64, error)
+}
+
+// RelayMoveChecker reports whether a TURN URL belongs to a draining relay
+// node. relaynode.Store implements it.
+type RelayMoveChecker interface {
+	Draining(ctx context.Context, turnURL string) (bool, error)
+}
+
 func registerRelay(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{
 		OperationID: "issueRelayCredentials",
 		Method:      http.MethodPost,
 		Path:        "/v1/relay/credentials",
 		Summary:     "Issue short-lived TURN-REST relay credentials",
-		Description: "Returns credentials plus the TURN URLs of the relay nodes that are currently eligible, " +
-			"preferring the requested region. Responds 503 when no relay node is eligible.",
+		Description: "Returns credentials plus the TURN URLs of one eligible relay node, the same node for every " +
+			"player of a match, preferring the requested region. Responds 503 when no relay node is eligible.",
 		Tags:     []string{"P2P & TURN Relay"},
 		Security: playerSecurity,
 	}, relayCredentials(d))
@@ -125,23 +139,13 @@ func relayCredentials(d Deps) func(context.Context, *relayCredentialsInput) (*re
 		}
 		// Picked before metering so a request with nowhere to dial never
 		// consumes the allowance.
-		sel, err := selectRelayNodes(ctx, d, in.Region)
+		sel, err := selectRelayNodesFor(ctx, d, in, tenantID, playerID)
 		if err != nil {
 			return nil, err
 		}
-		// Monthly session allowance: refuses only new issuance — in-flight
-		// TURN sessions are unaffected. It also resolves the tenant's per-node
-		// allocation cap, which the credential carries to the relay.
-		var allocCap *int64
-		if d.RelayMeter != nil {
-			if allocCap, err = d.RelayMeter.Allow(ctx, tenantID); err != nil {
-				var qe *quota.ErrQuotaExceeded
-				if errors.As(err, &qe) {
-					d.Metrics.QuotaRejection(qe.Axis)
-					return nil, huma.Error403Forbidden("relay session allowance for this month is used up")
-				}
-				return nil, huma.Error500InternalServerError("internal error")
-			}
+		allocCap, err := meterRelayIssue(ctx, d, in, tenantID)
+		if err != nil {
+			return nil, err
 		}
 		creds, err := d.RelayIssuer.IssueWithTenantCap(tenantID, playerID, allocCap)
 		if err != nil {
@@ -154,15 +158,63 @@ func relayCredentials(d Deps) func(context.Context, *relayCredentialsInput) (*re
 	}
 }
 
-// selectRelayNodes picks the relay URLs for one credential set. No eligible
-// node is a 503 with Retry-After of one probe interval, the soonest a node can
-// become eligible.
-func selectRelayNodes(ctx context.Context, d Deps, region string) (relaynode.Selection, error) {
+// meterRelayIssue applies the monthly session allowance, which refuses only
+// new issuance: in-flight TURN sessions are unaffected. It also resolves the
+// tenant's per-node allocation cap, which the credential carries to the relay.
+// A move off a draining relay is not a new session, so it reads the cap only.
+func meterRelayIssue(ctx context.Context, d Deps, in *relayCredentialsInput, tenantID int64) (*int64, error) {
+	if d.RelayMeter == nil {
+		return nil, nil
+	}
+	if in.MoveFrom != "" && d.RelayMoveChecker != nil {
+		draining, err := d.RelayMoveChecker.Draining(ctx, in.MoveFrom)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		if draining {
+			allocCap, err := d.RelayMeter.Cap(ctx, tenantID)
+			if err != nil {
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			return allocCap, nil
+		}
+	}
+	allocCap, err := d.RelayMeter.Allow(ctx, tenantID)
+	var qe *quota.ErrQuotaExceeded
+	if errors.As(err, &qe) {
+		d.Metrics.QuotaRejection(qe.Axis)
+		return nil, huma.Error403Forbidden("relay session allowance for this month is used up")
+	}
+	if err != nil {
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	return allocCap, nil
+}
+
+// selectRelayNodesFor picks the relay node for a request. The key is the match
+// when there is one, so a match's players share a relay, else the player. The
+// region is the requested one, else the server's.
+func selectRelayNodesFor(ctx context.Context, d Deps, in *relayCredentialsInput, tenantID, playerID int64) (relaynode.Selection, error) {
+	region := in.Region
+	if region == "" {
+		region = d.RelayRegion
+	}
+	key := fmt.Sprintf("p:%d:%d", tenantID, playerID)
+	if in.MatchID != "" {
+		key = "m:" + in.MatchID
+	}
+	return selectRelayNodes(ctx, d, region, key)
+}
+
+// selectRelayNodes picks the relay URLs for one credential set: one node,
+// stable per key. No eligible node is a 503 with Retry-After of one probe
+// interval, the soonest a node can become eligible.
+func selectRelayNodes(ctx context.Context, d Deps, region, key string) (relaynode.Selection, error) {
 	if d.RelayNodes == nil {
 		d.Metrics.RelayNoEligibleNodes()
 		return relaynode.Selection{}, noEligibleRelayNodes()
 	}
-	sel, err := d.RelayNodes.Select(ctx, region)
+	sel, err := d.RelayNodes.Select(ctx, region, key)
 	if errors.Is(err, relaynode.ErrNoEligibleNodes) {
 		d.Metrics.RelayNoEligibleNodes()
 		return relaynode.Selection{}, noEligibleRelayNodes()

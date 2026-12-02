@@ -91,6 +91,14 @@ components:
           type:
             - array
             - "null"
+        weight:
+          description: Share of new credentials the node gets, 0 to 100. Defaults to 100. 0 registers the node without sending it traffic.
+          examples:
+            - 0
+          format: int64
+          maximum: 100
+          minimum: 0
+          type: integer
       required:
         - region
         - turn_urls
@@ -1304,12 +1312,20 @@ components:
             - "2026-10-26T12:00:00Z"
           format: date-time
           type: string
+        weight:
+          examples:
+            - 100
+          format: int64
+          maximum: 100
+          minimum: 0
+          type: integer
       required:
         - id
         - region
         - turn_urls
         - lifecycle_url
         - state
+        - weight
         - eligible
         - last_probe_at
         - last_probe_ok
@@ -3254,6 +3270,20 @@ components:
         - player_id
         - expires_at
       type: object
+    SetRelayNodeWeightInputBody:
+      additionalProperties: false
+      properties:
+        weight:
+          description: Share of new credentials the node gets, 0 to 100.
+          examples:
+            - 10
+          format: int64
+          maximum: 100
+          minimum: 0
+          type: integer
+      required:
+        - weight
+      type: object
     Settings:
       additionalProperties: false
       properties:
@@ -3555,6 +3585,44 @@ paths:
       security:
         - PlatformAdminToken: []
       summary: Register a relay node
+      tags:
+        - Platform Admin
+  /v1/admin/relay-nodes/{id}:
+    patch:
+      description: Sets the share of new credentials a known node gets, 0 to 100. A retired node returns 404.
+      operationId: setRelayNodeWeight
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            examples:
+              - 7
+            format: int64
+            minimum: 1
+            type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetRelayNodeWeightInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlatformAdminToken: []
+      summary: Set a relay node's weight
       tags:
         - Platform Admin
   /v1/admin/relay-nodes/{id}/retire:
@@ -7530,7 +7598,7 @@ paths:
         - Project Management
   /v1/relay/credentials:
     post:
-      description: Returns credentials plus the TURN URLs of the relay nodes that are currently eligible, preferring the requested region. Responds 503 when no relay node is eligible.
+      description: Returns credentials plus the TURN URLs of one eligible relay node, the same node for every player of a match, preferring the requested region. Responds 503 when no relay node is eligible.
       operationId: issueRelayCredentials
       parameters:
         - explode: false
@@ -7540,12 +7608,20 @@ paths:
             examples:
               - mm_5f3a9c1d2e4b6a70
             type: string
-        - description: Preferred relay region, matched case-insensitively. With no eligible relay node in it, or when omitted, every eligible node is listed.
+        - description: TURN URL of the relay the client is moving off. When that relay is draining, the request does not count as a new relay session.
+          explode: false
+          in: query
+          name: move_from
+          schema:
+            description: TURN URL of the relay the client is moving off. When that relay is draining, the request does not count as a new relay session.
+            maxLength: 512
+            type: string
+        - description: Preferred relay region, matched case-insensitively. Defaults to the server region. With no eligible relay node in it, any region may serve.
           explode: false
           in: query
           name: region
           schema:
-            description: Preferred relay region, matched case-insensitively. With no eligible relay node in it, or when omitted, every eligible node is listed.
+            description: Preferred relay region, matched case-insensitively. Defaults to the server region. With no eligible relay node in it, any region may serve.
             examples:
               - us-east
             maxLength: 64

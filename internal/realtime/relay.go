@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 )
@@ -46,7 +47,9 @@ type Relay interface {
 type relayEnvelope struct {
 	TenantID  int64   `json:"t"`
 	PlayerIDs []int64 `json:"p"`
-	Message   Message `json:"m"`
+	// All sends the message to every socket on every host.
+	All     bool    `json:"a,omitempty"`
+	Message Message `json:"m"`
 }
 
 // WithRelay lets Push reach players whose socket is on another host. Run
@@ -106,6 +109,40 @@ func (h *Hub) relayTo(ctx context.Context, tenantID int64, playerIDs []int64, ms
 	return nil
 }
 
+// Broadcast sends msg to every socket on every host. With a relay it sends
+// one NOTIFY, and every host, this one too, queues it from its listener.
+// ponytail: it goes to every socket of every tenant; filter by region when
+// socket counts make that matter.
+func (h *Hub) Broadcast(ctx context.Context, msg Message) error {
+	if h.relay == nil {
+		data, err := json.Marshal(msg)
+		if err != nil {
+			return err
+		}
+		// The queue goroutines must outlive a short caller context.
+		h.enqueueAll(context.WithoutCancel(ctx), data)
+		return nil
+	}
+	raw, err := json.Marshal(relayEnvelope{All: true, Message: msg})
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxRelayPayload {
+		return ErrRelayTooLarge
+	}
+	return h.relay.Notify(ctx, relayChannel, string(raw))
+}
+
+// enqueueAll queues data for every socket on this host.
+func (h *Hub) enqueueAll(ctx context.Context, data []byte) {
+	h.mu.RLock()
+	keys := slices.Collect(maps.Keys(h.writers))
+	h.mu.RUnlock()
+	for _, key := range keys {
+		h.enqueueRelayed(ctx, key, data)
+	}
+}
+
 // RunRelay delivers messages relayed by other hosts to the sockets on this
 // host. It reconnects with backoff until ctx is done; the backoff resets after
 // a connection that stayed up longer than the longest wait. A message relayed
@@ -144,6 +181,10 @@ func (h *Hub) deliverRelayed(ctx context.Context, payload string) {
 	}
 	data, err := json.Marshal(env.Message)
 	if err != nil {
+		return
+	}
+	if env.All {
+		h.enqueueAll(ctx, data)
 		return
 	}
 	for _, id := range env.PlayerIDs {

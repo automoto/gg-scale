@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -147,6 +148,11 @@ func (f *relayNodesFixture) credentials(t *testing.T, region string) (int, relay
 	if region != "" {
 		path += "?region=" + region
 	}
+	return f.credentialsAt(t, path)
+}
+
+func (f *relayNodesFixture) credentialsAt(t *testing.T, path string) (int, relay.Credentials) {
+	t.Helper()
 	resp, body := authedReq(t, http.MethodPost, f.srv.URL+path, f.apiKey, f.access, nil)
 	var creds relay.Credentials
 	if resp.StatusCode == http.StatusOK {
@@ -410,7 +416,7 @@ func TestRelayNodes_should_serve_only_the_requested_region_when_it_has_a_node(t 
 	assert.Equal(t, []string{"turn:eu.example.com:3478"}, creds.URLs)
 }
 
-func TestRelayNodes_should_serve_every_eligible_node_for_an_unknown_region(t *testing.T) {
+func TestRelayNodes_should_serve_one_node_for_an_unknown_region(t *testing.T) {
 	f := newRelayNodesFixture(t, "relay-nodes-unknown")
 	f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:us.example.com:3478")
 	f.register(t, "eu-west", newFakeLifecycle(t, "active").url(), "turn:eu.example.com:3478")
@@ -418,10 +424,10 @@ func TestRelayNodes_should_serve_every_eligible_node_for_an_unknown_region(t *te
 
 	_, creds := f.credentials(t, "ap-south")
 
-	assert.Equal(t, []any{2, ""}, []any{len(creds.URLs), creds.Region})
+	assert.Len(t, creds.URLs, 1)
 }
 
-func TestRelayNodes_should_serve_every_eligible_node_without_a_region(t *testing.T) {
+func TestRelayNodes_should_serve_one_node_without_a_region(t *testing.T) {
 	f := newRelayNodesFixture(t, "relay-nodes-empty")
 	f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:us.example.com:3478")
 	f.register(t, "eu-west", newFakeLifecycle(t, "active").url(), "turn:eu.example.com:3478")
@@ -429,24 +435,23 @@ func TestRelayNodes_should_serve_every_eligible_node_without_a_region(t *testing
 
 	_, creds := f.credentials(t, "")
 
-	assert.ElementsMatch(t, []string{"turn:us.example.com:3478", "turn:eu.example.com:3478"}, creds.URLs)
+	assert.Contains(t, [][]string{{"turn:us.example.com:3478"}, {"turn:eu.example.com:3478"}}, creds.URLs)
 }
 
-func TestRelayNodes_should_shuffle_url_order_between_calls(t *testing.T) {
-	f := newRelayNodesFixture(t, "relay-nodes-shuffle")
+func TestRelayNodes_should_serve_the_same_node_to_the_same_player(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-sticky")
 	for _, host := range []string{"a", "b", "c"} {
 		f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:"+host+".example.com:3478")
 	}
 	f.probe(t)
-	orders := map[string]bool{}
+	_, first := f.credentials(t, "us-east")
+	require.Len(t, first.URLs, 1)
 
-	for range 8 {
+	for range 3 {
 		code, creds := f.credentials(t, "us-east")
 		require.Equal(t, http.StatusOK, code)
-		orders[strings.Join(creds.URLs, ",")] = true
+		assert.Equal(t, first.URLs, creds.URLs)
 	}
-
-	assert.Greater(t, len(orders), 1)
 }
 
 func TestRelayNodes_should_never_advertise_or_probe_a_retired_node(t *testing.T) {
@@ -500,4 +505,114 @@ func TestRelayNodes_should_report_eligibility_in_the_admin_list(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &out))
 	require.Len(t, out.Nodes, 1)
 	assert.True(t, out.Nodes[0].Eligible)
+}
+
+func (f *relayNodesFixture) registerBody(t *testing.T, body string) relaynode.Node {
+	t.Helper()
+	resp, out := f.admin(t, http.MethodPost, "/v1/admin/relay-nodes", body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(out))
+	var n relaynode.Node
+	require.NoError(t, json.Unmarshal(out, &n))
+	return n
+}
+
+func TestRelayNodes_should_register_with_weight_100_when_omitted(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-default")
+	body := fmt.Sprintf(`{"region":"us-east","turn_urls":["turn:a.example.com:3478"],"lifecycle_url":%q}`, newFakeLifecycle(t, "active").url())
+
+	n := f.registerBody(t, body)
+
+	assert.Equal(t, 100, n.Weight)
+}
+
+func TestRelayNodes_should_register_with_the_given_weight(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-given")
+	body := fmt.Sprintf(`{"region":"us-east","turn_urls":["turn:a.example.com:3478"],"lifecycle_url":%q,"weight":0}`, newFakeLifecycle(t, "active").url())
+
+	n := f.registerBody(t, body)
+
+	assert.Equal(t, 0, n.Weight)
+}
+
+func TestRelayNodes_should_set_the_weight(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-set")
+	id := f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:a.example.com:3478")
+
+	resp, body := f.admin(t, http.MethodPatch, fmt.Sprintf("/v1/admin/relay-nodes/%d", id), `{"weight":10}`)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var n relaynode.Node
+	require.NoError(t, json.Unmarshal(body, &n))
+	assert.Equal(t, 10, n.Weight)
+	nodes, err := f.store.List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	assert.Equal(t, 10, nodes[0].Weight)
+}
+
+func TestRelayNodes_should_refuse_a_weight_for_a_retired_node(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-retired")
+	id := f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:a.example.com:3478")
+	f.admin(t, http.MethodPost, fmt.Sprintf("/v1/admin/relay-nodes/%d/retire", id), "")
+
+	resp, _ := f.admin(t, http.MethodPatch, fmt.Sprintf("/v1/admin/relay-nodes/%d", id), `{"weight":10}`)
+
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+func TestRelayNodes_should_refuse_a_weight_of_101(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-nodes-weight-101")
+	id := f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:a.example.com:3478")
+
+	resp, _ := f.admin(t, http.MethodPatch, fmt.Sprintf("/v1/admin/relay-nodes/%d", id), `{"weight":101}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+}
+
+// newAtCapFixture returns a fixture whose tenant is at its monthly session allowance,
+// with one active node and one draining node.
+func newAtCapFixture(t *testing.T, name string) (f *relayNodesFixture, activeURL, drainingURL string) {
+	t.Helper()
+	f = newRelayNodesFixture(t, name, func(d *httpapi.Deps) {
+		d.RelayMeter = relaymeter.New(d.Pool, nil, "")
+		d.RelayMoveChecker = relaynode.NewStore(d.Pool)
+	})
+	_, err := f.c.bootstrapPool.Exec(t.Context(),
+		`UPDATE tenants SET enforce_quotas = true WHERE name = $1`, "tenant-"+name)
+	require.NoError(t, err)
+	_, err = f.c.bootstrapPool.Exec(t.Context(),
+		`INSERT INTO relay_session_usage (tenant_id, month, sessions)
+		 SELECT id, date_trunc('month', now() AT TIME ZONE 'UTC')::date, 1000 FROM tenants WHERE name = $1`,
+		"tenant-"+name)
+	require.NoError(t, err)
+	activeURL, _, activeLC := startLifecycleRelay(t, f.issuer)
+	f.register(t, "us-east", activeLC, activeURL)
+	drainingURL = "turn:draining.example.com:3478"
+	f.register(t, "us-east", newFakeLifecycle(t, "draining").url(), drainingURL)
+	f.probe(t)
+	return f, activeURL, drainingURL
+}
+
+func TestRelayNodes_should_issue_a_move_from_a_draining_relay_at_the_cap(t *testing.T) {
+	f, _, drainingURL := newAtCapFixture(t, "relay-move-cap")
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+url.QueryEscape(drainingURL))
+
+	assert.Equal(t, http.StatusOK, code)
+}
+
+func TestRelayNodes_should_refuse_a_move_from_an_active_relay_at_the_cap(t *testing.T) {
+	f, activeURL, _ := newAtCapFixture(t, "relay-move-active")
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+url.QueryEscape(activeURL))
+
+	assert.Equal(t, http.StatusForbidden, code)
+}
+
+func TestRelayNodes_should_refuse_a_move_from_an_unknown_relay_at_the_cap(t *testing.T) {
+	f, _, _ := newAtCapFixture(t, "relay-move-unknown")
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from=turn:unknown.example.com:3478")
+
+	assert.Equal(t, http.StatusForbidden, code)
 }

@@ -493,6 +493,18 @@ func authenticatedAllocate(
 	creds *relay.Credentials,
 ) (stun.Realm, stun.Nonce) {
 	t.Helper()
+	realm, nonce, _ := allocateRelayed(t, conn, dst, creds)
+	return realm, nonce
+}
+
+// allocateRelayed is authenticatedAllocate that also returns the relayed address.
+func allocateRelayed(
+	t *testing.T,
+	conn net.PacketConn,
+	dst net.Addr,
+	creds *relay.Credentials,
+) (stun.Realm, stun.Nonce, *net.UDPAddr) {
+	t.Helper()
 	challenge := transactSTUN(t, conn, dst, stun.MustBuild(
 		stun.TransactionID,
 		stun.NewType(stun.MethodAllocate, stun.ClassRequest),
@@ -511,7 +523,9 @@ func authenticatedAllocate(
 		requestedUDPTransport{},
 	))
 	require.Equal(t, stun.ClassSuccessResponse, response.Type.Class)
-	return realm, nonce
+	var relayed stun.XORMappedAddress
+	require.NoError(t, relayed.GetFromAs(response, stun.AttrXORRelayedAddress))
+	return realm, nonce, &net.UDPAddr{IP: relayed.IP, Port: relayed.Port}
 }
 
 func authenticatedRequest(

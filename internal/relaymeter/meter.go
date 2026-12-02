@@ -59,14 +59,9 @@ func (m *Meter) Allow(ctx context.Context, tenantID int64) (allocCap *int64, err
 		if err != nil {
 			return fmt.Errorf("relay meter: quota context: %w", err)
 		}
-		allowance = quota.Unlimited
-		if qc.EnforceQuotas {
-			limits, rerr := quota.ResolveSnapshot(int(qc.Tier), qc.Overrides)
-			if rerr != nil {
-				return rerr
-			}
-			allowance = limits.RelaySessionsPerMonth
-			allocCap = &limits.RelayAllocationsPerNode
+		allowance, allocCap, err = limitsFor(qc)
+		if err != nil {
+			return err
 		}
 		// A zero allowance blocks all issuance. Refuse before the upsert:
 		// its allowance predicate only guards the conflict update, so the
@@ -118,6 +113,36 @@ func (m *Meter) Allow(ctx context.Context, tenantID int64) (allocCap *int64, err
 		m.sendWarning(ctx, tenantID, warn100Email(allowance))
 	}
 	return allocCap, nil
+}
+
+// Cap returns the allocation cap Allow would return, without counting a
+// session or checking the allowance. A move off a draining relay uses it: the
+// session already exists, so it must not use the allowance again.
+func (m *Meter) Cap(ctx context.Context, tenantID int64) (*int64, error) {
+	var allocCap *int64
+	tctx := db.WithTenant(ctx, tenantID)
+	err := m.pool.Q(tctx, func(tx pgx.Tx) error {
+		qc, err := sqlcgen.New(tx).GetTenantQuotaContext(tctx)
+		if err != nil {
+			return fmt.Errorf("relay meter: quota context: %w", err)
+		}
+		_, allocCap, err = limitsFor(qc)
+		return err
+	})
+	return allocCap, err
+}
+
+// limitsFor resolves the monthly allowance and the allocation cap. The cap is
+// nil for a tenant without enforce_quotas.
+func limitsFor(qc sqlcgen.GetTenantQuotaContextRow) (allowance int64, allocCap *int64, err error) {
+	if !qc.EnforceQuotas {
+		return quota.Unlimited, nil, nil
+	}
+	limits, err := quota.ResolveSnapshot(int(qc.Tier), qc.Overrides)
+	if err != nil {
+		return 0, nil, err
+	}
+	return limits.RelaySessionsPerMonth, &limits.RelayAllocationsPerNode, nil
 }
 
 // monthStart is the UTC first-of-month key for the usage row.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -111,4 +112,16 @@ func TestEmbeddedRelayNode_should_advertise_the_configured_urls(t *testing.T) {
 	n := embeddedRelayNode(urls, "203.0.113.10", 3478)
 
 	assert.Equal(t, urls, n.TURNURLs)
+}
+
+func TestRelayDrainNotice_should_build_the_relay_draining_message(t *testing.T) {
+	n := relaynode.Node{ID: 7, TURNURLs: []string{"turn:relay-1.example.com:3478?transport=udp"}}
+	moveBy := time.Date(2026, 12, 1, 5, 10, 0, 0, time.FixedZone("EST", -5*3600))
+
+	msg, err := relayDrainNotice(n, moveBy)
+
+	require.NoError(t, err)
+	raw, err := json.Marshal(msg)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"relay.draining","payload":{"turn_urls":["turn:relay-1.example.com:3478?transport=udp"],"move_by":"2026-12-01T10:10:00Z"}}`, string(raw))
 }

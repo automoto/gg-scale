@@ -28,6 +28,16 @@ func TestLoadRelayParsesDefaults(t *testing.T) {
 	assert.Equal(t, 3478, rc.UDPPort)
 	assert.Equal(t, "ggscale", rc.Realm)
 	assert.Equal(t, 5*time.Minute, rc.CredTTL)
+	assert.Equal(t, 24*time.Hour, rc.MaxSession)
+}
+
+func TestRelayConfig_should_refuse_a_max_session_shorter_than_the_credential_ttl(t *testing.T) {
+	setRelayEnv(t, strings.Repeat("a", 32), "203.0.113.10")
+	t.Setenv("RELAY_MAX_SESSION", "1m")
+
+	_, err := config.LoadRelay()
+
+	assert.ErrorContains(t, err, "RELAY_MAX_SESSION")
 }
 
 func TestLoadRelayRejectsShortSecret(t *testing.T) {

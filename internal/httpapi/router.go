@@ -41,7 +41,6 @@ import (
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/realtime"
 	"github.com/automoto/gg-scale/internal/relay"
-	"github.com/automoto/gg-scale/internal/relaymeter"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/serverlist"
 	"github.com/automoto/gg-scale/internal/steamauth"
@@ -172,6 +171,9 @@ type Deps struct {
 	// RelayNodes picks the relay URLs each credential set lists. nil lists
 	// none, so credential requests get 503.
 	RelayNodes RelayNodeSelector
+	// RelayRegion is the relay region used when a credential request names
+	// none. It is the server's APP_REGION.
+	RelayRegion string
 	// RelayNodeAdmin backs the platform-admin relay node routes. They mount
 	// only when it and PlatformAdminToken are both set.
 	RelayNodeAdmin RelayNodeAdmin
@@ -180,7 +182,10 @@ type Deps struct {
 	PlatformAdminToken string
 	// RelayMeter enforces the per-class monthly relay-session allowance at
 	// credential issuance. nil disables metering (unit tests).
-	RelayMeter *relaymeter.Meter
+	RelayMeter RelayMeter
+	// RelayMoveChecker says whether a TURN URL belongs to a draining node.
+	// nil treats every move_from as a new session.
+	RelayMoveChecker RelayMoveChecker
 
 	ControlPanel          controlpanel.Config
 	ControlPanelBootstrap *controlpanel.Bootstrap

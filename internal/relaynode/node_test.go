@@ -14,6 +14,22 @@ func validSpec() relaynode.Spec {
 		Region:       "us-east",
 		TURNURLs:     []string{"turn:relay-1.example.com:3478?transport=udp"},
 		LifecycleURL: "http://10.0.0.5:9091/lifecycle",
+		Weight:       100,
+	}
+}
+
+func TestSpec_Validate_should_refuse_a_weight_outside_0_to_100(t *testing.T) {
+	for _, w := range []int{-1, 101} {
+		spec := validSpec()
+		spec.Weight = w
+
+		assert.ErrorIs(t, spec.Validate(), relaynode.ErrInvalid, "weight %d", w)
+	}
+	for _, w := range []int{0, 100} {
+		spec := validSpec()
+		spec.Weight = w
+
+		assert.NoError(t, spec.Validate(), "weight %d", w)
 	}
 }
 

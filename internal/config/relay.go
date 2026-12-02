@@ -24,6 +24,10 @@ type RelayConfig struct {
 	CredTTL          time.Duration `env:"RELAY_CRED_TTL" envDefault:"5m"`
 	LogLevel         string        `env:"LOG_LEVEL" envDefault:"info"`
 
+	// MaxSession is how long after its credential expires a relayed session
+	// can still refresh. New allocations always need an unexpired credential.
+	MaxSession time.Duration `env:"RELAY_MAX_SESSION" envDefault:"24h"`
+
 	// TCP/TLS transports (M3). A port of 0 leaves that transport off. TLS
 	// requires both a cert and key file.
 	TCPPort     int    `env:"RELAY_TCP_PORT" envDefault:"0"`
@@ -124,6 +128,9 @@ func (rc *RelayConfig) validate() error {
 	}
 	if rc.CredTTL <= 0 {
 		return fmt.Errorf("RELAY_CRED_TTL %q: must be a positive duration", rc.CredTTL)
+	}
+	if rc.MaxSession < rc.CredTTL {
+		return fmt.Errorf("RELAY_MAX_SESSION %q: must be >= RELAY_CRED_TTL (%s)", rc.MaxSession, rc.CredTTL)
 	}
 	if rc.TCPPort != 0 {
 		if err := checkPort("RELAY_TCP_PORT", rc.TCPPort); err != nil {

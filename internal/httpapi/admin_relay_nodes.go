@@ -17,7 +17,7 @@ var platformAdminSecurity = []map[string][]string{{"PlatformAdminToken": {}}}
 // RelayNodeSelector picks the relay URLs for a credential request.
 // relaynode.Selector implements it.
 type RelayNodeSelector interface {
-	Select(ctx context.Context, region string) (relaynode.Selection, error)
+	Select(ctx context.Context, region, key string) (relaynode.Selection, error)
 }
 
 // RelayNodeAdmin is the relay node registry the admin routes manage.
@@ -26,6 +26,7 @@ type RelayNodeAdmin interface {
 	Create(ctx context.Context, spec relaynode.Spec) (relaynode.Node, error)
 	List(ctx context.Context) ([]relaynode.Node, error)
 	Retire(ctx context.Context, id int64) (relaynode.Node, error)
+	SetWeight(ctx context.Context, id int64, weight int) (relaynode.Node, error)
 }
 
 type createRelayNodeInput struct {
@@ -33,6 +34,14 @@ type createRelayNodeInput struct {
 		Region       string   `json:"region" minLength:"1" maxLength:"64" example:"us-east" doc:"Region clients ask for with ?region=. Lowercase letters, digits and dashes."`
 		TURNURLs     []string `json:"turn_urls" minItems:"1" maxItems:"16" example:"turn:relay-1.example.com:3478?transport=udp" doc:"turn: or turns: URIs clients dial, in preference order."`
 		LifecycleURL string   `json:"lifecycle_url" minLength:"1" maxLength:"2048" example:"http://10.0.0.5:9091/lifecycle" doc:"The node's GET /lifecycle URL, reachable from the API servers."`
+		Weight       *int     `json:"weight,omitempty" minimum:"0" maximum:"100" example:"0" doc:"Share of new credentials the node gets, 0 to 100. Defaults to 100. 0 registers the node without sending it traffic."`
+	}
+}
+
+type setRelayNodeWeightInput struct {
+	ID   int64 `path:"id" minimum:"1" example:"7"`
+	Body struct {
+		Weight int `json:"weight" minimum:"0" maximum:"100" example:"10" doc:"Share of new credentials the node gets, 0 to 100."`
 	}
 }
 
@@ -61,10 +70,15 @@ func registerAdminRelayNodes(api huma.API, d Deps) {
 		Security:      platformAdminSecurity,
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *createRelayNodeInput) (*relayNodeOutput, error) {
+		weight := relaynode.MaxWeight
+		if in.Body.Weight != nil {
+			weight = *in.Body.Weight
+		}
 		n, err := d.RelayNodeAdmin.Create(ctx, relaynode.Spec{
 			Region:       in.Body.Region,
 			TURNURLs:     in.Body.TURNURLs,
 			LifecycleURL: in.Body.LifecycleURL,
+			Weight:       weight,
 		})
 		if err != nil {
 			return nil, relayNodeError(err)
@@ -90,6 +104,21 @@ func registerAdminRelayNodes(api huma.API, d Deps) {
 			out.Body.Nodes = []relaynode.Node{}
 		}
 		return out, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "setRelayNodeWeight",
+		Method:      http.MethodPatch,
+		Path:        "/v1/admin/relay-nodes/{id}",
+		Summary:     "Set a relay node's weight",
+		Description: "Sets the share of new credentials a known node gets, 0 to 100. A retired node returns 404.",
+		Tags:        []string{"Platform Admin"},
+		Security:    platformAdminSecurity,
+	}, func(ctx context.Context, in *setRelayNodeWeightInput) (*relayNodeOutput, error) {
+		n, err := d.RelayNodeAdmin.SetWeight(ctx, in.ID, in.Body.Weight)
+		if err != nil {
+			return nil, relayNodeError(err)
+		}
+		return &relayNodeOutput{Body: n}, nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "retireRelayNode",

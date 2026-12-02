@@ -30,6 +30,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pion/stun/v4"
 )
 
 // credentialClockSkew is the clock difference allowed between the issuer and
@@ -75,6 +77,10 @@ type Issuer struct {
 	now      func() time.Time
 
 	tenantCapInCreds bool
+
+	// maxSession is how long after expiry a credential still refreshes an
+	// existing allocation. 0 refuses an expired credential for every method.
+	maxSession time.Duration
 }
 
 // NewIssuer returns an Issuer with a single shared secret and realm. ttl is
@@ -116,6 +122,14 @@ func kidFor(secret string) string {
 // credentials so WebRTC clients can gather direct server-reflexive candidates.
 func (i *Issuer) SetSTUNURLs(urls []string) { i.stunURLs = urls }
 
+// WithMaxSession lets Refresh, CreatePermission and ChannelBind accept a
+// credential up to d past its expiry, so a relayed session can outlive the
+// credential TTL. Allocate always needs an unexpired credential.
+func (i *Issuer) WithMaxSession(d time.Duration) *Issuer {
+	i.maxSession = d
+	return i
+}
+
 // SetTenantCapInCredentials turns on the tenant-cap username field. Leave it
 // off until every relay node accepts the field.
 func (i *Issuer) SetTenantCapInCredentials(on bool) { i.tenantCapInCreds = on }
@@ -154,7 +168,7 @@ func (i *Issuer) IssueWithTenantCap(tenantID, playerID int64, allocCap *int64) (
 // HMAC key itself); Verify is the standalone entrypoint for verifying a
 // credential pair out of band — e.g. an external relay or a conformance test.
 func (i *Issuer) Verify(username, password string) (int64, int64, error) {
-	tenantID, playerID, _, _, err := i.parseUsername(username)
+	tenantID, playerID, _, _, err := i.parseUsername(username, 0)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -169,9 +183,15 @@ func (i *Issuer) Verify(username, password string) (int64, int64, error) {
 // authForUsername resolves a valid TURN-REST username to its stable allocation
 // subject and HMAC password. The full username remains part of the integrity
 // key, while the subject deliberately excludes its expiry and signing-key id so
-// renewed credentials continue to control the same live allocation.
-func (i *Issuer) authForUsername(username string) (tenantID, playerID int64, password string, ok bool) {
-	tenantID, playerID, _, kid, err := i.parseUsername(username)
+// renewed credentials continue to control the same live allocation. Requests
+// on an existing allocation accept an expired credential within maxSession.
+func (i *Issuer) authForUsername(username string, method stun.Method) (tenantID, playerID int64, password string, ok bool) {
+	var grace time.Duration
+	switch method {
+	case stun.MethodRefresh, stun.MethodCreatePermission, stun.MethodChannelBind:
+		grace = i.maxSession
+	}
+	tenantID, playerID, _, kid, err := i.parseUsername(username, grace)
 	if err != nil {
 		return 0, 0, "", false
 	}
@@ -184,7 +204,8 @@ func (i *Issuer) authForUsername(username string) (tenantID, playerID int64, pas
 
 // tenantAllocCap returns the tenant, the credential expiry and its allocation
 // cap from a username. Call it only from pion's OnAuth with verdict true:
-// AuthHandler has checked expiry and pion has verified the HMAC. It does not
+// AuthHandler has checked expiry (with the max-session grace for requests on
+// an existing allocation) and pion has verified the HMAC. It does not
 // check expiry again, so a credential that expires between the two still has
 // its cap recorded.
 func (i *Issuer) tenantAllocCap(username string) (tenantID, expires int64, allocCap *int64, ok bool) {
@@ -213,16 +234,16 @@ func parseAllocationUserID(userID string) (tenantID, playerID int64, ok bool) {
 }
 
 // parseUsername splits and validates the "expires:tenant:player:kid[:cap]"
-// username, returning ErrCredentialsExpired past the encoded expiry and
-// ErrCredentialsInvalid on any structural problem or an expiry more than
-// max(1h, ttl) plus credentialClockSkew away. allocCap is nil when absent.
-func (i *Issuer) parseUsername(username string) (tenantID, playerID int64, allocCap *int64, kid string, err error) {
+// username, returning ErrCredentialsExpired more than grace past the encoded
+// expiry and ErrCredentialsInvalid on any structural problem or an expiry more
+// than max(1h, ttl) plus credentialClockSkew away. allocCap is nil when absent.
+func (i *Issuer) parseUsername(username string, grace time.Duration) (tenantID, playerID int64, allocCap *int64, kid string, err error) {
 	expires, tenantID, playerID, allocCap, kid, err := parseUsernameFields(username)
 	if err != nil {
 		return 0, 0, nil, "", err
 	}
 	now := i.now().Unix()
-	if now > expires {
+	if now > expires+int64(grace.Seconds()) {
 		return 0, 0, nil, "", ErrCredentialsExpired
 	}
 	// Bound the lifetime so a forged or misissued credential cannot last forever.

@@ -11,9 +11,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/relay"
@@ -141,4 +144,98 @@ func writeCertPair(t *testing.T, certFile, keyFile string, serial int64) {
 
 	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
 	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
+}
+
+// fakeClockIssuer returns a 5m-TTL issuer with a 24h max session whose clock
+// moves only when advance is called. The clock is atomic because the server
+// reads it from its own goroutines.
+func fakeClockIssuer(secret string) (iss *relay.Issuer, advance func(time.Duration)) {
+	var now atomic.Int64
+	now.Store(time.Now().Unix())
+	iss = relay.NewIssuer(secret, "ggscale", 5*time.Minute).WithMaxSession(24 * time.Hour)
+	relay.SetIssuerClock(iss, func() time.Time { return time.Unix(now.Load(), 0) })
+	return iss, func(d time.Duration) { now.Add(int64(d / time.Second)) }
+}
+
+func dialRelay(t *testing.T, addr string) (net.PacketConn, net.Addr) {
+	t.Helper()
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	dst, err := net.ResolveUDPAddr("udp4", addr)
+	require.NoError(t, err)
+	return conn, dst
+}
+
+type dataAttr []byte
+
+func (d dataAttr) AddTo(m *stun.Message) error {
+	m.Add(stun.AttrData, d)
+	return nil
+}
+
+func TestServer_should_keep_an_allocation_alive_past_the_credential_ttl(t *testing.T) {
+	const secret = "long-session-test-secret-32-bytes!"
+	iss, advance := fakeClockIssuer(secret)
+	addr, _ := startLimitedRelay(t, relay.ServerConfig{Issuer: iss})
+	conn, dst := dialRelay(t, addr)
+	credsA, err := iss.Issue(1, 100)
+	require.NoError(t, err)
+	realm, nonce, relayedA := allocateRelayed(t, conn, dst, credsA)
+
+	advance(30 * time.Minute)
+	refresh := transactSTUN(t, conn, dst, authenticatedRequest(stun.MethodRefresh, credsA, realm, nonce))
+	require.Equal(t, stun.ClassSuccessResponse, refresh.Type.Class)
+
+	credsB, err := iss.Issue(1, 200)
+	require.NoError(t, err)
+	clientB := newTURNClient(t, addr, credsB)
+	relayB, err := clientB.Allocate()
+	require.NoError(t, err)
+	require.NoError(t, clientB.CreatePermission(relayedA))
+	peerB := relayB.LocalAddr().(*net.UDPAddr)
+	permission := transactSTUN(t, conn, dst, authenticatedRequest(
+		stun.MethodCreatePermission, credsA, realm, nonce,
+		xorPeerAddress{IP: peerB.IP, Port: peerB.Port},
+	))
+	require.Equal(t, stun.ClassSuccessResponse, permission.Type.Class)
+
+	send := stun.MustBuild(
+		stun.TransactionID,
+		stun.NewType(stun.MethodSend, stun.ClassIndication),
+		xorPeerAddress{IP: peerB.IP, Port: peerB.Port},
+		dataAttr("still relaying"),
+		stun.Fingerprint,
+	)
+	_, err = conn.WriteTo(send.Raw, dst)
+	require.NoError(t, err)
+
+	buf := make([]byte, 1500)
+	require.NoError(t, relayB.SetReadDeadline(time.Now().Add(3*time.Second)))
+	n, _, err := relayB.ReadFrom(buf)
+	require.NoError(t, err)
+	assert.Equal(t, "still relaying", string(buf[:n]))
+}
+
+func TestServer_should_keep_the_tenant_cap_after_the_credential_expires(t *testing.T) {
+	const secret = "tenant-cap-session-secret-32-bytes"
+	iss, advance := fakeClockIssuer(secret)
+	iss.SetTenantCapInCredentials(true)
+	addr, _ := startLimitedRelay(t, relay.ServerConfig{MaxAllocationsPerTenant: 2000, Issuer: iss})
+	first, err := iss.IssueWithTenantCap(7, 1, capOf(2))
+	require.NoError(t, err)
+	second, err := iss.IssueWithTenantCap(7, 2, capOf(2))
+	require.NoError(t, err)
+	conn, dst := dialRelay(t, addr)
+	realm, nonce := authenticatedAllocate(t, conn, dst, first)
+	require.Equal(t, stun.ClassSuccessResponse, rawAllocate(t, addr, second).Type.Class)
+
+	advance(6 * time.Minute)
+	refresh := transactSTUN(t, conn, dst, authenticatedRequest(stun.MethodRefresh, first, realm, nonce))
+	require.Equal(t, stun.ClassSuccessResponse, refresh.Type.Class)
+	// No cap field, so only the cap recorded from the expired credentials applies.
+	fresh, err := iss.Issue(7, 3)
+	require.NoError(t, err)
+
+	assert.Equal(t, stun.CodeAllocQuotaReached, errorCode(t, rawAllocate(t, addr, fresh)))
 }

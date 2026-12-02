@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
@@ -77,6 +77,12 @@ func main() {
 		case "relay":
 			if err := runRelayCommand(); err != nil {
 				slog.Error("relay command failed", "error", err)
+				os.Exit(1)
+			}
+			return
+		case "turn-check":
+			if err := runTurnCheck(context.Background(), os.Args[2:], os.Getenv, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 			return
@@ -164,95 +170,34 @@ func runMigrateCommand(args []string) error {
 	}
 }
 
-// runRelayCommand runs the standalone TURN relay process (`ggscale-server
-// relay`): only the pion listener, no database / HTTP API / matchmaker. It is
-// the process deployed on a dedicated relay VM. The credential issuer is built
-// solely so the TURN AuthHandler can verify incoming usernames — this node
-// never mints credentials for clients (the app hosts do).
-func runRelayCommand() error {
-	rc, err := config.LoadRelay()
+// relayDrainNotice is the realtime message that tells clients to move off a
+// draining relay before moveBy.
+func relayDrainNotice(n relaynode.Node, moveBy time.Time) (realtime.Message, error) {
+	payload, err := json.Marshal(struct {
+		TURNURLs []string `json:"turn_urls"`
+		MoveBy   string   `json:"move_by"`
+	}{n.TURNURLs, moveBy.UTC().Format(time.RFC3339)})
 	if err != nil {
-		return err
+		return realtime.Message{}, err
 	}
-	logger := newLogger(rc.LogLevel)
-	slog.SetDefault(logger)
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	issuer := relay.NewIssuerWithSecrets(rc.Secrets(), rc.Realm, rc.CredTTL)
-	srv, err := relay.NewServer(relay.ServerConfig{
-		PublicIP:             rc.PublicIP,
-		BindAddr:             rc.BindAddr,
-		BindPort:             rc.UDPPort,
-		TCPPort:              rc.TCPPort,
-		TLSPort:              rc.TLSPort,
-		TLSCertFile:          rc.TLSCertFile,
-		TLSKeyFile:           rc.TLSKeyFile,
-		RelayMinPort:         rc.MinPort,
-		RelayMaxPort:         rc.MaxPort,
-		MaxAllocations:       rc.MaxAllocations,
-		PlayerAllocPerMinute: rc.PlayerAllocPerMinute,
-		PlayerAllocBurst:     rc.PlayerAllocBurst,
-		AllowPrivatePeers:    rc.AllowPrivatePeers,
-		Logger:               logger,
-		Issuer:               issuer,
-
-		MaxAllocationsPerPlayer: rc.MaxAllocationsPerPlayer,
-		MaxAllocationsPerTenant: rc.MaxAllocationsPerTenant,
-		AllocationMaxBPS:        rc.AllocationMaxBPS,
-	})
-	if err != nil {
-		return fmt.Errorf("relay: %w", err)
-	}
-	defer func() { _ = srv.Close() }()
-	logger.Info("standalone relay listening",
-		"public_ip", rc.PublicIP, "bind", rc.BindAddr, "udp_port", rc.UDPPort,
-		"tcp_port", rc.TCPPort, "tls_port", rc.TLSPort, "realm", rc.Realm,
-		"relay_min_port", rc.MinPort, "relay_max_port", rc.MaxPort,
-		"max_allocations", rc.MaxAllocations,
-		"max_allocations_per_player", rc.MaxAllocationsPerPlayer,
-		"max_allocations_per_tenant", rc.MaxAllocationsPerTenant,
-		"allocation_max_bps", rc.AllocationMaxBPS)
-
-	lc := newRelayLifecycle(rc, srv)
-	stopHealth, err := startRelayHealth(rc, srv, lc, logger)
-	if err != nil {
-		return err
-	}
-	if stopHealth != nil {
-		defer stopHealth()
-	}
-	lc.MarkReady()
-
-	<-ctx.Done()
-	// Restore default signal handling: a second SIGTERM or SIGINT kills the
-	// process at once and skips the rest of shutdown.
-	stop()
-	logger.Info("relay draining", "drain_timeout", rc.DrainTimeout.String(), "active_allocations", srv.ActiveAllocations())
-	remaining := lc.Shutdown(rc.DrainTimeout)
-	logger.Info("relay shutting down", "remaining_allocations", remaining)
-	return nil
+	return realtime.Message{Type: "relay.draining", Payload: payload}, nil
 }
 
-// newRelayLifecycle builds the relay node's lifecycle controller: draining
-// refuses new TURN allocations, and the work a drain waits on is the live
-// allocations.
-func newRelayLifecycle(rc *config.RelayConfig, srv *relay.Server) *lifecycle.Controller {
-	return lifecycle.New(lifecycle.Config{
-		Role:      "relay",
-		Commit:    buildCommit(),
-		Token:     rc.LifecycleToken,
-		ReadToken: rc.LifecycleReadToken,
-		Work:      srv,
-		Details: func() map[string]any {
-			return map[string]any{
-				"active_allocations": srv.ActiveAllocations(),
-				"public_ip":          srv.PublicIP(),
-				"transports":         srv.Transports(),
-			}
-		},
-	})
+// relayDrainBroadcaster sends the relay.draining notice to every connected
+// player.
+type relayDrainBroadcaster struct {
+	hub    *realtime.Hub
+	logger *slog.Logger
+}
+
+func (b relayDrainBroadcaster) RelayDraining(ctx context.Context, n relaynode.Node, moveBy time.Time) {
+	msg, err := relayDrainNotice(n, moveBy)
+	if err == nil {
+		err = b.hub.Broadcast(ctx, msg)
+	}
+	if err != nil {
+		b.logger.WarnContext(ctx, "relay.draining notice not sent", "node_id", n.ID, "err", err)
+	}
 }
 
 // embeddedRelayNode is the relay running inside the API server, advertised
@@ -303,72 +248,6 @@ func registerRelayServerMetrics(reg prometheus.Registerer, srv *relay.Server) {
 		Name: "ggscale_relay_bandwidth_dropped_packets_total",
 		Help: "Relayed packets dropped by the per-allocation bandwidth limit, both directions.",
 	}, func() float64 { return float64(srv.BandwidthDropped()) }))
-}
-
-// startRelayHealth serves /healthz, /metrics and the lifecycle routes for the
-// monitoring host and deploy tooling to reach the relay node over the tailnet.
-// Returns (nil, nil) when no address is configured, and a non-nil error if the
-// listener can't bind — so a bad or in-use RELAY_HEALTH_ADDR fails the process
-// fast rather than silently leaving the scrape target down.
-func startRelayHealth(rc *config.RelayConfig, srv *relay.Server, lc *lifecycle.Controller, logger *slog.Logger) (func(), error) {
-	if rc.HealthAddr == "" {
-		return nil, nil
-	}
-	mux, err := relayHealthMux(rc, srv, lc)
-	if err != nil {
-		return nil, err
-	}
-
-	ln, err := net.Listen("tcp", rc.HealthAddr)
-	if err != nil {
-		return nil, fmt.Errorf("relay health server: bind %s: %w", rc.HealthAddr, err)
-	}
-	srvHTTP := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-	go func() {
-		if serr := srvHTTP.Serve(ln); serr != nil && !errors.Is(serr, http.ErrServerClosed) {
-			logger.Error("relay health server", "error", serr)
-		}
-	}()
-	logger.Info("relay health server listening", "addr", rc.HealthAddr)
-	return func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srvHTTP.Shutdown(shutdownCtx)
-	}, nil
-}
-
-// relayHealthMux builds the relay health listener's routes: /healthz
-// (liveness, open), /metrics (behind rc.MetricsToken when set), and the
-// shared lifecycle routes.
-func relayHealthMux(rc *config.RelayConfig, srv *relay.Server, lc *lifecycle.Controller) (*http.ServeMux, error) {
-	reg := prometheus.NewRegistry()
-	reg.MustRegister(collectors.NewGoCollector())
-	reg.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
-	up := prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "ggscale_relay_up",
-		Help: "1 while the standalone relay process is serving.",
-	})
-	up.Set(1)
-	reg.MustRegister(up)
-	registerRelayServerMetrics(reg, srv)
-	observability.RegisterBuildInfo(reg, release, buildCommit())
-	if err := lc.Register(reg); err != nil {
-		return nil, fmt.Errorf("relay lifecycle metrics: %w", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "ok\n")
-	})
-	mux.Handle("/metrics", lifecycle.RequireBearer(rc.MetricsToken, promhttp.HandlerFor(reg, promhttp.HandlerOpts{})))
-	lc.Mount(mux)
-	return mux, nil
 }
 
 func run() error {
@@ -554,7 +433,7 @@ func run() error {
 		logger.Warn("p2p relay disabled: FEATURE_P2P_RELAY_ENABLED=false")
 	}
 	if cfg.FeatureP2PRelayEnabled && cfg.RelaySharedSecret != "" {
-		relayIssuer = relay.NewIssuerWithSecrets(cfg.RelaySecrets(), cfg.RelayRealm, cfg.RelayCredTTL)
+		relayIssuer = relay.NewIssuerWithSecrets(cfg.RelaySecrets(), cfg.RelayRealm, cfg.RelayCredTTL).WithMaxSession(cfg.RelayMaxSession)
 		relayIssuer.SetSTUNURLs(cfg.RelaySTUNURLs)
 		relayIssuer.SetTenantCapInCredentials(cfg.RelayCredTenantCap)
 		var embedded *relaynode.Node
@@ -612,7 +491,8 @@ func run() error {
 	}
 	// River stops only through its graceful Stop in stopRiver, so its context
 	// never cancels.
-	relayMonitor := relaynode.NewMonitor(relayNodes, relaynode.NewProber(cfg.RelayProbeToken, relaynode.DefaultProbeTimeout), logger)
+	relayMonitor := relaynode.NewMonitor(relayNodes, relaynode.NewProber(cfg.RelayProbeToken, relaynode.DefaultProbeTimeout), logger).
+		WithDrainNotifier(relayDrainBroadcaster{hub: hub, logger: logger})
 	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, fleetMgr, m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
 	if stopRiver != nil {
 		defer stopRiver()
@@ -739,6 +619,7 @@ func run() error {
 		ServerList:   serverListRegistry,
 		RelayIssuer:  relayIssuer,
 		RelayNodes:   relaySelector,
+		RelayRegion:  cfg.AppRegion,
 		RelayMeter:   relaymeter.New(appPool, m, cfg.MailFrom),
 		ControlPanel: controlpanel.Config{
 			Mount:                      cfg.ControlPanelEnabled,
@@ -804,6 +685,7 @@ func run() error {
 		EntitlementAPIToken:             entitlementToken,
 		PlatformAdminToken:              cfg.PlatformAdminToken,
 		RelayNodeAdmin:                  relayNodes,
+		RelayMoveChecker:                relayNodes,
 		ManagementAPIEnabled:            cfg.FeatureManagementAPIEnabled,
 		ManagementTokenRatePerSecond:    float64(cfg.ManagementTokenRatePerSecond),
 		ManagementTokenBurst:            float64(cfg.ManagementTokenRateBurst),

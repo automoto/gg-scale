@@ -913,6 +913,8 @@ type Querier interface {
 	RecordRelayNodeProbe(ctx context.Context, arg RecordRelayNodeProbeParams) (RecordRelayNodeProbeRow, error)
 	// Single use: the row is deleted as it is read. Runs with no tenant set.
 	RedeemRealtimeTicket(ctx context.Context, ticketHash []byte) (RedeemRealtimeTicketRow, error)
+	// True when a known node that reports draining lists the TURN URL.
+	RelayNodeDraining(ctx context.Context, turnUrl string) (bool, error)
 	ReleaseAllocation(ctx context.Context, id int64) error
 	// Worker-driven release of one failed group: the resolver (allocator,
 	// session creator) failed. Bump allocation_attempts; flip to 'failed' on
@@ -1106,6 +1108,8 @@ type Querier interface {
 	SetPlayerVerificationCodeByID(ctx context.Context, arg SetPlayerVerificationCodeByIDParams) error
 	SetProjectPublicJoining(ctx context.Context, arg SetProjectPublicJoiningParams) error
 	SetPublicSignupEnabled(ctx context.Context, arg SetPublicSignupEnabledParams) error
+	// No row for an unknown or retired node.
+	SetRelayNodeWeight(ctx context.Context, arg SetRelayNodeWeightParams) (RelayNode, error)
 	// Flip the per-tenant enforcement flag. Used by provisioning when the operator
 	// has enabled quota enforcement for new tenants. player_count is maintained
 	// for unenforced tenants too, so flipping this on later is safe as long as
