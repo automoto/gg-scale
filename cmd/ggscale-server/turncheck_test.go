@@ -296,3 +296,25 @@ func TestTurnCheckSecret_should_fail_when_the_file_is_unreadable(t *testing.T) {
 
 	require.Error(t, err)
 }
+
+func TestRunTurnCheck_should_stop_at_the_deadline_when_a_later_permission_is_lost(t *testing.T) {
+	seen := 0
+	a := startDropProxy(t, startTurnCheckRelay(t), func(p []byte) bool {
+		if turnMethod(p) != methodCreatePermission {
+			return false
+		}
+		seen++
+		return seen > 1
+	})
+	b := startTurnCheckRelay(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+
+	err := runTurnCheck(ctx, []string{a, b}, turnCheckEnv(turnCheckTestSecret), &bytes.Buffer{})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "timeout")
+	assert.Contains(t, err.Error(), "send a to b")
+	assert.Less(t, time.Since(start), 4*time.Second)
+}

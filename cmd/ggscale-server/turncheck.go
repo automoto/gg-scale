@@ -24,7 +24,7 @@ const (
 	turnCheckResend  = 300 * time.Millisecond
 )
 
-// runTurnCheck proves relay A can allocate and pass UDP to relay B
+// runTurnCheck proves two relays can allocate and pass UDP to each other, in both directions
 // (`ggscale-server turn-check <turn-url-a> <turn-url-b>`). The secret and realm
 // come from the environment, never from arguments.
 //
@@ -55,18 +55,18 @@ func runTurnCheck(ctx context.Context, args []string, getenv func(string) string
 	if err != nil {
 		return fail("allocate a", err)
 	}
-	defer func() { connA.Close(ctx.Err() != nil) }()
+	defer connA.Close()
 	connB, relayedB, err := turnCheckAllocate(ctx, args[1], creds)
 	if err != nil {
 		return fail("allocate b", err)
 	}
-	defer func() { connB.Close(ctx.Err() != nil) }()
+	defer connB.Close()
 
-	if err := connA.permit(ctx, relayedB); err != nil {
-		return fail("permission", err)
+	if err := bounded(ctx, func() error { return connA.client.CreatePermission(relayedB) }); err != nil {
+		return fail("permission a", err)
 	}
-	if err := connB.permit(ctx, relayedA); err != nil {
-		return fail("permission", err)
+	if err := bounded(ctx, func() error { return connB.client.CreatePermission(relayedA) }); err != nil {
+		return fail("permission b", err)
 	}
 
 	start := time.Now()
@@ -93,11 +93,26 @@ func runTurnCheck(ctx context.Context, args []string, getenv func(string) string
 	return err
 }
 
+// bounded runs fn and returns at the context deadline. pion's permission calls
+// (also inside WriteTo) ignore the context; client.Close ends an abandoned call.
+func bounded(ctx context.Context, fn func() error) error {
+	errc := make(chan error, 1)
+	go func() { errc <- fn() }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // turnCheckExchange sends payload from src to dst's relayed address and reads it
-// on dst. It resends every turnCheckResend, so one lost datagram does not fail the check.
+// on dst. It resends every turnCheckResend, so one lost datagram does not fail
+// the check. Each write is bounded by ctx because WriteTo may create a permission.
 func turnCheckExchange(ctx context.Context, src, dst net.PacketConn, to net.Addr, payload, buf []byte) (int, error) {
 	for {
-		if _, err := src.WriteTo(payload, to); err != nil {
+		err := bounded(ctx, func() error { _, err := src.WriteTo(payload, to); return err })
+		if err != nil {
 			return 0, err
 		}
 		_ = dst.SetReadDeadline(time.Now().Add(turnCheckResend))
@@ -140,34 +155,9 @@ type turnCheckConn struct {
 	relayConn net.PacketConn
 }
 
-// permit runs CreatePermission, which pion does not tie to a context, and
-// returns at the context deadline. The abandoned call ends when Close shuts the socket.
-func (c *turnCheckConn) permit(ctx context.Context, addr net.Addr) error {
-	errc := make(chan error, 1)
-	go func() { errc <- c.client.CreatePermission(addr) }()
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// Close releases the allocation. After the deadline (abort) it only closes the
-// socket, so a silent relay cannot delay the exit; otherwise the release waits at most a second.
-func (c *turnCheckConn) Close(abort bool) {
-	if !abort {
-		done := make(chan struct{})
-		go func() {
-			_ = c.relayConn.Close()
-			c.client.Close()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-		}
-	}
+func (c *turnCheckConn) Close() {
+	_ = c.relayConn.Close()
+	c.client.Close()
 	_ = c.udp.Close()
 }
 
