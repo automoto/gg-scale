@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -18,7 +19,10 @@ import (
 	"github.com/automoto/gg-scale/internal/relay"
 )
 
-const turnCheckTimeout = 10 * time.Second
+const (
+	turnCheckTimeout = 10 * time.Second
+	turnCheckResend  = 300 * time.Millisecond
+)
 
 // runTurnCheck proves relay A can allocate and pass UDP to relay B
 // (`ggscale-server turn-check <turn-url-a> <turn-url-b>`). The secret and realm
@@ -68,12 +72,8 @@ func runTurnCheck(ctx context.Context, args []string, getenv func(string) string
 	payload := make([]byte, 16)
 	_, _ = rand.Read(payload)
 	start := time.Now()
-	if _, err := connA.relayConn.WriteTo(payload, relayedB); err != nil {
-		return fail("send", err)
-	}
 	buf := make([]byte, 64)
-	_ = connB.relayConn.SetReadDeadline(time.Now().Add(time.Until(deadlineOf(ctx))))
-	n, _, err := connB.relayConn.ReadFrom(buf)
+	n, err := turnCheckExchange(ctx, connA.relayConn, connB.relayConn, relayedB, payload, buf)
 	if err != nil {
 		return fail("send", err)
 	}
@@ -84,9 +84,23 @@ func runTurnCheck(ctx context.Context, args []string, getenv func(string) string
 	return err
 }
 
-func deadlineOf(ctx context.Context) time.Time {
-	d, _ := ctx.Deadline()
-	return d
+// turnCheckExchange sends payload from src to dst's relayed address and reads it
+// on dst. It resends every turnCheckResend, so one lost datagram does not fail the check.
+func turnCheckExchange(ctx context.Context, src, dst net.PacketConn, to net.Addr, payload, buf []byte) (int, error) {
+	for {
+		if _, err := src.WriteTo(payload, to); err != nil {
+			return 0, err
+		}
+		_ = dst.SetReadDeadline(time.Now().Add(turnCheckResend))
+		n, _, err := dst.ReadFrom(buf)
+		if err == nil {
+			return n, nil
+		}
+		var ne net.Error
+		if ctx.Err() != nil || !errors.As(err, &ne) || !ne.Timeout() {
+			return 0, err
+		}
+	}
 }
 
 // turnCheckSecret reads RELAY_SHARED_SECRET, or the file named by
@@ -127,7 +141,11 @@ func (c *turnCheckConn) Close() {
 // turnCheckAllocate dials one relay over UDP and allocates on it. rawURL is a
 // `turn:host:port?transport=udp` URL.
 func turnCheckAllocate(ctx context.Context, rawURL string, creds *relay.Credentials) (*turnCheckConn, net.Addr, error) {
-	hostport, _, _ := strings.Cut(strings.TrimPrefix(rawURL, "turn:"), "?")
+	hostport, query, _ := strings.Cut(strings.TrimPrefix(rawURL, "turn:"), "?")
+	q, _ := url.ParseQuery(query)
+	if t := q.Get("transport"); t != "" && t != "udp" {
+		return nil, nil, fmt.Errorf("transport %q is not supported, only udp", t)
+	}
 	udp, err := net.ListenPacket("udp4", ":0")
 	if err != nil {
 		return nil, nil, err

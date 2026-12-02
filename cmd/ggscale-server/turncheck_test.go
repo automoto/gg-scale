@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -88,4 +89,57 @@ func TestRunTurnCheck_should_refuse_a_missing_secret(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "RELAY_SHARED_SECRET")
+}
+
+func TestRunTurnCheck_should_refuse_a_non_udp_transport(t *testing.T) {
+	a := startTurnCheckRelay(t)
+	tcp := strings.Replace(a, "transport=udp", "transport=tcp", 1)
+
+	err := runTurnCheck(context.Background(), []string{tcp, a}, turnCheckEnv(turnCheckTestSecret), &bytes.Buffer{})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "only udp")
+}
+
+// lossyConn drops the first write and reads what later writes sent.
+type lossyConn struct {
+	net.PacketConn
+	writes int
+	got    chan []byte
+}
+
+func (c *lossyConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	c.writes++
+	if c.writes > 1 {
+		c.got <- append([]byte(nil), p...)
+	}
+	return len(p), nil
+}
+
+func (c *lossyConn) SetReadDeadline(time.Time) error { return nil }
+
+func (c *lossyConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	select {
+	case p := <-c.got:
+		return copy(b, p), nil, nil
+	case <-time.After(turnCheckResend):
+		return 0, nil, timeoutErr{}
+	}
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func TestTurnCheckExchange_should_resend_after_a_lost_datagram(t *testing.T) {
+	c := &lossyConn{got: make(chan []byte, 4)}
+	buf := make([]byte, 64)
+
+	n, err := turnCheckExchange(context.Background(), c, c, nil, []byte("ping"), buf)
+
+	require.NoError(t, err)
+	assert.Equal(t, "ping", string(buf[:n]))
+	assert.Equal(t, 2, c.writes)
 }
