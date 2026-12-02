@@ -46,7 +46,7 @@ func runTurnCheck(ctx context.Context, args []string, getenv func(string) string
 	}
 	fail := func(step string, err error) error {
 		if ctx.Err() != nil {
-			step = "timeout"
+			return fmt.Errorf("turn-check failed at timeout (%s): %w", step, err)
 		}
 		return fmt.Errorf("turn-check failed at %s: %w", step, err)
 	}
@@ -55,30 +55,39 @@ func runTurnCheck(ctx context.Context, args []string, getenv func(string) string
 	if err != nil {
 		return fail("allocate a", err)
 	}
-	defer connA.Close()
+	defer func() { connA.Close(ctx.Err() != nil) }()
 	connB, relayedB, err := turnCheckAllocate(ctx, args[1], creds)
 	if err != nil {
 		return fail("allocate b", err)
 	}
-	defer connB.Close()
+	defer func() { connB.Close(ctx.Err() != nil) }()
 
-	if err := connA.permit(relayedB); err != nil {
+	if err := connA.permit(ctx, relayedB); err != nil {
 		return fail("permission", err)
 	}
-	if err := connB.permit(relayedA); err != nil {
+	if err := connB.permit(ctx, relayedA); err != nil {
 		return fail("permission", err)
 	}
 
-	payload := make([]byte, 16)
-	_, _ = rand.Read(payload)
 	start := time.Now()
-	buf := make([]byte, 64)
-	n, err := turnCheckExchange(ctx, connA.relayConn, connB.relayConn, relayedB, payload, buf)
-	if err != nil {
-		return fail("send", err)
-	}
-	if !bytes.Equal(buf[:n], payload) {
-		return fail("send", errors.New("payload mismatch"))
+	for _, d := range []struct {
+		step     string
+		src, dst *turnCheckConn
+		to       net.Addr
+	}{
+		{"send a to b", connA, connB, relayedB},
+		{"send b to a", connB, connA, relayedA},
+	} {
+		payload := make([]byte, 16)
+		_, _ = rand.Read(payload)
+		buf := make([]byte, 64)
+		n, err := turnCheckExchange(ctx, d.src.relayConn, d.dst.relayConn, d.to, payload, buf)
+		if err != nil {
+			return fail(d.step, err)
+		}
+		if !bytes.Equal(buf[:n], payload) {
+			return fail(d.step, errors.New("payload mismatch"))
+		}
 	}
 	_, err = fmt.Fprintf(out, "turn-check ok %s %s %s\n", args[0], args[1], time.Since(start).Round(time.Microsecond))
 	return err
@@ -103,23 +112,24 @@ func turnCheckExchange(ctx context.Context, src, dst net.PacketConn, to net.Addr
 	}
 }
 
-// turnCheckSecret reads RELAY_SHARED_SECRET, or the file named by
-// RELAY_SHARED_SECRET_FILE, the same way the relay config does.
+// turnCheckSecret resolves the signing secret like config.LoadRelay: the file
+// named by RELAY_SHARED_SECRET_FILE wins over RELAY_SHARED_SECRET. An empty file
+// counts as unset and also hides the plain variable, as buildEnvironment does.
 func turnCheckSecret(getenv func(string) string) (string, error) {
-	if s := getenv("RELAY_SHARED_SECRET"); s != "" {
-		return s, nil
-	}
 	path := getenv("RELAY_SHARED_SECRET_FILE")
 	if path == "" {
+		if s := getenv("RELAY_SHARED_SECRET"); s != "" {
+			return s, nil
+		}
 		return "", errors.New("RELAY_SHARED_SECRET is not set")
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // operator-supplied secret path is the documented contract
 	if err != nil {
-		return "", fmt.Errorf("read RELAY_SHARED_SECRET_FILE: %w", err)
+		return "", fmt.Errorf("read RELAY_SHARED_SECRET_FILE %q: %w", path, err)
 	}
 	s := strings.TrimRight(string(data), " \t\r\n")
 	if s == "" {
-		return "", errors.New("RELAY_SHARED_SECRET_FILE is empty")
+		return "", errors.New("RELAY_SHARED_SECRET is not set (RELAY_SHARED_SECRET_FILE is empty)")
 	}
 	return s, nil
 }
@@ -130,11 +140,34 @@ type turnCheckConn struct {
 	relayConn net.PacketConn
 }
 
-func (c *turnCheckConn) permit(addr net.Addr) error { return c.client.CreatePermission(addr) }
+// permit runs CreatePermission, which pion does not tie to a context, and
+// returns at the context deadline. The abandoned call ends when Close shuts the socket.
+func (c *turnCheckConn) permit(ctx context.Context, addr net.Addr) error {
+	errc := make(chan error, 1)
+	go func() { errc <- c.client.CreatePermission(addr) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
-func (c *turnCheckConn) Close() {
-	_ = c.relayConn.Close()
-	c.client.Close()
+// Close releases the allocation. After the deadline (abort) it only closes the
+// socket, so a silent relay cannot delay the exit; otherwise the release waits at most a second.
+func (c *turnCheckConn) Close(abort bool) {
+	if !abort {
+		done := make(chan struct{})
+		go func() {
+			_ = c.relayConn.Close()
+			c.client.Close()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+	}
 	_ = c.udp.Close()
 }
 
