@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -122,9 +123,18 @@ func (r *Runner) Close() error {
 // readMinBundled returns the lowest newest-bundled migration a release needs to
 // start against the database at databaseURL.
 func readMinBundled(databaseURL string) (uint, error) {
+	// pgx cannot parse pgx5:// and sends x- params to Postgres, which refuses them.
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		return 0, err
+	}
+	u = migrate.FilterCustomQuery(u)
+	if u.Scheme == "pgx5" {
+		u.Scheme = "postgres"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, databaseURL)
+	conn, err := pgx.Connect(ctx, u.String())
 	if err != nil {
 		return 0, err
 	}

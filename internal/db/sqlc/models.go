@@ -887,6 +887,11 @@ type RiverQueue struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
+type SchemaCompat struct {
+	ID                bool
+	MinBundledVersion int64
+}
+
 type ServerSecret struct {
 	Name      string
 	Value     []byte

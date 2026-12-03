@@ -735,13 +735,17 @@ func run() error {
 	// process at once and skips the rest of shutdown.
 	stop()
 
-	// Fail /readyz first, then stop taking River jobs before the drain, so
-	// this server runs no new jobs once it leaves the pool.
-	lc.Drain()
-	if stopRiver != nil {
-		stopRiver()
-	}
+	// Stop taking River jobs while the drain runs, so this server runs no
+	// new jobs once it leaves the pool.
+	riverStopped := make(chan struct{})
+	go func() {
+		defer close(riverStopped)
+		if stopRiver != nil {
+			stopRiver()
+		}
+	}()
 	drainRealtime(lc, apiWork, cfg.DrainTimeout)
+	<-riverStopped
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

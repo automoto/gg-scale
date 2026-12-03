@@ -293,7 +293,10 @@ func TestUp_creates_monthly_partitions_for_usage_samples(t *testing.T) {
 
 func TestUp_refuses_a_release_below_the_schema_compat_floor(t *testing.T) {
 	dsn := startPostgres(t)
-	r, err := migrate.New(dsn, migrationsDir(t))
+	// The pgx5 scheme and an x- param are valid migrate URLs that pgx itself
+	// cannot use.
+	migrateDSN := strings.Replace(dsn, "postgres://", "pgx5://", 1) + "&x-migrations-table=schema_migrations"
+	r, err := migrate.New(migrateDSN, migrationsDir(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Close() })
 	require.NoError(t, r.Up())

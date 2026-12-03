@@ -78,10 +78,10 @@ can skip tags, so it is not always the tag before yours.
      release N+1. Drop the old column in a later release.
 - A contract migration (one that drops or renames what an older release uses)
   also raises the release floor:
-  `UPDATE schema_compat SET min_bundled_version = <N>;`. N is the newest
-  migration in the oldest release that does not use what you drop. If an older
-  release that still uses it has the same newest migration, set N to the number
-  of your contract migration instead. A release that bundles less than N then
+  `UPDATE schema_compat SET min_bundled_version = GREATEST(min_bundled_version, <N>);`.
+  N is the newest migration in the oldest release after which no release uses
+  what you drop. If an older release that still uses it has the same newest
+  migration, set N to the number of your contract migration instead. A release that bundles less than N then
   refuses to start against the database, so a rollback past the contract fails
   at boot and not at runtime. Say so in the PR description.
 - Other contracts between releases follow the same rule. River job arguments
