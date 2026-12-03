@@ -35,7 +35,7 @@ func newStubRunnerWith(t *testing.T, files []string, dbVersion int, dirty bool) 
 	require.NoError(t, db.SetVersion(dbVersion, dirty))
 	m, err := migrate.NewWithInstance("file", src, "stub", db)
 	require.NoError(t, err)
-	r := &Runner{m: m, src: src}
+	r := &Runner{m: m, src: src, minBundled: func() (uint, error) { return 0, nil }}
 	t.Cleanup(func() { _ = r.Close() })
 	return r, db
 }
@@ -47,6 +47,23 @@ func TestUp_should_start_when_db_is_ahead_of_bundled_migrations(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Empty(t, db.MigrationSequence)
+}
+
+func TestUp_should_refuse_when_db_requires_a_newer_release(t *testing.T) {
+	r, db := newStubRunner(t, 5, false)
+	r.minBundled = func() (uint, error) { return 3, nil }
+
+	err := r.Up()
+
+	assert.ErrorContains(t, err, "migration 3 or later")
+	assert.Empty(t, db.MigrationSequence)
+}
+
+func TestUp_should_start_when_release_meets_the_floor(t *testing.T) {
+	r, _ := newStubRunner(t, 5, false)
+	r.minBundled = func() (uint, error) { return 2, nil }
+
+	assert.NoError(t, r.Up())
 }
 
 func TestUp_should_fail_when_db_is_ahead_and_dirty(t *testing.T) {

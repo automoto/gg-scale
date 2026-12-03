@@ -735,6 +735,12 @@ func run() error {
 	// process at once and skips the rest of shutdown.
 	stop()
 
+	// Fail /readyz first, then stop taking River jobs before the drain, so
+	// this server runs no new jobs once it leaves the pool.
+	lc.Drain()
+	if stopRiver != nil {
+		stopRiver()
+	}
 	drainRealtime(lc, apiWork, cfg.DrainTimeout)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -852,6 +858,10 @@ func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, m
 			jobs.RelayNodeProbeQueue: {MaxWorkers: 1},
 		},
 		PeriodicJobs: riverPeriodicJobs(),
+		// Below stopRiver's 10 s limit: River cancels jobs still running
+		// after 8 s and sets them to retry at once. Without it, a job cut
+		// off at exit stays "running" until the 1 h rescuer.
+		SoftStopTimeout: 8 * time.Second,
 	})
 	if err != nil {
 		logger.Error("river: client init failed; background jobs disabled", "error", err)
