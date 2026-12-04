@@ -290,3 +290,27 @@ func TestUp_creates_monthly_partitions_for_usage_samples(t *testing.T) {
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, n, 12, "should auto-create at least 12 monthly partitions")
 }
+
+func TestUp_refuses_a_release_below_the_schema_compat_floor(t *testing.T) {
+	dsn := startPostgres(t)
+	// The pgx5 scheme and an x- param are valid migrate URLs that pgx itself
+	// cannot use.
+	migrateDSN := strings.Replace(dsn, "postgres://", "pgx5://", 1) + "&x-migrations-table=schema_migrations"
+	r, err := migrate.New(migrateDSN, migrationsDir(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+	require.NoError(t, r.Up())
+	latest := latestMigrationVersion(t)
+	// A later release applied one more migration and raised the floor past
+	// this one.
+	require.NoError(t, r.Force(int(latest)+1))
+	db := openDB(t, dsn)
+	_, err = db.Exec(`UPDATE schema_compat SET min_bundled_version = $1`, latest+1)
+	require.NoError(t, err)
+
+	assert.ErrorContains(t, r.Up(), "deploy a newer release")
+
+	_, err = db.Exec(`UPDATE schema_compat SET min_bundled_version = $1`, latest)
+	require.NoError(t, err)
+	assert.NoError(t, r.Up())
+}

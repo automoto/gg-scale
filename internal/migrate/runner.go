@@ -4,22 +4,29 @@
 package migrate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	"github.com/golang-migrate/migrate/v4/source"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/jackc/pgx/v5"
 )
 
 // Runner applies golang-migrate migrations against a Postgres database.
 type Runner struct {
 	m   *migrate.Migrate
 	src source.Driver
+	// minBundled reads schema_compat.min_bundled_version. A field so the stub
+	// tests can set it.
+	minBundled func() (uint, error)
 }
 
 // New constructs a Runner reading SQL migrations from migrationsDir and
@@ -38,12 +45,13 @@ func New(databaseURL, migrationsDir string) (*Runner, error) {
 		_ = src.Close()
 		return nil, fmt.Errorf("init migrate: %w", err)
 	}
-	return &Runner{m: m, src: src}, nil
+	return &Runner{m: m, src: src, minBundled: func() (uint, error) { return readMinBundled(databaseURL) }}, nil
 }
 
 // Up applies all pending migrations. ErrNoChange is treated as success. A clean
 // database already past the newest bundled migration is also a no-op: an older
-// release must start against a schema a newer release expanded (rollback).
+// release must start against a schema a newer release expanded (rollback),
+// unless a later contract migration raised schema_compat above this release.
 func (r *Runner) Up() error {
 	v, dirty, err := r.Version()
 	if err != nil {
@@ -56,6 +64,13 @@ func (r *Runner) Up() error {
 	// newest == 0 means an empty migrations dir (a bad image or mount): fail
 	// in m.Up() as before rather than start against an unknown schema.
 	if !dirty && newest > 0 && v > newest {
+		floor, err := r.minBundled()
+		if err != nil {
+			return fmt.Errorf("read schema_compat: %w", err)
+		}
+		if newest < floor {
+			return fmt.Errorf("the database needs a release that bundles migration %d or later; this release stops at %d, so a later release dropped schema it uses: deploy a newer release", floor, newest)
+		}
 		slog.Warn("database schema is newer than this release's migrations; skipping migrate",
 			"db_version", v, "newest_bundled_version", newest)
 		return nil
@@ -103,6 +118,30 @@ func (r *Runner) Close() error {
 	}
 	srcErr, dbErr := r.m.Close()
 	return errors.Join(srcErr, dbErr)
+}
+
+// readMinBundled returns the lowest newest-bundled migration a release needs to
+// start against the database at databaseURL.
+func readMinBundled(databaseURL string) (uint, error) {
+	// pgx cannot parse pgx5:// and sends x- params to Postgres, which refuses them.
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		return 0, err
+	}
+	u = migrate.FilterCustomQuery(u)
+	if u.Scheme == "pgx5" {
+		u.Scheme = "postgres"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, u.String())
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var v uint
+	err = conn.QueryRow(ctx, `SELECT min_bundled_version FROM schema_compat`).Scan(&v)
+	return v, err
 }
 
 // newestVersion returns the highest migration version in src.

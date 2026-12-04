@@ -37,9 +37,11 @@ The [docs](https://docs.ggscale.com/wiki/Home/) cover the architecture.
 
 ## Database migrations
 
-Migrations run when the server starts. During a deploy the previous release
-and the new release run against the same schema, and the previous release is
-also the rollback. So every migration must keep the previous release working.
+Migrations run when the server starts. During a deploy the release that prod
+runs and the new release run against the same schema, and the release that prod
+runs is also the rollback. So every migration must keep that release working.
+In these rules, "the previous release" means the release that prod runs. Prod
+can skip tags, so it is not always the tag before yours.
 
 - Expand, then contract. Add new tables, columns, indexes and functions in one
   release. Remove the old ones in a later release, after no supported release
@@ -74,6 +76,21 @@ also the rollback. So every migration must keep the previous release working.
      rows that the previous release writes while it runs.
   3. Check that no row is missing the new value before reads switch to it in
      release N+1. Drop the old column in a later release.
+- A contract migration (one that drops or renames what an older release uses)
+  also raises the release floor:
+  `UPDATE schema_compat SET min_bundled_version = GREATEST(min_bundled_version, <N>);`.
+  N is the newest migration in release R. R is the oldest release that does not
+  use what you drop, and no release after R uses it. If a release before R has
+  the same newest migration as R, set N to the number of your contract
+  migration instead. A release that bundles less than N then
+  refuses to start against the database, so a rollback past the contract fails
+  at boot and not at runtime. Say so in the PR description.
+- Other contracts between releases follow the same rule. River job arguments
+  only get new optional fields. A new job kind ships its worker one release
+  before the first insert of that kind. A removed job kind keeps a worker that
+  does nothing for one release, so queued jobs finish. NOTIFY payloads and
+  advisory-lock keys change only by adding. A River upgrade that changes the
+  River tables is a contract migration.
 - If a change cannot follow these rules, it takes two releases. Say so in the
   PR description.
 
