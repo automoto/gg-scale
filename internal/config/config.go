@@ -456,6 +456,7 @@ type Config struct {
 	// MailFrom is the From address on outbound mail. Default "noreply@ggscale.dev".
 	MailFrom string `env:"MAIL_FROM" envDefault:"noreply@ggscale.dev"`
 	// MailSendMaxPerHour caps outgoing mail per API process; 0 is no cap.
-	// Sends over the cap fail like an SMTP error (forms answer 503).
+	// A send over the cap fails like an SMTP error; each caller keeps its own
+	// answer for that (see .env.example).
 	MailSendMaxPerHour int `env:"MAIL_SEND_MAX_PER_HOUR" envDefault:"0"`
 }

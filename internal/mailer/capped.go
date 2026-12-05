@@ -21,16 +21,17 @@ func Capped(inner Mailer, perHour int) Mailer {
 	if perHour <= 0 {
 		return inner
 	}
-	return &cappedMailer{inner: inner, limit: rate.NewLimiter(rate.Every(time.Hour/time.Duration(perHour)), perHour)}
+	return &cappedMailer{inner: inner, limit: rate.NewLimiter(rate.Every(time.Hour/time.Duration(perHour)), perHour), now: time.Now}
 }
 
 type cappedMailer struct {
 	inner Mailer
 	limit *rate.Limiter
+	now   func() time.Time
 }
 
 func (m *cappedMailer) Send(ctx context.Context, msg Message) error {
-	if !m.limit.Allow() {
+	if !m.limit.AllowN(m.now(), 1) {
 		return ErrSendLimit
 	}
 	return m.inner.Send(ctx, msg)
