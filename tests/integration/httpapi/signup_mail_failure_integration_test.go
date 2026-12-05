@@ -26,7 +26,7 @@ type failingMailer struct{}
 
 func (failingMailer) Send(context.Context, mailer.Message) error { return errors.New("smtp: 451") }
 
-func TestAuthSignup_should_not_keep_the_player_when_the_send_fails(t *testing.T) {
+func TestAuthSignup_should_answer_202_without_keeping_the_player_when_the_send_fails(t *testing.T) {
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "mail-fail")
 	signer, err := auth.NewSigner([]byte(testSignerKey))
@@ -51,5 +51,5 @@ func TestAuthSignup_should_not_keep_the_player_when_the_send_fails(t *testing.T)
 		`SELECT count(*) FROM project_players WHERE email = 'new@example.test'`).Scan(&players))
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT player_count FROM tenants WHERE id = $1`, tenantID).Scan(&slots))
-	assert.Equal(t, []int{http.StatusServiceUnavailable, 0, 0}, []int{resp.StatusCode, players, slots}, string(body))
+	assert.Equal(t, []int{http.StatusAccepted, 0, 0}, []int{resp.StatusCode, players, slots}, string(body))
 }

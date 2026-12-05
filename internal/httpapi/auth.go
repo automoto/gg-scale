@@ -422,7 +422,9 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				if delErr := deleteUndeliveredEmailPlayer(context.WithoutCancel(ctx), d, playerID, codeHash); delErr != nil {
 					slog.Error("signup: delete undelivered player", "error", delErr)
 				}
-				return nil, huma.Error503ServiceUnavailable("verification email is temporarily unavailable; try again")
+				// Still the uniform 202: a duplicate signup answers 202 even when
+				// its notice is not sent, so a 503 here would show which emails
+				// are new. The player gets no code and signs up again.
 			}
 		}
 
