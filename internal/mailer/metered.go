@@ -1,6 +1,9 @@
 package mailer
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // SendRecorder records the outcome of a mail send. *observability.Metrics
 // satisfies it (via MailSend); declaring it here keeps mailer free of an
@@ -25,14 +28,19 @@ type meteredMailer struct {
 	rec   SendRecorder
 }
 
-// Send result labels. Kept in sync with observability.MailOK / MailError.
+// Send result labels. Kept in sync with observability.MailOK / MailError / MailLimited.
 const (
-	sendResultOK    = "ok"
-	sendResultError = "error"
+	sendResultOK      = "ok"
+	sendResultError   = "error"
+	sendResultLimited = "limited"
 )
 
 func (m *meteredMailer) Send(ctx context.Context, msg Message) error {
 	err := m.inner.Send(ctx, msg)
+	if errors.Is(err, ErrSendLimit) {
+		m.rec.MailSend(sendResultLimited)
+		return err
+	}
 	if err != nil {
 		m.rec.MailSend(sendResultError)
 		return err

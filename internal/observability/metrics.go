@@ -98,6 +98,8 @@ const (
 const (
 	MailOK    = "ok"
 	MailError = "error"
+	// MailLimited is a send refused by the MAIL_SEND_MAX_PER_HOUR ceiling.
+	MailLimited = "limited"
 )
 
 // Entitlement API apply outcomes.
