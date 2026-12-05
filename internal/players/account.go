@@ -65,7 +65,22 @@ func (h *Handler) accountLoginPage(w http.ResponseWriter, r *http.Request) {
 	h.renderAccountLogin(w, r, http.StatusOK, "", "")
 }
 
+const signupClosedMessage = "New sign-ups are closed."
+
+// refuseSignupWhenDisabled renders the closed message and reports true when
+// signup is off.
+func (h *Handler) refuseSignupWhenDisabled(w http.ResponseWriter, r *http.Request) bool {
+	if !h.cfg.SignupDisabled {
+		return false
+	}
+	h.renderAccountLogin(w, r, http.StatusForbidden, "", signupClosedMessage)
+	return true
+}
+
 func (h *Handler) accountSignupPage(w http.ResponseWriter, r *http.Request) {
+	if h.refuseSignupWhenDisabled(w, r) {
+		return
+	}
 	webutil.Render(r, w, AccountSignupPage(AccountSignupView{CSRFToken: h.csrf(r), Providers: h.ssoButtons()}))
 }
 
@@ -539,6 +554,9 @@ func remoteAddrScopeLabel(a remoteaddr.Address) string {
 // --- mutating handlers -----------------------------------------------------
 
 func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
+	if h.refuseSignupWhenDisabled(w, r) {
+		return
+	}
 	if !webutil.ParseForm(w, r) {
 		return
 	}

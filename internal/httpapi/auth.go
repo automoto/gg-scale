@@ -311,6 +311,9 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 
 func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 	return func(ctx context.Context, in *signupInput) (*struct{}, error) {
+		if d.PlayerSignupDisabled {
+			return nil, huma.Error403Forbidden("player signup is disabled")
+		}
 		if !validateEmail(in.Body.Email) || !validPassword(in.Body.Password) {
 			return nil, huma.Error400BadRequest("email or password invalid")
 		}

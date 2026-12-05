@@ -63,6 +63,8 @@ type Deps struct {
 	// PartyEnqueueEnabled lets party leaders queue and rematch. When false,
 	// both return 503 party_enqueue_disabled.
 	PartyEnqueueEnabled bool
+	// PlayerSignupDisabled makes POST /v1/auth/signup return 403.
+	PlayerSignupDisabled bool
 	// PartyCodeLimits bound wrong party-code guesses. Zero fields use
 	// party.DefaultCodeLimits.
 	PartyCodeLimits party.CodeLimits

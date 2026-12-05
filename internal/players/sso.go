@@ -274,6 +274,9 @@ func (h *Handler) ssoSignIn(w http.ResponseWriter, r *http.Request, id sso.Ident
 // matching email is rejected, and the owner links the provider from a
 // signed-in session.
 func (h *Handler) ssoSignUp(w http.ResponseWriter, r *http.Request, id sso.Identity) {
+	if h.refuseSignupWhenDisabled(w, r) {
+		return
+	}
 	email := strings.ToLower(strings.TrimSpace(id.Email))
 	if !id.EmailVerified || !validEmail(email) {
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginInvalid)
