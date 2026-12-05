@@ -6,3 +6,12 @@ templ LegalFooter() {
 		<small>Copyright (C) 2026 Build W Solutions Foundation. <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU GPL v3</a>.</small>
 	</footer>
 }
+
+// TurnstileWidget renders the Cloudflare Turnstile check inside a form. It
+// renders nothing when siteKey is empty (the check is off).
+templ TurnstileWidget(siteKey string) {
+	if siteKey != "" {
+		<div class="cf-turnstile" data-sitekey={ siteKey }></div>
+		<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+	}
+}

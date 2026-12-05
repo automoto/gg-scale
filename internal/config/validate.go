@@ -54,6 +54,7 @@ func (c *Config) Validate() error {
 		c.checkMailProvider,
 		c.checkBilling,
 		c.checkSSO,
+		c.checkTurnstile,
 		c.checkProductionPosture,
 		c.checkAgonesAuth,
 	}
@@ -232,6 +233,13 @@ func (c *Config) checkAbsoluteURL(name, value string) error {
 // checkSSO rejects a half-configured provider app. A provider that is on
 // also needs the public origin, because the redirect URL registered at the
 // provider must be absolute.
+func (c *Config) checkTurnstile() error {
+	if (c.TurnstileSiteKey == "") != (c.TurnstileSecretKey == "") {
+		return fmt.Errorf("TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY must be set together")
+	}
+	return nil
+}
+
 func (c *Config) checkSSO() error {
 	apps := []struct{ prefix, clientID, secret string }{
 		{"PLAYER_SSO_GOOGLE", c.PlayerSSOGoogleClientID, c.PlayerSSOGoogleClientSecret},

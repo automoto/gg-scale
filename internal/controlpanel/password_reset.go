@@ -36,11 +36,16 @@ const (
 var errResetTokenInvalid = errors.New("control panel: reset token invalid")
 
 func (h *Handler) forgotPasswordPage(w http.ResponseWriter, r *http.Request) {
-	webutil.Render(r, w, ForgotPasswordPage(ForgotPasswordView{}))
+	webutil.Render(r, w, ForgotPasswordPage(ForgotPasswordView{TurnstileSiteKey: h.turnstile.Key()}))
 }
 
 func (h *Handler) forgotPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	if !webutil.ParseForm(w, r) {
+		return
+	}
+	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r)); status != 0 {
+		w.WriteHeader(status)
+		webutil.Render(r, w, ForgotPasswordPage(ForgotPasswordView{TurnstileSiteKey: h.turnstile.Key(), Error: msg}))
 		return
 	}
 	email := normalizeEmail(r.Form.Get("email"))

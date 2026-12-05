@@ -61,6 +61,7 @@ import (
 	"github.com/automoto/gg-scale/internal/sso"
 	"github.com/automoto/gg-scale/internal/storagelimit"
 	"github.com/automoto/gg-scale/internal/tenant"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/twofactor"
 	"github.com/automoto/gg-scale/internal/verifycode"
 )
@@ -595,6 +596,7 @@ func run() error {
 		Mailer:                m,
 		MailFrom:              cfg.MailFrom,
 		EnqueuePasswordReset:  enqueuePasswordReset,
+		Turnstile:             turnstile.New(cfg.TurnstileSiteKey, cfg.TurnstileSecretKey),
 		TwoFactor:             tfCipher,
 		CredentialCipher:      credCipher,
 		EmailVerifySigningKey: emailVerifySigningKey,

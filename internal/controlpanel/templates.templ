@@ -200,9 +200,13 @@ templ ForgotPasswordPage(vm ForgotPasswordView) {
 			<p><a href="/v1/control-panel/login">Back to sign in</a></p>
 		} else {
 			<p class="subtitle">Enter your email and we send you a reset link.</p>
+			if vm.Error != "" {
+				<p role="alert">{ vm.Error }</p>
+			}
 			<form method="post" action="/v1/control-panel/forgot-password">
 				<label for="email">Email</label>
 				<input id="email" name="email" type="email" autocomplete="username" required/>
+				@webassets.TurnstileWidget(vm.TurnstileSiteKey)
 				<button type="submit">Send reset link</button>
 			</form>
 			<p><a href="/v1/control-panel/login">Back to sign in</a></p>

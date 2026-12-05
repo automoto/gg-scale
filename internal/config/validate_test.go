@@ -84,6 +84,13 @@ func TestValidateRejectsShortRelaySecret(t *testing.T) {
 	assert.ErrorContains(t, err, "RELAY_SHARED_SECRET")
 }
 
+func TestValidateRequiresBothTurnstileKeys(t *testing.T) {
+	c := baseProd()
+	c.TurnstileSiteKey = "site"
+	err := c.Validate()
+	assert.ErrorContains(t, err, "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY")
+}
+
 func TestValidateRequiresCORSInProd(t *testing.T) {
 	c := baseProd()
 	c.CORSAllowedOrigins = nil

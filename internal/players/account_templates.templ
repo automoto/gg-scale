@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/automoto/gg-scale/internal/webassets"
 )
 
 // Global player-account pages (project-agnostic). Kept deliberately minimal,
@@ -68,7 +70,9 @@ templ AccountLoginPage(vm AccountLoginView) {
 type AccountForgotPasswordView struct {
 	CSRFToken string
 	// Submitted switches to the constant "If an account matches" confirmation.
-	Submitted bool
+	Submitted        bool
+	Error            string
+	TurnstileSiteKey string
 }
 
 type AccountResetPasswordView struct {
@@ -85,12 +89,16 @@ templ AccountForgotPasswordPage(vm AccountForgotPasswordView) {
 			<p><a href={ templ.URL("/v1/players/account/login") }>Back to sign in</a></p>
 		} else {
 			<p class="subtitle">Enter your email and we send you a reset link.</p>
+			if vm.Error != "" {
+				<p role="alert">{ vm.Error }</p>
+			}
 			<form method="post" action={ templ.URL("/v1/players/account/forgot-password") }>
 				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 				<label>
 					Email
 					<input name="email" type="email" autocomplete="username" required/>
 				</label>
+				@webassets.TurnstileWidget(vm.TurnstileSiteKey)
 				<button type="submit">Send reset link</button>
 			</form>
 			<p><a href={ templ.URL("/v1/players/account/login") }>Back to sign in</a></p>
@@ -139,6 +147,8 @@ type AccountSignupView struct {
 	FieldErrors map[string]string
 	CSRFToken   string
 	Providers   []SSOProviderView
+	// TurnstileSiteKey renders the human check; empty means it is off.
+	TurnstileSiteKey string
 }
 
 templ AccountSignupPage(vm AccountSignupView) {
@@ -168,6 +178,7 @@ templ AccountSignupPage(vm AccountSignupView) {
 					<small class="field-error">{ msg }</small>
 				}
 			</label>
+			@webassets.TurnstileWidget(vm.TurnstileSiteKey)
 			<button type="submit">Create account</button>
 		</form>
 		@ssoButtons(vm.Providers, vm.CSRFToken, "Sign up")

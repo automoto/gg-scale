@@ -30,11 +30,18 @@ const accountResetSendTimeout = 30 * time.Second
 var errAccountResetTokenInvalid = errors.New("players: reset token invalid")
 
 func (h *Handler) accountForgotPasswordPage(w http.ResponseWriter, r *http.Request) {
-	webutil.Render(r, w, AccountForgotPasswordPage(AccountForgotPasswordView{CSRFToken: h.csrf(r)}))
+	webutil.Render(r, w, AccountForgotPasswordPage(AccountForgotPasswordView{CSRFToken: h.csrf(r), TurnstileSiteKey: h.turnstile.Key()}))
 }
 
 func (h *Handler) accountForgotPassword(w http.ResponseWriter, r *http.Request) {
 	if !webutil.ParseForm(w, r) {
+		return
+	}
+	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r)); status != 0 {
+		w.WriteHeader(status)
+		webutil.Render(r, w, AccountForgotPasswordPage(AccountForgotPasswordView{
+			CSRFToken: h.csrf(r), TurnstileSiteKey: h.turnstile.Key(), Error: msg,
+		}))
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(r.Form.Get("email")))

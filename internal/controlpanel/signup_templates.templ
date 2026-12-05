@@ -1,5 +1,7 @@
 package controlpanel
 
+import "github.com/automoto/gg-scale/internal/webassets"
+
 // Public tenant sign-up: request form, closed/acknowledgement pages, the
 // platform-admin review page, and the invite-acceptance (set-password) page.
 
@@ -7,6 +9,9 @@ templ TenantSignupPage(vm TenantSignupFormView) {
 	@authLayout("Request a ggscale Account Tenant") {
 		<h1>Request a ggscale Account Tenant</h1>
 		<p class="subtitle">Tell us about your game. A platform admin reviews every request; if approved, we'll email you a link to finish setting up.</p>
+		if vm.Error != "" {
+			<p role="alert">{ vm.Error }</p>
+		}
 		<form method="post" action="/v1/control-panel/request-access">
 			<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 			<label>
@@ -29,6 +34,7 @@ templ TenantSignupPage(vm TenantSignupFormView) {
 				<input name="studio_name" value={ vm.StudioName } aria-describedby="studio_name-error"/>
 				@fieldError(vm.FieldErrors, "studio_name")
 			</label>
+			@webassets.TurnstileWidget(vm.TurnstileSiteKey)
 			<div class="form-actions">
 				<button type="submit" class="btn-inline">Submit request</button>
 			</div>

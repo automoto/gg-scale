@@ -81,7 +81,7 @@ func (h *Handler) accountSignupPage(w http.ResponseWriter, r *http.Request) {
 	if h.refuseSignupWhenDisabled(w, r) {
 		return
 	}
-	webutil.Render(r, w, AccountSignupPage(AccountSignupView{CSRFToken: h.csrf(r), Providers: h.ssoButtons()}))
+	webutil.Render(r, w, AccountSignupPage(AccountSignupView{CSRFToken: h.csrf(r), Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
 }
 
 func (h *Handler) accountVerifyPage(w http.ResponseWriter, r *http.Request) {
@@ -563,7 +563,13 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 	email := strings.ToLower(strings.TrimSpace(r.Form.Get("email")))
 	password := r.Form.Get("password")
 	displayName := strings.TrimSpace(r.Form.Get("display_name"))
-	view := AccountSignupView{Email: email, DisplayName: displayName, CSRFToken: h.csrf(r), Providers: h.ssoButtons()}
+	view := AccountSignupView{Email: email, DisplayName: displayName, CSRFToken: h.csrf(r), Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}
+	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r)); status != 0 {
+		view.Error = msg
+		w.WriteHeader(status)
+		webutil.Render(r, w, AccountSignupPage(view))
+		return
+	}
 	if !validEmail(email) {
 		view.FieldErrors = map[string]string{"email": "Enter a valid email."}
 		w.WriteHeader(http.StatusUnprocessableEntity)

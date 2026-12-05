@@ -1,6 +1,7 @@
 package webassets_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -94,4 +95,22 @@ func TestHandler_should_answer_not_modified_when_the_browser_copy_is_current(t *
 	webassets.Handler().ServeHTTP(rec, req)
 
 	assert.Equal(t, http.StatusNotModified, rec.Code)
+}
+
+func renderWidget(t *testing.T, siteKey string) string {
+	t.Helper()
+	var b strings.Builder
+	require.NoError(t, webassets.TurnstileWidget(siteKey).Render(context.Background(), &b))
+	return b.String()
+}
+
+func TestTurnstileWidget_should_render_nothing_when_off(t *testing.T) {
+	assert.Empty(t, renderWidget(t, ""))
+}
+
+func TestTurnstileWidget_should_render_the_widget_and_script_when_on(t *testing.T) {
+	html := renderWidget(t, "site-key")
+
+	assert.Equal(t, []bool{true, true},
+		[]bool{strings.Contains(html, `data-sitekey="site-key"`), strings.Contains(html, `src="https://challenges.cloudflare.com/turnstile/v0/api.js"`)}, html)
 }
