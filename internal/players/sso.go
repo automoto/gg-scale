@@ -102,10 +102,11 @@ func (h *Handler) renderAccountLogin(w http.ResponseWriter, r *http.Request, sta
 		w.WriteHeader(status)
 	}
 	webutil.Render(r, w, AccountLoginPage(AccountLoginView{
-		Email:     email,
-		Error:     errMsg,
-		CSRFToken: h.csrf(r),
-		Providers: h.ssoButtons(),
+		Email:        email,
+		Error:        errMsg,
+		CSRFToken:    h.csrf(r),
+		Providers:    h.ssoButtons(),
+		SignupClosed: h.cfg.SignupDisabled,
 	}))
 }
 
@@ -274,6 +275,9 @@ func (h *Handler) ssoSignIn(w http.ResponseWriter, r *http.Request, id sso.Ident
 // matching email is rejected, and the owner links the provider from a
 // signed-in session.
 func (h *Handler) ssoSignUp(w http.ResponseWriter, r *http.Request, id sso.Identity) {
+	if h.refuseSignupWhenDisabled(w, r) {
+		return
+	}
 	email := strings.ToLower(strings.TrimSpace(id.Email))
 	if !id.EmailVerified || !validEmail(email) {
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginInvalid)

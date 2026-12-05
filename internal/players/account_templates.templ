@@ -23,6 +23,8 @@ type AccountLoginView struct {
 	Error     string
 	CSRFToken string
 	Providers []SSOProviderView
+	// SignupClosed hides the link to the signup page.
+	SignupClosed bool
 }
 
 // ssoButtons renders one plain form for each provider. The forms stay outside
@@ -56,7 +58,9 @@ templ AccountLoginPage(vm AccountLoginView) {
 			<button type="submit">Sign in</button>
 		</form>
 		@ssoButtons(vm.Providers, vm.CSRFToken, "Sign in")
-		<p><a href={ templ.URL("/v1/players/account/signup") }>Create an account</a></p>
+		if !vm.SignupClosed {
+			<p><a href={ templ.URL("/v1/players/account/signup") }>Create an account</a></p>
+		}
 		<p><a href={ templ.URL("/v1/players/account/forgot-password") }>Forgot password?</a></p>
 	}
 }

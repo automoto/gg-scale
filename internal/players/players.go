@@ -59,6 +59,9 @@ type Config struct {
 	// SSOProviders are the sign-in providers that are on, by name. Empty
 	// means single sign-on is off and no provider button renders.
 	SSOProviders map[string]sso.Provider
+	// SignupDisabled refuses new accounts from the signup form and from a
+	// first single sign-on.
+	SignupDisabled bool
 }
 
 // Enabled reports whether the player site should be mounted.

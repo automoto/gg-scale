@@ -155,6 +155,7 @@ func registerAuthPasswordRoutes(api huma.API, d Deps) {
 		Tags:          []string{"Authentication"},
 		Security:      apiKeySecurity,
 		DefaultStatus: http.StatusAccepted,
+		Middlewares:   huma.Middlewares{refuseSignupWhenDisabled(api, d)},
 	}, authSignup(d))
 
 	huma.Register(api, huma.Operation{
@@ -306,6 +307,18 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 			PlayerID: playerID, ExternalID: externalID,
 			ExpiresAt: accessExpiresAt.UTC().Format(time.RFC3339),
 		}}, nil
+	}
+}
+
+// refuseSignupWhenDisabled answers 403 before the body is parsed, so a
+// malformed body cannot get a different status while signup is off.
+func refuseSignupWhenDisabled(api huma.API, d Deps) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		if !d.PlayerSignupDisabled {
+			next(ctx)
+			return
+		}
+		_ = huma.WriteErr(api, ctx, http.StatusForbidden, "player signup is disabled")
 	}
 }
 

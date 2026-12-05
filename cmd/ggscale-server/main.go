@@ -610,6 +610,7 @@ func run() error {
 		Matchmaker:            mmQueue,
 		MatchmakerTicketTTL:   cfg.MatchmakerTicketTTL,
 		PartyEnqueueEnabled:   cfg.PartyEnqueueEnabled,
+		PlayerSignupDisabled:  cfg.PlayerSignupDisabled,
 		PartyCodeLimits: party.CodeLimits{
 			IPFailures:     cfg.PartyCodeIPMaxFailures,
 			PlayerFailures: cfg.PartyCodePlayerMaxFailures,
@@ -675,6 +676,7 @@ func run() error {
 			CookieSecure:      cfg.ControlPanelCookieSecure,
 			BaseURL:           cfg.ControlPanelBaseURL,
 			DeleteGracePeriod: cfg.PlayerDeleteGracePeriod,
+			SignupDisabled:    cfg.PlayerSignupDisabled,
 			SSOProviders: ssoProviders(cfg.ControlPanelBaseURL, "/v1/players/account/sso",
 				cfg.PlayerSSOGoogleClientID, cfg.PlayerSSOGoogleClientSecret),
 		},
