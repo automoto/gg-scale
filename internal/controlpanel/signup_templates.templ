@@ -1,6 +1,9 @@
 package controlpanel
 
-import "github.com/automoto/gg-scale/internal/webassets"
+import (
+	"github.com/automoto/gg-scale/internal/turnstile"
+	"github.com/automoto/gg-scale/internal/webassets"
+)
 
 // Public tenant sign-up: request form, closed/acknowledgement pages, the
 // platform-admin review page, and the invite-acceptance (set-password) page.
@@ -34,7 +37,7 @@ templ TenantSignupPage(vm TenantSignupFormView) {
 				<input name="studio_name" value={ vm.StudioName } aria-describedby="studio_name-error"/>
 				@fieldError(vm.FieldErrors, "studio_name")
 			</label>
-			@webassets.TurnstileWidget(vm.TurnstileSiteKey)
+			@webassets.TurnstileWidget(vm.TurnstileSiteKey, turnstile.ActionTenantRequest)
 			<div class="form-actions">
 				<button type="submit" class="btn-inline">Submit request</button>
 			</div>

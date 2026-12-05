@@ -16,7 +16,7 @@ import (
 func serveHumanCheckSite(on bool, req *http.Request) *httptest.ResponseRecorder {
 	var v *turnstile.Verifier
 	if on {
-		v = turnstile.New("site-key", "secret")
+		v = turnstile.New("site-key", "secret", "app.example.test")
 	}
 	h := New(Deps{Config: Config{Mount: true}, VerifySigningKey: playerTestVerifySigningKey, Turnstile: v})
 	rec := httptest.NewRecorder()

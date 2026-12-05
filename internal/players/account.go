@@ -29,6 +29,7 @@ import (
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/remoteaddr"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/verifycode"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
@@ -564,7 +565,7 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 	password := r.Form.Get("password")
 	displayName := strings.TrimSpace(r.Form.Get("display_name"))
 	view := AccountSignupView{Email: email, DisplayName: displayName, CSRFToken: h.csrf(r), Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}
-	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r)); status != 0 {
+	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionPlayerSignup); status != 0 {
 		view.Error = msg
 		w.WriteHeader(status)
 		webutil.Render(r, w, AccountSignupPage(view))

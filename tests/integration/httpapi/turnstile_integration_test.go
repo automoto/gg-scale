@@ -31,7 +31,7 @@ func TestTurnstile_should_refuse_every_mailing_form_without_a_token(t *testing.T
 	srv, rec := newControlPanelAndPlayerServerWithDeps(t, c, controlpanel.Config{
 		Mount: true, BaseURL: "http://app.example.test", MailFrom: "no-reply@example.test",
 	}, ratelimit.NewCacheLimiter(c.cache), func(d *httpapi.Deps) {
-		d.Turnstile = turnstile.New("site-key", "secret")
+		d.Turnstile = turnstile.New("site-key", "secret", "app.example.test")
 	})
 	forms := []string{
 		"/v1/control-panel/request-access",

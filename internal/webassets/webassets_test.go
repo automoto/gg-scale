@@ -100,7 +100,7 @@ func TestHandler_should_answer_not_modified_when_the_browser_copy_is_current(t *
 func renderWidget(t *testing.T, siteKey string) string {
 	t.Helper()
 	var b strings.Builder
-	require.NoError(t, webassets.TurnstileWidget(siteKey).Render(context.Background(), &b))
+	require.NoError(t, webassets.TurnstileWidget(siteKey, "player_signup").Render(context.Background(), &b))
 	return b.String()
 }
 
@@ -111,6 +111,6 @@ func TestTurnstileWidget_should_render_nothing_when_off(t *testing.T) {
 func TestTurnstileWidget_should_render_the_widget_and_script_when_on(t *testing.T) {
 	html := renderWidget(t, "site-key")
 
-	assert.Equal(t, []bool{true, true},
-		[]bool{strings.Contains(html, `data-sitekey="site-key"`), strings.Contains(html, `src="https://challenges.cloudflare.com/turnstile/v0/api.js"`)}, html)
+	assert.Equal(t, []bool{true, true, true},
+		[]bool{strings.Contains(html, `data-sitekey="site-key"`), strings.Contains(html, `data-action="player_signup"`), strings.Contains(html, `src="https://challenges.cloudflare.com/turnstile/v0/api.js"`)}, html)
 }

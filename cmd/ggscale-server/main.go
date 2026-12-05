@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -596,7 +597,7 @@ func run() error {
 		Mailer:                m,
 		MailFrom:              cfg.MailFrom,
 		EnqueuePasswordReset:  enqueuePasswordReset,
-		Turnstile:             turnstile.New(cfg.TurnstileSiteKey, cfg.TurnstileSecretKey),
+		Turnstile:             turnstile.New(cfg.TurnstileSiteKey, cfg.TurnstileSecretKey, urlHostname(cfg.ControlPanelBaseURL)),
 		TwoFactor:             tfCipher,
 		CredentialCipher:      credCipher,
 		EmailVerifySigningKey: emailVerifySigningKey,
@@ -1029,4 +1030,14 @@ func ssoProviders(baseURL, ssoPath, googleClientID, googleClientSecret string) m
 		providers["google"] = sso.Google(googleClientID, googleClientSecret, callback("google"))
 	}
 	return providers
+}
+
+// urlHostname returns the host of an absolute URL, or "" when it has none.
+// Config validation already rejects a bad CONTROL_PANEL_BASE_URL when it is needed.
+func urlHostname(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }

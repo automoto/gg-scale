@@ -237,7 +237,14 @@ func (c *Config) checkTurnstile() error {
 	if (c.TurnstileSiteKey == "") != (c.TurnstileSecretKey == "") {
 		return fmt.Errorf("TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY must be set together")
 	}
-	return nil
+	if c.TurnstileSiteKey == "" {
+		return nil
+	}
+	// The check compares the solved token's hostname with this URL's host.
+	if c.ControlPanelBaseURL == "" {
+		return fmt.Errorf("TURNSTILE_SITE_KEY needs CONTROL_PANEL_BASE_URL (its host must match the widget hostname)")
+	}
+	return c.checkAbsoluteURL("CONTROL_PANEL_BASE_URL", c.ControlPanelBaseURL)
 }
 
 func (c *Config) checkSSO() error {

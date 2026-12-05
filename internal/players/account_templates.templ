@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/webassets"
 )
 
@@ -98,7 +99,7 @@ templ AccountForgotPasswordPage(vm AccountForgotPasswordView) {
 					Email
 					<input name="email" type="email" autocomplete="username" required/>
 				</label>
-				@webassets.TurnstileWidget(vm.TurnstileSiteKey)
+				@webassets.TurnstileWidget(vm.TurnstileSiteKey, turnstile.ActionPlayerReset)
 				<button type="submit">Send reset link</button>
 			</form>
 			<p><a href={ templ.URL("/v1/players/account/login") }>Back to sign in</a></p>
@@ -178,7 +179,7 @@ templ AccountSignupPage(vm AccountSignupView) {
 					<small class="field-error">{ msg }</small>
 				}
 			</label>
-			@webassets.TurnstileWidget(vm.TurnstileSiteKey)
+			@webassets.TurnstileWidget(vm.TurnstileSiteKey, turnstile.ActionPlayerSignup)
 			<button type="submit">Create account</button>
 		</form>
 		@ssoButtons(vm.Providers, vm.CSRFToken, "Sign up")

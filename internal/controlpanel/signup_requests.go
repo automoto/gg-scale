@@ -27,6 +27,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/sso"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/verifycode"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
@@ -194,7 +195,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 		ProjectDescription:  strings.TrimSpace(r.Form.Get("project_description")),
 		StudioName:          strings.TrimSpace(r.Form.Get("studio_name")),
 	}
-	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r)); status != 0 {
+	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionTenantRequest); status != 0 {
 		w.WriteHeader(status)
 		webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{
 			CSRFToken:          webutil.CSRFTokenFromContext(r.Context()),

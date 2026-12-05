@@ -27,6 +27,15 @@ const (
 	maxBodyBytes = 65536
 )
 
+// Actions name each form. The widget sends one and siteverify returns it, so a
+// token solved on one form cannot pass on another.
+const (
+	ActionPlayerSignup  = "player_signup"
+	ActionPlayerReset   = "player_reset"
+	ActionTenantRequest = "tenant_request"
+	ActionCPReset       = "cp_reset"
+)
+
 // ErrFailed means the token is missing, malformed, or Cloudflare rejected it.
 var ErrFailed = errors.New("turnstile: challenge failed")
 
@@ -34,18 +43,21 @@ var ErrFailed = errors.New("turnstile: challenge failed")
 type Verifier struct {
 	siteKey  string
 	secret   string
+	hostname string
 	endpoint string
 	client   *http.Client
 }
 
 // New returns nil, which turns the check off, unless both keys are set.
-func New(siteKey, secret string) *Verifier {
+// hostname is the site the widget must have been solved on.
+func New(siteKey, secret, hostname string) *Verifier {
 	if siteKey == "" || secret == "" {
 		return nil
 	}
 	return &Verifier{
 		siteKey:  siteKey,
 		secret:   secret,
+		hostname: hostname,
 		endpoint: Origin + "/turnstile/v0/siteverify",
 		client:   &http.Client{Timeout: 5 * time.Second},
 	}
@@ -60,8 +72,9 @@ func (v *Verifier) Key() string {
 }
 
 // Verify accepts everything when v is nil. Otherwise it fails closed:
-// ErrFailed for a bad token, another error when siteverify cannot answer.
-func (v *Verifier) Verify(ctx context.Context, token, remoteIP string) error {
+// ErrFailed for a bad token or a hostname or action that does not match,
+// another error when siteverify cannot answer.
+func (v *Verifier) Verify(ctx context.Context, token, remoteIP, action string) error {
 	if v == nil {
 		return nil
 	}
@@ -86,13 +99,22 @@ func (v *Verifier) Verify(ctx context.Context, token, remoteIP string) error {
 		return fmt.Errorf("turnstile: siteverify status %d", resp.StatusCode)
 	}
 	var out struct {
-		Success bool     `json:"success"`
-		Codes   []string `json:"error-codes"`
+		Success  bool     `json:"success"`
+		Codes    []string `json:"error-codes"`
+		Hostname string   `json:"hostname"`
+		Action   string   `json:"action"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(&out); err != nil {
 		return fmt.Errorf("turnstile: decode: %w", err)
 	}
 	if out.Success {
+		// A solved token for another host or form is rare from a bot and
+		// common after a config mistake, so log it.
+		if out.Hostname != v.hostname || out.Action != action {
+			slog.WarnContext(ctx, "turnstile token for another hostname or action",
+				"hostname", out.Hostname, "want_hostname", v.hostname, "action", out.Action, "want_action", action)
+			return fmt.Errorf("%w: hostname %q action %q", ErrFailed, out.Hostname, out.Action)
+		}
 		return nil
 	}
 	// Cloudflare says internal-error is worth a retry: it is not the visitor's fault.
@@ -111,8 +133,8 @@ const (
 // Check verifies the token posted with r, whose form must already be parsed.
 // It returns status 0 when the form may go on; otherwise the status and the
 // message to show on the re-rendered form.
-func (v *Verifier) Check(r *http.Request, remoteIP string) (int, string) {
-	err := v.Verify(r.Context(), r.PostForm.Get(ResponseField), remoteIP)
+func (v *Verifier) Check(r *http.Request, remoteIP, action string) (int, string) {
+	err := v.Verify(r.Context(), r.PostForm.Get(ResponseField), remoteIP, action)
 	switch {
 	case err == nil:
 		return 0, ""

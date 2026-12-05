@@ -8,10 +8,11 @@ templ LegalFooter() {
 }
 
 // TurnstileWidget renders the Cloudflare Turnstile check inside a form. It
-// renders nothing when siteKey is empty (the check is off).
-templ TurnstileWidget(siteKey string) {
+// renders nothing when siteKey is empty (the check is off). action must be the
+// turnstile.Action* constant the form's handler checks.
+templ TurnstileWidget(siteKey, action string) {
 	if siteKey != "" {
-		<div class="cf-turnstile" data-sitekey={ siteKey }></div>
+		<div class="cf-turnstile" data-sitekey={ siteKey } data-action={ action }></div>
 		<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 	}
 }
