@@ -19,6 +19,14 @@ VALUES (
 )
 RETURNING id;
 
+-- name: DeleteUndeliveredEmailPlayer :execrows
+-- Remove a new email player whose first verification email failed. The code
+-- guard keeps a row that a later request changed.
+DELETE FROM project_players
+WHERE id = sqlc.arg(id)
+  AND email_verified_at IS NULL
+  AND email_verification_code_hash = sqlc.arg(expected_code_hash)::bytea;
+
 -- name: GetPlayerByEmail :one
 -- Disabled accounts (disabled_at IS NOT NULL) are filtered out here so
 -- /v1/auth/login behaves identically to an unknown email — same dummy

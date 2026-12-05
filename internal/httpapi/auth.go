@@ -352,6 +352,7 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 		}
 		now := apiNow(d)
 
+		var playerID int64
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			qc, err := playerQuotaContext(ctx, q)
@@ -363,7 +364,7 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			email := in.Body.Email
 			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
-			id, err := q.CreateEmailPlayer(ctx, sqlcgen.CreateEmailPlayerParams{
+			playerID, err = q.CreateEmailPlayer(ctx, sqlcgen.CreateEmailPlayerParams{
 				ProjectID:                  projectID,
 				ExternalID:                 externalID,
 				Email:                      &email,
@@ -375,7 +376,7 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			if err != nil {
 				return fmt.Errorf("insert player: %w", err)
 			}
-			if err := auditlog.Write(ctx, tx, id, "auth.signup", strconv.FormatInt(id, 10), nil); err != nil {
+			if err := auditlog.Write(ctx, tx, playerID, "auth.signup", strconv.FormatInt(playerID, 10), nil); err != nil {
 				return err
 			}
 			return reservePlayerSlot(ctx, q, qc)
@@ -418,6 +419,10 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			if err := d.Mailer.Send(ctx, msg); err != nil {
 				slog.Error("signup: mailer", "error", err)
+				if delErr := deleteUndeliveredEmailPlayer(context.WithoutCancel(ctx), d, playerID, codeHash); delErr != nil {
+					slog.Error("signup: delete undelivered player", "error", delErr)
+				}
+				return nil, huma.Error503ServiceUnavailable("verification email is temporarily unavailable; try again")
 			}
 		}
 
@@ -1061,6 +1066,19 @@ func checkPlayerQuotaSnapshot(qc sqlcgen.GetTenantQuotaContextRow) error {
 		return err
 	}
 	return limits.CheckPlayers(qc.PlayerCount)
+}
+
+// deleteUndeliveredEmailPlayer removes a new player whose verification email
+// failed and gives its slot back, so a retry is a fresh signup.
+func deleteUndeliveredEmailPlayer(ctx context.Context, d Deps, playerID int64, codeHash []byte) error {
+	return d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		n, err := q.DeleteUndeliveredEmailPlayer(ctx, sqlcgen.DeleteUndeliveredEmailPlayerParams{ID: playerID, ExpectedCodeHash: codeHash})
+		if err != nil || n == 0 {
+			return err
+		}
+		return q.ReleaseTenantPlayerSlots(ctx, n)
+	})
 }
 
 // reservePlayerSlot atomically claims a registered-player slot via the

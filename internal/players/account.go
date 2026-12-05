@@ -636,10 +636,16 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 	h.metrics.Signup(observability.SignupAccount)
 
 	if sendErr := h.sendAccountVerifyEmail(r.Context(), email, code); sendErr != nil {
-		emptyState := sqlcgen.GetPlayerAccountVerificationStateRow{ID: accountID}
-		restoreErr := h.restorePlayerAccountVerification(r.Context(), emptyState, codeHash)
-		if restoreErr != nil {
-			sendErr = errors.Join(sendErr, fmt.Errorf("restore verification state: %w", restoreErr))
+		// No code reached the address. Keeping the row would send a retry down
+		// the duplicate path, which mails the same address again.
+		ctx := context.WithoutCancel(r.Context())
+		if delErr := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+			_, e := sqlcgen.New(tx).DeleteUndeliveredPlayerAccount(ctx, sqlcgen.DeleteUndeliveredPlayerAccountParams{
+				ID: accountID, ExpectedCodeHash: codeHash,
+			})
+			return e
+		}); delErr != nil {
+			sendErr = errors.Join(sendErr, fmt.Errorf("delete undelivered account: %w", delErr))
 		}
 		slog.ErrorContext(r.Context(), "player account signup verification delivery", "err", sendErr)
 		accountVerificationUnavailable(w)
