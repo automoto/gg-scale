@@ -45,6 +45,11 @@ func startSSOSite(t *testing.T) ssoSite {
 
 func startSSOSiteWithEpochCache(t *testing.T, epochs *playerauth.CachedEpochValidator) ssoSite {
 	t.Helper()
+	return startSSOSiteWithConfig(t, epochs, false)
+}
+
+func startSSOSiteWithConfig(t *testing.T, epochs *playerauth.CachedEpochValidator, signupDisabled bool) ssoSite {
+	t.Helper()
 	pool, raw := startPlayersDB(t)
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
 	require.NoError(t, err)
@@ -73,7 +78,7 @@ func startSSOSiteWithEpochCache(t *testing.T, epochs *playerauth.CachedEpochVali
 		Pool:              pool,
 		Mailer:            noopMailer,
 		MailFrom:          "noreply@test",
-		Config:            players.Config{Mount: true, SSOProviders: providers},
+		Config:            players.Config{Mount: true, SSOProviders: providers, SignupDisabled: signupDisabled},
 		TwoFactor:         cipher,
 		SessionEpochCache: epochs,
 		VerifySigningKey:  []byte(testEmailVerifySigningKey),
@@ -266,6 +271,31 @@ func TestPlayerSSO_signin(t *testing.T) {
 
 		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 		assert.Contains(t, body, "was cancelled")
+	})
+}
+
+func TestPlayerSSO_signup_disabled(t *testing.T) {
+	s := startSSOSiteWithConfig(t, nil, true)
+	s.createSSOOnlyAccount(t, "existing@example.com", "g-existing")
+
+	t.Run("should_refuse_an_unknown_subject", func(t *testing.T) {
+		s.setGoogleUser("g-unknown", "newcomer@example.com", true)
+
+		resp, body := s.signIn(t, newBrowser(t))
+
+		assert.Equal(t, []any{http.StatusForbidden, true, 0},
+			[]any{resp.StatusCode, strings.Contains(body, "New sign-ups are closed."),
+				s.count(t, `SELECT count(*) FROM player_accounts WHERE email = 'newcomer@example.com'`)}, body)
+	})
+
+	t.Run("should_sign_in_an_existing_subject", func(t *testing.T) {
+		s.setGoogleUser("g-existing", "existing@example.com", true)
+		c := newBrowser(t)
+
+		resp, body := s.signIn(t, c)
+
+		require.Equal(t, http.StatusSeeOther, resp.StatusCode, body)
+		assert.NotNil(t, jarCookie(t, c, s.url, accountSessionCookieName))
 	})
 }
 

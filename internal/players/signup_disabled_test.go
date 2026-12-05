@@ -9,20 +9,21 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/automoto/gg-scale/internal/sso"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
 
-func newSignupDisabledSite() http.Handler {
-	return New(Deps{Config: Config{Mount: true, SignupDisabled: true}, VerifySigningKey: playerTestVerifySigningKey})
+func serveSignupSite(signupDisabled bool, req *http.Request) *httptest.ResponseRecorder {
+	h := New(Deps{Config: Config{Mount: true, SignupDisabled: signupDisabled}, VerifySigningKey: playerTestVerifySigningKey})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
 }
 
 func TestAccountSignupPage_should_refuse_when_signup_disabled(t *testing.T) {
-	rec := httptest.NewRecorder()
+	rec := serveSignupSite(true, httptest.NewRequest(http.MethodGet, "/account/signup", nil))
 
-	newSignupDisabledSite().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/account/signup", nil))
-
-	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, []any{http.StatusForbidden, true},
+		[]any{rec.Code, strings.Contains(rec.Body.String(), signupClosedMessage)})
 }
 
 func TestAccountSignup_should_refuse_when_signup_disabled(t *testing.T) {
@@ -30,19 +31,17 @@ func TestAccountSignup_should_refuse_when_signup_disabled(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/account/signup", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: webutil.CSRFCookieName, Value: "tok"})
-	rec := httptest.NewRecorder()
 
-	newSignupDisabledSite().ServeHTTP(rec, req)
+	rec := serveSignupSite(true, req)
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
-func TestSSOSignUp_should_refuse_when_signup_disabled(t *testing.T) {
-	h := newHandler(Deps{Config: Config{SignupDisabled: true}, VerifySigningKey: playerTestVerifySigningKey})
-	rec := httptest.NewRecorder()
-	id := sso.Identity{Provider: "google", Subject: "sub-1", Email: "new@example.com", EmailVerified: true}
+func TestAccountLoginPage_should_link_to_signup_only_when_signup_open(t *testing.T) {
+	cases := map[bool]bool{false: true, true: false}
+	for disabled, wantLink := range cases {
+		rec := serveSignupSite(disabled, httptest.NewRequest(http.MethodGet, "/account/login", nil))
 
-	h.ssoSignUp(rec, httptest.NewRequest(http.MethodGet, "/account/sso/google/callback", nil), id)
-
-	assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.Equalf(t, wantLink, strings.Contains(rec.Body.String(), "Create an account"), "signup disabled=%v", disabled)
+	}
 }
