@@ -20,6 +20,15 @@
 - Use `github.com/stretchr/testify/assert` for test assertions.
 - Use table-driven tests where they keep coverage concise.
 - Testing: `make test` for unit tests, `make test-integration` for the fast Testcontainers suite, `make test-e2e` for the full suite against `make up`. End to end tests take longer to run so don't run them as frequently as unit tests.
+- Browser tests: `make test-ui` (Playwright in Docker, Chromium desktop and phone only). While you iterate, narrow the run with `UI_ARGS='--grep <pattern>'` and one `--project`. Run the full set once before you report. Screenshot baselines are not committed: on a new clone, run `make test-ui-update` once before you change the UI, so later runs compare against them. CI runs only the `@smoke` tests (`make e2e-ui`), which take no screenshots.
+
+## Long-running Commands
+
+- Do not wait for a command with a shell loop that checks `pgrep -f` or `pkill -f` for a pattern that is also in the loop's own command line, for example `until ! pgrep -f "make test-ui"; do sleep 5; done`. The loop finds itself and never ends.
+- Run long commands (`make test-ui`, integration suites, Docker builds) in the background and wait for the completion notification. Or write output to a log file and wait for its final line.
+- Give every wait loop a limit, for example a maximum number of tries. macOS has no `timeout` command.
+- Do not wait by running `sleep` commands (for example `sleep 890`). They can be moved to the background and keep running after you stop.
+- Before you report, make sure that no wait loop or background command that you started is still running.
 
 ## Repository Rules
 

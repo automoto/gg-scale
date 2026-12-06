@@ -96,7 +96,7 @@ func emitBootstrapToken(token, tokenFile string, logger *slog.Logger, w io.Write
 	}
 	logger.Warn("control panel bootstrap token written to stderr — set CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE to avoid this",
 		"path", "/v1/control-panel/setup")
-	_, _ = fmt.Fprintf(w, "\n  ggscale bootstrap token: %s\n\n", token)
+	_, _ = fmt.Fprintf(w, "\n  GG Scale bootstrap token: %s\n\n", token)
 	return nil
 }
 

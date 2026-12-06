@@ -1,0 +1,21 @@
+# Override for the UI test stack. Run with:
+#   docker compose -p ggscale-ui -f docker-compose.yml -f tests/ui/compose.yml up
+# It moves every published port away from the dev stack and keeps the token file inside the container.
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:15432:5432"
+  ggscale-server:
+    environment:
+      FEATURE_FLEET_ENABLED: "true"
+      FEATURE_MANAGEMENT_API_ENABLED: "true"
+      RBAC_POLICY_RELOAD_INTERVAL: 1s
+      # The distroless server user cannot write a host-owned bind mount.
+      CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE: /tmp/ggscale-bootstrap.token
+    volumes: !override []
+    ports: !override
+      - "127.0.0.1:18080:8080"
+  mailpit:
+    ports: !override
+      - "127.0.0.1:11025:1025"
+      - "127.0.0.1:18025:8025"

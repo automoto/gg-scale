@@ -25,7 +25,7 @@ import (
 const (
 	verifyPendingCookieName = "ggscale_control_panel_verify"
 	verifyPendingTTL        = 30 * time.Minute
-	verifyCodeSubject       = "Your ggscale verification code"
+	verifyCodeSubject       = "Your GG Scale verification code"
 )
 
 var (
@@ -177,7 +177,7 @@ func (h *Handler) startVerification(ctx context.Context, userID int64, email str
 			From:    h.cfg.MailFrom,
 			To:      []string{email},
 			Subject: verifyCodeSubject,
-			Body:    fmt.Sprintf("Your ggscale verification code is %s (valid 15 minutes).", code),
+			Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
 		}); sendErr != nil {
 			restoreErr := h.restoreControlPanelVerification(ctx, state, codeHash)
 			deliveryErr := fmt.Errorf("%w: %v", errVerificationDelivery, sendErr)
@@ -295,8 +295,7 @@ func (h *Handler) verifyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	code := strings.TrimSpace(r.Form.Get("code"))
 	if len(code) != 6 {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, VerifyPage(VerifyView{Email: p.Email, Error: "Enter the 6-digit code from your email."}))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, VerifyPage(VerifyView{Email: p.Email, Error: "Enter the 6-digit code from your email."}))
 		return
 	}
 	err := h.confirmVerification(r.Context(), p.UserID, code)
@@ -317,20 +316,16 @@ func (h *Handler) verifyHandler(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/v1/control-panel/login", http.StatusSeeOther)
 		return
 	case errors.Is(err, errBadVerifyCode):
-		w.WriteHeader(http.StatusUnauthorized)
-		webutil.Render(r, w, VerifyPage(VerifyView{Email: p.Email, Error: "That code is incorrect. Try again."}))
+		webutil.RenderStatus(r, w, http.StatusUnauthorized, VerifyPage(VerifyView{Email: p.Email, Error: "That code is incorrect. Try again."}))
 		return
 	case errors.Is(err, errVerifyExpired):
-		w.WriteHeader(http.StatusGone)
-		webutil.Render(r, w, VerifyPage(VerifyView{Email: p.Email, Error: "That code has expired. Request a new one."}))
+		webutil.RenderStatus(r, w, http.StatusGone, VerifyPage(VerifyView{Email: p.Email, Error: "That code has expired. Request a new one."}))
 		return
 	case errors.Is(err, errVerifyLocked):
-		w.WriteHeader(http.StatusTooManyRequests)
-		webutil.Render(r, w, VerifyPage(VerifyView{Email: p.Email, Error: "Too many attempts. Request a new code."}))
+		webutil.RenderStatus(r, w, http.StatusTooManyRequests, VerifyPage(VerifyView{Email: p.Email, Error: "Too many attempts. Request a new code."}))
 		return
 	case errors.Is(err, errVerifyAccountLocked):
-		w.WriteHeader(http.StatusTooManyRequests)
-		webutil.Render(r, w, VerifyPage(VerifyView{Email: p.Email, Error: "This account is locked after too many verification attempts. Contact support to unlock."}))
+		webutil.RenderStatus(r, w, http.StatusTooManyRequests, VerifyPage(VerifyView{Email: p.Email, Error: "This account is locked after too many verification attempts. Contact support to unlock."}))
 		return
 	case err != nil:
 		slog.ErrorContext(r.Context(), "control panel verify confirm", "err", err)
@@ -356,12 +351,10 @@ func (h *Handler) verifyResendHandler(w http.ResponseWriter, r *http.Request) {
 	err := h.startVerification(r.Context(), p.UserID, p.Email)
 	switch {
 	case errors.Is(err, errVerifyResendTooSoon):
-		w.WriteHeader(http.StatusTooManyRequests)
-		webutil.Render(r, w, VerifyPage(VerifyView{Email: p.Email, Error: "Wait a minute between resends."}))
+		webutil.RenderStatus(r, w, http.StatusTooManyRequests, VerifyPage(VerifyView{Email: p.Email, Error: "Wait a minute between resends."}))
 		return
 	case errors.Is(err, errVerifyAccountLocked):
-		w.WriteHeader(http.StatusTooManyRequests)
-		webutil.Render(r, w, VerifyPage(VerifyView{Email: p.Email, Error: "This account is locked after too many verification attempts. Contact support to unlock."}))
+		webutil.RenderStatus(r, w, http.StatusTooManyRequests, VerifyPage(VerifyView{Email: p.Email, Error: "This account is locked after too many verification attempts. Contact support to unlock."}))
 		return
 	case errors.Is(err, errVerificationDelivery):
 		slog.ErrorContext(r.Context(), "control panel verify resend delivery", "err", err)

@@ -1009,3 +1009,44 @@ func TestControlPanelFleet_restore_should_refuse_without_the_right_fleet_or_gran
 		})
 	}
 }
+
+func TestControlPanelFleet_detail_pages_without_a_backend_should_check_the_project_first(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	tenantA, projectA := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "fleet-nobackend-a")
+	_, projectB := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "fleet-nobackend-b")
+	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, ownerID, tenantA, "owner")
+	srv := newControlPanelFleetServerWithManager(t, c, nil, nil, nil)
+	cookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
+	project := func(id int64) string {
+		return srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantA, 10) + "/projects/" + strconv.FormatInt(id, 10)
+	}
+	type answer struct {
+		Status int
+		Styled bool
+	}
+	get := func(url string) answer {
+		resp := getResponseWithCookie(t, url, cookie)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return answer{resp.StatusCode, strings.Contains(string(body), `<nav class="sidebar"`) && strings.Contains(string(body), "No fleet backend configured")}
+	}
+
+	// Act
+	got := []answer{
+		get(project(projectA) + "/fleets/1"),
+		get(project(projectA) + "/allocations/1"),
+		get(project(projectB) + "/fleets/1"),
+		get(project(projectB) + "/allocations/1"),
+	}
+
+	// Assert
+	assert.Equal(t, []answer{
+		{http.StatusServiceUnavailable, true},
+		{http.StatusServiceUnavailable, true},
+		{http.StatusNotFound, false},
+		{http.StatusNotFound, false},
+	}, got)
+}

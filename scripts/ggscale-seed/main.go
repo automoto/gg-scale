@@ -53,6 +53,9 @@ var (
 		{"Tempest Rising", "Stormbreak: Legends", "Cyclone Racing"},
 	}
 
+	// longProjectName is exactly 80 characters. tests/ui reads it by name.
+	longProjectName = "An Extremely Long Named Game Project That Checks How Narrow Menus Cut Long Names"
+
 	fleetNames = []string{
 		"eu-west-docker", "us-east-docker", "asia-docker",
 		"agones-main", "agones-staging", "docker-dev",
@@ -92,7 +95,7 @@ var (
 	}
 
 	emailDomains = []string{
-		"gmail.com", "outlook.com", "proton.me", "fastmail.com", "icloud.com",
+		"example.com", "example.org", "example.net", "mail.example.com", "players.example.org",
 	}
 
 	leaderboardNames = []string{
@@ -112,7 +115,21 @@ var (
 
 func main() {
 	force := flag.Bool("force", false, "truncate existing demo data and re-seed")
+	randSeed := flag.Uint64("rand-seed", 0, "fixed random seed for repeatable data (0 = time-based)")
+	nowFlag := flag.String("now", "", "fixed current time, RFC 3339 (empty = real time). Moves every later created_at in the database to this time: use it only on a seed-only database")
 	flag.Parse()
+
+	now := time.Now()
+	if *nowFlag != "" {
+		var err error
+		if now, err = time.Parse(time.RFC3339, *nowFlag); err != nil {
+			log.Fatalf("parse -now: %v", err)
+		}
+	}
+	seedValue := *randSeed
+	if seedValue == 0 {
+		seedValue = uint64(now.UnixNano())
+	}
 
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -149,10 +166,41 @@ func main() {
 	}
 
 	log.Println("seeding demo data...")
-	if err := seed(ctx, pool); err != nil {
+	if err := seed(ctx, pool, seedValue, *randSeed != 0, now); err != nil {
 		log.Fatalf("seed: %v", err)
 	}
+	if *nowFlag != "" {
+		if err := pinCreatedAt(ctx, pool, now); err != nil {
+			log.Fatalf("pin created_at: %v", err)
+		}
+	}
 	log.Println("done")
+}
+
+// pinCreatedAt moves every created_at later than the fixed -now time back to
+// it, in every public table, so seeded dates are the same on every run. Rows
+// the seed did not write move too, so use -now only on a seed-only database
+// such as the UI test stack. It needs a role that bypasses row-level
+// security, like the compose superuser.
+func pinCreatedAt(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
+	rows, err := pool.Query(ctx,
+		`SELECT c.table_name FROM information_schema.columns c
+		 JOIN information_schema.tables t USING (table_schema, table_name)
+		 WHERE c.table_schema = 'public' AND c.column_name = 'created_at' AND t.table_type = 'BASE TABLE'`)
+	if err != nil {
+		return err
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, t := range tables {
+		sql := fmt.Sprintf("UPDATE %s SET created_at = $1 WHERE created_at > $1", pgx.Identifier{t}.Sanitize())
+		if _, err := pool.Exec(ctx, sql, now); err != nil {
+			return fmt.Errorf("%s: %w", t, err)
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -186,7 +234,7 @@ func truncateAll(ctx context.Context, pool *pgxpool.Pool) error {
 	}()
 
 	for _, t := range tables {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("TRUNCATE TABLE %s CASCADE", t)); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("TRUNCATE TABLE %s RESTART IDENTITY CASCADE", t)); err != nil {
 			return fmt.Errorf("truncate %s: %w", t, err)
 		}
 	}
@@ -195,6 +243,10 @@ func truncateAll(ctx context.Context, pool *pgxpool.Pool) error {
 	// only the grouping rows that reference the now-truncated subjects.
 	if _, err := tx.Exec(ctx, `DELETE FROM casbin_rule WHERE ptype = 'g'`); err != nil {
 		return fmt.Errorf("clear casbin grouping rows: %w", err)
+	}
+	// The cascade also empties platform_signup_config, which the admin page reads as a single row.
+	if _, err := tx.Exec(ctx, `INSERT INTO platform_signup_config (id, public_tenant_signup_enabled) VALUES (1, false) ON CONFLICT (id) DO NOTHING`); err != nil {
+		return fmt.Errorf("restore signup config: %w", err)
 	}
 	committed = true
 	return tx.Commit(ctx)
@@ -224,11 +276,18 @@ type playerSeed struct {
 	accountID  *string
 }
 
-func seed(ctx context.Context, pool *pgxpool.Pool) error {
+func seed(ctx context.Context, pool *pgxpool.Pool, randSeed uint64, fixedSeed bool, now time.Time) error {
 	s := &seeder{
-		pool: pool,
-		rng:  rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(time.Now().UnixNano()+1))),
+		pool:  pool,
+		rng:   rand.New(rand.NewPCG(randSeed, randSeed+1)),
+		now:   now,
+		fixed: fixedSeed,
 	}
+	playerHash, err := bcrypt.GenerateFromPassword([]byte(playerPassword), bcryptCost)
+	if err != nil {
+		return fmt.Errorf("hash player password: %w", err)
+	}
+	s.playerHash = playerHash
 
 	// 1. Platform admin
 	adminID, err := s.createDashboardUser(ctx, "admin@demo.ggscale", dashboardPassword, true)
@@ -245,7 +304,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 	for i, name := range studioNames[:4] {
 		tier := []int{0, 1, 2, 1}[i]
 		projectName := gameNames[i][0]
-		keyHash := randomHash()
+		keyHash := s.randomHash()
 
 		var tid, pid, bootstrapKeyID int64
 		err := pool.QueryRow(ctx,
@@ -310,12 +369,17 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 			return fmt.Errorf("grant tenant owner role: %w", err)
 		}
 		log.Printf("created tenant owner id=%d email=%s tenant=%q", uid, email, t.name)
+		if i == 0 {
+			if err := s.seedChangeRequests(ctx, t.id, uid); err != nil {
+				return fmt.Errorf("seed change requests: %w", err)
+			}
+		}
 	}
 
 	// 5. API keys (extra publishable keys)
 	for _, t := range tenants {
 		for _, p := range t.projects {
-			keyHash := randomHash()
+			keyHash := s.randomHash()
 			var keyID int64
 			err := pool.QueryRow(ctx,
 				`INSERT INTO api_keys (tenant_id, project_id, key_hash, label, scopes, key_type)
@@ -343,6 +407,26 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 
+	// Fixed player for repeatable UI tests, linked to the first project.
+	if err := s.createFixedPlayer(ctx, tenants[0].id, tenants[0].projects[0].id); err != nil {
+		return fmt.Errorf("fixed player: %w", err)
+	}
+
+	// Second fixed player in tenant 2, for UI flows that change player data.
+	if err := s.createFlowPlayer(ctx, tenants[1].id, tenants[1].projects[0].id); err != nil {
+		return fmt.Errorf("flow player: %w", err)
+	}
+
+	// A project with an 80-character name and no data, so UI tests can check
+	// that long names are cut. It is created last so it shifts no other IDs.
+	err = s.withTenant(ctx, tenants[0].id, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO projects (tenant_id, name) VALUES ($1, $2)`, tenants[0].id, longProjectName)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("create long-name project: %w", err)
+	}
+
 	// 7. Platform audit log
 	_, err = pool.Exec(ctx,
 		`INSERT INTO platform_audit_log (actor_user_id, action, target, payload)
@@ -362,6 +446,14 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 type seeder struct {
 	pool *pgxpool.Pool
 	rng  *rand.Rand
+	now  time.Time
+	// fixed is true when -rand-seed is set: all generated values come from rng.
+	fixed bool
+	// users counts the control panel users created so far.
+	users int
+	// playerHash is the bcrypt hash of playerPassword. Every seeded player
+	// shares the password, so it is hashed once instead of once per player.
+	playerHash []byte
 }
 
 // Casbin grouping-row helpers. The control panel writes these subject→role rows
@@ -386,6 +478,25 @@ func (s *seeder) grantGroupingRow(ctx context.Context, subject, role, domain str
 		`INSERT INTO casbin_rule (ptype, v0, v1, v2) VALUES ('g', $1, $2, $3)
 		 ON CONFLICT DO NOTHING`,
 		subject, role, domain,
+	)
+	return err
+}
+
+// seedChangeRequests adds one pending and one denied request, so the tenant
+// settings page shows its request list.
+func (s *seeder) seedChangeRequests(ctx context.Context, tenantID, userID int64) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO tenant_change_requests (tenant_id, requested_by_user_id, kind, feature, note)
+		 VALUES ($1, $2, 'feature', 'matchmaker', 'Ranked mode launch')`,
+		tenantID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx,
+		`INSERT INTO tenant_change_requests (tenant_id, requested_by_user_id, kind, requested_tier, status, review_reason, reviewed_at)
+		 VALUES ($1, $2, 'tier_upgrade', 3, 'denied', 'Use tier 2 first', $3)`,
+		tenantID, userID, s.now,
 	)
 	return err
 }
@@ -419,13 +530,112 @@ func (s *seeder) createDashboardUser(ctx context.Context, email, password string
 	if err != nil {
 		return 0, err
 	}
+	// Each user gets its own created_at, an hour apart and not after now, so
+	// the users page (newest first) lists them in the same order on every run.
+	created := s.now.Add(time.Duration(s.users-100) * time.Hour)
+	s.users++
 	var id int64
 	err = s.pool.QueryRow(ctx,
-		`INSERT INTO control_panel_users (email, password_hash, is_platform_admin)
-		 VALUES ($1, $2, $3) RETURNING id`,
-		email, hash, isAdmin,
+		`INSERT INTO control_panel_users (email, password_hash, is_platform_admin, email_verified_at, created_at)
+		 VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		email, hash, isAdmin, s.now, created,
 	).Scan(&id)
 	return id, err
+}
+
+func (s *seeder) createFixedPlayer(ctx context.Context, tenantID, projectID int64) error {
+	const email = "player@demo.ggscale"
+	passHash := s.playerHash
+	return s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		var acc string
+		if err := tx.QueryRow(ctx,
+			`INSERT INTO player_accounts (id, email, password_hash, display_name, email_verified_at)
+			 VALUES ($1::uuid, $2, $3, 'Demo Player', $4) RETURNING id::text`,
+			s.randomUUID(), email, passHash, s.now,
+		).Scan(&acc); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at, player_account_id)
+			 VALUES ($1, $2, 'player-demo', $3, $4, $6, $5)`,
+			tenantID, projectID, email, passHash, acc, s.now,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE player_accounts SET remote_addr_ip_lan = '192.168.1.20:7777', remote_addr_dns = 'play.demo.ggscale:7777' WHERE id = $1::uuid`,
+			acc,
+		); err != nil {
+			return err
+		}
+		return s.seedDemoFriends(ctx, tx, acc)
+	})
+}
+
+// createFlowPlayer adds player2@demo.ggscale. It draws nothing from the random
+// generator, so no other seeded value changes.
+func (s *seeder) createFlowPlayer(ctx context.Context, tenantID, projectID int64) error {
+	const email = "player2@demo.ggscale"
+	return s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		var acc string
+		if err := tx.QueryRow(ctx,
+			`INSERT INTO player_accounts (id, email, password_hash, display_name, email_verified_at)
+			 VALUES (gen_random_uuid(), $1, $2, 'Flow Player', $3) RETURNING id::text`,
+			email, s.playerHash, s.now,
+		).Scan(&acc); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at, player_account_id)
+			 VALUES ($1, $2, 'player-flow', $3, $4, $6, $5)`,
+			tenantID, projectID, email, s.playerHash, acc, s.now,
+		)
+		return err
+	})
+}
+
+// seedDemoFriends gives the fixed player one friend of each kind, taken from the
+// first accounts by email, so the friends page has every list filled and no random draw is used.
+func (s *seeder) seedDemoFriends(ctx context.Context, tx pgx.Tx, acc string) error {
+	rows, err := tx.Query(ctx,
+		`SELECT id::text FROM player_accounts WHERE id <> $1::uuid ORDER BY email LIMIT 4`, acc)
+	if err != nil {
+		return err
+	}
+	others, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	edges := []struct{ from, to, status string }{
+		{"", acc, "accepted"},
+		{"", acc, "pending"},
+		{acc, "", "pending"},
+		{acc, "", "blocked"},
+	}
+	// others[0] is a friend, others[1] sent a request, others[2] got one, others[3] is blocked.
+	pick := []int{0, 1, 2, 3}
+	for i, e := range edges {
+		if pick[i] >= len(others) {
+			continue
+		}
+		other := others[pick[i]]
+		from, to := e.from, e.to
+		if from == "" {
+			from = other
+		}
+		if to == "" {
+			to = other
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO friend_edges (from_account_id, to_account_id, status, created_at, updated_at)
+			 VALUES ($1::uuid, $2::uuid, $3, $4, $4)
+			 ON CONFLICT (from_account_id, to_account_id) DO UPDATE SET status = EXCLUDED.status`,
+			from, to, e.status, s.now.Add(-48*time.Hour),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed) error {
@@ -436,7 +646,9 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 		var id int64
 		var email *string
 		var accountID *string
-		externalID := fmt.Sprintf("player-%s-%d", randomHex(4), i)
+		externalID := fmt.Sprintf("player-%s-%d", s.randomHex(4), i)
+		// Earlier players joined earlier, about 9 hours apart, so the Joined column varies.
+		joined := s.now.Add(-time.Duration(playerCount-i) * 9 * time.Hour)
 		if s.rng.IntN(3) != 0 { // 2/3 have emails
 			addr := fmt.Sprintf("%s.%s.%d@%s",
 				strings.ToLower(firstNames[s.rng.IntN(len(firstNames))]),
@@ -449,26 +661,26 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 
 		err := s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
 			if email != nil {
-				passHash, _ := bcrypt.GenerateFromPassword([]byte(playerPassword), bcryptCost)
+				passHash := s.playerHash
 				var acc string
 				if err := tx.QueryRow(ctx,
-					`INSERT INTO player_accounts (email, password_hash, display_name, email_verified_at)
-					 VALUES ($1, $2, $3, now()) RETURNING id::text`,
-					*email, passHash, playerNames[s.rng.IntN(len(playerNames))],
+					`INSERT INTO player_accounts (id, email, password_hash, display_name, email_verified_at)
+					 VALUES ($1::uuid, $2, $3, $4, $5) RETURNING id::text`,
+					s.randomUUID(), *email, passHash, playerNames[s.rng.IntN(len(playerNames))], s.now,
 				).Scan(&acc); err != nil {
 					return err
 				}
 				accountID = &acc
 				return tx.QueryRow(ctx,
-					`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at, player_account_id)
-					 VALUES ($1, $2, $3, $4, $5, now(), $6) RETURNING id`,
-					tenantID, p.id, externalID, *email, passHash, acc,
+					`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at, player_account_id, created_at)
+					 VALUES ($1, $2, $3, $4, $5, $7, $6, $8) RETURNING id`,
+					tenantID, p.id, externalID, *email, passHash, acc, s.now, joined,
 				).Scan(&id)
 			}
 			return tx.QueryRow(ctx,
-				`INSERT INTO project_players (tenant_id, project_id, external_id)
-				 VALUES ($1, $2, $3) RETURNING id`,
-				tenantID, p.id, externalID,
+				`INSERT INTO project_players (tenant_id, project_id, external_id, created_at)
+				 VALUES ($1, $2, $3, $4) RETURNING id`,
+				tenantID, p.id, externalID, joined,
 			).Scan(&id)
 		})
 		if err != nil {
@@ -509,7 +721,7 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 			if sortOrder == "asc" {
 				score = int64(s.rng.IntN(3600)) // seconds
 			}
-			recorded := time.Now().Add(-time.Duration(s.rng.IntN(30*24)) * time.Hour)
+			recorded := s.now.Add(-time.Duration(s.rng.IntN(30*24)) * time.Hour)
 			err := s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx,
 					`INSERT INTO leaderboard_entries (tenant_id, leaderboard_id, player_id, score, recorded_at)
@@ -539,7 +751,7 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 			continue
 		}
 		status := []string{"pending", "accepted", "accepted", "accepted", "blocked"}[s.rng.IntN(5)]
-		created := time.Now().Add(-time.Duration(s.rng.IntN(30*24)) * time.Hour)
+		created := s.now.Add(-time.Duration(s.rng.IntN(30*24)) * time.Hour)
 		updated := created.Add(time.Duration(s.rng.IntN(24)) * time.Hour)
 		err := s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
@@ -627,7 +839,7 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 		}
 		fleetID := fleetIDs[s.rng.IntN(len(fleetIDs))]
 		metadata := `{}`
-		requested := time.Now().Add(-time.Duration(s.rng.IntN(72)) * time.Hour)
+		requested := s.now.Add(-time.Duration(s.rng.IntN(72)) * time.Hour)
 		readyAt := requested.Add(time.Duration(s.rng.IntN(60)) * time.Second)
 		releasedAt := readyAt.Add(time.Duration(s.rng.IntN(48)) * time.Hour)
 		err := s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
@@ -636,7 +848,7 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 				 (tenant_id, project_id, backend, backend_ref, region, address, status, metadata, requested_at, ready_at, released_at, fleet_id)
 				 VALUES ($1, $2, 'docker', $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 				tenantID, p.id,
-				randomHex(8),
+				s.randomHex(8),
 				region, address, status, metadata,
 				requested, readyAt, releasedAt, fleetID,
 			)
@@ -667,7 +879,7 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 		if status == "matched" {
 			matchAddress = fmt.Sprintf("127.0.0.1:%d", 30000+s.rng.IntN(10000))
 		}
-		created := time.Now().Add(-time.Duration(s.rng.IntN(24)) * time.Hour)
+		created := s.now.Add(-time.Duration(s.rng.IntN(24)) * time.Hour)
 		matched := created.Add(time.Duration(s.rng.IntN(60)) * time.Second)
 		err := s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
@@ -685,7 +897,7 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 
 	// Usage samples (current month only, every 3 hours)
 	// The table is range-partitioned monthly; avoid inserting outside existing partitions.
-	now := time.Now()
+	now := s.now
 	base := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
 	hours := int(now.Sub(base).Hours())
 	for h := 0; h <= hours; h += 3 {
@@ -781,15 +993,27 @@ func printSummary(ctx context.Context, pool *pgxpool.Pool) {
 // Utilities
 // ---------------------------------------------------------------------------
 
-func randomHex(n int) string {
+// randomHex draws from s.rng when -rand-seed is set, else from crypto/rand.
+func (s *seeder) randomHex(n int) string {
 	b := make([]byte, n)
+	if s.fixed {
+		for i := range b {
+			b[i] = byte(s.rng.IntN(256))
+		}
+		return hex.EncodeToString(b)
+	}
 	if _, err := crand.Read(b); err != nil {
 		panic(err)
 	}
 	return hex.EncodeToString(b)
 }
 
-func randomHash() []byte {
-	h := sha256.Sum256([]byte(randomHex(32)))
+func (s *seeder) randomUUID() string {
+	h := s.randomHex(16)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
+func (s *seeder) randomHash() []byte {
+	h := sha256.Sum256([]byte(s.randomHex(32)))
 	return h[:]
 }

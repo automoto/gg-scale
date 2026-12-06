@@ -121,7 +121,7 @@ func TestTenantSignupPage_renders_form(t *testing.T) {
 	assert.Contains(t, html, `name="project_description"`)
 	assert.Contains(t, html, `name="studio_name"`)
 	assert.Contains(t, html, `name="_csrf" value="tok"`)
-	assert.Contains(t, html, "Request a ggscale Account Tenant")
+	assert.Contains(t, html, "Request a GG Scale Account Tenant")
 	assert.Contains(t, html, "Account Tenant name")
 	assert.Contains(t, html, "Game Project description")
 }

@@ -224,7 +224,8 @@ func TestH5_ControlPanelPlayers_AcrossTenants_IsolatedByRLS(t *testing.T) {
 	aliceCookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "alice-h5@example.com", "correct-horse-battery-staple")
 	listPathA := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantA, 10) +
 		"/projects/" + strconv.FormatInt(projectA, 10) + "/players"
-	bodyA := getWithCookie(t, listPathA, aliceCookie)
+	// The players table puts a <wbr> before the "@" of each email.
+	bodyA := strings.ReplaceAll(getWithCookie(t, listPathA, aliceCookie), "<wbr>", "")
 	assert.Contains(t, bodyA, "alice-player@example.com")
 	assert.NotContains(t, bodyA, "bob-player@example.com")
 

@@ -26,46 +26,58 @@ templ playerHead(title string) {
 }
 
 // playerLayout is the wide content shell for signed-in account pages. Auth
-// forms use playerAuthLayout instead.
-func playerAccountNavLabel(email string) string {
-	if email == "" {
-		return "Account"
-	}
-	return email
-}
-
+// forms use playerAuthLayout instead. It has the same sidebar and phone
+// drawer shape as the control panel appLayout, so the same CSS applies.
 templ playerLayout(title string, active playerNavDestination, csrfToken, accountEmail string) {
 	<!doctype html>
-	<html lang="en" data-theme="dark">
+	<html lang="en" data-theme="dark" data-product="player">
 		@playerHead(title)
-		<body>
-			<header class="app-header">
-				<nav class="app-nav" aria-label="Player account navigation">
-					<a class="brand" href="/v1/players/account/">ggscale</a>
-					<div class="nav-links">
-						@playerNavLink("/v1/players/account/friends", "Friends", active == playerNavFriends)
-						@playerNavLink("/v1/players/account/2fa", "Security", active == playerNavSecurity)
-					</div>
-					<details class="dropdown nav-menu account-menu dropdown-right">
-						<summary>Account</summary>
-						<ul>
-							<li><!--email_off-->@playerNavLink("/v1/players/account/", playerAccountNavLabel(accountEmail), active == playerNavAccount)<!--/email_off--></li>
-							<li>
-								<form method="post" action="/v1/players/account/logout">
-									<input type="hidden" name="_csrf" value={ csrfToken }/>
-									<button type="submit" class="secondary outline btn-inline">Sign out</button>
-								</form>
-							</li>
-						</ul>
-					</details>
-				</nav>
+		<body class="has-sidebar">
+			<header class="topbar">
+				@playerBrandLink()
+				<details class="nav-drawer">
+					<summary>Menu</summary>
+					<nav class="drawer-panel" aria-label="Player account navigation">
+						@playerSidebarLinks(active, accountEmail, csrfToken)
+					</nav>
+				</details>
 			</header>
+			<nav class="sidebar" aria-label="Player account navigation">
+				@playerBrandLink()
+				@playerSidebarLinks(active, accountEmail, csrfToken)
+			</nav>
 			<main class="app-main">
 				{ children... }
 			</main>
 			@webassets.LegalFooter()
 		</body>
 	</html>
+}
+
+templ playerBrandLink() {
+	<a class="brand" href="/v1/players/account/"><img src={ webassets.URL("logo-player.svg") } alt="GG Scale" class="brand-logo"/></a>
+}
+
+// playerSidebarLinks is the player navigation. playerLayout renders it twice:
+// in the desktop sidebar and in the phone drawer. CSS shows only one, so it
+// must not carry id attributes.
+templ playerSidebarLinks(active playerNavDestination, accountEmail, csrfToken string) {
+	<div class="nav-scroll">
+		<ul class="nav-list">
+			<li>@playerNavLink("/v1/players/account/", "Account", active == playerNavAccount)</li>
+			<li>@playerNavLink("/v1/players/account/friends", "Friends", active == playerNavFriends)</li>
+			<li>@playerNavLink("/v1/players/account/2fa", "Security", active == playerNavSecurity)</li>
+		</ul>
+	</div>
+	<div class="nav-account">
+		if accountEmail != "" {
+			<!--email_off--><p class="nav-email" title={ accountEmail }>{ accountEmail }</p><!--/email_off-->
+		}
+		<form method="post" action="/v1/players/account/logout">
+			<input type="hidden" name="_csrf" value={ csrfToken }/>
+			<button type="submit" class="secondary outline">Sign out</button>
+		</form>
+	</div>
 }
 
 templ playerNavLink(href, label string, active bool) {
@@ -80,7 +92,7 @@ templ playerNavLink(href, label string, active bool) {
 // authLayout — used for signup / login / verify / invite-accept.
 templ playerAuthLayout(title string) {
 	<!doctype html>
-	<html lang="en" data-theme="dark">
+	<html lang="en" data-theme="dark" data-product="player">
 		@playerHead(title)
 		<body>
 			<main class="auth-shell">
@@ -102,9 +114,9 @@ templ InviteAcceptPage(vm InviteAcceptView) {
 			<p class="subtitle">You've been invited to <strong>{ vm.ProjectName }</strong>.</p>
 			<p>Email: <!--email_off--><code>{ vm.Email }</code><!--/email_off--></p>
 			if vm.NewAccount {
-				<p>Accepting creates your gg-scale account and links it to this game.</p>
+				<p>Accepting creates your GG Scale account and links it to this game.</p>
 			} else {
-				<p>Accepting links your existing gg-scale account to this game and signs you in.</p>
+				<p>Accepting links your existing GG Scale account to this game and signs you in.</p>
 			}
 			<form method="post" action={ templ.URL("/v1/players/p/" + pid(vm.ProjectID) + "/invite/accept") }>
 				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>

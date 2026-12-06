@@ -3484,8 +3484,8 @@ info:
   contact:
     name: ggscale
     url: https://github.com/automoto/gg-scale
-  description: "Player-facing and game-server-facing HTTP API for ggscale. Authenticate with your Game Project's API key (Authorization: Bearer). Game clients use the publishable key; game servers and backends use the secret key. Player endpoints additionally require a session token in X-Session-Token."
-  title: ggscale API
+  description: "Player-facing and game-server-facing HTTP API for GG Scale. Authenticate with your Game Project's API key (Authorization: Bearer). Game clients use the publishable key; game servers and backends use the secret key. Player endpoints additionally require a session token in X-Session-Token."
+  title: GG Scale API
   version: 1.0.0
 openapi: 3.1.0
 paths:
@@ -3680,7 +3680,7 @@ paths:
         - Authentication
   /v1/auth/custom-token:
     post:
-      description: The developer's backend signs a short-lived JWT (EdDSA or RS256, aud "ggscale-custom-token", required exp, an external_id claim) with its private key; ggscale verifies it against the public key configured in the control panel and signs the player in, creating the player on first sign-in.
+      description: The developer's backend signs a short-lived JWT (EdDSA or RS256, aud "ggscale-custom-token", required exp, an external_id claim) with its private key; GG Scale verifies it against the public key configured in the control panel and signs the player in, creating the player on first sign-in.
       operationId: authCustomToken
       requestBody:
         content:
@@ -3786,7 +3786,7 @@ paths:
         - Authentication
   /v1/auth/link:
     post:
-      description: "The in-client upgrade path for anonymous players: the player id and every save, score, and friend stay untouched. A verification code is emailed; after POST /v1/auth/verify the credentials work on any device, and verification also links the global gg-scale account (unlocking display names and friends). An email another player in the project uses is a 409."
+      description: "The in-client upgrade path for anonymous players: the player id and every save, score, and friend stay untouched. A verification code is emailed; after POST /v1/auth/verify the credentials work on any device, and verification also links the global GG Scale account (unlocking display names and friends). An email another player in the project uses is a 409."
       operationId: linkEmail
       requestBody:
         content:
@@ -6038,7 +6038,7 @@ paths:
       tags:
         - Player Profiles
     patch:
-      description: Setting display_name requires a linked gg-scale account; an empty string clears it.
+      description: Setting display_name requires a linked GG Scale account; an empty string clears it.
       operationId: patchProfile
       requestBody:
         content:

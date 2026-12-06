@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	inviteEmailSubjectControlPanel = "You've been invited to ggscale"
-	inviteEmailSubjectPlatform     = "You've been invited as a ggscale platform admin"
+	inviteEmailSubjectControlPanel = "You've been invited to GG Scale"
+	inviteEmailSubjectPlatform     = "You've been invited as a GG Scale platform admin"
 )
 
 func (h *Handler) teamPage(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +103,7 @@ func (h *Handler) inviteTeammateHandler(w http.ResponseWriter, r *http.Request) 
 	tenantName := h.tenantDisplayName(r.Context(), tenantID)
 	subject := inviteEmailSubjectControlPanel
 	if tenantName != "" {
-		subject = fmt.Sprintf("You've been invited to %s on ggscale", tenantName)
+		subject = fmt.Sprintf("You've been invited to %s on GG Scale", tenantName)
 	}
 	h.sendInviteEmail(r.Context(), res, subject, tenantName, h.roleExplanation(role))
 	redirectFlash(w, r, tenantTeamPath(tenantID), flashInviteSent)
@@ -133,14 +133,12 @@ func (h *Handler) renderInviteTeamError(w http.ResponseWriter, r *http.Request, 
 		slog.ErrorContext(r.Context(), "control panel invite create", "err", err)
 		view.Error = "Invite could not be sent."
 	}
-	w.WriteHeader(status)
-	webutil.Render(r, w, InviteTeamPage(view))
+	webutil.RenderStatus(r, w, status, InviteTeamPage(view))
 }
 
 func (h *Handler) renderInviteTeamThrottled(w http.ResponseWriter, r *http.Request, tenantID int64, email, role string, retry int) {
 	session, _ := sessionFromContext(r.Context())
-	w.WriteHeader(http.StatusTooManyRequests)
-	webutil.Render(r, w, InviteTeamPage(InviteTeamView{
+	webutil.RenderStatus(r, w, http.StatusTooManyRequests, InviteTeamPage(InviteTeamView{
 		UserEmail: session.User.Email,
 		CSRFToken: session.CSRFToken,
 		TenantID:  tenantID,
@@ -295,19 +293,20 @@ func (h *Handler) invitePlatformAdminHandler(w http.ResponseWriter, r *http.Requ
 			CSRFToken: session.CSRFToken,
 			Email:     email,
 		}
+		var status int
 		switch {
 		case errors.Is(err, errInvalidInviteEmail):
 			view.FieldErrors = map[string]string{"email": "Enter a valid email address"}
-			w.WriteHeader(http.StatusUnprocessableEntity)
+			status = http.StatusUnprocessableEntity
 		case errors.Is(err, errInviteExists):
 			view.Error = "An invite for that email is already pending."
-			w.WriteHeader(http.StatusConflict)
+			status = http.StatusConflict
 		default:
 			slog.ErrorContext(r.Context(), "platform admin invite create", "err", err)
 			view.Error = "Invite could not be sent."
-			w.WriteHeader(http.StatusInternalServerError)
+			status = http.StatusInternalServerError
 		}
-		webutil.Render(r, w, InvitePlatformAdminPage(view))
+		webutil.RenderStatus(r, w, status, InvitePlatformAdminPage(view))
 		return
 	}
 	h.sendInviteEmail(r.Context(), res, inviteEmailSubjectPlatform, "", "")
@@ -387,8 +386,7 @@ func (h *Handler) acceptInviteHandler(w http.ResponseWriter, r *http.Request) {
 			slog.ErrorContext(r.Context(), "accept invite", "err", err)
 			view.Error = "Could not accept invite."
 		}
-		w.WriteHeader(status)
-		webutil.Render(r, w, AcceptInvitePage(view))
+		webutil.RenderStatus(r, w, status, AcceptInvitePage(view))
 		return
 	}
 
@@ -434,8 +432,7 @@ func (h *Handler) renderInviteLookupError(w http.ResponseWriter, r *http.Request
 		status = http.StatusInternalServerError
 		msg = "Could not load invite."
 	}
-	w.WriteHeader(status)
-	webutil.Render(r, w, AcceptInvitePage(AcceptInviteView{Error: msg, CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
+	webutil.RenderStatus(r, w, status, AcceptInvitePage(AcceptInviteView{Error: msg, CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
 }
 
 // sendInviteEmail mails the invite recipient the magic link. Failure is
@@ -451,9 +448,9 @@ func (h *Handler) sendInviteEmail(ctx context.Context, res inviteResult, subject
 		return
 	}
 	link := h.inviteAcceptURL(res.Code)
-	intro := "You were invited to ggscale"
+	intro := "You were invited to GG Scale"
 	if tenantName != "" {
-		intro = fmt.Sprintf("You were invited to join %s on ggscale", tenantName)
+		intro = fmt.Sprintf("You were invited to join %s on GG Scale", tenantName)
 	}
 	unsubscribe := webutil.EmailUnsubscribeURL(h.cfg.BaseURL, h.verifySigningKey, res.Email)
 	body := strings.TrimSpace(fmt.Sprintf(

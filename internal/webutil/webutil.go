@@ -117,6 +117,21 @@ func Render(r *http.Request, w http.ResponseWriter, c templ.Component) {
 	}
 }
 
+// RenderStatus sets the HTML content type, then the status, then renders. The
+// content type must come first: headers set after WriteHeader are ignored. A
+// 200 goes through Render, so a render error can still answer 500.
+func RenderStatus(r *http.Request, w http.ResponseWriter, status int, c templ.Component) {
+	if status == http.StatusOK {
+		Render(r, w, c)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if err := c.Render(r.Context(), w); err != nil {
+		slog.ErrorContext(r.Context(), "render failed", "err", err)
+	}
+}
+
 // InternalError slogs the underlying err and writes a generic 500 so
 // internals are not leaked to the user.
 func InternalError(w http.ResponseWriter, msg string, err error) {

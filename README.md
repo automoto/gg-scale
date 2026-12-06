@@ -9,7 +9,7 @@ GG Scale is an open source platform for multiplayer games. It provides the featu
 4. Management - a control panel, API and MCP for managing your projects and the platform itself
 5. Dedicated servers (beta) - a flexible fleet backend that allows you to provision and manage virtual machines or containers using Agones on Kubernetes, or a plugin interface for other backend providers such as OpenStack (planned) and AWS (planned)
 
-<img src="docs/dashboard.png" alt="ggscale control panel" width="600">
+<img src="docs/dashboard.png" alt="GG Scale control panel" width="600">
 
 ## GG Scale Cloud
 

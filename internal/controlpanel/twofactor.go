@@ -27,7 +27,7 @@ const (
 	// twoFactorIssuer is distinct from the player-site issuer so someone
 	// enrolled on both surfaces sees two distinguishable authenticator
 	// entries.
-	twoFactorIssuer = "ggscale control panel"
+	twoFactorIssuer = "GG Scale control panel"
 
 	msgTwoFactorUnavailable = "Two-factor authentication is not available on this server."
 	msgTwoFactorBadCode     = "That code is incorrect."
@@ -328,17 +328,14 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errTwoFactorLocked):
 		h.metrics.Login(observability.SurfaceControlPanel, observability.LoginLocked)
-		w.WriteHeader(http.StatusTooManyRequests)
-		webutil.Render(r, w, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorLocked}))
+		webutil.RenderStatus(r, w, http.StatusTooManyRequests, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorLocked}))
 		return
 	case errors.Is(err, errTwoFactorBadCode):
 		h.metrics.Login(observability.SurfaceControlPanel, observability.LoginInvalid)
-		w.WriteHeader(http.StatusUnauthorized)
-		webutil.Render(r, w, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBadCode}))
+		webutil.RenderStatus(r, w, http.StatusUnauthorized, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBadCode}))
 		return
 	case errors.Is(err, errTwoFactorUnavailable):
-		w.WriteHeader(http.StatusServiceUnavailable)
-		webutil.Render(r, w, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBroken}))
+		webutil.RenderStatus(r, w, http.StatusServiceUnavailable, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBroken}))
 		return
 	case err != nil:
 		http.Error(w, "two-factor verification failed", http.StatusInternalServerError)
@@ -412,10 +409,7 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, session 
 	if mutate != nil {
 		mutate(&vm)
 	}
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
-	webutil.Render(r, w, AccountPage(vm))
+	webutil.RenderStatus(r, w, status, AccountPage(vm))
 }
 
 func (h *Handler) twoFactorSetup(w http.ResponseWriter, r *http.Request) {
@@ -459,10 +453,7 @@ func (h *Handler) renderTwoFactorSetup(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	webutil.NoStore(w)
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
-	webutil.Render(r, w, TwoFactorSetupPage(TwoFactorSetupView{
+	webutil.RenderStatus(r, w, status, TwoFactorSetupPage(TwoFactorSetupView{
 		UserEmail: session.User.Email,
 		CSRFToken: session.CSRFToken,
 		QRDataURI: qr,

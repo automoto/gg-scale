@@ -626,8 +626,7 @@ func (h *Handler) renderManagementTokensError(w http.ResponseWriter, r *http.Req
 		return
 	}
 	view.Error, view.FieldErrors, view.Label, view.Days = msg, fieldErrs, label, days
-	w.WriteHeader(status)
-	webutil.Render(r, w, ManagementTokensPage(view))
+	webutil.RenderStatus(r, w, status, ManagementTokensPage(view))
 }
 
 // newManagementTokenValue returns ggm_ plus 32 random bytes, base64url

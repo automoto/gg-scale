@@ -246,13 +246,13 @@ ggscale_mail_sends_total{result="ok"} 0
 	require.Equal(t, http.StatusSeeOther, retryStatus)
 	assert.Equal(t, "/v1/players/account/verify", retryLocation)
 	require.Len(t, testMailer.messages(), 1)
-	assert.Equal(t, "Your ggscale verification code", testMailer.messages()[0].Subject)
+	assert.Equal(t, "Your GG Scale verification code", testMailer.messages()[0].Subject)
 
 	duplicateStatus, duplicateLocation = accountSignup(t, srv.URL, "player@example.test", "hunter2hunter2")
 	assert.Equal(t, retryStatus, duplicateStatus)
 	assert.Equal(t, retryLocation, duplicateLocation)
 	require.Len(t, testMailer.messages(), 2)
-	assert.Equal(t, "ggscale account", testMailer.messages()[1].Subject)
+	assert.Equal(t, "GG Scale account", testMailer.messages()[1].Subject)
 }
 
 func TestPlayerResend_SMTPRejectionRestoresPreviousCodeAndAllowsRetry(t *testing.T) {

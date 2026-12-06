@@ -31,6 +31,30 @@ func TestRequireFleetFeature_404s_when_switch_off(t *testing.T) {
 	assert.True(t, reached)
 }
 
+func TestNoFleetBackendPage_should_answer_503_with_the_app_layout(t *testing.T) {
+	rr := httptest.NewRecorder()
+
+	(&Handler{}).noFleetBackendPage(rr, httptest.NewRequest(http.MethodGet, "/", nil), 1, 2, "Allocation", navAllocations)
+
+	body := rr.Body.String()
+	got := struct {
+		Status int
+		Styled bool
+	}{rr.Code, strings.Contains(body, `<nav class="sidebar"`) && strings.Contains(body, "No fleet backend configured")}
+	assert.Equal(t, struct {
+		Status int
+		Styled bool
+	}{http.StatusServiceUnavailable, true}, got)
+}
+
+func TestNoFleetBackendPage_should_send_a_html_content_type(t *testing.T) {
+	rr := httptest.NewRecorder()
+
+	(&Handler{}).noFleetBackendPage(rr, httptest.NewRequest(http.MethodGet, "/", nil), 1, 2, "Allocation", navAllocations)
+
+	assert.Equal(t, "text/html; charset=utf-8", rr.Result().Header.Get("Content-Type"))
+}
+
 func TestFleetPage_renders_disabled_state_when_no_backend(t *testing.T) {
 	html := renderToString(t, FleetPage(FleetView{
 		TenantID:  1,

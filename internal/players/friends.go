@@ -28,7 +28,7 @@ const friendsPath = accountBasePath + "/friends"
 // accounts in-app — so the copy must not imply a delivery. Inviting someone
 // who has no account is the game admin's player-invite flow, not friends.
 const friendRequestSentFlash = "If an account matches, your friend request will appear in their friends list. " +
-	"No email is sent — ask friends without a gg-scale account to join through the game first."
+	"No email is sent — ask friends without a GG Scale account to join through the game first."
 
 var (
 	errFriendTargetNotFound = errors.New("players: no account matches that email or name")

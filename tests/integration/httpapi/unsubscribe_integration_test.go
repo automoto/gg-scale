@@ -61,7 +61,7 @@ func TestInviteEmails_name_the_tenant_and_game_and_unsubscribe_suppresses(t *tes
 	playerMail := sent[0]
 	assert.Equal(t, "You're invited to play Doomerang", playerMail.Subject)
 	assert.Contains(t, playerMail.Body, "inviter@example.com invited you to play Doomerang")
-	assert.Contains(t, playerMail.Body, "ggscale is the player-account service")
+	assert.Contains(t, playerMail.Body, "GG Scale is the player-account service")
 	assert.Contains(t, playerMail.Body, "This invite expires")
 	assert.NotEmpty(t, playerMail.ListUnsubscribe)
 	expiryAt := strings.Index(playerMail.Body, "This invite expires")
@@ -82,8 +82,8 @@ func TestInviteEmails_name_the_tenant_and_game_and_unsubscribe_suppresses(t *tes
 	sent = rec.Snapshot()
 	require.Len(t, sent, 2)
 	teamMail := sent[1]
-	assert.Equal(t, "You've been invited to Acme Games on ggscale", teamMail.Subject)
-	assert.Contains(t, teamMail.Body, "You were invited to join Acme Games on ggscale")
+	assert.Equal(t, "You've been invited to Acme Games on GG Scale", teamMail.Subject)
+	assert.Contains(t, teamMail.Body, "You were invited to join Acme Games on GG Scale")
 	assert.Contains(t, teamMail.Body, "cannot open Account Tenant pages")
 	assert.NotEmpty(t, teamMail.ListUnsubscribe)
 
@@ -184,7 +184,7 @@ func TestPlayerInvite_survives_header_hostile_project_name(t *testing.T) {
 	sendPlayerInvite(t, srv, rec, cookie, csrf, tenantID, projectID, "victim2@example.com")
 	sent := rec.Snapshot()
 	require.Len(t, sent, 1, "a hostile project name must degrade the copy, not break delivery")
-	assert.Equal(t, "You're invited to play a game on ggscale", sent[0].Subject)
+	assert.Equal(t, "You're invited to play a game on GG Scale", sent[0].Subject)
 	assert.NotContains(t, sent[0].Subject, "\n")
 	assert.NotContains(t, sent[0].Body, "Evil\nGame")
 }

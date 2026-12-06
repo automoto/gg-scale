@@ -93,8 +93,7 @@ func (h *Handler) renderCustomTokenKeyError(w http.ResponseWriter, r *http.Reque
 	view.FieldErrors = map[string]string{ //nolint:gosec // form-field name + help text, not credentials
 		"custom_token_public_key": customTokenKeyErrorMessage(pemKey),
 	}
-	w.WriteHeader(http.StatusUnprocessableEntity)
-	webutil.Render(r, w, TenantSettingsPage(view))
+	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, TenantSettingsPage(view))
 }
 
 // customTokenKeyErrorMessage names the private-key mistake explicitly, because

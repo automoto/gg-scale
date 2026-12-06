@@ -42,9 +42,9 @@
 		}
 	});
 
-	// Dropdown menus (<details class="nav-menu"> / "row-menu"): close on
-	// outside click or Escape, and keep at most one open at a time.
-	var menuSelector = "details.nav-menu, details.row-menu";
+	// Row menus (<details class="row-menu">): close on outside click or
+	// Escape, and keep at most one open at a time.
+	var menuSelector = "details.row-menu";
 
 	// Row menus sit inside horizontally scrollable cards, where an absolutely
 	// positioned panel is clipped to the card's scroll box. While one is open,
@@ -165,7 +165,9 @@
 		if (event.key !== "Escape") {
 			return;
 		}
-		var open = document.querySelector(menuSelector + "[open]");
+		// The phone nav drawer closes on Escape too; a tap outside it lands on
+		// its summary, so it needs no outside-click handler.
+		var open = document.querySelector(menuSelector + "[open], details.nav-drawer[open]");
 		if (!(open instanceof HTMLDetailsElement)) {
 			return;
 		}

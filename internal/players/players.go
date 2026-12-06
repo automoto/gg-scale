@@ -36,7 +36,7 @@ const (
 	sessionTTL              = 30 * 24 * time.Hour
 	sessionCookieName       = "ggscale_player_session"
 	verifyCookieName        = "ggscale_player_verify"
-	verifySubject           = "Your ggscale verification code"
+	verifySubject           = "Your GG Scale verification code"
 	minPlayerPasswordLength = 8
 	maxPlayerPasswordBytes  = 72
 )

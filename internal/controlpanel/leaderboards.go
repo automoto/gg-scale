@@ -258,8 +258,7 @@ func (h *Handler) leaderboardFormHandler(w http.ResponseWriter, r *http.Request,
 		view.CurrentPeriod = cur.CurrentPeriod
 	}
 	if len(view.FieldErrors) > 0 {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, page(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, page(view))
 		return
 	}
 	if !h.requireControlPanelPermission(w, r, tenantID, rbac.ProjectLeaderboardObject(projectID), rbac.ActionManage) {
@@ -279,24 +278,20 @@ func (h *Handler) leaderboardFormHandler(w http.ResponseWriter, r *http.Request,
 		return
 	case errors.Is(err, projectadmin.ErrDuplicateLeaderboard):
 		view.FieldErrors["name"] = "A leaderboard with that name already exists."
-		w.WriteHeader(http.StatusConflict)
-		webutil.Render(r, w, page(view))
+		webutil.RenderStatus(r, w, http.StatusConflict, page(view))
 		return
 	case errors.Is(err, projectadmin.ErrSortOrderLocked):
 		view.FieldErrors["sort_order"] = "Sort order is fixed once scores exist."
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, page(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, page(view))
 		return
 	case errors.Is(err, projectadmin.ErrLeaderboardLimit):
 		view.Error = msgLeaderboardLimit
-		w.WriteHeader(http.StatusConflict)
-		webutil.Render(r, w, page(view))
+		webutil.RenderStatus(r, w, http.StatusConflict, page(view))
 		return
 	case err != nil:
 		slog.ErrorContext(r.Context(), "save leaderboard failed", "action", action, "err", err)
 		view.Error = "Save failed."
-		w.WriteHeader(http.StatusInternalServerError)
-		webutil.Render(r, w, page(view))
+		webutil.RenderStatus(r, w, http.StatusInternalServerError, page(view))
 		return
 	}
 	redirectFlash(w, r, leaderboardsBasePath(tenantID, projectID), code)

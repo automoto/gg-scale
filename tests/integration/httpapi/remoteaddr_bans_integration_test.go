@@ -74,7 +74,7 @@ func TestRemoteAddr_owner_and_friend_acl(t *testing.T) {
 	tokC, _ := anonymousLoginWithID(t, srv.URL, "k")
 	resp, body = authedReq(t, http.MethodGet, srv.URL+"/v1/account/remote-addrs", "k", tokC, nil)
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
-	assert.Contains(t, string(body), "link a gg-scale account")
+	assert.Contains(t, string(body), "link a GG Scale account")
 }
 
 // TestRemoteAddr_rejects_invalid_and_duplicate_slots proves per-type

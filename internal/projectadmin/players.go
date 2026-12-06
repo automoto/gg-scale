@@ -161,7 +161,7 @@ func CancelPlayerDelete(ctx context.Context, pool *db.Pool, tenantID, projectID,
 const (
 	actionPlayerInvite = "control_panel.player.invite"
 	actionPlayerLink   = "control_panel.player.link"
-	mailNameFallback   = "a game on ggscale"
+	mailNameFallback   = "a game on GG Scale"
 )
 
 // PlayerInviter sends player invites for the dashboard and for management
@@ -353,8 +353,8 @@ func (i *PlayerInviter) send(ctx context.Context, res PlayerInvite, m inviteMail
 	body := fmt.Sprintf(
 		"%s invited you to play %s.\n\n"+
 			"Accept the invite and set up your player account here:\n%s\n\n"+
-			"ggscale is the player-account service %s uses for sign-in, saves, friends, and leaderboards. "+
-			"One ggscale account works across every game built on it.\n\n"+
+			"GG Scale is the player-account service %s uses for sign-in, saves, friends, and leaderboards. "+
+			"One GG Scale account works across every game built on it.\n\n"+
 			"This invite expires %s.\n\n"+
 			"Don't want invite emails? Unsubscribe: %s",
 		m.inviterEmail, m.gameName, link, m.gameName,

@@ -153,8 +153,7 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 		FieldErrors:            fieldErrors,
 	}
 	if len(fieldErrors) > 0 {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, NewFleetPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, NewFleetPage(view))
 		return
 	}
 	if !h.requireControlPanelBackendFeature(w, r, tenantID, projectID, backend) {
@@ -171,8 +170,7 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 		var status int
 		view.Error, status = fleetFormError("Create failed", err)
 		slog.ErrorContext(r.Context(), "create fleet failed", "err", err)
-		w.WriteHeader(status)
-		webutil.Render(r, w, NewFleetPage(view))
+		webutil.RenderStatus(r, w, status, NewFleetPage(view))
 		return
 	}
 	redirectFlash(w, r, fleetsBasePath(tenantID, projectID), flashFleetCreated)
@@ -182,7 +180,15 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 // values. Name can change; backend is fixed (changing backend would break
 // existing allocations referencing the row).
 func (h *Handler) fleetsEditPage(w http.ResponseWriter, r *http.Request) {
-	tenantID, projectID, f, ok := h.projectFleet(w, r, false)
+	tenantID, projectID, ok := h.parseTenantAndProject(w, r)
+	if !ok {
+		return
+	}
+	if !h.fleetEnabled() {
+		h.noFleetBackendPage(w, r, tenantID, projectID, "Fleet", navFleets)
+		return
+	}
+	_, _, f, ok := h.projectFleet(w, r, false)
 	if !ok {
 		return
 	}
@@ -240,8 +246,7 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		FieldErrors:            fieldErrors,
 	}
 	if len(fieldErrors) > 0 {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, EditFleetPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, EditFleetPage(view))
 		return
 	}
 	if _, err := h.fleet.FleetAdmin().UpdateFleet(r.Context(), tenantID, projectID, fleetID, &name, cfg, projectadmin.Actor{UserID: session.User.ID}); err != nil {
@@ -252,8 +257,7 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		var status int
 		view.Error, status = fleetFormError("Update failed", err)
 		slog.ErrorContext(r.Context(), "update fleet failed", "err", err)
-		w.WriteHeader(status)
-		webutil.Render(r, w, EditFleetPage(view))
+		webutil.RenderStatus(r, w, status, EditFleetPage(view))
 		return
 	}
 	redirectFlash(w, r, fleetsBasePath(tenantID, projectID), flashFleetUpdated)

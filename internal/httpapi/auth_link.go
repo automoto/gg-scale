@@ -56,7 +56,7 @@ func registerAuthLinkRoutes(api huma.API, d Deps) {
 		Description: "The in-client upgrade path for anonymous players: the player id " +
 			"and every save, score, and friend stay untouched. A verification code " +
 			"is emailed; after POST /v1/auth/verify the credentials work on any " +
-			"device, and verification also links the global gg-scale account " +
+			"device, and verification also links the global GG Scale account " +
 			"(unlocking display names and friends). An email another player in the " +
 			"project uses is a 409.",
 		Tags:          []string{"Authentication"},

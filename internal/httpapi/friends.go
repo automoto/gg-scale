@@ -30,7 +30,7 @@ var (
 	errFriendSelf              = errors.New("friend: cannot friend self")
 )
 
-const linkAccountMsg = "link a gg-scale account to use friends"
+const linkAccountMsg = "link a GG Scale account to use friends"
 
 type friendPresence struct {
 	Status    string  `json:"status" example:"online"`

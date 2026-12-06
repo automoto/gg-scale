@@ -196,8 +196,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 		StudioName:          strings.TrimSpace(r.Form.Get("studio_name")),
 	}
 	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionTenantRequest); status != 0 {
-		w.WriteHeader(status)
-		webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{
+		webutil.RenderStatus(r, w, status, TenantSignupPage(TenantSignupFormView{
 			CSRFToken:          webutil.CSRFTokenFromContext(r.Context()),
 			Email:              strings.TrimSpace(in.Email),
 			TenantName:         in.RequestedTenantName,
@@ -222,8 +221,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(fieldErrors) > 0 {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, TenantSignupPage(TenantSignupFormView{
 			CSRFToken:          webutil.CSRFTokenFromContext(r.Context()),
 			Email:              strings.TrimSpace(in.Email),
 			TenantName:         in.RequestedTenantName,
@@ -239,8 +237,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 			// A concurrent submit won the name between the pre-check and the
 			// insert: tell the requester to pick another rather than silently
 			// dropping their request (matches the pre-check's behaviour).
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{
+			webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, TenantSignupPage(TenantSignupFormView{
 				CSRFToken:          webutil.CSRFTokenFromContext(r.Context()),
 				Email:              strings.TrimSpace(in.Email),
 				TenantName:         in.RequestedTenantName,
@@ -297,8 +294,7 @@ func uniqueViolationConstraint(err error) (string, bool) {
 }
 
 func (h *Handler) renderSignupClosed(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusNotFound)
-	webutil.Render(r, w, TenantSignupClosedPage())
+	webutil.RenderStatus(r, w, http.StatusNotFound, TenantSignupClosedPage())
 }
 
 // --- platform-admin review -------------------------------------------------
@@ -765,8 +761,7 @@ func (h *Handler) tenantSignupAcceptHandler(w http.ResponseWriter, r *http.Reque
 			slog.ErrorContext(r.Context(), "accept tenant signup", "err", err)
 			view.Error = "Could not create your Account Tenant."
 		}
-		w.WriteHeader(status)
-		webutil.Render(r, w, TenantSignupAcceptPage(view))
+		webutil.RenderStatus(r, w, status, TenantSignupAcceptPage(view))
 		return
 	}
 	// Auto-login through the shared 2FA gate, then land on their (empty) tenant.
@@ -799,8 +794,7 @@ func (h *Handler) renderSignupAcceptError(w http.ResponseWriter, r *http.Request
 		status = http.StatusInternalServerError
 		msg = "Could not load this invite."
 	}
-	w.WriteHeader(status)
-	webutil.Render(r, w, TenantSignupAcceptPage(TenantSignupAcceptView{Error: msg, CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
+	webutil.RenderStatus(r, w, status, TenantSignupAcceptPage(TenantSignupAcceptView{Error: msg, CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
 }
 
 // --- email -----------------------------------------------------------------
@@ -816,13 +810,13 @@ func (h *Handler) sendSignupApprovalEmail(ctx context.Context, email, tenantName
 		return
 	}
 	body := strings.TrimSpace(fmt.Sprintf(
-		"Your ggscale Account Tenant request for %q was approved.\n\nClick to set up your account and create the Account Tenant (expires %s):\n%s",
+		"Your GG Scale Account Tenant request for %q was approved.\n\nClick to set up your account and create the Account Tenant (expires %s):\n%s",
 		tenantName, expires.UTC().Format("2006-01-02 15:04 UTC"), h.signupAcceptURL(code),
 	))
 	if err := h.mailer.Send(ctx, mailer.Message{
 		From:    h.cfg.MailFrom,
 		To:      []string{email},
-		Subject: "Your ggscale Account Tenant request was approved",
+		Subject: "Your GG Scale Account Tenant request was approved",
 		Body:    body,
 	}); err != nil {
 		slog.ErrorContext(ctx, "tenant signup approval mailer", "err", err)
@@ -834,14 +828,14 @@ func (h *Handler) sendSignupDenialEmail(ctx context.Context, email, reason strin
 		slog.WarnContext(ctx, "tenant signup denial: no mailer configured", "email", email)
 		return
 	}
-	body := "Thanks for your interest in ggscale. After review, we're not able to approve your Account Tenant request at this time."
+	body := "Thanks for your interest in GG Scale. After review, we're not able to approve your Account Tenant request at this time."
 	if reason != "" {
 		body += "\n\nReason: " + reason
 	}
 	if err := h.mailer.Send(ctx, mailer.Message{
 		From:    h.cfg.MailFrom,
 		To:      []string{email},
-		Subject: "About your ggscale Account Tenant request",
+		Subject: "About your GG Scale Account Tenant request",
 		Body:    body,
 	}); err != nil {
 		slog.ErrorContext(ctx, "tenant signup denial mailer", "err", err)

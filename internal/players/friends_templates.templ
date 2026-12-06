@@ -32,18 +32,23 @@ func friendLabel(f FriendRow) string {
 // Address Obfuscation (when enabled at the proxy) cannot rewrite addresses
 // into "[email protected]".
 templ friendName(f FriendRow) {
-	<!--email_off-->{ friendLabel(f) }<!--/email_off-->
+	<span class="friend-name"><!--email_off-->{ friendLabel(f) }<!--/email_off--></span>
 }
 
 templ FriendsPage(vm FriendsView) {
 	@playerLayout("Friends", playerNavFriends, vm.CSRFToken, vm.AccountEmail) {
-		<h1>Friends</h1>
+		<div class="page-header">
+			<div>
+				<h1>Friends</h1>
+			</div>
+		</div>
 		if vm.Flash != "" {
 			<p class="flash-success">{ vm.Flash }</p>
 		}
 		if vm.FlashError != "" {
 			<p role="alert">{ vm.FlashError }</p>
 		}
+		<section class="card">
 		<h2>Add a friend</h2>
 		<form method="post" action={ templ.URL("/v1/players/account/friends/request") }>
 			<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
@@ -52,67 +57,82 @@ templ FriendsPage(vm FriendsView) {
 			</label>
 			<button type="submit" class="btn-inline">Send request</button>
 		</form>
+		</section>
+		<section class="card">
 		<h2>Friends</h2>
 		if len(vm.Accepted) == 0 {
-			<p>No friends yet.</p>
+			<p class="card-subtitle">No friends yet.</p>
 		} else {
 			<ul class="friends-list">
 				for _, f := range vm.Accepted {
 					<li>
 						@friendName(f)
-						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Remove")
-						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block")
+						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Remove", true)
+						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block", true)
 					</li>
 				}
 			</ul>
 		}
+		</section>
+		<section class="card">
 		<h2>Incoming requests</h2>
 		if len(vm.IncomingPending) == 0 {
-			<p>None.</p>
+			<p class="card-subtitle">None.</p>
 		} else {
 			<ul class="friends-list">
 				for _, f := range vm.IncomingPending {
 					<li>
 						@friendName(f)
-						@friendButton(vm.CSRFToken, f.AccountID, "accept", "Accept")
-						@friendButton(vm.CSRFToken, f.AccountID, "reject", "Decline")
-						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block")
+						@friendButton(vm.CSRFToken, f.AccountID, "accept", "Accept", false)
+						@friendButton(vm.CSRFToken, f.AccountID, "reject", "Decline", false)
+						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block", true)
 					</li>
 				}
 			</ul>
 		}
+		</section>
+		<section class="card">
 		<h2>Sent requests</h2>
 		if len(vm.OutgoingPending) == 0 {
-			<p>None.</p>
+			<p class="card-subtitle">None.</p>
 		} else {
 			<ul class="friends-list">
 				for _, f := range vm.OutgoingPending {
 					<li>
 						@friendName(f)
-						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Cancel")
+						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Cancel", false)
 					</li>
 				}
 			</ul>
 		}
+		</section>
+		<section class="card">
 		<h2>Blocked</h2>
 		if len(vm.Blocked) == 0 {
-			<p>None.</p>
+			<p class="card-subtitle">None.</p>
 		} else {
 			<ul class="friends-list">
 				for _, f := range vm.Blocked {
 					<li>
 						@friendName(f)
-						@friendButton(vm.CSRFToken, f.AccountID, "unblock", "Unblock")
+						@friendButton(vm.CSRFToken, f.AccountID, "unblock", "Unblock", false)
 					</li>
 				}
 			</ul>
 		}
+		</section>
 	}
 }
 
-templ friendButton(csrf, accountID, action, label string) {
+templ friendButton(csrf, accountID, action, label string, destructive bool) {
 	<form method="post" action={ templ.URL("/v1/players/account/friends/" + accountID + "/" + action) }>
 		<input type="hidden" name="_csrf" value={ csrf }/>
-		<button type="submit" class="btn-inline">{ label }</button>
+		if action == "accept" {
+			<button type="submit" class="btn-inline">{ label }</button>
+		} else if destructive {
+			<button type="submit" class="contrast outline btn-inline">{ label }</button>
+		} else {
+			<button type="submit" class="secondary outline btn-inline">{ label }</button>
+		}
 	</form>
 }

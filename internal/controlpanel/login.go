@@ -52,8 +52,7 @@ func (h *Handler) verifySetupToken(w http.ResponseWriter, r *http.Request) {
 	}
 	token := r.Form.Get("bootstrap_token")
 	if !h.bootstrap.tokenMatches(token) {
-		w.WriteHeader(http.StatusUnauthorized)
-		webutil.Render(r, w, SetupTokenPage(SetupTokenView{
+		webutil.RenderStatus(r, w, http.StatusUnauthorized, SetupTokenPage(SetupTokenView{
 			TokenFilePath: h.bootstrap.TokenFilePath(),
 			FieldErrors:   map[string]string{"bootstrap_token": "Invalid bootstrap token"},
 		}))
@@ -93,8 +92,7 @@ func (h *Handler) completeSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, errInvalidCredentials):
-		w.WriteHeader(http.StatusUnauthorized)
-		webutil.Render(r, w, SetupTokenPage(SetupTokenView{
+		webutil.RenderStatus(r, w, http.StatusUnauthorized, SetupTokenPage(SetupTokenView{
 			TokenFilePath: h.bootstrap.TokenFilePath(),
 			Error:         "Bootstrap token no longer valid. Please re-enter it.",
 		}))
@@ -109,8 +107,7 @@ func (h *Handler) completeSetup(w http.ResponseWriter, r *http.Request) {
 		if len(in.Password) < minControlPanelPassLen {
 			view.FieldErrors["password"] = "Password must be at least 12 characters"
 		}
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, SetupAdminPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, SetupAdminPage(view))
 	default:
 		http.Error(w, "Setup failed", http.StatusInternalServerError)
 	}
@@ -122,10 +119,7 @@ func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int, email, errMsg string) {
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
-	webutil.Render(r, w, LoginPage(LoginView{Email: email, Error: errMsg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
+	webutil.RenderStatus(r, w, status, LoginPage(LoginView{Email: email, Error: errMsg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
 }
 
 // requireVerification mints a fresh code and sends a user with an

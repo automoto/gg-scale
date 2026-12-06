@@ -12,23 +12,13 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 )
 
-func TestAccountHomePage_renders_signed_in_header(t *testing.T) {
-	vm := AccountHomeView{Email: "p@example.com", CSRFToken: "tok"}
+func TestAccountHomePage_should_link_favicon(t *testing.T) {
 	var sb strings.Builder
 
-	err := AccountHomePage(vm).Render(context.Background(), &sb)
+	err := AccountHomePage(AccountHomeView{Email: "p@example.com", CSRFToken: "tok"}).Render(context.Background(), &sb)
 
 	require.NoError(t, err)
-	html := sb.String()
-	assert.Contains(t, html, `aria-label="Player account navigation"`)
-	assert.Contains(t, html, `<summary>Account</summary>`)
-	assert.Contains(t, html, `aria-current="page">p@example.com</a>`)
-	assert.Contains(t, html, `href="/v1/players/account/friends">Friends</a>`)
-	assert.Contains(t, html, `href="/v1/players/account/2fa">Security</a>`)
-	assert.Equal(t, 0, strings.Count(html, `>Account</a>`))
-	assert.Contains(t, html, `action="/v1/players/account/logout"`)
-	assert.Contains(t, html, `<input type="hidden" name="_csrf" value="tok">`)
-	assert.Contains(t, html, `rel="icon" type="image/svg+xml" href="/v1/assets/favicon.svg?v=`)
+	assert.Contains(t, sb.String(), `rel="icon" type="image/svg+xml" href="/v1/assets/favicon.svg?v=`)
 }
 
 func TestAccountTwoFactorSetupPage_preserves_qr_data_uri(t *testing.T) {
@@ -42,16 +32,13 @@ func TestAccountTwoFactorSetupPage_preserves_qr_data_uri(t *testing.T) {
 	assert.NotContains(t, sb.String(), "about:invalid")
 }
 
-func TestFriendsPage_uses_header_navigation(t *testing.T) {
+func TestFriendsPage_should_mark_friends_as_current(t *testing.T) {
 	var sb strings.Builder
 
 	err := FriendsPage(FriendsView{AccountEmail: "p@example.com", CSRFToken: "tok"}).Render(context.Background(), &sb)
 
 	require.NoError(t, err)
-	html := sb.String()
-	assert.Contains(t, html, `aria-current="page">Friends</a>`)
-	assert.Contains(t, html, `href="/v1/players/account/">p@example.com</a>`)
-	assert.NotContains(t, html, "Back to account")
+	assert.Contains(t, sb.String(), `aria-current="page">Friends</a>`)
 }
 
 func TestConnectionAddressRows_maps_stored_slots(t *testing.T) {
@@ -231,4 +218,30 @@ func TestLayouts_should_show_legal_notice(t *testing.T) {
 			assert.Contains(t, sb.String(), "GNU GPL v3")
 		})
 	}
+}
+
+func TestFriendsPage_should_render_csrf_and_button_class_in_every_action_form(t *testing.T) {
+	row := []FriendRow{{AccountID: "7", Email: "f@example.com"}}
+	vm := FriendsView{
+		CSRFToken:       "tok",
+		Accepted:        row,
+		IncomingPending: row,
+		OutgoingPending: row,
+		Blocked:         row,
+	}
+	var sb strings.Builder
+
+	err := FriendsPage(vm).Render(context.Background(), &sb)
+
+	require.NoError(t, err)
+	html := sb.String()
+	for _, form := range strings.Split(html, "<form")[1:] {
+		assert.Contains(t, form, `name="_csrf" value="tok"`)
+	}
+	assert.Equal(t, 2, strings.Count(html, `class="contrast outline btn-inline">Block<`))
+	assert.Equal(t, 1, strings.Count(html, `class="contrast outline btn-inline">Remove<`))
+	assert.Equal(t, 1, strings.Count(html, `class="btn-inline">Accept<`))
+	assert.Equal(t, 1, strings.Count(html, `class="secondary outline btn-inline">Decline<`))
+	assert.Equal(t, 1, strings.Count(html, `class="secondary outline btn-inline">Cancel<`))
+	assert.Equal(t, 1, strings.Count(html, `class="secondary outline btn-inline">Unblock<`))
 }
