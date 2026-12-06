@@ -30,8 +30,6 @@ ggscale_signups_total{kind="account"} 2
 	assert.Equal(t, 1, testutil.CollectAndCount(reg, "ggscale_logins_total"))
 }
 
-// increase() in an alert rule misses a series' first sample, so every mail
-// result must exist at 0 from startup.
 func TestNewMetrics_mail_sends_start_at_zero(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	observability.NewMetrics(reg)

@@ -118,7 +118,14 @@ func (h *Handler) completeSetup(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 	errMsg, _ := ssoNoticeFromRequest(r)
-	webutil.Render(r, w, LoginPage(LoginView{Error: errMsg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
+	h.renderLogin(w, r, http.StatusOK, "", errMsg)
+}
+
+func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int, email, errMsg string) {
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
+	webutil.Render(r, w, LoginPage(LoginView{Email: email, Error: errMsg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
 }
 
 // requireVerification mints a fresh code and sends a user with an
@@ -144,8 +151,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	email := normalizeEmail(r.Form.Get("email"))
 	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionCPLogin); status != 0 {
-		w.WriteHeader(status)
-		webutil.Render(r, w, LoginPage(LoginView{Email: email, Error: msg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
+		h.renderLogin(w, r, status, email, msg)
 		return
 	}
 	password := r.Form.Get("password")
@@ -166,8 +172,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 			result = observability.LoginLocked
 		}
 		h.metrics.Login(observability.SurfaceControlPanel, result)
-		w.WriteHeader(status)
-		webutil.Render(r, w, LoginPage(LoginView{Email: email, Error: msg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
+		h.renderLogin(w, r, status, email, msg)
 		return
 	}
 	h.finishLogin(w, r, user)

@@ -117,7 +117,7 @@ type Deps struct {
 	// fall back to in-process delivery.
 	EnqueuePasswordReset func(ctx context.Context, surface, email string) error
 	// Turnstile is the human check on the public forms that mail a typed
-	// address. nil = off.
+	// address and on the login forms. nil = off.
 	Turnstile *turnstile.Verifier
 	// TwoFactor encrypts TOTP secrets and signs 2FA pending cookies for the
 	// control panel and player surfaces. nil = 2FA enrollment unavailable.
