@@ -411,6 +411,11 @@ func seed(ctx context.Context, pool *pgxpool.Pool, randSeed uint64, fixedSeed bo
 		return fmt.Errorf("fixed player: %w", err)
 	}
 
+	// Second fixed player in tenant 2, for UI flows that change player data.
+	if err := s.createFlowPlayer(ctx, tenants[1].id, tenants[1].projects[0].id); err != nil {
+		return fmt.Errorf("flow player: %w", err)
+	}
+
 	// A project with an 80-character name and no data, so UI tests can check
 	// that long names are cut. It is created last so it shifts no other IDs.
 	err = s.withTenant(ctx, tenants[0].id, func(tx pgx.Tx) error {
@@ -563,6 +568,28 @@ func (s *seeder) createFixedPlayer(ctx context.Context, tenantID, projectID int6
 			return err
 		}
 		return s.seedDemoFriends(ctx, tx, acc)
+	})
+}
+
+// createFlowPlayer adds player2@demo.ggscale. It draws nothing from the random
+// generator, so no other seeded value changes.
+func (s *seeder) createFlowPlayer(ctx context.Context, tenantID, projectID int64) error {
+	const email = "player2@demo.ggscale"
+	return s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		var acc string
+		if err := tx.QueryRow(ctx,
+			`INSERT INTO player_accounts (id, email, password_hash, display_name, email_verified_at)
+			 VALUES (gen_random_uuid(), $1, $2, 'Flow Player', $3) RETURNING id::text`,
+			email, s.playerHash, s.now,
+		).Scan(&acc); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at, player_account_id)
+			 VALUES ($1, $2, 'player-flow', $3, $4, $6, $5)`,
+			tenantID, projectID, email, s.playerHash, acc, s.now,
+		)
+		return err
 	})
 }
 

@@ -20,12 +20,19 @@ async function nav(page: Page, info: TestInfo) {
 // The first Game Project of tenant 2 (its ID is not fixed by the seed).
 async function firstProject(page: Page) {
   await page.goto(`${tenant}/projects`);
-  const href = await page.locator('main a[href*="/projects/"]:not([href$="/new"])').first().getAttribute('href');
-  return href!.replace(/\/$/, '').match(/^(.*\/projects\/\d+)/)![1];
+  const link = page.locator('main a[href*="/projects/"]:not([href$="/new"])').first();
+  await expect(link, 'tenant 2 has a Game Project').toBeVisible();
+  const href = (await link.getAttribute('href')) ?? '';
+  const match = href.match(/^(.*\/projects\/\d+)/);
+  expect(match, `project link ${href}`).not.toBeNull();
+  return match![1];
 }
 
+// The sign-in limit is 10 per minute for all tests (one IP). Only these two flows sign in through a form,
+// on desktop only. Every other flow uses the saved sessions from auth.setup.ts.
 test.describe('control panel sign in', () => {
   test('should sign in and sign out of the control panel @smoke', async ({ page }, info) => {
+    test.skip(isPhone(info), 'sign-in limit: desktop only');
     await page.goto(`${cp}/login`);
     await page.locator('input[name=email]').fill('owner-2@demo.ggscale');
     await page.locator('input[name=password]').fill('Password123!');
@@ -84,15 +91,20 @@ test.describe('owner of tenant 2', () => {
     await expect(page.locator('section.card', { hasText: 'Pending invites' }).locator('tr', { hasText: email })).toBeVisible();
   });
 
-  test('should invite a player and show the success message @smoke', async ({ page }, info) => {
+  test('should invite a player and send the invite email @smoke', async ({ page, request }, info) => {
     const project = await firstProject(page);
     await page.goto(`${project}/players/invite`);
-    await page.locator('input[name=email]').fill(`${unique(info, 'smoke-player')}@example.test`);
+    const email = `${unique(info, 'smoke-player')}@example.test`;
+    await page.locator('input[name=email]').fill(email);
 
     await page.getByRole('button', { name: 'Send invite' }).click();
 
     await expect(page).toHaveURL(at(`${project}/players`));
     await expect(page.locator('.flash-success')).toBeVisible();
+    // An invite is not a player row until accepted. The invite state is the email in the test mail server.
+    await expect
+      .poll(async () => (await (await request.get(`http://mailpit:8025/api/v1/search?query=to:${encodeURIComponent(email)}`)).json()).messages_count, { timeout: 5000 })
+      .toBe(1);
   });
 
   test('should search players by email @smoke', async ({ page }) => {
@@ -174,6 +186,7 @@ test.describe('admin', () => {
 
 test.describe('player', () => {
   test('should sign in, open Friends and Security, and sign out @smoke', async ({ page }, info) => {
+    test.skip(isPhone(info), 'sign-in limit: desktop only');
     await page.goto(`${pl}/login`);
     await page.locator('input[name=email]').fill('player@demo.ggscale');
     await page.locator('input[name=password]').fill('PlayerPass123!');
@@ -188,5 +201,30 @@ test.describe('player', () => {
 
     await expect(page).toHaveURL(new RegExp(`${pl}/login`));
     await expect(page.getByRole('heading', { name: 'Sign in to GG Scale' })).toBeVisible();
+  });
+
+  test.describe('player 2', () => {
+    test.use({ storageState: '.auth/player2.json' });
+
+    test('should add and remove a connection address @smoke', async ({ page }, info) => {
+      // An account has one address per type, so only one project runs this.
+      test.skip(isPhone(info), 'one address slot per type: desktop only');
+      const host = `smoke-${Date.now()}.example.test:7777`;
+      await page.goto(`${pl}/remote-addrs/new`);
+      await page.locator('select[name=addr_type]').selectOption('dns');
+      await page.locator('input[name=addr_value]').fill(host);
+
+      await page.getByRole('button', { name: 'Save address' }).click();
+
+      await expect(page).toHaveURL(at(`${pl}/remote-addrs`));
+      const row = page.locator('main tbody tr', { hasText: host });
+      await expect(row).toBeVisible();
+
+      await row.getByRole('button', { name: 'Remove' }).click();
+      await page.getByRole('button', { name: 'Remove address' }).click();
+
+      await expect(page).toHaveURL(at(`${pl}/remote-addrs`));
+      await expect(page.locator('main').getByText(host)).toHaveCount(0);
+    });
   });
 });

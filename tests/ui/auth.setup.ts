@@ -36,3 +36,8 @@ setup('should sign in owner of tenant 2', async ({ page }) => {
 setup('should sign in player', async ({ page }) => {
   await signIn(page, '/v1/players/account/login', 'player@demo.ggscale', playerPassword, '.auth/player.json', /\/v1\/players\/account\/?$/);
 });
+
+// Flows that change player data act as a second player, so the demo player stays fixed for screenshots.
+setup('should sign in player 2', async ({ page }) => {
+  await signIn(page, '/v1/players/account/login', 'player2@demo.ggscale', playerPassword, '.auth/player2.json', /\/v1\/players\/account\/?$/);
+});

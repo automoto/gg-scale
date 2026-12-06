@@ -197,9 +197,7 @@ jobs:
 
       - name: Capture stack logs on failure
         if: failure()
-        run: |
-          mkdir -p tests/ui/test-results
-          docker compose -p ggscale-ui -f docker-compose.yml -f tests/ui/compose.yml logs --no-color | tee tests/ui/test-results/docker-compose.log
+        run: docker compose -p ggscale-ui -f docker-compose.yml -f tests/ui/compose.yml logs --no-color > /tmp/ui-stack.log
 
       - name: Upload browser test results
         if: ${{ failure() }}
@@ -209,6 +207,7 @@ jobs:
           path: |
             tests/ui/playwright-report/
             tests/ui/test-results/
+            /tmp/ui-stack.log
           if-no-files-found: warn
           retention-days: 14
 
