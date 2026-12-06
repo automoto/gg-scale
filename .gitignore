@@ -68,3 +68,5 @@ tests/ui/test-results/
 tests/ui/playwright-report/
 tests/ui/node_modules/
 tests/ui/showcase/
+# Screenshot baselines stay local (not committed): make test-ui-update writes them.
+tests/ui/specs/*-snapshots/

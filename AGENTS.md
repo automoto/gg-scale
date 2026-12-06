@@ -20,7 +20,7 @@
 - Use `github.com/stretchr/testify/assert` for test assertions.
 - Use table-driven tests where they keep coverage concise.
 - Testing: `make test` for unit tests, `make test-integration` for the fast Testcontainers suite, `make test-e2e` for the full suite against `make up`. End to end tests take longer to run so don't run them as frequently as unit tests.
-- Browser tests: `make test-ui` (Playwright in Docker, Chromium desktop and phone only). While you iterate, narrow the run with `UI_ARGS='--grep <pattern>'` and one `--project`. Run the full set once before you report.
+- Browser tests: `make test-ui` (Playwright in Docker, Chromium desktop and phone only). While you iterate, narrow the run with `UI_ARGS='--grep <pattern>'` and one `--project`. Run the full set once before you report. Screenshot baselines are not committed: on a new clone, run `make test-ui-update` once before you change the UI, so later runs compare against them. CI runs only the `@smoke` tests (`make e2e-ui`), which take no screenshots.
 
 ## Long-running Commands
 
