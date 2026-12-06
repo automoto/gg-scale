@@ -1,6 +1,6 @@
-// Package turnstile checks Cloudflare Turnstile tokens on public forms that
-// send mail to an address the visitor types. It is off unless both keys are
-// set.
+// Package turnstile checks Cloudflare Turnstile tokens on the public forms
+// that send mail to an address the visitor types, and on the login forms. It
+// is off unless both keys are set.
 package turnstile
 
 import (
@@ -34,6 +34,8 @@ const (
 	ActionPlayerReset   = "player_reset"
 	ActionTenantRequest = "tenant_request"
 	ActionCPReset       = "cp_reset"
+	ActionPlayerLogin   = "player_login"
+	ActionCPLogin       = "cp_login"
 )
 
 // ErrFailed means the token is missing, malformed, or Cloudflare rejected it.

@@ -27,7 +27,8 @@ type AccountLoginView struct {
 	CSRFToken string
 	Providers []SSOProviderView
 	// SignupClosed hides the link to the signup page.
-	SignupClosed bool
+	SignupClosed     bool
+	TurnstileSiteKey string
 }
 
 // ssoButtons renders one plain form for each provider. The forms stay outside
@@ -58,6 +59,7 @@ templ AccountLoginPage(vm AccountLoginView) {
 				Password
 				<input name="password" type="password" autocomplete="current-password" required/>
 			</label>
+			@webassets.TurnstileWidget(vm.TurnstileSiteKey, turnstile.ActionPlayerLogin)
 			<button type="submit">Sign in</button>
 		</form>
 		@ssoButtons(vm.Providers, vm.CSRFToken, "Sign in")

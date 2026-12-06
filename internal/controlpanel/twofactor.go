@@ -71,7 +71,7 @@ func (h *Handler) finishLoginWith(w http.ResponseWriter, r *http.Request, user c
 			// Fail closed: an enrolled account never logs in without its
 			// second factor, even when the operator removed the key.
 			w.WriteHeader(http.StatusServiceUnavailable)
-			webutil.Render(r, w, LoginPage(LoginView{Email: user.Email, Error: "Two-factor authentication is unavailable on this server. Contact your operator.", Providers: h.ssoButtons()}))
+			webutil.Render(r, w, LoginPage(LoginView{Email: user.Email, Error: "Two-factor authentication is unavailable on this server. Contact your operator.", Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
 			return
 		}
 		h.setTwoFactorPendingCookie(w, user)

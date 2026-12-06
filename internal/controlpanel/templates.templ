@@ -186,6 +186,7 @@ templ LoginPage(vm LoginView) {
 			<label for="password">Password</label>
 			<input id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="password-error"/>
 			@fieldError(vm.FieldErrors, "password")
+			@webassets.TurnstileWidget(vm.TurnstileSiteKey, turnstile.ActionCPLogin)
 			<button type="submit">Sign in</button>
 		</form>
 		@ssoButtons(vm.Providers, "/v1/control-panel/login", "", "", "Sign in")

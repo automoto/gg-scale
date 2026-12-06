@@ -23,7 +23,7 @@ import (
 
 // A post without a token fails before any call to Cloudflare, so these run
 // offline.
-func TestTurnstile_should_refuse_every_mailing_form_without_a_token(t *testing.T) {
+func TestTurnstile_should_refuse_every_checked_form_without_a_token(t *testing.T) {
 	c := startCluster(t)
 	_, err := c.bootstrapPool.Exec(context.Background(),
 		`UPDATE platform_signup_config SET public_tenant_signup_enabled = true`)
@@ -38,6 +38,8 @@ func TestTurnstile_should_refuse_every_mailing_form_without_a_token(t *testing.T
 		"/v1/control-panel/forgot-password",
 		"/v1/players/account/signup",
 		"/v1/players/account/forgot-password",
+		"/v1/control-panel/login",
+		"/v1/players/account/login",
 	}
 	for _, path := range forms {
 		t.Run(path, func(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/automoto/gg-scale/internal/auditlog"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/observability"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
 
@@ -117,7 +118,7 @@ func (h *Handler) completeSetup(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 	errMsg, _ := ssoNoticeFromRequest(r)
-	webutil.Render(r, w, LoginPage(LoginView{Error: errMsg, Providers: h.ssoButtons()}))
+	webutil.Render(r, w, LoginPage(LoginView{Error: errMsg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
 }
 
 // requireVerification mints a fresh code and sends a user with an
@@ -142,6 +143,11 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := normalizeEmail(r.Form.Get("email"))
+	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionCPLogin); status != 0 {
+		w.WriteHeader(status)
+		webutil.Render(r, w, LoginPage(LoginView{Email: email, Error: msg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
+		return
+	}
 	password := r.Form.Get("password")
 	user, err := h.authenticate(r, email, password)
 	if errors.Is(err, errVerifyRequired) {
@@ -161,7 +167,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		}
 		h.metrics.Login(observability.SurfaceControlPanel, result)
 		w.WriteHeader(status)
-		webutil.Render(r, w, LoginPage(LoginView{Email: email, Error: msg, Providers: h.ssoButtons()}))
+		webutil.Render(r, w, LoginPage(LoginView{Email: email, Error: msg, Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}))
 		return
 	}
 	h.finishLogin(w, r, user)

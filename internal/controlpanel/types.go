@@ -124,10 +124,11 @@ func (c Config) Enabled() bool {
 
 // LoginView is the data rendered by the control panel login template.
 type LoginView struct {
-	Email       string
-	Error       string
-	FieldErrors map[string]string
-	Providers   []SSOProviderView
+	Email            string
+	Error            string
+	FieldErrors      map[string]string
+	Providers        []SSOProviderView
+	TurnstileSiteKey string
 }
 
 // SSOProviderView is one enabled sign-in provider, for a button on the auth

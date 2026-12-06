@@ -102,11 +102,12 @@ func (h *Handler) renderAccountLogin(w http.ResponseWriter, r *http.Request, sta
 		w.WriteHeader(status)
 	}
 	webutil.Render(r, w, AccountLoginPage(AccountLoginView{
-		Email:        email,
-		Error:        errMsg,
-		CSRFToken:    h.csrf(r),
-		Providers:    h.ssoButtons(),
-		SignupClosed: h.cfg.SignupDisabled,
+		Email:            email,
+		Error:            errMsg,
+		CSRFToken:        h.csrf(r),
+		Providers:        h.ssoButtons(),
+		SignupClosed:     h.cfg.SignupDisabled,
+		TurnstileSiteKey: h.turnstile.Key(),
 	}))
 }
 
