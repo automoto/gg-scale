@@ -1,7 +1,9 @@
 package webutil
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -105,6 +107,15 @@ func TestIsBidiControl(t *testing.T) {
 			assert.Equal(t, tc.want, IsBidiControl(tc.r))
 		})
 	}
+}
+
+func TestRenderStatus_should_answer_500_when_an_ok_page_fails_to_render(t *testing.T) {
+	rec := httptest.NewRecorder()
+	broken := templ.ComponentFunc(func(context.Context, io.Writer) error { return errors.New("boom") })
+
+	RenderStatus(httptest.NewRequest(http.MethodGet, "/", nil), rec, http.StatusOK, broken)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 func TestRenderStatus_should_set_the_content_type_before_the_status(t *testing.T) {
