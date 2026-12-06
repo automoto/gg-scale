@@ -214,6 +214,28 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (C
 	return i, err
 }
 
+const deleteUndeliveredEmailPlayer = `-- name: DeleteUndeliveredEmailPlayer :execrows
+DELETE FROM project_players
+WHERE id = $1
+  AND email_verified_at IS NULL
+  AND email_verification_code_hash = $2::bytea
+`
+
+type DeleteUndeliveredEmailPlayerParams struct {
+	ID               int64
+	ExpectedCodeHash []byte
+}
+
+// Remove a new email player whose first verification email failed. The code
+// guard keeps a row that a later request changed.
+func (q *Queries) DeleteUndeliveredEmailPlayer(ctx context.Context, arg DeleteUndeliveredEmailPlayerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUndeliveredEmailPlayer, arg.ID, arg.ExpectedCodeHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getPlayerAuthCredentials = `-- name: GetPlayerAuthCredentials :one
 SELECT id, password_hash, email, disabled_at
 FROM project_players

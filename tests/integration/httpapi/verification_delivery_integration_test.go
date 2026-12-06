@@ -217,7 +217,7 @@ func TestControlPanelResend_SMTPRejectionRestoresPreviousCode(t *testing.T) {
 	assert.Equal(t, oldHash, gotHash)
 }
 
-func TestPlayerSignup_SMTPRejectionIsUniformAndClearsDeliveryReservation(t *testing.T) {
+func TestPlayerSignup_SMTPRejectionIsUniformAndDropsUndeliveredAccount(t *testing.T) {
 	c := startCluster(t)
 	testMailer := &switchableMailer{err: errSMTPRejected}
 	srv, reg := newVerificationDeliveryServer(t, c, controlpanel.DisabledBootstrap(), testMailer)
@@ -230,13 +230,10 @@ func TestPlayerSignup_SMTPRejectionIsUniformAndClearsDeliveryReservation(t *test
 	assert.Equal(t, freshLocation, duplicateLocation)
 	assert.Empty(t, freshLocation)
 
-	var codeHash []byte
-	var lastSent *time.Time
+	var accounts int
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(), `
-		SELECT email_verification_code_hash, email_verification_last_sent_at
-		FROM player_accounts WHERE email = $1`, "player@example.test").Scan(&codeHash, &lastSent))
-	assert.Empty(t, codeHash)
-	assert.Nil(t, lastSent)
+		SELECT count(*) FROM player_accounts WHERE email = $1`, "player@example.test").Scan(&accounts))
+	assert.Zero(t, accounts)
 	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`# HELP ggscale_mail_sends_total Transactional mail sends by result.
 # TYPE ggscale_mail_sends_total counter
 ggscale_mail_sends_total{result="error"} 2
