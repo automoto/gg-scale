@@ -28,6 +28,11 @@ setup('should sign in owner', async ({ page }) => {
   await signIn(page, '/v1/control-panel/login', 'owner-1@demo.ggscale', dashboardPassword, '.auth/owner.json', /\/v1\/control-panel\/?$/);
 });
 
+// Flows that create rows act as the owner of the second tenant, so the first tenant stays fixed for screenshots.
+setup('should sign in owner of tenant 2', async ({ page }) => {
+  await signIn(page, '/v1/control-panel/login', 'owner-2@demo.ggscale', dashboardPassword, '.auth/owner2.json', /\/v1\/control-panel\/?$/);
+});
+
 setup('should sign in player', async ({ page }) => {
   await signIn(page, '/v1/players/account/login', 'player@demo.ggscale', playerPassword, '.auth/player.json', /\/v1\/players\/account\/?$/);
 });

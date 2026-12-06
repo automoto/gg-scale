@@ -6,7 +6,7 @@ for (const role of ['anon', 'owner', 'admin', 'player'] as const) {
     if (role !== 'anon') test.use({ storageState: `.auth/${role}.json` });
 
     for (const p of pages.filter((p) => p.role === role)) {
-      test(`should load ${p.name} with no CSP errors`, async ({ page }) => {
+      test(`should load ${p.name} with no CSP errors @smoke`, async ({ page }) => {
         const response = await page.goto(p.path);
 
         expect(response?.status()).toBe(p.status ?? 200);
