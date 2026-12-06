@@ -84,6 +84,20 @@ func TestValidateRejectsShortRelaySecret(t *testing.T) {
 	assert.ErrorContains(t, err, "RELAY_SHARED_SECRET")
 }
 
+func TestValidateRequiresBothTurnstileKeys(t *testing.T) {
+	c := baseProd()
+	c.TurnstileSiteKey = "site"
+	err := c.Validate()
+	assert.ErrorContains(t, err, "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY")
+}
+
+func TestValidateRequiresBaseURLForTurnstile(t *testing.T) {
+	c := baseProd()
+	c.TurnstileSiteKey, c.TurnstileSecretKey, c.ControlPanelBaseURL = "site", "secret", ""
+	err := c.Validate()
+	assert.ErrorContains(t, err, "TURNSTILE_SITE_KEY needs CONTROL_PANEL_BASE_URL")
+}
+
 func TestValidateRequiresCORSInProd(t *testing.T) {
 	c := baseProd()
 	c.CORSAllowedOrigins = nil

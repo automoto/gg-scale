@@ -144,3 +144,36 @@ func TestSanitizeHeaderRejectsControlChars(t *testing.T) {
 		})
 	}
 }
+
+func cspWithTurnstile(outer func(http.Handler) http.Handler, enabled bool) string {
+	inner := webutil.AllowTurnstile(enabled)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	w := httptest.NewRecorder()
+	outer(inner).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	return w.Header().Get("Content-Security-Policy")
+}
+
+func TestAllowTurnstile_should_open_script_and_frame_to_cloudflare(t *testing.T) {
+	cases := map[string]struct {
+		outer      func(http.Handler) http.Handler
+		wantScript string
+	}{
+		"control panel": {webutil.SecurityHeaders, "script-src 'self' https://challenges.cloudflare.com;"},
+		"player":        {webutil.PlayerSecurityHeaders, "script-src https://challenges.cloudflare.com;"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			csp := cspWithTurnstile(c.outer, true)
+
+			assert.Equal(t, []bool{true, true, true},
+				[]bool{strings.Contains(csp, c.wantScript), strings.HasSuffix(csp, "; frame-src https://challenges.cloudflare.com"), strings.Contains(csp, "script-src-attr 'none'")}, csp)
+		})
+	}
+}
+
+func TestAllowTurnstile_should_leave_the_policy_alone_when_disabled(t *testing.T) {
+	csp := cspWithTurnstile(webutil.PlayerSecurityHeaders, false)
+
+	assert.NotContains(t, csp, "challenges.cloudflare.com")
+}

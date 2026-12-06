@@ -26,6 +26,7 @@ import (
 	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/signedcookie"
 	"github.com/automoto/gg-scale/internal/sso"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/twofactor"
 	"github.com/automoto/gg-scale/internal/verifycode"
 	"github.com/automoto/gg-scale/internal/webutil"
@@ -95,6 +96,9 @@ type Deps struct {
 	// EnqueuePasswordReset inserts the durable forgot-password delivery job.
 	// nil = no job queue; the handler falls back to in-process delivery.
 	EnqueuePasswordReset func(ctx context.Context, email string) error
+	// Turnstile checks the human-check token on signup and forgot-password.
+	// nil = off.
+	Turnstile *turnstile.Verifier
 }
 
 // Handler owns player UI HTTP routes.
@@ -112,11 +116,14 @@ type Handler struct {
 	twoFactor            *twofactor.Cipher
 	enqueuePasswordReset func(ctx context.Context, email string) error
 	sso                  *sso.Flow
+	turnstile            *turnstile.Verifier
+	proxyTrust           *ratelimit.ProxyTrust
 }
 
 // New builds the player UI router.
 func New(d Deps) http.Handler {
 	h := newHandler(d)
+	humanCheck := webutil.AllowTurnstile(d.Turnstile.Key() != "")
 
 	r := chi.NewRouter()
 	r.Use(webutil.PlayerSecurityHeadersWithFormActions(h.sso.Origins()...))
@@ -140,10 +147,10 @@ func New(d Deps) http.Handler {
 			}
 			r.Post("/login", h.accountLogin)
 			r.Post("/login/2fa", h.accountTwoFactorChallenge)
-			r.Post("/signup", h.accountSignup)
+			r.With(humanCheck).Post("/signup", h.accountSignup)
 			r.Post("/verify", h.accountVerify)
 			r.Post("/verify/resend", h.accountVerifyResend)
-			r.Post("/forgot-password", h.accountForgotPassword)
+			r.With(humanCheck).Post("/forgot-password", h.accountForgotPassword)
 			r.Post("/reset-password", h.accountResetPassword)
 			r.Post("/sso/{provider}/start", h.accountSSOStart)
 			r.Get("/sso/{provider}/callback", h.accountSSOCallback)
@@ -174,12 +181,12 @@ func New(d Deps) http.Handler {
 		r.Get("/login", h.accountLoginPage)
 		r.Post("/sso/{provider}/link", h.accountSSOLink)
 		r.Post("/sso/{provider}/unlink", h.accountSSOUnlink)
-		r.Get("/forgot-password", h.accountForgotPasswordPage)
+		r.With(humanCheck).Get("/forgot-password", h.accountForgotPasswordPage)
 		r.Get("/reset-password", h.accountResetPasswordPage)
 		r.Get("/login/2fa", h.accountTwoFactorChallengePage)
 		r.Get("/2fa", h.accountTwoFactorPage)
 		r.Post("/2fa/setup", h.accountTwoFactorSetup)
-		r.Get("/signup", h.accountSignupPage)
+		r.With(humanCheck).Get("/signup", h.accountSignupPage)
 		r.Get("/verify", h.accountVerifyPage)
 		r.Post("/logout", h.accountLogout)
 	})
@@ -227,6 +234,8 @@ func newHandler(d Deps) *Handler {
 		verifySigningKey:     append([]byte(nil), d.VerifySigningKey...),
 		twoFactor:            d.TwoFactor,
 		enqueuePasswordReset: d.EnqueuePasswordReset,
+		turnstile:            d.Turnstile,
+		proxyTrust:           d.ProxyTrust,
 	}
 	h.sso = newAccountSSOFlow(h, d.Config.SSOProviders)
 	return h

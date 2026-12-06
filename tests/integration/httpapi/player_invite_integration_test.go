@@ -53,6 +53,13 @@ func newControlPanelAndPlayerServerWithConfig(t *testing.T, c *cluster, cfg cont
 // per-IP limits (e.g. quota boundaries probed by many back-to-back calls).
 func newControlPanelAndPlayerServerWithLimiter(t *testing.T, c *cluster, cfg controlpanel.Config, limiter ratelimit.Limiter) (*httptest.Server, *mailer.Recorder) {
 	t.Helper()
+	return newControlPanelAndPlayerServerWithDeps(t, c, cfg, limiter, func(*httpapi.Deps) {})
+}
+
+// newControlPanelAndPlayerServerWithDeps lets a test change the router deps
+// before the server starts.
+func newControlPanelAndPlayerServerWithDeps(t *testing.T, c *cluster, cfg controlpanel.Config, limiter ratelimit.Limiter, edit func(*httpapi.Deps)) (*httptest.Server, *mailer.Recorder) {
+	t.Helper()
 	signer, err := auth.NewSigner([]byte(testSignerKey))
 	require.NoError(t, err)
 	rec := &mailer.Recorder{}
@@ -61,7 +68,7 @@ func newControlPanelAndPlayerServerWithLimiter(t *testing.T, c *cluster, cfg con
 	require.NoError(t, err)
 	t.Cleanup(authorizer.Close)
 
-	router := httpapi.NewRouter(httpapi.Deps{
+	deps := httpapi.Deps{
 		Version:               "v1",
 		Commit:                "test",
 		Pool:                  pool,
@@ -84,8 +91,9 @@ func newControlPanelAndPlayerServerWithLimiter(t *testing.T, c *cluster, cfg con
 		ControlPanel:          cfg,
 		ControlPanelBootstrap: controlpanel.DisabledBootstrap(),
 		Players:               players.Config{Mount: true},
-	})
-	srv := httptest.NewServer(router)
+	}
+	edit(&deps)
+	srv := httptest.NewServer(httpapi.NewRouter(deps))
 	t.Cleanup(srv.Close)
 	return srv, rec
 }

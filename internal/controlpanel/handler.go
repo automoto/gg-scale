@@ -29,6 +29,7 @@ import (
 	"github.com/automoto/gg-scale/internal/sso"
 	"github.com/automoto/gg-scale/internal/storagelimit"
 	"github.com/automoto/gg-scale/internal/tenant"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/twofactor"
 	"github.com/automoto/gg-scale/internal/verifycode"
 	"github.com/automoto/gg-scale/internal/webassets"
@@ -101,6 +102,9 @@ type Deps struct {
 	// EnqueuePasswordReset inserts the durable forgot-password delivery job.
 	// nil = no job queue; the handler falls back to in-process delivery.
 	EnqueuePasswordReset func(ctx context.Context, email string) error
+	// Turnstile checks the human-check token on request-access and
+	// forgot-password. nil = off.
+	Turnstile *turnstile.Verifier
 }
 
 // PluginSnapshot is the read-only view the admin/plugins page renders.
@@ -147,6 +151,7 @@ type Handler struct {
 	billingHandoffKey    []byte
 	enqueuePasswordReset func(ctx context.Context, email string) error
 	sso                  *sso.Flow
+	turnstile            *turnstile.Verifier
 }
 
 // New builds the control panel router. Callers should only mount it when
@@ -160,7 +165,8 @@ func New(d Deps) http.Handler {
 	r.Get("/assets/*", h.assetHandler)
 	r.Get("/setup", h.setupTokenPage)
 	r.Get("/login", h.loginPage)
-	r.Get("/forgot-password", h.forgotPasswordPage)
+	humanCheck := webutil.AllowTurnstile(d.Turnstile.Key() != "")
+	r.With(humanCheck).Get("/forgot-password", h.forgotPasswordPage)
 	r.Get("/reset-password", h.resetPasswordPage)
 	r.Get("/login/2fa", h.twoFactorChallengePage)
 	r.Get("/verify", h.verifyPage)
@@ -175,7 +181,7 @@ func New(d Deps) http.Handler {
 		r.Post("/setup/token", h.verifySetupToken)
 		r.Post("/setup", h.completeSetup)
 		r.Post("/login", h.login)
-		r.Post("/forgot-password", h.forgotPasswordHandler)
+		r.With(humanCheck).Post("/forgot-password", h.forgotPasswordHandler)
 		r.Post("/reset-password", h.resetPasswordHandler)
 		r.Post("/login/2fa", h.twoFactorChallenge)
 		r.Post("/verify", h.verifyHandler)
@@ -379,13 +385,13 @@ func New(d Deps) http.Handler {
 			SameSite: http.SameSiteLaxMode,
 		}))
 		r.Use(webutil.RequireCSRF)
-		r.Get("/request-access", h.tenantSignupPage)
+		r.With(humanCheck).Get("/request-access", h.tenantSignupPage)
 		r.Get("/request-access/accept", h.tenantSignupAcceptPage)
 		r.Group(func(r chi.Router) {
 			if d.Limiter != nil {
 				r.Use(ratelimit.NewIPLimiter(d.Limiter, ratelimit.AuthIPRate, ratelimit.AuthIPBurst, d.ProxyTrust, d.Registry))
 			}
-			r.Post("/request-access", h.tenantSignupHandler)
+			r.With(humanCheck).Post("/request-access", h.tenantSignupHandler)
 			r.Post("/request-access/accept", h.tenantSignupAcceptHandler)
 			r.Post("/request-access/accept/sso/{provider}/start", h.ssoSignupAcceptStart)
 		})
@@ -428,6 +434,7 @@ func newHandler(d Deps) *Handler {
 		storageLimits:        d.StorageLimits,
 		billingHandoffKey:    append([]byte(nil), d.BillingHandoffKey...),
 		enqueuePasswordReset: d.EnqueuePasswordReset,
+		turnstile:            d.Turnstile,
 	}
 	h.sso = newSSOFlow(h, d.Config.SSOProviders)
 	if d.Limiter != nil && d.Registry != nil {

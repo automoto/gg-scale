@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/a-h/templ"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -200,4 +201,23 @@ func RandomHex(prefix string, nbytes int) (string, error) {
 		return "", err
 	}
 	return prefix + hex.EncodeToString(buf), nil
+}
+
+// AllowTurnstile lets the Cloudflare Turnstile widget load on a form page. It
+// edits the CSP set by the outer security-headers middleware, so mount it
+// inside that one. When enabled is false the header stays as it is.
+func AllowTurnstile(enabled bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if !enabled {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if csp := w.Header().Get("Content-Security-Policy"); csp != "" {
+				csp = strings.Replace(csp, "script-src 'none'", "script-src "+turnstile.Origin, 1)
+				csp = strings.Replace(csp, "script-src 'self'", "script-src 'self' "+turnstile.Origin, 1)
+				w.Header().Set("Content-Security-Policy", csp+"; frame-src "+turnstile.Origin)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
