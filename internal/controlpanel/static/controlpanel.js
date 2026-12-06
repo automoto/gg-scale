@@ -165,7 +165,9 @@
 		if (event.key !== "Escape") {
 			return;
 		}
-		var open = document.querySelector(menuSelector + "[open]");
+		// The phone nav drawer closes on Escape too; a tap outside it lands on
+		// its summary, so it needs no outside-click handler.
+		var open = document.querySelector(menuSelector + "[open], details.nav-drawer[open]");
 		if (!(open instanceof HTMLDetailsElement)) {
 			return;
 		}

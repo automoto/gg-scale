@@ -201,6 +201,17 @@ func TestKeyFromPartsMatchesGeneratedKey(t *testing.T) {
 	assert.True(t, ok)
 }
 
+// Some authenticator apps show "+" in the issuer as a plus sign.
+func TestKeyFromParts_should_encode_a_space_in_the_issuer_as_percent_20(t *testing.T) {
+	generated, err := GenerateKey("GG Scale", "op@example.com")
+	require.NoError(t, err)
+
+	rebuilt, err := KeyFromParts("GG Scale", "op@example.com", generated.Secret())
+
+	require.NoError(t, err)
+	assert.Contains(t, rebuilt.URL(), "issuer=GG%20Scale")
+}
+
 func totpCodeAt(t *testing.T, secret string, at time.Time) string {
 	t.Helper()
 	code, err := totp.GenerateCodeCustom(secret, at, totp.ValidateOpts{

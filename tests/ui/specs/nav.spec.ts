@@ -221,6 +221,19 @@ for (const shell of shells) {
       });
       expect(got).toEqual({ below: 'SUMMARY', brand: true, dim: rgbaOf(overlay) });
     });
+
+    test('should close the drawer on Escape and focus Menu @nav', async ({ page }, info) => {
+      test.skip(!isPhone(info), 'phone only');
+      test.skip(!shell.path.startsWith('/v1/control-panel'), 'player pages run no script');
+      await openPage(page, shell.path);
+      const summary = page.locator('.nav-drawer > summary');
+      await summary.click();
+
+      await page.keyboard.press('Escape');
+
+      await expect(page.locator('.nav-drawer')).not.toHaveAttribute('open');
+      await expect(summary).toBeFocused();
+    });
   });
 
   test.describe(`${shell.role} no script`, () => {

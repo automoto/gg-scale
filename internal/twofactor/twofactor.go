@@ -182,10 +182,12 @@ func KeyFromParts(issuer, email, secret string) (*otp.Key, error) {
 	v.Set("secret", secret)
 	v.Set("issuer", issuer)
 	u := url.URL{
-		Scheme:   "otpauth",
-		Host:     "totp",
-		Path:     "/" + issuer + ":" + email,
-		RawQuery: v.Encode(),
+		Scheme: "otpauth",
+		Host:   "totp",
+		Path:   "/" + issuer + ":" + email,
+		// Same as totp.Generate: a space is %20, because some authenticator
+		// apps show "+" literally.
+		RawQuery: strings.ReplaceAll(v.Encode(), "+", "%20"),
 	}
 	return otp.NewKeyFromURL(u.String())
 }
