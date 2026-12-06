@@ -307,6 +307,12 @@ type Querier interface {
 	// runs immediately rather than waiting out the match TTL: until the row is
 	// gone it still counts against the player's live-allocation cap.
 	DeleteUnclaimedMatchmakerMatch(ctx context.Context, id string) (int64, error)
+	// Remove a new email player whose first verification email failed. The code
+	// guard keeps a row that a later request changed.
+	DeleteUndeliveredEmailPlayer(ctx context.Context, arg DeleteUndeliveredEmailPlayerParams) (int64, error)
+	// Remove a new account whose first verification email failed. The code guard
+	// keeps a concurrent signup that installed a newer code.
+	DeleteUndeliveredPlayerAccount(ctx context.Context, arg DeleteUndeliveredPlayerAccountParams) (int64, error)
 	DenyTenantChangeRequest(ctx context.Context, arg DenyTenantChangeRequestParams) (int64, error)
 	DenyTenantSignupRequest(ctx context.Context, arg DenyTenantSignupRequestParams) (int64, error)
 	// Caller must send the matching cacheinvalidation.Notify* in the same transaction.

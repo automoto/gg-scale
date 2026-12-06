@@ -142,7 +142,9 @@ type SSOProviderView struct {
 // ForgotPasswordView is the data for the forgot-password request page.
 type ForgotPasswordView struct {
 	// Submitted switches to the constant "If an account matches" confirmation.
-	Submitted bool
+	Submitted        bool
+	Error            string
+	TurnstileSiteKey string
 }
 
 // ResetPasswordView is the data for the set-a-new-password form.

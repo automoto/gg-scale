@@ -263,6 +263,28 @@ func (q *Queries) DeleteExpiredPlayerAccountPasswordResets(ctx context.Context) 
 	return result.RowsAffected(), nil
 }
 
+const deleteUndeliveredPlayerAccount = `-- name: DeleteUndeliveredPlayerAccount :execrows
+DELETE FROM player_accounts
+WHERE id = $1
+  AND email_verified_at IS NULL
+  AND email_verification_code_hash = $2::bytea
+`
+
+type DeleteUndeliveredPlayerAccountParams struct {
+	ID               pgtype.UUID
+	ExpectedCodeHash []byte
+}
+
+// Remove a new account whose first verification email failed. The code guard
+// keeps a concurrent signup that installed a newer code.
+func (q *Queries) DeleteUndeliveredPlayerAccount(ctx context.Context, arg DeleteUndeliveredPlayerAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUndeliveredPlayerAccount, arg.ID, arg.ExpectedCodeHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const findVerifiedAccountIDByEmail = `-- name: FindVerifiedAccountIDByEmail :one
 SELECT id FROM player_accounts WHERE email = $1 AND email_verified_at IS NOT NULL
 `

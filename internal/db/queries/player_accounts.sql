@@ -108,6 +108,14 @@ SET email_verification_code_hash    = sqlc.narg(previous_code_hash)::bytea,
 WHERE id = sqlc.arg(id)
   AND email_verification_code_hash = sqlc.arg(expected_code_hash)::bytea;
 
+-- name: DeleteUndeliveredPlayerAccount :execrows
+-- Remove a new account whose first verification email failed. The code guard
+-- keeps a concurrent signup that installed a newer code.
+DELETE FROM player_accounts
+WHERE id = sqlc.arg(id)
+  AND email_verified_at IS NULL
+  AND email_verification_code_hash = sqlc.arg(expected_code_hash)::bytea;
+
 -- name: ReservePlayerAccountVerifyAttempt :one
 -- Atomic check-and-bump; returns 0 rows when already at the per-code cap.
 UPDATE player_accounts

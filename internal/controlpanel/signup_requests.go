@@ -27,6 +27,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/sso"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/verifycode"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
@@ -51,6 +52,8 @@ type TenantSignupFormView struct {
 	ProjectDescription string
 	StudioName         string
 	FieldErrors        map[string]string
+	Error              string
+	TurnstileSiteKey   string
 }
 
 // TenantSignupRequestView is one pending request in the admin review table.
@@ -175,7 +178,7 @@ func (h *Handler) tenantSignupPage(w http.ResponseWriter, r *http.Request) {
 		h.renderSignupClosed(w, r)
 		return
 	}
-	webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
+	webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{CSRFToken: webutil.CSRFTokenFromContext(r.Context()), TurnstileSiteKey: h.turnstile.Key()}))
 }
 
 func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
@@ -191,6 +194,19 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 		RequestedTenantName: strings.TrimSpace(r.Form.Get("tenant_name")),
 		ProjectDescription:  strings.TrimSpace(r.Form.Get("project_description")),
 		StudioName:          strings.TrimSpace(r.Form.Get("studio_name")),
+	}
+	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionTenantRequest); status != 0 {
+		w.WriteHeader(status)
+		webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{
+			CSRFToken:          webutil.CSRFTokenFromContext(r.Context()),
+			Email:              strings.TrimSpace(in.Email),
+			TenantName:         in.RequestedTenantName,
+			ProjectDescription: in.ProjectDescription,
+			StudioName:         in.StudioName,
+			Error:              msg,
+			TurnstileSiteKey:   h.turnstile.Key(),
+		}))
+		return
 	}
 	fieldErrors := validateTenantSignupInput(in)
 	if len(fieldErrors) == 0 {
@@ -214,6 +230,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 			ProjectDescription: in.ProjectDescription,
 			StudioName:         in.StudioName,
 			FieldErrors:        fieldErrors,
+			TurnstileSiteKey:   h.turnstile.Key(),
 		}))
 		return
 	}
@@ -230,6 +247,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 				ProjectDescription: in.ProjectDescription,
 				StudioName:         in.StudioName,
 				FieldErrors:        map[string]string{"tenant_name": "That Account Tenant name is taken. Choose another."},
+				TurnstileSiteKey:   h.turnstile.Key(),
 			}))
 			return
 		}

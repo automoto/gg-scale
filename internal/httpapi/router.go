@@ -46,6 +46,7 @@ import (
 	"github.com/automoto/gg-scale/internal/steamauth"
 	"github.com/automoto/gg-scale/internal/storagelimit"
 	"github.com/automoto/gg-scale/internal/tenant"
+	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/automoto/gg-scale/internal/twofactor"
 	"github.com/automoto/gg-scale/internal/webassets"
 )
@@ -115,6 +116,9 @@ type Deps struct {
 	// (jobs.PasswordResetEmailArgs). nil = no job queue; the web handlers
 	// fall back to in-process delivery.
 	EnqueuePasswordReset func(ctx context.Context, surface, email string) error
+	// Turnstile is the human check on the public forms that mail a typed
+	// address. nil = off.
+	Turnstile *turnstile.Verifier
 	// TwoFactor encrypts TOTP secrets and signs 2FA pending cookies for the
 	// control panel and player surfaces. nil = 2FA enrollment unavailable.
 	TwoFactor *twofactor.Cipher
@@ -426,6 +430,7 @@ func NewRouter(d Deps) http.Handler {
 				StorageLimits:        d.StorageLimits,
 				BillingHandoffKey:    d.BillingHandoffKey,
 				EnqueuePasswordReset: passwordResetEnqueuer(d, jobs.PasswordResetSurfaceControlPanel),
+				Turnstile:            d.Turnstile,
 			}))
 		}
 		if d.Players.Enabled() && d.Pool != nil {
@@ -442,6 +447,7 @@ func NewRouter(d Deps) http.Handler {
 				TwoFactor:            d.TwoFactor,
 				VerifySigningKey:     d.EmailVerifySigningKey,
 				EnqueuePasswordReset: passwordResetEnqueuer(d, jobs.PasswordResetSurfacePlayerAccount),
+				Turnstile:            d.Turnstile,
 			}))
 		}
 		// One-click invite-email unsubscribe. Mounted independently of the
