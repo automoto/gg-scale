@@ -8,7 +8,7 @@
 	bootstrap-token \
 	docker-image docker-push \
 	preflight clean clean-full \
-	ui-up ui-seed ui-down test-ui test-ui-fast test-ui-update e2e-ui
+	ui-up ui-seed ui-down test-ui test-ui-fast test-ui-update e2e-ui ui-showcase
 
 .DEFAULT_GOAL := help
 
@@ -300,6 +300,11 @@ e2e-ui: ui-down ui-up ## Feature smoke tests in the browser on a fresh UI test s
 	$(MAKE) ui-seed
 	$(UI_RUN) '$(UI_NPM) && npx playwright test --project=setup $(UI_PROJECTS) --grep @smoke $(UI_ARGS)'
 	@echo "Report: tests/ui/playwright-report/index.html"
+
+ui-showcase: ui-down ui-up ## Screenshots for docs and the website, saved in tests/ui/showcase (needs Docker)
+	$(MAKE) ui-seed
+	$(UI_RUN) '$(UI_NPM) && SHOWCASE=1 npx playwright test --project=setup --project=chromium-desktop --project=chromium-phone --grep @showcase'
+	@echo "Screenshots: tests/ui/showcase"
 
 test-ui-update: override UI_ARGS += --update-snapshots
 test-ui-update: test-ui ## Same as test-ui, but rewrite the screenshot baselines

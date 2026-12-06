@@ -67,3 +67,4 @@ tests/ui/.data/
 tests/ui/test-results/
 tests/ui/playwright-report/
 tests/ui/node_modules/
+tests/ui/showcase/
