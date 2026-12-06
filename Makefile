@@ -276,7 +276,6 @@ UI_PROJECTS = $(if $(filter --project=%,$(UI_ARGS)),,--project=chromium-desktop 
 UI_NPM      := [ "$$(cat node_modules/.lock-sha 2>/dev/null)" = "$$(sha1sum package-lock.json)" ] || { npm ci && sha1sum package-lock.json > node_modules/.lock-sha; }
 
 ui-up: ## Start the UI test stack (separate from the dev stack)
-	mkdir -p tests/ui/.data
 	$(UI_COMPOSE) up -d --build --wait
 
 ui-seed: ## Seed fixed demo data into the UI test stack

@@ -39,8 +39,7 @@ func (h *Handler) accountForgotPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionPlayerReset); status != 0 {
-		w.WriteHeader(status)
-		webutil.Render(r, w, AccountForgotPasswordPage(AccountForgotPasswordView{
+		webutil.RenderStatus(r, w, status, AccountForgotPasswordPage(AccountForgotPasswordView{
 			CSRFToken: h.csrf(r), TurnstileSiteKey: h.turnstile.Key(), Error: msg,
 		}))
 		return
@@ -101,8 +100,7 @@ func (h *Handler) accountResetPassword(w http.ResponseWriter, r *http.Request) {
 	// Validate and hash BEFORE consuming: a rejected password (or a bcrypt
 	// failure) must not burn the single-use link.
 	if !validPlayerPassword(password) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, AccountResetPasswordPage(AccountResetPasswordView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountResetPasswordPage(AccountResetPasswordView{
 			CSRFToken:   h.csrf(r),
 			Token:       token,
 			FieldErrors: map[string]string{"password": "Password must be between 8 and 72 characters."},
@@ -178,8 +176,7 @@ func (h *Handler) peekAccountResetToken(ctx context.Context, token string) error
 
 func (h *Handler) renderAccountResetTokenError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errAccountResetTokenInvalid) {
-		w.WriteHeader(http.StatusGone)
-		webutil.Render(r, w, AccountResetPasswordInvalidPage())
+		webutil.RenderStatus(r, w, http.StatusGone, AccountResetPasswordInvalidPage())
 		return
 	}
 	webutil.InternalError(w, "account password reset", err)

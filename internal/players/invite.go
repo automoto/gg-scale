@@ -242,24 +242,20 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errInviteNeedsPassword):
 		view.NewAccount = true
 		view.FieldErrors = map[string]string{"password": "Set a password (8–72 characters) to create your account."}
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, InviteAcceptPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, InviteAcceptPage(view))
 		return
 	case errors.Is(err, errInviteBanned):
 		view.Error = "This account is banned from this game."
-		w.WriteHeader(http.StatusForbidden)
-		webutil.Render(r, w, InviteAcceptPage(view))
+		webutil.RenderStatus(r, w, http.StatusForbidden, InviteAcceptPage(view))
 		return
 	case errors.Is(err, errInvitePlayerExists):
 		view.Error = "That game profile is already linked to a different account."
-		w.WriteHeader(http.StatusConflict)
-		webutil.Render(r, w, InviteAcceptPage(view))
+		webutil.RenderStatus(r, w, http.StatusConflict, InviteAcceptPage(view))
 		return
 	case playerQuotaExceeded(err):
 		h.metrics.QuotaRejection(quota.AxisPlayers)
 		view.Error = "This game has reached its registered-player limit."
-		w.WriteHeader(http.StatusForbidden)
-		webutil.Render(r, w, InviteAcceptPage(view))
+		webutil.RenderStatus(r, w, http.StatusForbidden, InviteAcceptPage(view))
 		return
 	case err != nil:
 		webutil.InternalError(w, "player invite: accept", err)
@@ -355,6 +351,5 @@ func (h *Handler) renderInviteLookupError(w http.ResponseWriter, r *http.Request
 	default:
 		status, msg = http.StatusInternalServerError, "Could not load invite."
 	}
-	w.WriteHeader(status)
-	webutil.Render(r, w, InviteAcceptPage(InviteAcceptView{ProjectID: projectID, Error: msg, CSRFToken: h.csrf(r)}))
+	webutil.RenderStatus(r, w, status, InviteAcceptPage(InviteAcceptView{ProjectID: projectID, Error: msg, CSRFToken: h.csrf(r)}))
 }

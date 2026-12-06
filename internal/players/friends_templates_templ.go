@@ -202,11 +202,11 @@ func FriendsPage(vm FriendsView) templ.Component {
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
-					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Remove").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Remove", true).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
-					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "block", "Block").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "block", "Block", true).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -243,15 +243,15 @@ func FriendsPage(vm FriendsView) templ.Component {
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
-					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "accept", "Accept").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "accept", "Accept", false).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
-					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "reject", "Decline").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "reject", "Decline", false).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
-					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "block", "Block").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "block", "Block", true).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -288,7 +288,7 @@ func FriendsPage(vm FriendsView) templ.Component {
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
-					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Cancel").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Cancel", false).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -325,7 +325,7 @@ func FriendsPage(vm FriendsView) templ.Component {
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
-					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "unblock", "Unblock").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = friendButton(vm.CSRFToken, f.AccountID, "unblock", "Unblock", false).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -353,7 +353,7 @@ func FriendsPage(vm FriendsView) templ.Component {
 	})
 }
 
-func friendButton(csrf, accountID, action, label string) templ.Component {
+func friendButton(csrf, accountID, action, label string, destructive bool) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
@@ -418,7 +418,7 @@ func friendButton(csrf, accountID, action, label string) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-		} else if action == "block" || label == "Remove" {
+		} else if destructive {
 			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 41, "<button type=\"submit\" class=\"contrast outline btn-inline\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err

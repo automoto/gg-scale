@@ -353,8 +353,7 @@ func (h *Handler) accountRemoteAddrCreate(w http.ResponseWriter, r *http.Request
 	}
 	addr, fieldErrors, err := connectionAddressFromForm(r.Form)
 	if err != nil {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, ConnectionAddressFormPage(ConnectionAddressFormView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ConnectionAddressFormPage(ConnectionAddressFormView{
 			AccountEmail: sess.Email,
 			CSRFToken:    h.csrf(r),
 			TypeValue:    r.Form.Get("addr_type"),
@@ -373,8 +372,7 @@ func (h *Handler) accountRemoteAddrCreate(w http.ResponseWriter, r *http.Request
 		return nil
 	})
 	if errors.Is(err, errRemoteAddrSlotOccupied) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, ConnectionAddressFormPage(ConnectionAddressFormView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ConnectionAddressFormPage(ConnectionAddressFormView{
 			AccountEmail: sess.Email,
 			CSRFToken:    h.csrf(r),
 			TypeValue:    string(addr.Type),
@@ -438,8 +436,7 @@ func (h *Handler) accountRemoteAddrUpdateSlot(w http.ResponseWriter, r *http.Req
 	}
 	addr, fieldErrors, err := connectionAddressFromForm(r.Form)
 	if err != nil {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, ConnectionAddressFormPage(ConnectionAddressFormView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ConnectionAddressFormPage(ConnectionAddressFormView{
 			AccountEmail: sess.Email,
 			CSRFToken:    h.csrf(r),
 			Slot:         string(slot),
@@ -466,8 +463,7 @@ func (h *Handler) accountRemoteAddrUpdateSlot(w http.ResponseWriter, r *http.Req
 		return nil
 	})
 	if errors.Is(err, errRemoteAddrSlotOccupied) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, ConnectionAddressFormPage(ConnectionAddressFormView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ConnectionAddressFormPage(ConnectionAddressFormView{
 			AccountEmail: sess.Email,
 			CSRFToken:    h.csrf(r),
 			Slot:         string(slot),
@@ -567,20 +563,17 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 	view := AccountSignupView{Email: email, DisplayName: displayName, CSRFToken: h.csrf(r), Providers: h.ssoButtons(), TurnstileSiteKey: h.turnstile.Key()}
 	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionPlayerSignup); status != 0 {
 		view.Error = msg
-		w.WriteHeader(status)
-		webutil.Render(r, w, AccountSignupPage(view))
+		webutil.RenderStatus(r, w, status, AccountSignupPage(view))
 		return
 	}
 	if !validEmail(email) {
 		view.FieldErrors = map[string]string{"email": "Enter a valid email."}
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, AccountSignupPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountSignupPage(view))
 		return
 	}
 	if !validPlayerPassword(password) {
 		view.FieldErrors = map[string]string{"password": "Password must be between 8 and 72 characters."}
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, AccountSignupPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountSignupPage(view))
 		return
 	}
 
@@ -738,8 +731,7 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 	view := AccountVerifyView{Email: p.Email, CSRFToken: h.csrf(r)}
 	if len(code) != 6 {
 		view.Error = "Enter the 6-digit code from your email."
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, AccountVerifyPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountVerifyPage(view))
 		return
 	}
 	err := h.confirmAccountCode(r.Context(), toPgUUID(p.AccountID), code)
@@ -758,18 +750,15 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, errBadVerifyCode):
 		view.Error = "That code is incorrect. Try again."
-		w.WriteHeader(http.StatusUnauthorized)
-		webutil.Render(r, w, AccountVerifyPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnauthorized, AccountVerifyPage(view))
 		return
 	case errors.Is(err, errVerifyExpired):
 		view.Error = "That code has expired. Request a new one."
-		w.WriteHeader(http.StatusGone)
-		webutil.Render(r, w, AccountVerifyPage(view))
+		webutil.RenderStatus(r, w, http.StatusGone, AccountVerifyPage(view))
 		return
 	case errors.Is(err, errVerifyLocked), errors.Is(err, errVerifyAccountLocked):
 		view.Error = "Too many attempts. Request a new code and try again shortly."
-		w.WriteHeader(http.StatusTooManyRequests)
-		webutil.Render(r, w, AccountVerifyPage(view))
+		webutil.RenderStatus(r, w, http.StatusTooManyRequests, AccountVerifyPage(view))
 		return
 	case err != nil:
 		webutil.InternalError(w, "account verify", err)

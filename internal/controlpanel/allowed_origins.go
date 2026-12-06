@@ -68,6 +68,5 @@ func (h *Handler) renderAllowedOriginsError(w http.ResponseWriter, r *http.Reque
 	view.CSRFToken = session.CSRFToken
 	view.AllowedOrigins = raw
 	view.FieldErrors = map[string]string{"origins": msg}
-	w.WriteHeader(http.StatusUnprocessableEntity)
-	webutil.Render(r, w, ProjectSettingsPage(view))
+	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ProjectSettingsPage(view))
 }

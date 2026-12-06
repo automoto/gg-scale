@@ -196,8 +196,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 		StudioName:          strings.TrimSpace(r.Form.Get("studio_name")),
 	}
 	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionTenantRequest); status != 0 {
-		w.WriteHeader(status)
-		webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{
+		webutil.RenderStatus(r, w, status, TenantSignupPage(TenantSignupFormView{
 			CSRFToken:          webutil.CSRFTokenFromContext(r.Context()),
 			Email:              strings.TrimSpace(in.Email),
 			TenantName:         in.RequestedTenantName,
@@ -222,8 +221,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(fieldErrors) > 0 {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, TenantSignupPage(TenantSignupFormView{
 			CSRFToken:          webutil.CSRFTokenFromContext(r.Context()),
 			Email:              strings.TrimSpace(in.Email),
 			TenantName:         in.RequestedTenantName,
@@ -239,8 +237,7 @@ func (h *Handler) tenantSignupHandler(w http.ResponseWriter, r *http.Request) {
 			// A concurrent submit won the name between the pre-check and the
 			// insert: tell the requester to pick another rather than silently
 			// dropping their request (matches the pre-check's behaviour).
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			webutil.Render(r, w, TenantSignupPage(TenantSignupFormView{
+			webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, TenantSignupPage(TenantSignupFormView{
 				CSRFToken:          webutil.CSRFTokenFromContext(r.Context()),
 				Email:              strings.TrimSpace(in.Email),
 				TenantName:         in.RequestedTenantName,
@@ -297,8 +294,7 @@ func uniqueViolationConstraint(err error) (string, bool) {
 }
 
 func (h *Handler) renderSignupClosed(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusNotFound)
-	webutil.Render(r, w, TenantSignupClosedPage())
+	webutil.RenderStatus(r, w, http.StatusNotFound, TenantSignupClosedPage())
 }
 
 // --- platform-admin review -------------------------------------------------
@@ -765,8 +761,7 @@ func (h *Handler) tenantSignupAcceptHandler(w http.ResponseWriter, r *http.Reque
 			slog.ErrorContext(r.Context(), "accept tenant signup", "err", err)
 			view.Error = "Could not create your Account Tenant."
 		}
-		w.WriteHeader(status)
-		webutil.Render(r, w, TenantSignupAcceptPage(view))
+		webutil.RenderStatus(r, w, status, TenantSignupAcceptPage(view))
 		return
 	}
 	// Auto-login through the shared 2FA gate, then land on their (empty) tenant.
@@ -799,8 +794,7 @@ func (h *Handler) renderSignupAcceptError(w http.ResponseWriter, r *http.Request
 		status = http.StatusInternalServerError
 		msg = "Could not load this invite."
 	}
-	w.WriteHeader(status)
-	webutil.Render(r, w, TenantSignupAcceptPage(TenantSignupAcceptView{Error: msg, CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
+	webutil.RenderStatus(r, w, status, TenantSignupAcceptPage(TenantSignupAcceptView{Error: msg, CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
 }
 
 // --- email -----------------------------------------------------------------

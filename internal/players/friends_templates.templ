@@ -67,8 +67,8 @@ templ FriendsPage(vm FriendsView) {
 				for _, f := range vm.Accepted {
 					<li>
 						@friendName(f)
-						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Remove")
-						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block")
+						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Remove", true)
+						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block", true)
 					</li>
 				}
 			</ul>
@@ -83,9 +83,9 @@ templ FriendsPage(vm FriendsView) {
 				for _, f := range vm.IncomingPending {
 					<li>
 						@friendName(f)
-						@friendButton(vm.CSRFToken, f.AccountID, "accept", "Accept")
-						@friendButton(vm.CSRFToken, f.AccountID, "reject", "Decline")
-						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block")
+						@friendButton(vm.CSRFToken, f.AccountID, "accept", "Accept", false)
+						@friendButton(vm.CSRFToken, f.AccountID, "reject", "Decline", false)
+						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block", true)
 					</li>
 				}
 			</ul>
@@ -100,7 +100,7 @@ templ FriendsPage(vm FriendsView) {
 				for _, f := range vm.OutgoingPending {
 					<li>
 						@friendName(f)
-						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Cancel")
+						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Cancel", false)
 					</li>
 				}
 			</ul>
@@ -115,7 +115,7 @@ templ FriendsPage(vm FriendsView) {
 				for _, f := range vm.Blocked {
 					<li>
 						@friendName(f)
-						@friendButton(vm.CSRFToken, f.AccountID, "unblock", "Unblock")
+						@friendButton(vm.CSRFToken, f.AccountID, "unblock", "Unblock", false)
 					</li>
 				}
 			</ul>
@@ -124,12 +124,12 @@ templ FriendsPage(vm FriendsView) {
 	}
 }
 
-templ friendButton(csrf, accountID, action, label string) {
+templ friendButton(csrf, accountID, action, label string, destructive bool) {
 	<form method="post" action={ templ.URL("/v1/players/account/friends/" + accountID + "/" + action) }>
 		<input type="hidden" name="_csrf" value={ csrf }/>
 		if action == "accept" {
 			<button type="submit" class="btn-inline">{ label }</button>
-		} else if action == "block" || label == "Remove" {
+		} else if destructive {
 			<button type="submit" class="contrast outline btn-inline">{ label }</button>
 		} else {
 			<button type="submit" class="secondary outline btn-inline">{ label }</button>

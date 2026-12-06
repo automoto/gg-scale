@@ -449,8 +449,10 @@ templ ProjectsPage(vm ProjectsView) {
 										<ul>
 											<li><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(p.ID) + "/players") }>Players</a></li>
 											<li><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(p.ID) + "/leaderboards") }>Leaderboards</a></li>
-											if vm.FleetEnabled {
+											if vm.FleetRead[p.ID] {
 												<li><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(p.ID) + "/fleets") }>Fleets</a></li>
+											}
+											if vm.AllocationRead[p.ID] {
 												<li><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(p.ID) + "/allocations") }>Allocations</a></li>
 											}
 											<li><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys") }>API keys</a></li>
@@ -1251,7 +1253,8 @@ templ TeamPage(vm TeamView) {
 					<tbody role="rowgroup">
 						for _, m := range vm.Members {
 							<tr role="row">
-								<td role="cell">{ m.Email }</td>
+								{{ local, domain := emailLineBreak(m.Email) }}
+								<td role="cell">{ local }<wbr/>{ domain }</td>
 								<td role="cell" data-label="Role"><span class="badge badge-role">{ m.Role }</span></td>
 								if vm.FleetEnabled {
 									<td role="cell" data-label="Fleet access" class="feature-cell">
@@ -1292,7 +1295,8 @@ templ TeamPage(vm TeamView) {
 					<tbody role="rowgroup">
 						for _, p := range vm.Pending {
 							<tr role="row">
-								<td role="cell">{ p.Email }</td>
+								{{ local, domain := emailLineBreak(p.Email) }}
+								<td role="cell">{ local }<wbr/>{ domain }</td>
 								<td role="cell" data-label="Role"><span class="badge badge-role">{ p.Role }</span></td>
 								<td role="cell" data-label="Expires" class="date-cell">{ timeString(p.ExpiresAt) }</td>
 								<td role="cell" class="actions-cell">
@@ -1378,7 +1382,8 @@ templ PlatformTeamPage(vm PlatformTeamView) {
 					<tbody role="rowgroup">
 						for _, a := range vm.Admins {
 							<tr role="row">
-								<td role="cell">{ a.Email }</td>
+								{{ local, domain := emailLineBreak(a.Email) }}
+								<td role="cell">{ local }<wbr/>{ domain }</td>
 								<td role="cell" data-label="Last login" class="date-cell">{ timeString(a.LastLoginAt) }</td>
 								<td role="cell" data-label="Joined" class="date-cell">{ timeString(a.JoinedAt) }</td>
 							</tr>
@@ -1402,7 +1407,8 @@ templ PlatformTeamPage(vm PlatformTeamView) {
 					<tbody role="rowgroup">
 						for _, p := range vm.Pending {
 							<tr role="row">
-								<td role="cell">{ p.Email }</td>
+								{{ local, domain := emailLineBreak(p.Email) }}
+								<td role="cell">{ local }<wbr/>{ domain }</td>
 								<td role="cell" data-label="Expires" class="date-cell">{ timeString(p.ExpiresAt) }</td>
 							</tr>
 						}
@@ -2253,7 +2259,8 @@ templ PlayerAccountsPage(vm PlayerAccountsView) {
 					<tbody role="rowgroup">
 						for _, a := range vm.Accounts {
 							<tr role="row">
-								<td role="cell">{ a.Email }</td>
+								{{ local, domain := emailLineBreak(a.Email) }}
+								<td role="cell">{ local }<wbr/>{ domain }</td>
 								<td role="cell" data-label="Verified">
 									if a.Verified {
 										<span class="badge badge-active">verified</span>

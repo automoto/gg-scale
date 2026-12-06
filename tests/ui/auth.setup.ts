@@ -3,6 +3,8 @@ import { test as setup, expect } from '@playwright/test';
 const dashboardPassword = 'Password123!';
 const playerPassword = 'PlayerPass123!';
 
+// The server allows 10 sign-ins per minute per IP. A run signs in 5 times (admin, owner, owner 2, player, player 2),
+// so add new sign-ins here only after checking that count.
 async function signIn(page, loginPath: string, email: string, password: string, file: string, loggedInPath: RegExp) {
   await page.goto(loginPath);
   await page.locator('input[name=email]').fill(email);

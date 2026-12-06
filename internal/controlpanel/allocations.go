@@ -212,23 +212,20 @@ func (h *Handler) allocationsAllocateHandler(w http.ResponseWriter, r *http.Requ
 	}
 	if len(fieldErrors) > 0 {
 		view.FieldErrors = fieldErrors
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, NewFleetAllocationPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, NewFleetAllocationPage(view))
 		return
 	}
 
 	f, ferr := h.fleet.Fleets().GetByName(tenantCtx, projectID, fleetName)
 	if errors.Is(ferr, fleet.ErrFleetNotFound) {
 		view.FieldErrors = map[string]string{"fleet": "Unknown fleet for this Game Project."}
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, NewFleetAllocationPage(view))
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, NewFleetAllocationPage(view))
 		return
 	}
 	if ferr != nil {
 		slog.ErrorContext(r.Context(), msgFleetLookupFailed, "err", ferr, "tenant", tenantID, "project", projectID)
 		view.Error = "Fleet lookup failed."
-		w.WriteHeader(http.StatusInternalServerError)
-		webutil.Render(r, w, NewFleetAllocationPage(view))
+		webutil.RenderStatus(r, w, http.StatusInternalServerError, NewFleetAllocationPage(view))
 		return
 	}
 	if !h.requireControlPanelBackendFeature(w, r, tenantID, projectID, f.Backend) {
@@ -242,8 +239,7 @@ func (h *Handler) allocationsAllocateHandler(w http.ResponseWriter, r *http.Requ
 		slog.ErrorContext(r.Context(), "manual allocate failed", "err", err, "tenant", tenantID, "project", projectID)
 		var status int
 		view.Error, status = fleetFormError("Allocate failed", err)
-		w.WriteHeader(status)
-		webutil.Render(r, w, NewFleetAllocationPage(view))
+		webutil.RenderStatus(r, w, status, NewFleetAllocationPage(view))
 		return
 	}
 	id := strconv.FormatInt(int64(alloc.ID), 10)
@@ -358,8 +354,7 @@ func (h *Handler) renderDeallocateError(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, msgFleetDetailFailed, http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusUnprocessableEntity)
-	webutil.Render(r, w, DeallocateConfirmPage(DeallocateConfirmView{
+	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, DeallocateConfirmPage(DeallocateConfirmView{
 		UserEmail: session.User.Email, CSRFToken: session.CSRFToken,
 		TenantID: tenantID, ProjectID: projectID, Allocation: allocToView(alloc),
 		Error: msg,
@@ -477,8 +472,7 @@ func (h *Handler) loadAllocations(ctx context.Context, tenantID, projectID int64
 // project first, so a foreign project still gets 404.
 func (h *Handler) noFleetBackendPage(w http.ResponseWriter, r *http.Request, tenantID, projectID int64, title string, active navDestination) {
 	session, _ := sessionFromContext(r.Context())
-	w.WriteHeader(http.StatusServiceUnavailable)
-	webutil.Render(r, w, NoFleetBackendPage(NoFleetBackendView{
+	webutil.RenderStatus(r, w, http.StatusServiceUnavailable, NoFleetBackendPage(NoFleetBackendView{
 		UserEmail: session.User.Email,
 		CSRFToken: session.CSRFToken,
 		TenantID:  tenantID,

@@ -298,17 +298,14 @@ func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Reque
 	switch {
 	case errors.Is(err, errTwoFactorLocked):
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginLocked)
-		w.WriteHeader(http.StatusTooManyRequests)
-		webutil.Render(r, w, AccountTwoFactorChallengePage(AccountTwoFactorChallengeView{Error: msgTwoFactorLocked, CSRFToken: h.csrf(r)}))
+		webutil.RenderStatus(r, w, http.StatusTooManyRequests, AccountTwoFactorChallengePage(AccountTwoFactorChallengeView{Error: msgTwoFactorLocked, CSRFToken: h.csrf(r)}))
 		return
 	case errors.Is(err, errTwoFactorBadCode):
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginInvalid)
-		w.WriteHeader(http.StatusUnauthorized)
-		webutil.Render(r, w, AccountTwoFactorChallengePage(AccountTwoFactorChallengeView{Error: msgTwoFactorBadCode, CSRFToken: h.csrf(r)}))
+		webutil.RenderStatus(r, w, http.StatusUnauthorized, AccountTwoFactorChallengePage(AccountTwoFactorChallengeView{Error: msgTwoFactorBadCode, CSRFToken: h.csrf(r)}))
 		return
 	case errors.Is(err, errTwoFactorUnavailable):
-		w.WriteHeader(http.StatusServiceUnavailable)
-		webutil.Render(r, w, AccountTwoFactorChallengePage(AccountTwoFactorChallengeView{Error: msgTwoFactorBroken, CSRFToken: h.csrf(r)}))
+		webutil.RenderStatus(r, w, http.StatusServiceUnavailable, AccountTwoFactorChallengePage(AccountTwoFactorChallengeView{Error: msgTwoFactorBroken, CSRFToken: h.csrf(r)}))
 		return
 	case err != nil:
 		webutil.InternalError(w, "account 2fa challenge", err)

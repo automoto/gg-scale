@@ -70,8 +70,7 @@ func (h *Handler) finishLoginWith(w http.ResponseWriter, r *http.Request, user c
 		if h.twoFactor == nil {
 			// Fail closed: an enrolled account never logs in without its
 			// second factor, even when the operator removed the key.
-			w.WriteHeader(http.StatusServiceUnavailable)
-			webutil.Render(r, w, LoginPage(LoginView{Email: user.Email, Error: "Two-factor authentication is unavailable on this server. Contact your operator.", Providers: h.ssoButtons()}))
+			webutil.RenderStatus(r, w, http.StatusServiceUnavailable, LoginPage(LoginView{Email: user.Email, Error: "Two-factor authentication is unavailable on this server. Contact your operator.", Providers: h.ssoButtons()}))
 			return
 		}
 		h.setTwoFactorPendingCookie(w, user)
@@ -329,17 +328,14 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errTwoFactorLocked):
 		h.metrics.Login(observability.SurfaceControlPanel, observability.LoginLocked)
-		w.WriteHeader(http.StatusTooManyRequests)
-		webutil.Render(r, w, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorLocked}))
+		webutil.RenderStatus(r, w, http.StatusTooManyRequests, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorLocked}))
 		return
 	case errors.Is(err, errTwoFactorBadCode):
 		h.metrics.Login(observability.SurfaceControlPanel, observability.LoginInvalid)
-		w.WriteHeader(http.StatusUnauthorized)
-		webutil.Render(r, w, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBadCode}))
+		webutil.RenderStatus(r, w, http.StatusUnauthorized, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBadCode}))
 		return
 	case errors.Is(err, errTwoFactorUnavailable):
-		w.WriteHeader(http.StatusServiceUnavailable)
-		webutil.Render(r, w, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBroken}))
+		webutil.RenderStatus(r, w, http.StatusServiceUnavailable, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBroken}))
 		return
 	case err != nil:
 		http.Error(w, "two-factor verification failed", http.StatusInternalServerError)

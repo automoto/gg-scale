@@ -820,12 +820,6 @@ details.row-menu > summary:hover {
 
 /* === Misc ================================================= */
 .muted { color: var(--text-muted); font-style: italic; font-size: 0.9em; }
-.muted-id {
-  font-size: 0.7rem;
-  color: var(--text-muted);
-  margin-left: 0.5rem;
-  font-variant-numeric: tabular-nums;
-}
 .field-error {
   display: block;
   margin-top: -0.5rem;

@@ -12,6 +12,7 @@ import (
 
 	"github.com/a-h/templ"
 	"github.com/automoto/gg-scale/internal/projectadmin"
+	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -413,30 +414,56 @@ func TestRateLimitsPage_env_connection_cap_is_visible_and_disables_override_form
 	assert.NotContains(t, html, "Save connection limit")
 }
 
-func TestProjectsPage_hides_fleet_actions_when_feature_off(t *testing.T) {
+func TestProjectsPage_hides_fleet_actions_without_read_facts(t *testing.T) {
 	vm := ProjectsView{
-		UserEmail:    "alice@example.com",
-		TenantID:     42,
-		CSRFToken:    "tok",
-		Projects:     []ProjectOption{{ID: 7, Name: "arcade-prod"}},
-		FleetEnabled: false,
+		UserEmail: "alice@example.com",
+		TenantID:  42,
+		CSRFToken: "tok",
+		Projects:  []ProjectOption{{ID: 7, Name: "arcade-prod"}},
 	}
 	html := renderToString(t, ProjectsPage(vm))
 	assert.NotContains(t, html, `/projects/7/fleets"`)
 	assert.NotContains(t, html, `/projects/7/allocations"`)
 }
 
-func TestProjectsPage_shows_fleet_actions_when_feature_on(t *testing.T) {
+func TestProjectsPage_shows_fleet_actions_with_read_facts(t *testing.T) {
 	vm := ProjectsView{
-		UserEmail:    "alice@example.com",
-		TenantID:     42,
-		CSRFToken:    "tok",
-		Projects:     []ProjectOption{{ID: 7, Name: "arcade-prod"}},
-		FleetEnabled: true,
+		UserEmail:      "alice@example.com",
+		TenantID:       42,
+		CSRFToken:      "tok",
+		Projects:       []ProjectOption{{ID: 7, Name: "arcade-prod"}},
+		FleetRead:      map[int64]bool{7: true},
+		AllocationRead: map[int64]bool{7: true},
 	}
 	html := renderToString(t, ProjectsPage(vm))
 	assert.Contains(t, html, `/projects/7/fleets"`)
 	assert.Contains(t, html, `/projects/7/allocations"`)
+}
+
+func TestProjectReadFacts_should_hide_fleet_pages_from_a_tenant_admin(t *testing.T) {
+	cases := []struct {
+		name    string
+		role    string
+		fleetOn bool
+		want    bool
+	}{
+		{"should_deny_a_tenant_admin", "admin", true, false},
+		{"should_allow_an_owner", "owner", true, true},
+		{"should_deny_an_owner_when_fleet_is_off", "owner", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			auth, err := rbac.NewMemoryAuthorizer()
+			require.NoError(t, err)
+			require.NoError(t, auth.SetControlPanelMembershipRole(5, 1, tc.role))
+			h := &Handler{rbac: auth, cfg: Config{FleetEnabled: tc.fleetOn}}
+			ctx := h.sessionContext(context.Background(), controlPanelSession{User: controlPanelUser{ID: 5}})
+
+			fleet, alloc := h.projectFleetReads(ctx, 1, []ProjectOption{{ID: 7}})
+
+			assert.Equal(t, []bool{tc.want, tc.want}, []bool{fleet[7], alloc[7]})
+		})
+	}
 }
 
 func TestProjectsPage_RendersFlashMessage(t *testing.T) {
@@ -1361,4 +1388,25 @@ func TestPlatformUsersPage_should_show_status_and_role_in_one_cell(t *testing.T)
 	cell, _, _ = strings.Cut(cell, "</td>")
 
 	assert.Contains(t, cell, `badge badge-active">active</span> <span class="badge badge-role">platform admin</span>`)
+}
+
+func TestTables_should_wrap_an_email_only_before_the_at_sign(t *testing.T) {
+	const email = "first.last@example.com"
+	cases := []struct {
+		name string
+		page templ.Component
+	}{
+		{"team members", TeamPage(TeamView{TenantID: 1, Members: []TeamMemberView{{UserID: 1, Email: email}}})},
+		{"team invites", TeamPage(TeamView{TenantID: 1, Pending: []PendingInviteView{{Email: email}}})},
+		{"platform admins", PlatformTeamPage(PlatformTeamView{Admins: []TeamMemberView{{UserID: 1, Email: email}}})},
+		{"platform invites", PlatformTeamPage(PlatformTeamView{Pending: []PendingInviteView{{Email: email}}})},
+		{"player accounts", PlayerAccountsPage(PlayerAccountsView{Accounts: []PlayerAccountView{{ID: "1", Email: email}}})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			html := renderToString(t, tc.page)
+
+			assert.Contains(t, html, `<td role="cell">first.last<wbr>@example.com</td>`)
+		})
+	}
 }

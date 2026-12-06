@@ -267,8 +267,7 @@ func (h *Handler) invitePlayerHandler(w http.ResponseWriter, r *http.Request) {
 	session, _ := sessionFromContext(r.Context())
 	email := normalizeEmail(r.Form.Get("email"))
 	if !validControlPanelEmail(email) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, InvitePlayerPage(InvitePlayerView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, InvitePlayerPage(InvitePlayerView{
 			UserEmail:   session.User.Email,
 			CSRFToken:   session.CSRFToken,
 			TenantID:    tenantID,
@@ -435,8 +434,7 @@ func (h *Handler) linkPlayerHandler(w http.ResponseWriter, r *http.Request) {
 // proper status code.
 func (h *Handler) renderLinkDialogError(w http.ResponseWriter, r *http.Request, vm LinkPlayerView, status int, msg string) {
 	vm.Error = msg
-	w.WriteHeader(status)
-	webutil.Render(r, w, LinkPlayerDialog(vm))
+	webutil.RenderStatus(r, w, status, LinkPlayerDialog(vm))
 }
 
 func (h *Handler) playerToggleDisableHandler(w http.ResponseWriter, r *http.Request) {

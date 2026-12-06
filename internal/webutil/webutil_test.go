@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/a-h/templ"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -104,4 +105,12 @@ func TestIsBidiControl(t *testing.T) {
 			assert.Equal(t, tc.want, IsBidiControl(tc.r))
 		})
 	}
+}
+
+func TestRenderStatus_should_set_the_content_type_before_the_status(t *testing.T) {
+	rec := httptest.NewRecorder()
+
+	RenderStatus(httptest.NewRequest(http.MethodGet, "/", nil), rec, http.StatusConflict, templ.Raw("<p>x</p>"))
+
+	assert.Equal(t, []any{http.StatusConflict, "text/html; charset=utf-8"}, []any{rec.Code, rec.Result().Header.Get("Content-Type")})
 }

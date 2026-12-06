@@ -201,9 +201,8 @@ func TestEditLeaderboardPage_prefills_and_has_delete_form(t *testing.T) {
 
 func TestProjectsPage_shows_leaderboards_link_even_without_fleet(t *testing.T) {
 	html := renderToString(t, ProjectsPage(ProjectsView{
-		TenantID:     1,
-		FleetEnabled: false,
-		Projects:     []ProjectOption{{ID: 5, Name: "arcade"}},
+		TenantID: 1,
+		Projects: []ProjectOption{{ID: 5, Name: "arcade"}},
 	}))
 	assert.Contains(t, html, "/projects/5/leaderboards")
 	// Proves the link is not gated behind the fleet feature.

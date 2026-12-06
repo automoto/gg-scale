@@ -82,6 +82,5 @@ func (h *Handler) renderSteamAuthError(w http.ResponseWriter, r *http.Request, t
 	view.CSRFToken = session.CSRFToken
 	view.SteamAppID = appID
 	view.FieldErrors = map[string]string{field: msg}
-	w.WriteHeader(http.StatusUnprocessableEntity)
-	webutil.Render(r, w, ProjectSettingsPage(view))
+	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ProjectSettingsPage(view))
 }

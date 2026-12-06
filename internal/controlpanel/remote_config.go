@@ -69,8 +69,7 @@ func (h *Handler) renderRemoteConfigError(w http.ResponseWriter, r *http.Request
 	view.FieldErrors = map[string]string{
 		"config": "Enter a JSON object no larger than 64 KiB.",
 	}
-	w.WriteHeader(http.StatusUnprocessableEntity)
-	webutil.Render(r, w, ProjectSettingsPage(view))
+	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ProjectSettingsPage(view))
 }
 
 func normalizeRemoteConfig(raw string) ([]byte, error) {

@@ -340,9 +340,10 @@ type ProjectsView struct {
 	CSRFToken string
 	Projects  []ProjectOption
 	Message   string
-	// FleetEnabled hides the per-project Fleets/Allocations actions when the
-	// FEATURE_FLEET_ENABLED kill switch is off.
-	FleetEnabled bool
+	// FleetRead and AllocationRead map a project ID to whether the member may
+	// read its fleet and allocation pages. A missing ID hides the action.
+	FleetRead      map[int64]bool
+	AllocationRead map[int64]bool
 }
 
 // NewProjectView is the data rendered by the create-project page.

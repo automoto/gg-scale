@@ -43,8 +43,7 @@ func (h *unsubscribeHandler) email(r *http.Request) (string, string, bool) {
 func (h *unsubscribeHandler) page(w http.ResponseWriter, r *http.Request) {
 	email, token, ok := h.email(r)
 	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		webutil.Render(r, w, UnsubscribeInvalidPage())
+		webutil.RenderStatus(r, w, http.StatusNotFound, UnsubscribeInvalidPage())
 		return
 	}
 	webutil.Render(r, w, UnsubscribePage(UnsubscribeView{Email: email, Token: token}))
@@ -53,8 +52,7 @@ func (h *unsubscribeHandler) page(w http.ResponseWriter, r *http.Request) {
 func (h *unsubscribeHandler) unsubscribe(w http.ResponseWriter, r *http.Request) {
 	email, _, ok := h.email(r)
 	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		webutil.Render(r, w, UnsubscribeInvalidPage())
+		webutil.RenderStatus(r, w, http.StatusNotFound, UnsubscribeInvalidPage())
 		return
 	}
 	err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {

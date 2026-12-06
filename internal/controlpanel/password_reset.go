@@ -45,8 +45,7 @@ func (h *Handler) forgotPasswordHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionCPReset); status != 0 {
-		w.WriteHeader(status)
-		webutil.Render(r, w, ForgotPasswordPage(ForgotPasswordView{TurnstileSiteKey: h.turnstile.Key(), Error: msg}))
+		webutil.RenderStatus(r, w, status, ForgotPasswordPage(ForgotPasswordView{TurnstileSiteKey: h.turnstile.Key(), Error: msg}))
 		return
 	}
 	email := normalizeEmail(r.Form.Get("email"))
@@ -106,8 +105,7 @@ func (h *Handler) resetPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	// Validate and hash BEFORE consuming: a rejected password (or a bcrypt
 	// failure) must not burn the single-use link.
 	if len(password) < minControlPanelPassLen || len(password) > maxControlPanelPassBytes {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		webutil.Render(r, w, ResetPasswordPage(ResetPasswordView{
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ResetPasswordPage(ResetPasswordView{
 			Token:       token,
 			FieldErrors: map[string]string{"password": "Password must be between 12 and 72 characters"},
 		}))
@@ -185,8 +183,7 @@ func (h *Handler) peekResetToken(ctx context.Context, token string) error {
 
 func (h *Handler) renderResetTokenError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errResetTokenInvalid) {
-		w.WriteHeader(http.StatusGone)
-		webutil.Render(r, w, ResetPasswordInvalidPage())
+		webutil.RenderStatus(r, w, http.StatusGone, ResetPasswordInvalidPage())
 		return
 	}
 	webutil.InternalError(w, "password reset", err)

@@ -505,13 +505,15 @@ func (h *Handler) projectsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := sessionFromContext(r.Context())
+	fleetRead, allocationRead := h.projectFleetReads(r.Context(), tenantID, projects)
 	webutil.Render(r, w, ProjectsPage(ProjectsView{
-		UserEmail:    session.User.Email,
-		TenantID:     tenantID,
-		CSRFToken:    session.CSRFToken,
-		Projects:     projects,
-		Message:      flashMessage(r),
-		FleetEnabled: h.cfg.FleetEnabled,
+		UserEmail:      session.User.Email,
+		TenantID:       tenantID,
+		CSRFToken:      session.CSRFToken,
+		Projects:       projects,
+		Message:        flashMessage(r),
+		FleetRead:      fleetRead,
+		AllocationRead: allocationRead,
 	}))
 
 }
@@ -565,8 +567,7 @@ func (h *Handler) createProjectHandler(w http.ResponseWriter, r *http.Request) {
 			view.Error = fmt.Sprintf("You've reached your plan's Game Project limit (%d). "+
 				"Request a tier upgrade from Account Tenant settings to add more.", qe.Limit)
 		}
-		w.WriteHeader(status)
-		webutil.Render(r, w, NewProjectPage(view))
+		webutil.RenderStatus(r, w, status, NewProjectPage(view))
 		return
 	}
 	redirectFlash(w, r, pathTenantsPrefix+strconv.FormatInt(tenantID, 10)+"/projects", flashProjectCreated)
@@ -598,8 +599,7 @@ func (h *Handler) createTenantHandler(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusConflict
 			msg = "An Account Tenant with that name already exists"
 		}
-		w.WriteHeader(status)
-		webutil.Render(r, w, FormErrorFragment(msg))
+		webutil.RenderStatus(r, w, status, FormErrorFragment(msg))
 		return
 	}
 	webutil.NoStore(w)
@@ -764,8 +764,7 @@ func (h *Handler) renderNewAPIKeyError(w http.ResponseWriter, r *http.Request, t
 	if keyType == "" {
 		keyType = string(tenant.KeyTypePublishable)
 	}
-	w.WriteHeader(status)
-	webutil.Render(r, w, NewAPIKeyPage(NewAPIKeyView{
+	webutil.RenderStatus(r, w, status, NewAPIKeyPage(NewAPIKeyView{
 		UserEmail:   session.User.Email,
 		CSRFToken:   session.CSRFToken,
 		TenantID:    tenantID,

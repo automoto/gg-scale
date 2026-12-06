@@ -122,6 +122,21 @@ func (h *Handler) canRead(ctx context.Context, tenantID int64, obj string) bool 
 	return allowed
 }
 
+// projectFleetReads says per project whether the member may read the fleet
+// and allocation pages. Both maps are empty when the fleet switch is off.
+func (h *Handler) projectFleetReads(ctx context.Context, tenantID int64, projects []ProjectOption) (fleet, allocation map[int64]bool) {
+	fleet = map[int64]bool{}
+	allocation = map[int64]bool{}
+	if !h.cfg.FleetEnabled {
+		return fleet, allocation
+	}
+	for _, p := range projects {
+		fleet[p.ID] = h.canRead(ctx, tenantID, rbac.ProjectFleetObject(p.ID))
+		allocation[p.ID] = h.canRead(ctx, tenantID, rbac.ProjectAllocationObject(p.ID))
+	}
+	return fleet, allocation
+}
+
 // lookupPageScope reads the names. It runs in the tenant's RLS scope, like
 // the page handlers, so the project row is visible to the app role. A failed
 // lookup is logged and gives no names, so the page still renders.

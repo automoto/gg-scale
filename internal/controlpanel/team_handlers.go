@@ -133,14 +133,12 @@ func (h *Handler) renderInviteTeamError(w http.ResponseWriter, r *http.Request, 
 		slog.ErrorContext(r.Context(), "control panel invite create", "err", err)
 		view.Error = "Invite could not be sent."
 	}
-	w.WriteHeader(status)
-	webutil.Render(r, w, InviteTeamPage(view))
+	webutil.RenderStatus(r, w, status, InviteTeamPage(view))
 }
 
 func (h *Handler) renderInviteTeamThrottled(w http.ResponseWriter, r *http.Request, tenantID int64, email, role string, retry int) {
 	session, _ := sessionFromContext(r.Context())
-	w.WriteHeader(http.StatusTooManyRequests)
-	webutil.Render(r, w, InviteTeamPage(InviteTeamView{
+	webutil.RenderStatus(r, w, http.StatusTooManyRequests, InviteTeamPage(InviteTeamView{
 		UserEmail: session.User.Email,
 		CSRFToken: session.CSRFToken,
 		TenantID:  tenantID,
@@ -387,8 +385,7 @@ func (h *Handler) acceptInviteHandler(w http.ResponseWriter, r *http.Request) {
 			slog.ErrorContext(r.Context(), "accept invite", "err", err)
 			view.Error = "Could not accept invite."
 		}
-		w.WriteHeader(status)
-		webutil.Render(r, w, AcceptInvitePage(view))
+		webutil.RenderStatus(r, w, status, AcceptInvitePage(view))
 		return
 	}
 
@@ -434,8 +431,7 @@ func (h *Handler) renderInviteLookupError(w http.ResponseWriter, r *http.Request
 		status = http.StatusInternalServerError
 		msg = "Could not load invite."
 	}
-	w.WriteHeader(status)
-	webutil.Render(r, w, AcceptInvitePage(AcceptInviteView{Error: msg, CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
+	webutil.RenderStatus(r, w, status, AcceptInvitePage(AcceptInviteView{Error: msg, CSRFToken: webutil.CSRFTokenFromContext(r.Context())}))
 }
 
 // sendInviteEmail mails the invite recipient the magic link. Failure is
