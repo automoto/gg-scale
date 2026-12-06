@@ -816,13 +816,13 @@ func (h *Handler) sendSignupApprovalEmail(ctx context.Context, email, tenantName
 		return
 	}
 	body := strings.TrimSpace(fmt.Sprintf(
-		"Your ggscale Account Tenant request for %q was approved.\n\nClick to set up your account and create the Account Tenant (expires %s):\n%s",
+		"Your GG Scale Account Tenant request for %q was approved.\n\nClick to set up your account and create the Account Tenant (expires %s):\n%s",
 		tenantName, expires.UTC().Format("2006-01-02 15:04 UTC"), h.signupAcceptURL(code),
 	))
 	if err := h.mailer.Send(ctx, mailer.Message{
 		From:    h.cfg.MailFrom,
 		To:      []string{email},
-		Subject: "Your ggscale Account Tenant request was approved",
+		Subject: "Your GG Scale Account Tenant request was approved",
 		Body:    body,
 	}); err != nil {
 		slog.ErrorContext(ctx, "tenant signup approval mailer", "err", err)
@@ -834,14 +834,14 @@ func (h *Handler) sendSignupDenialEmail(ctx context.Context, email, reason strin
 		slog.WarnContext(ctx, "tenant signup denial: no mailer configured", "email", email)
 		return
 	}
-	body := "Thanks for your interest in ggscale. After review, we're not able to approve your Account Tenant request at this time."
+	body := "Thanks for your interest in GG Scale. After review, we're not able to approve your Account Tenant request at this time."
 	if reason != "" {
 		body += "\n\nReason: " + reason
 	}
 	if err := h.mailer.Send(ctx, mailer.Message{
 		From:    h.cfg.MailFrom,
 		To:      []string{email},
-		Subject: "About your ggscale Account Tenant request",
+		Subject: "About your GG Scale Account Tenant request",
 		Body:    body,
 	}); err != nil {
 		slog.ErrorContext(ctx, "tenant signup denial mailer", "err", err)

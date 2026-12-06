@@ -12,7 +12,7 @@ templ UnsubscribePage(vm UnsubscribeView) {
 	@playerAuthLayout("Unsubscribe") {
 		<h1>Stop invite emails</h1>
 		<p>
-			Stop all future ggscale invite emails to
+			Stop all future GG Scale invite emails to
 			<!--email_off--><strong>{ vm.Email }</strong><!--/email_off-->?
 		</p>
 		<form method="post" action={ templ.URL("/v1/unsubscribe?token=" + vm.Token) }>
@@ -26,7 +26,7 @@ templ UnsubscribeDonePage(vm UnsubscribeView) {
 		<h1>Unsubscribed</h1>
 		<p>
 			<!--email_off--><strong>{ vm.Email }</strong><!--/email_off-->
-			will not receive ggscale invite emails anymore.
+			will not receive GG Scale invite emails anymore.
 		</p>
 	}
 }
@@ -34,6 +34,6 @@ templ UnsubscribeDonePage(vm UnsubscribeView) {
 templ UnsubscribeInvalidPage() {
 	@playerAuthLayout("Link invalid") {
 		<h1>Link invalid</h1>
-		<p>This unsubscribe link is not valid. Use the link from a ggscale invite email.</p>
+		<p>This unsubscribe link is not valid. Use the link from a GG Scale invite email.</p>
 	}
 }

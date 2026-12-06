@@ -135,14 +135,14 @@ func (w *StorageWarnWorker) notify(ctx context.Context, tenantID int64, name str
 func storageWarnEmail(name string, total, limit int64, threshold int16) (subject, body string) {
 	if threshold >= 100 {
 		subject = fmt.Sprintf("Storage limit reached for %s", name)
-		body = fmt.Sprintf("Your ggscale tenant %q has reached its storage limit "+
+		body = fmt.Sprintf("Your GG Scale tenant %q has reached its storage limit "+
 			"(%s of %s used). New object writes that would grow storage are now blocked; "+
 			"reads and deletes continue to work. Free space or request a tier upgrade from tenant settings.",
 			name, humanizeBytes(total), humanizeBytes(limit))
 		return subject, body
 	}
 	subject = fmt.Sprintf("Storage at 80%% for %s", name)
-	body = fmt.Sprintf("Your ggscale tenant %q is using %s of its %s storage limit (over 80%%). "+
+	body = fmt.Sprintf("Your GG Scale tenant %q is using %s of its %s storage limit (over 80%%). "+
 		"Free space or request a tier upgrade from tenant settings before writes are blocked at 100%%.",
 		name, humanizeBytes(total), humanizeBytes(limit))
 	return subject, body

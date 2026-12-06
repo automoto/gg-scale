@@ -87,7 +87,7 @@ func registerProfileRoutes(api huma.API, d Deps) {
 		Method:      http.MethodPatch,
 		Path:        "/v1/profile",
 		Summary:     "Update the caller's email, xuid, or display name",
-		Description: "Setting display_name requires a linked gg-scale account; " +
+		Description: "Setting display_name requires a linked GG Scale account; " +
 			"an empty string clears it.",
 		Tags:          []string{"Player Profiles"},
 		Security:      playerSecurity,
@@ -286,7 +286,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		})
 		switch {
 		case errors.Is(err, errNoLinkedAccount):
-			return nil, huma.Error403Forbidden("link a gg-scale account to set a display name")
+			return nil, huma.Error403Forbidden("link a GG Scale account to set a display name")
 		case webutil.UniqueViolationConstraint(err) == "project_players_email_uniq":
 			return nil, huma.Error409Conflict("email already in use")
 		case webutil.IsUniqueViolation(err):
@@ -302,7 +302,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 			_ = d.Mailer.Send(ctx, mailer.Message{
 				From: d.MailFrom, To: []string{*req.Email},
 				Subject: mailerVerifySubject,
-				Body:    fmt.Sprintf("Your ggscale verification code is %s (valid 15 minutes).", code),
+				Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
 			})
 		}
 		return &profilePatchOutput{Status: http.StatusAccepted}, nil

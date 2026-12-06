@@ -1,8 +1,8 @@
-# Contributing to ggscale
+# Contributing to GG Scale
 
 *Note: We are not accepting external pull requests at this time due to PR spam, but please feel free to file an issue or request a feature in our discussion board. The workflow below is for maintainers.*
 
-ggscale is GNU GPL v3 licensed; by contributing you agree your contribution
+GG Scale is GNU GPL v3 licensed; by contributing you agree your contribution
 is licensed under the same terms.
 
 ## Local development

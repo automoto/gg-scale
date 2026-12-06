@@ -57,14 +57,14 @@ func newHumaConfig(version string) huma.Config {
 	if version == "" {
 		version = "0.0.0"
 	}
-	cfg := huma.DefaultConfig("ggscale API", version)
+	cfg := huma.DefaultConfig("GG Scale API", version)
 	cfg.CreateHooks = nil
 	cfg.Transformers = append(cfg.Transformers, dropErrorValues)
 	cfg.Formats = map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat}
 	cfg.OpenAPIPath = ""
 	cfg.DocsPath = ""
 	cfg.SchemasPath = ""
-	cfg.Info.Description = "Player-facing and game-server-facing HTTP API for ggscale. " +
+	cfg.Info.Description = "Player-facing and game-server-facing HTTP API for GG Scale. " +
 		"Authenticate with your Game Project's API key (Authorization: Bearer). Game clients " +
 		"use the publishable key; game servers and backends use the secret key. Player " +
 		"endpoints additionally require a session token in X-Session-Token."

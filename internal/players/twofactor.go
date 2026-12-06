@@ -26,7 +26,7 @@ const (
 	// playerTwoFactorIssuer is distinct from the control panel issuer so someone
 	// enrolled on both surfaces sees two distinguishable authenticator
 	// entries.
-	playerTwoFactorIssuer = "ggscale"
+	playerTwoFactorIssuer = "GG Scale"
 
 	msgTwoFactorUnavailable = "Two-factor authentication is not available on this server."
 	msgTwoFactorBadCode     = "That code is incorrect."

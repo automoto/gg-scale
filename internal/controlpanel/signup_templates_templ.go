@@ -45,7 +45,7 @@ func TenantSignupPage(vm TenantSignupFormView) templ.Component {
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<h1>Request a ggscale Account Tenant</h1><p class=\"subtitle\">Tell us about your game. A platform admin reviews every request; if approved, we'll email you a link to finish setting up.</p>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<h1>Request a GG Scale Account Tenant</h1><p class=\"subtitle\">Tell us about your game. A platform admin reviews every request; if approved, we'll email you a link to finish setting up.</p>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -179,7 +179,7 @@ func TenantSignupPage(vm TenantSignupFormView) templ.Component {
 			}
 			return nil
 		})
-		templ_7745c5c3_Err = authLayout("Request a ggscale Account Tenant").Render(templ.WithChildren(ctx, templ_7745c5c3_Var2), templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = authLayout("Request a GG Scale Account Tenant").Render(templ.WithChildren(ctx, templ_7745c5c3_Var2), templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -222,7 +222,7 @@ func TenantSignupClosedPage() templ.Component {
 			}
 			return nil
 		})
-		templ_7745c5c3_Err = authLayout("Sign-ups closed — ggscale").Render(templ.WithChildren(ctx, templ_7745c5c3_Var10), templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = authLayout("Sign-ups closed — GG Scale").Render(templ.WithChildren(ctx, templ_7745c5c3_Var10), templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -265,7 +265,7 @@ func TenantSignupAcknowledgePage() templ.Component {
 			}
 			return nil
 		})
-		templ_7745c5c3_Err = authLayout("Request received — ggscale").Render(templ.WithChildren(ctx, templ_7745c5c3_Var12), templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = authLayout("Request received — GG Scale").Render(templ.WithChildren(ctx, templ_7745c5c3_Var12), templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -514,7 +514,7 @@ func TenantSignupRequestsPage(vm TenantSignupRequestsView) templ.Component {
 			}
 			return nil
 		})
-		templ_7745c5c3_Err = appLayout("Account Tenant sign-ups — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenantSignups, IsPlatformAdmin: true}).Render(templ.WithChildren(ctx, templ_7745c5c3_Var14), templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = appLayout("Account Tenant sign-ups — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenantSignups, IsPlatformAdmin: true}).Render(templ.WithChildren(ctx, templ_7745c5c3_Var14), templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -652,7 +652,7 @@ func TenantSignupAcceptPage(vm TenantSignupAcceptView) templ.Component {
 						return templ_7745c5c3_Err
 					}
 				} else {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 50, "<p>You already have a ggscale account. Enter your existing password to confirm and create this Account Tenant.</p><label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required aria-describedby=\"password-error\">")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 50, "<p>You already have a GG Scale account. Enter your existing password to confirm and create this Account Tenant.</p><label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required aria-describedby=\"password-error\">")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -676,7 +676,7 @@ func TenantSignupAcceptPage(vm TenantSignupAcceptView) templ.Component {
 			}
 			return nil
 		})
-		templ_7745c5c3_Err = authLayout("Set up your Account Tenant — ggscale").Render(templ.WithChildren(ctx, templ_7745c5c3_Var28), templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = authLayout("Set up your Account Tenant — GG Scale").Render(templ.WithChildren(ctx, templ_7745c5c3_Var28), templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

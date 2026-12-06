@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	inviteEmailSubjectControlPanel = "You've been invited to ggscale"
-	inviteEmailSubjectPlatform     = "You've been invited as a ggscale platform admin"
+	inviteEmailSubjectControlPanel = "You've been invited to GG Scale"
+	inviteEmailSubjectPlatform     = "You've been invited as a GG Scale platform admin"
 )
 
 func (h *Handler) teamPage(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +103,7 @@ func (h *Handler) inviteTeammateHandler(w http.ResponseWriter, r *http.Request) 
 	tenantName := h.tenantDisplayName(r.Context(), tenantID)
 	subject := inviteEmailSubjectControlPanel
 	if tenantName != "" {
-		subject = fmt.Sprintf("You've been invited to %s on ggscale", tenantName)
+		subject = fmt.Sprintf("You've been invited to %s on GG Scale", tenantName)
 	}
 	h.sendInviteEmail(r.Context(), res, subject, tenantName, h.roleExplanation(role))
 	redirectFlash(w, r, tenantTeamPath(tenantID), flashInviteSent)
@@ -451,9 +451,9 @@ func (h *Handler) sendInviteEmail(ctx context.Context, res inviteResult, subject
 		return
 	}
 	link := h.inviteAcceptURL(res.Code)
-	intro := "You were invited to ggscale"
+	intro := "You were invited to GG Scale"
 	if tenantName != "" {
-		intro = fmt.Sprintf("You were invited to join %s on ggscale", tenantName)
+		intro = fmt.Sprintf("You were invited to join %s on GG Scale", tenantName)
 	}
 	unsubscribe := webutil.EmailUnsubscribeURL(h.cfg.BaseURL, h.verifySigningKey, res.Email)
 	body := strings.TrimSpace(fmt.Sprintf(

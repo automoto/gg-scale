@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to ggscale are recorded here. The format is based on
+All notable changes to GG Scale are recorded here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project is
 pre-1.0, so breaking changes may land in minor releases. Server and SDK (Go + C#) wire types are
 released in lockstep.

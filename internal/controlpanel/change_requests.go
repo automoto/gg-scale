@@ -662,14 +662,14 @@ func changeRequestDecisionEmail(req sqlcgen.GetTenantChangeRequestByIDRow, appro
 		what = "quota override " + quotaOverrideDetail(req.Feature, req.RequestedLimit)
 	}
 	if approved {
-		return "Your ggscale change request was approved",
+		return "Your GG Scale change request was approved",
 			fmt.Sprintf("Your request (%s) was approved and applied to your Account Tenant.", what)
 	}
 	body = fmt.Sprintf("Your request (%s) was not approved at this time.", what)
 	if reason := deref(req.ReviewReason); reason != "" {
 		body += "\n\nReason: " + reason
 	}
-	return "About your ggscale change request", body
+	return "About your GG Scale change request", body
 }
 
 func strPtr(s string) *string { return &s }

@@ -45,7 +45,7 @@ const (
 	accountChallengePath     = accountBasePath + "/login/2fa"
 	accountTwoFactorPath     = accountBasePath + "/2fa"
 	accountTrustCookieName   = "ggscale_account_trust"
-	playerTwoFactorIssuer    = "ggscale"
+	playerTwoFactorIssuer    = "GG Scale"
 )
 
 func startPlayersDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {

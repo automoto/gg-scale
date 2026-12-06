@@ -965,7 +965,7 @@ func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, code string
 		From:    h.mailFrom,
 		To:      []string{email},
 		Subject: verifySubject,
-		Body:    fmt.Sprintf("Your ggscale verification code is %s (valid 15 minutes).", code),
+		Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
 	}); err != nil {
 		return fmt.Errorf("%w: %v", errAccountVerificationDelivery, err)
 	}
@@ -982,7 +982,7 @@ func (h *Handler) sendAccountExistsEmail(ctx context.Context, email string) erro
 	if err := h.mailer.Send(ctx, mailer.Message{
 		From:    h.mailFrom,
 		To:      []string{email},
-		Subject: "ggscale account",
+		Subject: "GG Scale account",
 		Body:    "Someone tried to sign up with this email, but an account already exists. If this was you, log in or reset your password instead.",
 	}); err != nil {
 		return fmt.Errorf("%w: %v", errAccountVerificationDelivery, err)

@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	mailerResetSubject  = "Reset your ggscale password"
-	mailerResetBodyTmpl = "Your ggscale password reset code is %s (valid 15 minutes)."
+	mailerResetSubject  = "Reset your GG Scale password"
+	mailerResetBodyTmpl = "Your GG Scale password reset code is %s (valid 15 minutes)."
 )
 
 type resetRequestInput struct {

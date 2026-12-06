@@ -48,7 +48,7 @@ const (
 	sessionCookieName       = "ggscale_control_panel_session"
 	trustedDeviceCookieName = "ggscale_control_panel_trust"
 	pathControlPanelAccount = "/v1/control-panel/account/password"
-	twoFactorIssuer         = "ggscale control panel"
+	twoFactorIssuer         = "GG Scale control panel"
 )
 
 func startTwoFactorDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {

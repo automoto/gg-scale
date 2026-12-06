@@ -697,7 +697,7 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 			map[string]any{"tenant_id": tenantID, "reason": reason})
 	})
 	if errors.Is(err, errPlayerNotLinked) {
-		http.Error(w, "player has no linked gg-scale account to ban", http.StatusBadRequest)
+		http.Error(w, "player has no linked GG Scale account to ban", http.StatusBadRequest)
 		return
 	}
 	if err != nil {

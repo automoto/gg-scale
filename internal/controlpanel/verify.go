@@ -25,7 +25,7 @@ import (
 const (
 	verifyPendingCookieName = "ggscale_control_panel_verify"
 	verifyPendingTTL        = 30 * time.Minute
-	verifyCodeSubject       = "Your ggscale verification code"
+	verifyCodeSubject       = "Your GG Scale verification code"
 )
 
 var (
@@ -177,7 +177,7 @@ func (h *Handler) startVerification(ctx context.Context, userID int64, email str
 			From:    h.cfg.MailFrom,
 			To:      []string{email},
 			Subject: verifyCodeSubject,
-			Body:    fmt.Sprintf("Your ggscale verification code is %s (valid 15 minutes).", code),
+			Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
 		}); sendErr != nil {
 			restoreErr := h.restoreControlPanelVerification(ctx, state, codeHash)
 			deliveryErr := fmt.Errorf("%w: %v", errVerificationDelivery, sendErr)

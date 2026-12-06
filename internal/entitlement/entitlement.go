@@ -383,7 +383,7 @@ func changeEmail(diff stateDiff) (subject, body string) {
 	if len(diff.disable) > 0 {
 		lines = append(lines, "Features disabled: "+strings.Join(diff.disable, ", ")+".")
 	}
-	return "Your ggscale plan was updated", strings.Join(lines, "\n")
+	return "Your GG Scale plan was updated", strings.Join(lines, "\n")
 }
 
 func parseTenantID(w http.ResponseWriter, r *http.Request) (int64, bool) {

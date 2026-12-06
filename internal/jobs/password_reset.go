@@ -124,8 +124,8 @@ func sendControlPanelPasswordReset(ctx context.Context, d PasswordResetDeps, ema
 	return d.Mailer.Send(ctx, mailer.Message{
 		From:    d.MailFrom,
 		To:      []string{row.Email},
-		Subject: "Reset your ggscale password",
-		Body: "A password reset was requested for your ggscale control panel account.\n\n" +
+		Subject: "Reset your GG Scale password",
+		Body: "A password reset was requested for your GG Scale control panel account.\n\n" +
 			"Set a new password here: " + link + "\n\n" +
 			"The link works once and expires in 1 hour. If you did not request this, ignore this email.",
 	})
@@ -167,8 +167,8 @@ func sendPlayerAccountPasswordReset(ctx context.Context, d PasswordResetDeps, em
 	return d.Mailer.Send(ctx, mailer.Message{
 		From:    d.MailFrom,
 		To:      []string{row.Email},
-		Subject: "Reset your gg-scale account password",
-		Body: "A password reset was requested for your gg-scale account.\n\n" +
+		Subject: "Reset your GG Scale account password",
+		Body: "A password reset was requested for your GG Scale account.\n\n" +
 			"Set a new password here: " + link + "\n\n" +
 			"The link works once and expires in 1 hour. If you did not request this, ignore this email.",
 	})

@@ -43,7 +43,7 @@ templ ssoButtons(providers []SSOProviderView, csrfToken, verb string) {
 
 templ AccountLoginPage(vm AccountLoginView) {
 	@playerAuthLayout("Sign in") {
-		<h1>Sign in to gg-scale</h1>
+		<h1>Sign in to GG Scale</h1>
 		<p class="subtitle">One account across every game.</p>
 		if vm.Error != "" {
 			<p role="alert">{ vm.Error }</p>
@@ -154,7 +154,7 @@ type AccountSignupView struct {
 
 templ AccountSignupPage(vm AccountSignupView) {
 	@playerAuthLayout("Sign up") {
-		<h1>Create your gg-scale account</h1>
+		<h1>Create your GG Scale account</h1>
 		<p class="subtitle">We'll send a 6-digit code to verify your email.</p>
 		if vm.Error != "" {
 			<p role="alert">{ vm.Error }</p>
@@ -516,7 +516,7 @@ templ AccountHomePage(vm AccountHomeView) {
 	@playerLayout("Account", playerNavAccount, vm.CSRFToken, vm.Email) {
 		<div class="page-header">
 			<div>
-				<h1>Your ggscale account</h1>
+				<h1>Your GG Scale account</h1>
 				if vm.DisplayName != "" {
 					<p class="subtitle">Signed in as <strong>{ vm.DisplayName }</strong> (<!--email_off-->
 <code>{ vm.Email }</code><!--/email_off-->
@@ -631,7 +631,7 @@ templ DeleteProjectDataPage(vm DeleteProjectDataView) {
 				<p>
 					Delete your data in <strong>{ vm.ProjectName }</strong>?
 					Your profile, saves, scores, and sessions in this game are removed permanently.
-					Your data in other games and your ggscale account are not touched.
+					Your data in other games and your GG Scale account are not touched.
 				</p>
 				<p>
 					Sign-in to this game stops immediately. The data is deleted after

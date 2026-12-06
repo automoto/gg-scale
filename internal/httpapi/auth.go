@@ -39,8 +39,8 @@ const (
 	refreshTokenTTL      = 30 * 24 * time.Hour
 	signupNoticeCooldown = 15 * time.Minute
 	maxPasswordBytes     = 72
-	mailerVerifySubject  = "Verify your ggscale email"
-	mailerVerifyBodyTmpl = "Your ggscale verification code is %s (valid 15 minutes)."
+	mailerVerifySubject  = "Verify your GG Scale email"
+	mailerVerifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes)."
 )
 
 func apiNow(d Deps) time.Time {
@@ -233,7 +233,7 @@ func registerAuthTokenRoutes(api huma.API, d Deps) {
 		Summary:     "Exchange a tenant-signed token for a session",
 		Description: "The developer's backend signs a short-lived JWT (EdDSA or RS256, " +
 			"aud \"" + customTokenAudience + "\", required exp, an external_id claim) " +
-			"with its private key; ggscale verifies it against the public key " +
+			"with its private key; GG Scale verifies it against the public key " +
 			"configured in the control panel and signs the player in, creating " +
 			"the player on first sign-in.",
 		Tags:     []string{"Authentication"},
@@ -398,7 +398,7 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				if d.Mailer != nil && noticeThrottleAllows(ctx, d, projectID, in.Body.Email) {
 					existing := mailer.Message{
 						From: d.MailFrom, To: []string{in.Body.Email},
-						Subject: "Your ggscale account",
+						Subject: "Your GG Scale account",
 						Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists.",
 					}
 					if err := d.Mailer.Send(ctx, existing); err != nil {

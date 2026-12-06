@@ -9,8 +9,8 @@ import (
 // platform-admin review page, and the invite-acceptance (set-password) page.
 
 templ TenantSignupPage(vm TenantSignupFormView) {
-	@authLayout("Request a ggscale Account Tenant") {
-		<h1>Request a ggscale Account Tenant</h1>
+	@authLayout("Request a GG Scale Account Tenant") {
+		<h1>Request a GG Scale Account Tenant</h1>
 		<p class="subtitle">Tell us about your game. A platform admin reviews every request; if approved, we'll email you a link to finish setting up.</p>
 		if vm.Error != "" {
 			<p role="alert">{ vm.Error }</p>
@@ -46,21 +46,21 @@ templ TenantSignupPage(vm TenantSignupFormView) {
 }
 
 templ TenantSignupClosedPage() {
-	@authLayout("Sign-ups closed — ggscale") {
+	@authLayout("Sign-ups closed — GG Scale") {
 		<h1>Sign-ups are closed</h1>
 		<p class="subtitle">Public Account Tenant sign-up isn't open right now. If you're expecting access, contact the platform administrator.</p>
 	}
 }
 
 templ TenantSignupAcknowledgePage() {
-	@authLayout("Request received — ggscale") {
+	@authLayout("Request received — GG Scale") {
 		<h1>Request received</h1>
 		<p class="subtitle">Thanks — your request is in. A platform admin will review it, and if approved you'll get an email with a link to finish setting up your Account Tenant.</p>
 	}
 }
 
 templ TenantSignupRequestsPage(vm TenantSignupRequestsView) {
-	@appLayout("Account Tenant sign-ups — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenantSignups, IsPlatformAdmin: true}) {
+	@appLayout("Account Tenant sign-ups — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenantSignups, IsPlatformAdmin: true}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Account Tenants</a> / Account Tenant sign-ups</div>
 		<div class="page-header">
 			<div>
@@ -132,7 +132,7 @@ templ TenantSignupRequestsPage(vm TenantSignupRequestsView) {
 }
 
 templ TenantSignupAcceptPage(vm TenantSignupAcceptView) {
-	@authLayout("Set up your Account Tenant — ggscale") {
+	@authLayout("Set up your Account Tenant — GG Scale") {
 		<h1>Set up your Account Tenant</h1>
 		if vm.Error != "" {
 			<p role="alert">{ vm.Error }</p>
@@ -150,7 +150,7 @@ templ TenantSignupAcceptPage(vm TenantSignupAcceptView) {
 						@fieldError(vm.FieldErrors, "password")
 					</label>
 				} else {
-					<p>You already have a ggscale account. Enter your existing password to confirm and create this Account Tenant.</p>
+					<p>You already have a GG Scale account. Enter your existing password to confirm and create this Account Tenant.</p>
 					<label>
 						Password
 						<input name="password" type="password" autocomplete="current-password" required aria-describedby="password-error"/>

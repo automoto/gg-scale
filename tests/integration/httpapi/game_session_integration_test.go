@@ -766,7 +766,7 @@ func TestFriends_unlinked_player_gets_403(t *testing.T) {
 	tok, _ := anonymousLoginWithID(t, srv.URL, "k")
 	resp, body := authedReq(t, http.MethodGet, srv.URL+"/v1/friends/", "k", tok, nil)
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
-	assert.Contains(t, string(body), "link a gg-scale account")
+	assert.Contains(t, string(body), "link a GG Scale account")
 }
 
 func TestProfile_xuid_uniqueness_conflict(t *testing.T) {
