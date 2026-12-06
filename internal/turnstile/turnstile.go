@@ -65,6 +65,16 @@ func New(siteKey, secret, hostname string) *Verifier {
 	}
 }
 
+// NewWithEndpoint is New with another siteverify URL, for tests that fake
+// Cloudflare.
+func NewWithEndpoint(siteKey, secret, hostname, endpoint string) *Verifier {
+	v := New(siteKey, secret, hostname)
+	if v != nil {
+		v.endpoint = endpoint
+	}
+	return v
+}
+
 // Key returns the public site key, or "" when the check is off.
 func (v *Verifier) Key() string {
 	if v == nil {
