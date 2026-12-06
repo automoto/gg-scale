@@ -177,6 +177,15 @@ export async function playerAccountDetail(page: Page): Promise<string> {
   return href!;
 }
 
+// Path of the demo player's unlink or delete data page for the first linked game, found from the
+// account home page (the player ID depends on the seed).
+export async function playerGamePath(page: Page, action: 'unlink' | 'delete'): Promise<string> {
+  await openPage(page, '/v1/players/account/');
+  const href = await page.locator(`main table a[href$="/${action}"]`).first().getAttribute('href');
+  expect(href, `${action} link of the demo player`).toMatch(new RegExp(`^/v1/players/account/projects/\\d+/${action}$`));
+  return href!;
+}
+
 // The seed's fixed clock (`-now` in the Makefile ui-seed target). Seeded dates are on or before this day,
 // so they stay the same between runs and stay visible in the screenshots.
 const SEED_DAY = Date.UTC(2026, 0, 15);

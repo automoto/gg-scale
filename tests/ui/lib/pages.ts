@@ -91,6 +91,9 @@ export const pages: PageDef[] = [
   page('player home', `${pl}/`, 'player', 'player'),
   page('player friends', `${pl}/friends`, 'player', 'player'),
   page('player remote addresses', `${pl}/remote-addrs`, 'player', 'player'),
-  page('player new remote address', `${pl}/remote-addrs/new`, 'player', 'player'),
+  page('player new remote address', `${pl}/remote-addrs/new`, 'player', 'player', false),
   page('player two-factor', `${pl}/2fa`, 'player', 'player'),
+  page('player edit remote address', `${pl}/remote-addrs/ip-lan/edit`, 'player', 'player', false),
+  page('player remove remote address', `${pl}/remote-addrs/ip-lan/delete`, 'player', 'player', false),
+  // The unlink and delete data pages have a seed-dependent player ID: see design.spec.ts (playerGamePath).
 ];

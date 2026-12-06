@@ -1,5 +1,5 @@
 import { test, expect } from '../lib/guard';
-import { longNameProject, openPage, playerAccountDetail, snap } from '../lib/design';
+import { longNameProject, openPage, playerAccountDetail, playerGamePath, snap } from '../lib/design';
 
 const cp = '/v1/control-panel';
 const players = `${cp}/tenants/1/projects/1/players`;
@@ -175,6 +175,39 @@ test.describe('player', () => {
   test('should match player account @visual', async ({ page }) => {
     await openPage(page, account);
     await snap(page, 'player-account');
+  });
+
+  test('should match player friends @visual', async ({ page }) => {
+    await openPage(page, `${account}/friends`);
+    await snap(page, 'player-friends');
+  });
+
+  test('should match player connection addresses @visual', async ({ page }) => {
+    await openPage(page, `${account}/remote-addrs`);
+    await snap(page, 'player-remote-addrs');
+  });
+
+  test('should match player new connection address with an error @visual', async ({ page }) => {
+    await openPage(page, `${account}/remote-addrs/new`);
+    await page.locator('main input[name=addr_value]').fill('not a valid address');
+    await page.locator('main form button[type=submit]').click();
+    await expect(page.locator('.field-error').first()).toBeVisible();
+    await snap(page, 'player-remote-addr-error');
+  });
+
+  test('should match player two-factor @visual', async ({ page }) => {
+    await openPage(page, `${account}/2fa`);
+    await snap(page, 'player-two-factor');
+  });
+
+  test('should match player unlink game @visual', async ({ page }) => {
+    await openPage(page, await playerGamePath(page, 'unlink'));
+    await snap(page, 'player-unlink');
+  });
+
+  test('should match player delete game data @visual', async ({ page }) => {
+    await openPage(page, await playerGamePath(page, 'delete'));
+    await snap(page, 'player-delete-data');
   });
 
   test('should match player account with the drawer open @visual', async ({ page }, info) => {

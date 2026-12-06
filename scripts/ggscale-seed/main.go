@@ -549,13 +549,65 @@ func (s *seeder) createFixedPlayer(ctx context.Context, tenantID, projectID int6
 		).Scan(&acc); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx,
+		if _, err := tx.Exec(ctx,
 			`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at, player_account_id)
 			 VALUES ($1, $2, 'player-demo', $3, $4, $6, $5)`,
 			tenantID, projectID, email, passHash, acc, s.now,
-		)
-		return err
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE player_accounts SET remote_addr_ip_lan = '192.168.1.20:7777', remote_addr_dns = 'play.demo.ggscale:7777' WHERE id = $1::uuid`,
+			acc,
+		); err != nil {
+			return err
+		}
+		return s.seedDemoFriends(ctx, tx, acc)
 	})
+}
+
+// seedDemoFriends gives the fixed player one friend of each kind, taken from the
+// first accounts by email, so the friends page has every list filled and no random draw is used.
+func (s *seeder) seedDemoFriends(ctx context.Context, tx pgx.Tx, acc string) error {
+	rows, err := tx.Query(ctx,
+		`SELECT id::text FROM player_accounts WHERE id <> $1::uuid ORDER BY email LIMIT 4`, acc)
+	if err != nil {
+		return err
+	}
+	others, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	edges := []struct{ from, to, status string }{
+		{"", acc, "accepted"},
+		{"", acc, "pending"},
+		{acc, "", "pending"},
+		{acc, "", "blocked"},
+	}
+	// others[0] is a friend, others[1] sent a request, others[2] got one, others[3] is blocked.
+	pick := []int{0, 1, 2, 3}
+	for i, e := range edges {
+		if pick[i] >= len(others) {
+			continue
+		}
+		other := others[pick[i]]
+		from, to := e.from, e.to
+		if from == "" {
+			from = other
+		}
+		if to == "" {
+			to = other
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO friend_edges (from_account_id, to_account_id, status, created_at, updated_at)
+			 VALUES ($1::uuid, $2::uuid, $3, $4, $4)
+			 ON CONFLICT (from_account_id, to_account_id) DO UPDATE SET status = EXCLUDED.status`,
+			from, to, e.status, s.now.Add(-48*time.Hour),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed) error {

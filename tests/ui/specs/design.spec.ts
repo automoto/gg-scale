@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '../lib/guard';
 import { pages } from '../lib/pages';
-import { longNameProject, openPage, playerAccountDetail, scanPage } from '../lib/design';
+import { longNameProject, openPage, playerAccountDetail, playerGamePath, scanPage } from '../lib/design';
 
 for (const role of ['anon', 'owner', 'admin', 'player'] as const) {
   test.describe(role, () => {
@@ -68,6 +68,28 @@ test.describe('player account detail', () => {
 
     expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(' | ')}`)).toEqual([]);
   });
+});
+
+// The demo player's unlink and delete data pages. The player ID comes from the account home page.
+test.describe('player game pages', () => {
+  test.use({ storageState: '.auth/player.json' });
+
+  for (const action of ['unlink', 'delete'] as const) {
+    test(`should match design rules on player ${action} game page @design`, async ({ page }, info) => {
+      await openPage(page, await playerGamePath(page, action));
+
+      expect(await scanPage(page, { phone: info.project.name.endsWith('phone'), signedIn: true })).toEqual([]);
+    });
+
+    test(`should pass color contrast on player ${action} game page @design`, async ({ page, browserName }) => {
+      test.skip(browserName !== 'chromium', 'axe runs on Chromium only');
+      await openPage(page, await playerGamePath(page, action));
+
+      const results = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+
+      expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(' | ')}`)).toEqual([]);
+    });
+  }
 });
 
 test.describe('phone tables', () => {
