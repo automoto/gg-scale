@@ -219,3 +219,29 @@ func TestLayouts_should_show_legal_notice(t *testing.T) {
 		})
 	}
 }
+
+func TestFriendsPage_should_render_csrf_and_button_class_in_every_action_form(t *testing.T) {
+	row := []FriendRow{{AccountID: "7", Email: "f@example.com"}}
+	vm := FriendsView{
+		CSRFToken:       "tok",
+		Accepted:        row,
+		IncomingPending: row,
+		OutgoingPending: row,
+		Blocked:         row,
+	}
+	var sb strings.Builder
+
+	err := FriendsPage(vm).Render(context.Background(), &sb)
+
+	require.NoError(t, err)
+	html := sb.String()
+	for _, form := range strings.Split(html, "<form")[1:] {
+		assert.Contains(t, form, `name="_csrf" value="tok"`)
+	}
+	assert.Equal(t, 2, strings.Count(html, `class="contrast outline btn-inline">Block<`))
+	assert.Equal(t, 1, strings.Count(html, `class="contrast outline btn-inline">Remove<`))
+	assert.Equal(t, 1, strings.Count(html, `class="btn-inline">Accept<`))
+	assert.Equal(t, 1, strings.Count(html, `class="secondary outline btn-inline">Decline<`))
+	assert.Equal(t, 1, strings.Count(html, `class="secondary outline btn-inline">Cancel<`))
+	assert.Equal(t, 1, strings.Count(html, `class="secondary outline btn-inline">Unblock<`))
+}

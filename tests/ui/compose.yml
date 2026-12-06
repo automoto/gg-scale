@@ -9,6 +9,7 @@ services:
     environment:
       FEATURE_FLEET_ENABLED: "true"
       FEATURE_MANAGEMENT_API_ENABLED: "true"
+      RBAC_POLICY_RELOAD_INTERVAL: 1s
     volumes: !override
       - ./tests/ui/.data:/run/ggscale
     ports: !override

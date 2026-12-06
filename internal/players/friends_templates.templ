@@ -129,6 +129,8 @@ templ friendButton(csrf, accountID, action, label string) {
 		<input type="hidden" name="_csrf" value={ csrf }/>
 		if action == "accept" {
 			<button type="submit" class="btn-inline">{ label }</button>
+		} else if action == "block" || label == "Remove" {
+			<button type="submit" class="contrast outline btn-inline">{ label }</button>
 		} else {
 			<button type="submit" class="secondary outline btn-inline">{ label }</button>
 		}
