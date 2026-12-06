@@ -660,6 +660,10 @@ func (h *Handler) accountLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(r.Form.Get("email")))
+	if status, msg := h.turnstile.Check(r, h.proxyTrust.ClientIP(r), turnstile.ActionPlayerLogin); status != 0 {
+		h.renderAccountLogin(w, r, status, email, msg)
+		return
+	}
 	password := r.Form.Get("password")
 	if !validPlayerPassword(password) {
 		_ = bcrypt.CompareHashAndPassword(dummyPlayerBcryptHash, []byte(password))

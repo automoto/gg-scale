@@ -96,7 +96,7 @@ type Deps struct {
 	// EnqueuePasswordReset inserts the durable forgot-password delivery job.
 	// nil = no job queue; the handler falls back to in-process delivery.
 	EnqueuePasswordReset func(ctx context.Context, email string) error
-	// Turnstile checks the human-check token on signup and forgot-password.
+	// Turnstile checks the human-check token on signup, forgot-password and login.
 	// nil = off.
 	Turnstile *turnstile.Verifier
 }
@@ -145,7 +145,7 @@ func New(d Deps) http.Handler {
 			if d.Limiter != nil {
 				r.Use(ratelimit.NewIPLimiter(d.Limiter, ratelimit.AuthIPRate, ratelimit.AuthIPBurst, d.ProxyTrust, d.Registry))
 			}
-			r.Post("/login", h.accountLogin)
+			r.With(humanCheck).Post("/login", h.accountLogin)
 			r.Post("/login/2fa", h.accountTwoFactorChallenge)
 			r.With(humanCheck).Post("/signup", h.accountSignup)
 			r.Post("/verify", h.accountVerify)
@@ -153,7 +153,7 @@ func New(d Deps) http.Handler {
 			r.With(humanCheck).Post("/forgot-password", h.accountForgotPassword)
 			r.Post("/reset-password", h.accountResetPassword)
 			r.Post("/sso/{provider}/start", h.accountSSOStart)
-			r.Get("/sso/{provider}/callback", h.accountSSOCallback)
+			r.With(humanCheck).Get("/sso/{provider}/callback", h.accountSSOCallback)
 			r.Post("/2fa/confirm", h.accountTwoFactorConfirm)
 			r.Post("/2fa/disable", h.accountTwoFactorDisable)
 			r.Post("/2fa/backup-codes", h.accountTwoFactorBackupCodes)
@@ -178,7 +178,7 @@ func New(d Deps) http.Handler {
 		r.Post("/friends/{accountID}/unfriend", h.friendAction("unfriend"))
 		r.Post("/friends/{accountID}/block", h.friendAction("block"))
 		r.Post("/friends/{accountID}/unblock", h.friendAction("unblock"))
-		r.Get("/login", h.accountLoginPage)
+		r.With(humanCheck).Get("/login", h.accountLoginPage)
 		r.Post("/sso/{provider}/link", h.accountSSOLink)
 		r.Post("/sso/{provider}/unlink", h.accountSSOUnlink)
 		r.With(humanCheck).Get("/forgot-password", h.accountForgotPasswordPage)

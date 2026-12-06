@@ -102,8 +102,8 @@ type Deps struct {
 	// EnqueuePasswordReset inserts the durable forgot-password delivery job.
 	// nil = no job queue; the handler falls back to in-process delivery.
 	EnqueuePasswordReset func(ctx context.Context, email string) error
-	// Turnstile checks the human-check token on request-access and
-	// forgot-password. nil = off.
+	// Turnstile checks the human-check token on request-access,
+	// forgot-password and login. nil = off.
 	Turnstile *turnstile.Verifier
 }
 
@@ -164,8 +164,8 @@ func New(d Deps) http.Handler {
 	r.Use(webutil.CrossOriginProtection(d.Config.BaseURL))
 	r.Get("/assets/*", h.assetHandler)
 	r.Get("/setup", h.setupTokenPage)
-	r.Get("/login", h.loginPage)
 	humanCheck := webutil.AllowTurnstile(d.Turnstile.Key() != "")
+	r.With(humanCheck).Get("/login", h.loginPage)
 	r.With(humanCheck).Get("/forgot-password", h.forgotPasswordPage)
 	r.Get("/reset-password", h.resetPasswordPage)
 	r.Get("/login/2fa", h.twoFactorChallengePage)
@@ -180,7 +180,7 @@ func New(d Deps) http.Handler {
 		r.Get("/sso/{provider}/callback", h.ssoCallback)
 		r.Post("/setup/token", h.verifySetupToken)
 		r.Post("/setup", h.completeSetup)
-		r.Post("/login", h.login)
+		r.With(humanCheck).Post("/login", h.login)
 		r.With(humanCheck).Post("/forgot-password", h.forgotPasswordHandler)
 		r.Post("/reset-password", h.resetPasswordHandler)
 		r.Post("/login/2fa", h.twoFactorChallenge)
