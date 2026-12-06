@@ -481,6 +481,7 @@ type HelpView struct {
 
 // TenantSettingsView consolidates tenant-scoped configuration on one page.
 type TenantSettingsView struct {
+	Tab        settingsTab
 	UserEmail  string
 	CSRFToken  string
 	TenantID   int64
@@ -580,6 +581,7 @@ type PendingChangeRequestView struct {
 
 // ProjectSettingsView consolidates project-scoped configuration on one page.
 type ProjectSettingsView struct {
+	Tab         settingsTab
 	UserEmail   string
 	CSRFToken   string
 	TenantID    int64
@@ -782,7 +784,9 @@ type PlayerAccountsView struct {
 	CSRFToken string
 	Search    string
 	Accounts  []PlayerAccountView
-	Message   string
+	// HasMore is true when the list is cut at playerAccountsSearchLimit.
+	HasMore bool
+	Message string
 }
 
 // LinkedProjectView is one project a global account is linked to.

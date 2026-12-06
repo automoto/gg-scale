@@ -152,7 +152,7 @@ export async function openPage(page: Page, path: string, status?: number): Promi
   const response = await page.goto(path);
   if (status) expect(response?.status(), `status of ${path}`).toBe(status);
   else expect(response?.status(), `status of ${path}`).toBeLessThan(400);
-  expect(new URL(page.url()).pathname.replace(/\/$/, ''), `final path of ${path}`).toBe(path.replace(/\/$/, ''));
+  expect(new URL(page.url()).pathname.replace(/\/$/, ''), `final path of ${path}`).toBe(path.split('?')[0].replace(/\/$/, ''));
 }
 
 // Returns the base path of the seeded long-name project of tenant 1, found by its name

@@ -194,3 +194,34 @@ func TestAppCSS_should_make_submit_buttons_pills(t *testing.T) {
 
 	assert.Contains(t, m[1], `button[type="submit"]`)
 }
+
+// A field edge needs 3:1 against the card around it and its own fill.
+func TestTokens_should_give_field_borders_enough_contrast(t *testing.T) {
+	root, _ := tokens(t)
+	require.Contains(t, root, "--field-border")
+
+	for _, bg := range []string{"--canvas", "--surface", "--surface-raised"} {
+		assert.GreaterOrEqual(t, contrastRatio(root["--field-border"], root[bg]), 3.0, bg)
+	}
+	assert.Regexp(t, `--pico-form-element-border-color:\s*var\(--field-border\);`, readCSS(t))
+}
+
+func TestAppCSS_should_not_use_spaced_capitals(t *testing.T) {
+	css := readCSS(t)
+
+	// badge::first-letter only makes the first letter a capital.
+	assert.Equal(t, 1, strings.Count(css, "text-transform: uppercase"))
+	assert.NotRegexp(t, `letter-spacing:\s*0\.0[4-9]`, css)
+}
+
+// The base size is 16px, so 0.75rem is 12px.
+func TestAppCSS_should_not_set_text_under_12px(t *testing.T) {
+	css := readCSS(t)
+	require.Regexp(t, `--pico-font-size:\s*100%;`, css)
+
+	for _, m := range regexp.MustCompile(`font-size:\s*([\d.]+)rem`).FindAllStringSubmatch(css, -1) {
+		size, err := strconv.ParseFloat(m[1], 64)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, size, 0.75, m[0])
+	}
+}

@@ -169,7 +169,7 @@ func TestBranchFollowup_upgrade_request_is_upward_authorized_and_unique(t *testi
 	paCookie, paCSRF := controlPanelLoginCookieAndCSRF(t, srv.URL,
 		"upgrade-pa@example.test", "correct-horse-battery-staple")
 
-	settings := getWithCookie(t, fmt.Sprintf("%s/v1/control-panel/tenants/%d/settings", srv.URL, tenantID), ownerCookie)
+	settings := getWithCookie(t, fmt.Sprintf("%s/v1/control-panel/tenants/%d/settings/plan", srv.URL, tenantID), ownerCookie)
 	assert.Contains(t, settings, "tier_1")
 	assert.Contains(t, settings, "tier_3")
 	resp := submitCPForm(t, changeRequestSubmitURL(srv.URL, tenantID), ownerCSRF, ownerCookie, url.Values{
@@ -185,7 +185,7 @@ func TestBranchFollowup_upgrade_request_is_upward_authorized_and_unique(t *testi
 	assert.Equal(t, ownerID, requesterID)
 	assert.Equal(t, "Need more projects", note)
 	assert.Equal(t, "pending", status)
-	assert.Contains(t, getWithCookie(t, fmt.Sprintf("%s/v1/control-panel/tenants/%d/settings", srv.URL, tenantID), ownerCookie), "Need more projects")
+	assert.Contains(t, getWithCookie(t, fmt.Sprintf("%s/v1/control-panel/tenants/%d/settings/plan", srv.URL, tenantID), ownerCookie), "Need more projects")
 	queue := getWithCookie(t, srv.URL+"/v1/control-panel/admin/change-requests", paCookie)
 	assert.Contains(t, queue, "Need more projects")
 	assert.Contains(t, queue, "tier_1")

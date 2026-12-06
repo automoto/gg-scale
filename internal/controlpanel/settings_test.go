@@ -105,15 +105,21 @@ func TestProjectSettingsPage_shows_invite_quota_forms(t *testing.T) {
 	html := renderToString(t, ProjectSettingsPage(ProjectSettingsView{
 		TenantID: 3, ProjectID: 8, ProjectName: "arcade",
 		DefaultInviterHour: 5, DefaultDomainDay: 50,
-		RemoteConfig: `{
-  "maintenance_mode": false
-}`,
 	}))
 	// Players are linked by project admins, never self-join: no public-joining control.
 	assert.NotContains(t, html, "public-joining")
 	assert.NotContains(t, html, "Public joining")
 	assert.Contains(t, html, "/v1/control-panel/tenants/3/rate-limits/projects/8/invites")
 	assert.Contains(t, html, `name="return" value="project_settings"`)
+}
+
+func TestProjectSettingsPage_shows_remote_config_form(t *testing.T) {
+	html := renderToString(t, ProjectSettingsPage(ProjectSettingsView{
+		Tab: settingsTabRemoteConfig, TenantID: 3, ProjectID: 8, ProjectName: "arcade",
+		RemoteConfig: `{
+  "maintenance_mode": false
+}`,
+	}))
 	assert.Contains(t, html, "/v1/control-panel/tenants/3/projects/8/config")
 	assert.Contains(t, html, `name="config"`)
 	assert.Contains(t, html, `&#34;maintenance_mode&#34;: false`)

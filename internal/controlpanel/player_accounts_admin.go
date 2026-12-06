@@ -37,13 +37,18 @@ func (h *Handler) platformPlayerAccountsPage(w http.ResponseWriter, r *http.Requ
 		var qerr error
 		rows, qerr = sqlcgen.New(tx).SearchPlayerAccounts(r.Context(), sqlcgen.SearchPlayerAccountsParams{
 			Query:    search,
-			RowLimit: playerAccountsSearchLimit,
+			RowLimit: controlPanelPageLimit(playerAccountsSearchLimit),
 		})
 		return qerr
 	})
 	if err != nil {
 		webutil.InternalError(w, "player accounts: search", err)
 		return
+	}
+
+	hasMore := len(rows) > playerAccountsSearchLimit
+	if hasMore {
+		rows = rows[:playerAccountsSearchLimit]
 	}
 
 	session, _ := sessionFromContext(r.Context())
@@ -63,6 +68,7 @@ func (h *Handler) platformPlayerAccountsPage(w http.ResponseWriter, r *http.Requ
 		CSRFToken: session.CSRFToken,
 		Search:    search,
 		Accounts:  accounts,
+		HasMore:   hasMore,
 		Message:   flashMessage(r),
 	}))
 }

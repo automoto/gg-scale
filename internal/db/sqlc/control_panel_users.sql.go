@@ -663,7 +663,7 @@ SELECT
     (SELECT COUNT(*)::bigint FROM control_panel_memberships m WHERE m.control_panel_user_id = u.id) AS tenant_count
 FROM control_panel_users u
 WHERE ($1::text IS NULL OR u.email::text ILIKE '%' || $1::text || '%')
-ORDER BY u.created_at DESC
+ORDER BY u.created_at DESC, u.id DESC
 LIMIT $3 OFFSET $2
 `
 

@@ -93,7 +93,7 @@ templ TenantSignupRequestsPage(vm TenantSignupRequestsView) {
 				<div class="empty-state"><p>No pending requests.</p></div>
 			} else {
 				for _, req := range vm.Requests {
-					<article class="card">
+					<article class="request">
 						<dl class="kv">
 							<dt>Requested name</dt>
 							<dd>{ req.TenantName }</dd>
@@ -114,7 +114,7 @@ templ TenantSignupRequestsPage(vm TenantSignupRequestsView) {
 								Account Tenant name (edit before approving if needed)
 								<input name="tenant_name" value={ req.TenantName } required/>
 							</label>
-							<button type="submit" class="secondary btn-inline">Approve &amp; email invite</button>
+							<button type="submit" class="btn-inline">Approve &amp; email invite</button>
 						</form>
 						<form method="post" action={ templ.URL("/v1/control-panel/admin/tenant-signups/" + stringFromInt(req.ID) + "/deny") } class="settings-form" data-confirm="Deny this request? The email is blocked from re-applying.">
 							<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
@@ -122,7 +122,7 @@ templ TenantSignupRequestsPage(vm TenantSignupRequestsView) {
 								Reason <span class="muted">(optional, included in the email)</span>
 								<input name="reason"/>
 							</label>
-							<button type="submit" class="secondary outline btn-inline">Deny</button>
+							<button type="submit" class="contrast outline btn-inline">Deny</button>
 						</form>
 					</article>
 				}
@@ -145,7 +145,7 @@ templ TenantSignupAcceptPage(vm TenantSignupAcceptView) {
 				<input type="hidden" name="code" value={ vm.Code }/>
 				if vm.NewUser {
 					<label>
-						Set a password (≥ 12 chars)
+						Set a password (at least 12 characters)
 						<input name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-error"/>
 						@fieldError(vm.FieldErrors, "password")
 					</label>

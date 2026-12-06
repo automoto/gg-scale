@@ -57,7 +57,7 @@ func ChangeRequestsPage(vm ChangeRequestsView) templ.Component {
 				}
 			} else {
 				for _, req := range vm.Requests {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<article class=\"card\"><dl class=\"kv\"><dt>Account Tenant</dt><dd>")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<article class=\"request\"><dl class=\"kv\"><dt>Account Tenant</dt><dd>")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}

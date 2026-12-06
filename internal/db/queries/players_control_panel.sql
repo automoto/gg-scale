@@ -17,7 +17,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND u.project_id = sqlc.arg(project_id)
   AND u.deleted_at IS NULL
   AND (sqlc.narg(email_filter)::text IS NULL OR coalesce(u.email, '')::text ILIKE '%' || sqlc.narg(email_filter)::text || '%')
-ORDER BY u.created_at DESC
+ORDER BY u.created_at DESC, u.id DESC
 LIMIT sqlc.arg(lim) OFFSET sqlc.arg(off);
 
 -- name: CountPlayersForProject :one

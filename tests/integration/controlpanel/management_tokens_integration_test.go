@@ -357,7 +357,7 @@ func TestManagementTokens_page_has_management_tokens_title(t *testing.T) {
 
 	_, body := tfGet(t, c, p.tokensURL())
 
-	assert.Contains(t, body, "<h1>Management tokens</h1>")
+	assert.Contains(t, body, "<title>Management tokens — GG Scale</title>")
 }
 
 func TestManagementTokens_old_mcp_tokens_url_returns_404(t *testing.T) {

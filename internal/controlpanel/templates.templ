@@ -72,7 +72,7 @@ templ sidebarLinks(userEmail, csrfToken string, nav AppNav) {
 				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects", "Game Projects", nav.IsActive(navProjects))</li>
 				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/api-keys", "API keys", nav.IsActive(navAPIKeys))</li>
 				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/team", "Team", nav.IsActive(navTeam))</li>
-				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/settings", "Settings", nav.IsActive(navTenantSettings))</li>
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/settings", "Account Tenant settings", nav.IsActive(navTenantSettings))</li>
 				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/rate-limits", "Limits", nav.IsActive(navRateLimits))</li>
 			</ul>
 		}
@@ -109,10 +109,11 @@ templ sidebarLinks(userEmail, csrfToken string, nav AppNav) {
 		}
 	</div>
 	<div class="nav-account">
+		@navLink("/v1/control-panel/help", "Help", nav.IsActive(navHelp))
 		if nav.IsActive(navAccount) {
-			<a href="/v1/control-panel/account/password" title={ userEmail } aria-current="page">{ userEmail }</a>
+			<a href="/v1/control-panel/account/password" title={ userEmail } aria-current="page"><span class="nav-caption">Account</span>{ " " }<span class="nav-name">{ userEmail }</span></a>
 		} else {
-			<a href="/v1/control-panel/account/password" title={ userEmail }>{ userEmail }</a>
+			<a href="/v1/control-panel/account/password" title={ userEmail }><span class="nav-caption">Account</span>{ " " }<span class="nav-name">{ userEmail }</span></a>
 		}
 		<form method="post" action="/v1/control-panel/logout">
 			<input type="hidden" name="_csrf" value={ csrfToken }/>
@@ -147,6 +148,7 @@ templ authLayout(title string) {
 		<body>
 			<main class="auth-shell">
 				<article>
+					<img src={ webassets.URL("logo.svg") } alt="" class="brand-logo"/>
 					{ children... }
 				</article>
 			</main>
@@ -197,6 +199,51 @@ templ breadcrumb() {
 		}
 		{ children... }
 	</nav>
+}
+
+// settingsTabs links the pages of one settings area.
+templ settingsTabs(label string, tabs []settingsTabLink, open settingsTab) {
+	<nav class="tabs" aria-label={ label }>
+		for _, tab := range tabs {
+			@navLink(tab.Path, tab.Label, tab.Tab == open)
+		}
+	</nav>
+}
+
+// pager links the previous and next page of a list. It renders nothing when
+// the list has one page.
+templ pager(vm pagerView) {
+	if vm.previous() != "" || vm.next() != "" {
+		<nav class="pager" aria-label="Pages">
+			if vm.previous() != "" {
+				<a href={ templ.URL(vm.previous()) } role="button" class="secondary outline btn-inline" rel="prev">Previous</a>
+			}
+			if vm.next() != "" {
+				<a href={ templ.URL(vm.next()) } role="button" class="secondary outline btn-inline" rel="next">Next</a>
+			}
+		</nav>
+	}
+}
+
+// copyValue shows a value with a button that copies it (controlpanel.js).
+templ copyValue(value string) {
+	<div class="copy-value">
+		<code>{ value }</code>
+		<button type="button" class="secondary outline btn-inline" data-copy aria-live="polite">Copy</button>
+	</div>
+}
+
+templ statusBadge(status string) {
+	<span class={ statusBadgeClass(status) }>{ status }</span>
+}
+
+// noFleetBackend is the body of every fleet page on a server without a fleet
+// backend.
+templ noFleetBackend() {
+	<div class="empty-state">
+		<p>No fleet backend configured.</p>
+		<p class="card-subtitle">Set <code>FLEET_BACKEND</code> (e.g. <code>agones</code>, <code>plugin:ovh</code>) and restart.</p>
+	</div>
 }
 
 // ssoButtons renders one plain form for each provider. The forms stay outside
@@ -517,7 +564,7 @@ templ SignupSuccessPage(vm SignupSuccessView) {
 			<dt>API key ID</dt>
 			<dd>{ stringFromInt(vm.APIKeyID) }</dd>
 			<dt>API key</dt>
-			<dd><code>{ vm.APIKey }</code></dd>
+			<dd>@copyValue(vm.APIKey)</dd>
 		</dl>
 		<div class="form-actions">
 			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys") } role="button" class="btn-inline">Manage API keys</a>
@@ -533,7 +580,6 @@ templ APIKeyCreatedPage(vm SignupSuccessView, userEmail, csrfToken string) {
 		<div class="page-header">
 			<div>
 				<h1>Save your API key</h1>
-				<p class="subtitle">Store this key now. It will not be shown again.</p>
 			</div>
 		</div>
 		<section class="color-block color-block--lime">
@@ -542,7 +588,7 @@ templ APIKeyCreatedPage(vm SignupSuccessView, userEmail, csrfToken string) {
 				<dt>API key ID</dt>
 				<dd>{ stringFromInt(vm.APIKeyID) }</dd>
 				<dt>API key</dt>
-				<dd><code>{ vm.APIKey }</code></dd>
+				<dd>@copyValue(vm.APIKey)</dd>
 			</dl>
 			<div class="form-actions">
 				<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys") } role="button" class="btn-inline">Back to API keys</a>
@@ -566,31 +612,35 @@ templ NewAPIKeyPage(vm NewAPIKeyView) {
 			@errorAlert(vm.Error)
 			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys") }>
 				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-				<div class="grid">
+				<label>
+					Name
+					<input id="key_label" name="label" value={ vm.Label } placeholder="e.g. CI deploy key" required aria-describedby="label-error"/>
+					@fieldError(vm.FieldErrors, "label")
+				</label>
+				<label>
+					Game Project
+					<select id="project_id" name="project_id" aria-describedby="project_id-error">
+						<option value="" selected?={ vm.ProjectID == "" }>All Game Projects</option>
+						for _, p := range vm.Projects {
+							<option value={ stringFromInt(p.ID) } selected?={ vm.ProjectID == stringFromInt(p.ID) }>{ p.Name }</option>
+						}
+					</select>
+					@fieldError(vm.FieldErrors, "project_id")
+				</label>
+				<fieldset>
+					<legend>Type</legend>
 					<label>
-						Game Project
-						<select id="project_id" name="project_id" aria-describedby="project_id-error">
-							<option value="" selected?={ vm.ProjectID == "" }>All Game Projects in the Account Tenant</option>
-							for _, p := range vm.Projects {
-								<option value={ stringFromInt(p.ID) } selected?={ vm.ProjectID == stringFromInt(p.ID) }>{ p.Name }</option>
-							}
-						</select>
-						@fieldError(vm.FieldErrors, "project_id")
+						<input type="radio" name="key_type" value="publishable" checked?={ vm.KeyType != "secret" }/>
+						Publishable
+						<small>For game clients you ship. Can read, and can start player sessions.</small>
 					</label>
 					<label>
-						Type
-						<select id="key_type" name="key_type" aria-describedby="key_type-error">
-							<option value="publishable" selected?={ vm.KeyType != "secret" }>Publishable — embed in shipped game clients (read + player session bootstrap)</option>
-							<option value="secret" selected?={ vm.KeyType == "secret" }>Secret — game server / backend only (writes, leaderboard submit, fleet register)</option>
-						</select>
-						@fieldError(vm.FieldErrors, "key_type")
+						<input type="radio" name="key_type" value="secret" checked?={ vm.KeyType == "secret" }/>
+						Secret
+						<small>For your servers only. Can write, submit scores and register fleets.</small>
 					</label>
-					<label>
-						Name
-						<input id="key_label" name="label" value={ vm.Label } placeholder="e.g. CI deploy key" required aria-describedby="label-error"/>
-						@fieldError(vm.FieldErrors, "label")
-					</label>
-				</div>
+					@fieldError(vm.FieldErrors, "key_type")
+				</fieldset>
 				<div class="form-actions">
 					<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys") } role="button" class="secondary outline btn-inline">Cancel</a>
 					<button type="submit" class="btn-inline">Create API key</button>
@@ -765,14 +815,14 @@ templ fleetOperatorToggle(tenantID int64, csrf string, m TeamMemberView) {
 			<input type="hidden" name="role" value="role:fleet_operator"/>
 			<input type="hidden" name="action" value="revoke"/>
 			<span class="badge badge-active">Fleet operator</span>
-			<button type="submit" class="secondary outline btn-inline">Revoke</button>
+			<button type="submit" class="contrast outline btn-inline">Revoke</button>
 		</form>
 	} else {
 		<form method="post" action={ templ.URL(tenantTeamPath(tenantID) + "/members/" + stringFromInt(m.UserID) + "/roles") } class="scope-toggle">
 			<input type="hidden" name="_csrf" value={ csrf }/>
 			<input type="hidden" name="role" value="role:fleet_operator"/>
 			<input type="hidden" name="action" value="grant"/>
-			<button type="submit" class="btn-inline">Grant fleet operator</button>
+			<button type="submit" class="secondary outline btn-inline">Grant fleet operator</button>
 		</form>
 	}
 }
@@ -783,8 +833,10 @@ templ apiLimitCard(vm APILimitCardView) {
 	<section class="card">
 		<h2>HTTP API limit</h2>
 		<p class="card-subtitle">
-			Per-second rate and burst applied independently to each API key in this Account Tenant. Blank
-			restores the tier default ({ rlNum(vm.DefaultRate) }/s, burst { rlNum(vm.DefaultBurst) }).
+			Per-second rate and burst applied independently to each API key in this Account Tenant.
+			if vm.IsPlatformAdmin {
+				Blank restores the tier default ({ rlNum(vm.DefaultRate) }/s, burst { rlNum(vm.DefaultBurst) }).
+			}
 		</p>
 		if vm.IsPlatformAdmin {
 			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/api") } class="settings-form">
@@ -801,7 +853,7 @@ templ apiLimitCard(vm APILimitCardView) {
 			if vm.Overridden {
 				<p>Override active: <strong>{ rlNum(vm.Rate) }</strong>/s, burst <strong>{ rlNum(vm.Burst) }</strong>.</p>
 			} else {
-				<p>Using the tier default.</p>
+				<p><strong>{ rlNum(vm.DefaultRate) }</strong>/s, burst <strong>{ rlNum(vm.DefaultBurst) }</strong> (tier default).</p>
 			}
 			<p class="muted">Only platform admins can change the API ceiling.</p>
 		}
@@ -809,23 +861,144 @@ templ apiLimitCard(vm APILimitCardView) {
 }
 
 templ RateLimitsPage(vm RateLimitsView) {
-	@appLayout("Rate limits — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navRateLimits, TenantID: vm.TenantID, IsPlatformAdmin: vm.IsPlatformAdmin}) {
+	@appLayout("Limits — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navRateLimits, TenantID: vm.TenantID, IsPlatformAdmin: vm.IsPlatformAdmin}) {
 		@breadcrumb() {
-			Rate limits
+			Limits
 		}
 		<div class="page-header">
 			<div>
-				<h1>Rate limits</h1>
+				<h1>Limits</h1>
 			</div>
 		</div>
 		@flashSuccess(vm.Message)
 		@errorAlert(vm.Error)
 		<section class="card">
+			<h2>Account Tenant quotas</h2>
+			<p class="card-subtitle">
+				They apply when quota enforcement is on, unless a row says something else.
+				if vm.IsPlatformAdmin {
+					Blank = tier default. -1 = unlimited.
+				}
+			</p>
+			if vm.IsPlatformAdmin {
+				for _, qo := range vm.QuotaOverrides {
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/quotas") } class="rate-limit-row">
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<input type="hidden" name="axis" value={ qo.Axis }/>
+						<strong>{ qo.Label }</strong>
+						<label>Limit
+							<input name="limit" type="number" step="1" min={ qo.Min } value={ quotaOverrideValue(qo.Override) } placeholder={ qo.DefaultLabel }/>
+						</label>
+						<small class="muted">{ qo.Note }</small>
+						<button type="submit" class="secondary outline btn-inline">Save</button>
+					</form>
+				}
+			} else {
+				<table role="table" class="data-table">
+					<thead role="rowgroup"><tr role="row"><th role="columnheader">Quota</th><th role="columnheader">Limit</th></tr></thead>
+					<tbody role="rowgroup">
+						for _, qo := range vm.QuotaOverrides {
+							<tr role="row">
+								<td role="cell">
+									{ qo.Label }
+									if qo.Note != "" {
+										<small class="muted">{ qo.Note }</small>
+									}
+								</td>
+								<td role="cell" data-label="Limit">
+									if qo.Override != nil {
+										{ quotaLimitLabel(*qo.Override) } <span class="muted">(override)</span>
+									} else {
+										{ qo.DefaultLabel }
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+				<p class="muted">Only platform admins can change quotas. <a href={ templ.URL(tenantSettingsTabPath(vm.TenantID, settingsTabPlan)) }>Request a change</a>.</p>
+			}
+		</section>
+		<section class="card">
+			<h2>Invite quotas</h2>
+			<p class="card-subtitle">
+				Per Game Project caps on invites sent. Blank = default ({ rlNum(vm.DefaultInviterHour) }/inviter/hour,
+				{ rlNum(vm.DefaultDomainDay) }/Game Project/day).
+			</p>
+			if vm.IsPlatformAdmin {
+				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/invites/recipient") } class="rate-limit-row">
+					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+					<strong>Recipient limit</strong>
+					<label>Back-to-back invites to one address
+						<input name="recipient_burst" type="number" step="any" min="0" value={ rlValue(vm.RecipientBurst) } placeholder={ rlNum(vm.DefaultRecipientBurst) }/>
+					</label>
+					<label>Cooldown (seconds)
+						<input name="recipient_cooldown_secs" type="number" step="any" min="0" value={ rlValue(vm.RecipientCooldownSecs) } placeholder={ rlNum(vm.DefaultRecipientCooldownSecs) }/>
+					</label>
+					<button type="submit" class="secondary outline btn-inline">Save</button>
+				</form>
+			} else if vm.RecipientOverridden {
+				<p class="card-subtitle">Recipient limit: { rlNum(vm.RecipientBurst) } per { rlNum(vm.RecipientCooldownSecs) }s (set by a platform admin).</p>
+			}
+			if len(vm.Projects) == 0 {
+				<div class="empty-state"><p>No Game Projects yet.</p></div>
+			} else {
+				for _, p := range vm.Projects {
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/projects/" + stringFromInt(p.ProjectID) + "/invites") } class="rate-limit-row">
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<strong>{ p.ProjectName }</strong>
+						<label>Invites / inviter / hour
+							<input name="inviter_per_hour" type="number" step="any" min="0" value={ rlValue(p.InviterPerHour) } placeholder={ rlNum(vm.DefaultInviterHour) }/>
+						</label>
+						<label>Invites / Game Project / day
+							<input name="domain_per_day" type="number" step="any" min="0" value={ rlValue(p.DomainPerDay) } placeholder={ rlNum(vm.DefaultDomainDay) }/>
+						</label>
+						<button type="submit" class="secondary outline btn-inline">Save</button>
+					</form>
+				}
+			}
+		</section>
+		<section class="card">
+			<h2>Storage limits</h2>
+			<p class="card-subtitle">
+				Maximum size (MB) of a single stored value. Blank = default. Platform default:
+				{ storageMB(vm.StoragePlatformDefault) } MB.
+			</p>
+			<p class="card-subtitle">Total Account Tenant storage: { storageTotalLabel(vm.StorageTotalBytes) }.</p>
+			if vm.IsPlatformAdmin {
+				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/storage") } class="rate-limit-row">
+					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+					<strong>Account Tenant default</strong>
+					<label>Max value size (MB)
+						<input name="max_value_mb" type="number" step="any" min="0" value={ storageMBValue(vm.StorageTenantOverride) } placeholder={ storageMB(vm.StoragePlatformDefault) }/>
+					</label>
+					<button type="submit" class="secondary outline btn-inline">Save</button>
+				</form>
+			} else if vm.StorageTenantOverride > 0 {
+				<p class="card-subtitle">Per-value limit: { storageMB(vm.StorageTenantOverride) } MB (set by a platform admin).</p>
+			} else {
+				<p class="card-subtitle">Per-value limit: { storageMB(vm.StoragePlatformDefault) } MB (platform default).</p>
+			}
+			for _, p := range vm.Projects {
+				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/projects/" + stringFromInt(p.ProjectID) + "/storage") } class="rate-limit-row">
+					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+					<strong>{ p.ProjectName }</strong>
+					<label>Max value size (MB)
+						<input name="max_value_mb" type="number" step="any" min="0" value={ storageMBValue(p.StorageOverrideBytes) } placeholder={ storageMB(vm.StoragePlatformDefault) }/>
+					</label>
+					<button type="submit" class="secondary outline btn-inline">Save</button>
+				</form>
+			}
+		</section>
+		<section class="card">
 			<h2>Realtime connection limit</h2>
 			<p class="card-subtitle">
-				Sustained and temporary concurrent-user admissions per service region. Blank restores the tier default
-				({ countNum(vm.ConnectionDefaultSustained) } sustained, { countNum(vm.ConnectionDefaultCeiling) } temporary).
-				The temporary maximum cannot exceed 2× sustained, and neither value can exceed { countNum(ratelimit.MaxCustomConnectionLimit) }.
+				Sustained and temporary concurrent-user admissions per service region.
+				if vm.IsPlatformAdmin {
+					Blank restores the tier default
+					({ countNum(vm.ConnectionDefaultSustained) } sustained, { countNum(vm.ConnectionDefaultCeiling) } temporary).
+					The temporary maximum cannot exceed 2× sustained, and neither value can exceed { countNum(ratelimit.MaxCustomConnectionLimit) }.
+				}
 			</p>
 			if vm.ConnectionEnvMax > 0 {
 				<p role="alert"><code>REALTIME_MAX_PER_TENANT</code> is active at <strong>{ countNum(vm.ConnectionEnvMax) }</strong>. It overrides tier and saved tenant limits, so editing is disabled.</p>
@@ -847,122 +1020,12 @@ templ RateLimitsPage(vm RateLimitsView) {
 				if vm.ConnectionOverridden {
 					<p>Override active: <strong>{ countNum(vm.ConnectionSustained) }</strong> sustained, <strong>{ countNum(vm.ConnectionCeiling) }</strong> temporary.</p>
 				} else {
-					<p>Using the tier default.</p>
+					<p><strong>{ countNum(vm.ConnectionDefaultSustained) }</strong> sustained, <strong>{ countNum(vm.ConnectionDefaultCeiling) }</strong> temporary (tier default).</p>
 				}
 				<p class="muted">Only platform admins can change the connection envelope.</p>
 			}
 		</section>
 		@apiLimitCard(vm.apiLimitCardView())
-		<section class="card">
-			<h2>Invite quotas</h2>
-			<p class="card-subtitle">
-				Per Game Project caps on invites sent. Blank = default ({ rlNum(vm.DefaultInviterHour) }/inviter/hour,
-				{ rlNum(vm.DefaultDomainDay) }/Game Project/day).
-			</p>
-			if vm.IsPlatformAdmin {
-				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/invites/recipient") } class="rate-limit-row">
-					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-					<strong>Recipient limit</strong>
-					<label>Back-to-back invites to one address
-						<input name="recipient_burst" type="number" step="any" min="0" value={ rlValue(vm.RecipientBurst) } placeholder={ rlNum(vm.DefaultRecipientBurst) }/>
-					</label>
-					<label>Cooldown (seconds)
-						<input name="recipient_cooldown_secs" type="number" step="any" min="0" value={ rlValue(vm.RecipientCooldownSecs) } placeholder={ rlNum(vm.DefaultRecipientCooldownSecs) }/>
-					</label>
-					<button type="submit" class="btn-inline">Save</button>
-				</form>
-			} else if vm.RecipientOverridden {
-				<p class="card-subtitle">Recipient limit: { rlNum(vm.RecipientBurst) } per { rlNum(vm.RecipientCooldownSecs) }s (set by a platform admin).</p>
-			}
-			if len(vm.Projects) == 0 {
-				<div class="empty-state"><p>No Game Projects yet.</p></div>
-			} else {
-				for _, p := range vm.Projects {
-					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/projects/" + stringFromInt(p.ProjectID) + "/invites") } class="rate-limit-row">
-						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-						<strong>{ p.ProjectName }</strong>
-						<label>Invites / inviter / hour
-							<input name="inviter_per_hour" type="number" step="any" min="0" value={ rlValue(p.InviterPerHour) } placeholder={ rlNum(vm.DefaultInviterHour) }/>
-						</label>
-						<label>Invites / Game Project / day
-							<input name="domain_per_day" type="number" step="any" min="0" value={ rlValue(p.DomainPerDay) } placeholder={ rlNum(vm.DefaultDomainDay) }/>
-						</label>
-						<button type="submit" class="btn-inline">Save</button>
-					</form>
-				}
-			}
-		</section>
-		<section class="card">
-			<h2>Storage limits</h2>
-			<p class="card-subtitle">
-				Maximum size (MB) of a single stored value. Blank = default. Platform default:
-				{ storageMB(vm.StoragePlatformDefault) } MB.
-			</p>
-			<p class="card-subtitle">Total Account Tenant storage: { storageTotalLabel(vm.StorageTotalBytes) }.</p>
-			if vm.IsPlatformAdmin {
-				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/storage") } class="rate-limit-row">
-					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-					<strong>Account Tenant default</strong>
-					<label>Max value size (MB)
-						<input name="max_value_mb" type="number" step="any" min="0" value={ storageMBValue(vm.StorageTenantOverride) } placeholder={ storageMB(vm.StoragePlatformDefault) }/>
-					</label>
-					<button type="submit" class="btn-inline">Save</button>
-				</form>
-			} else if vm.StorageTenantOverride > 0 {
-				<p class="card-subtitle">Per-value limit: { storageMB(vm.StorageTenantOverride) } MB (set by a platform admin).</p>
-			} else {
-				<p class="card-subtitle">Per-value limit: { storageMB(vm.StoragePlatformDefault) } MB (platform default).</p>
-			}
-			for _, p := range vm.Projects {
-				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/projects/" + stringFromInt(p.ProjectID) + "/storage") } class="rate-limit-row">
-					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-					<strong>{ p.ProjectName }</strong>
-					<label>Max value size (MB)
-						<input name="max_value_mb" type="number" step="any" min="0" value={ storageMBValue(p.StorageOverrideBytes) } placeholder={ storageMB(vm.StoragePlatformDefault) }/>
-					</label>
-					<button type="submit" class="btn-inline">Save</button>
-				</form>
-			}
-		</section>
-		<section class="card">
-			<h2>Account Tenant quotas</h2>
-			<p class="card-subtitle">
-				Per-axis limits for this Account Tenant's class. Blank = tier default.
-			</p>
-			if vm.IsPlatformAdmin {
-				for _, qo := range vm.QuotaOverrides {
-					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/quotas") } class="rate-limit-row">
-						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-						<input type="hidden" name="axis" value={ qo.Axis }/>
-						<strong>{ qo.Label }</strong>
-						<label>Limit
-							<input name="limit" type="number" step="1" min={ qo.Min } value={ quotaOverrideValue(qo.Override) } placeholder={ qo.DefaultLabel }/>
-						</label>
-						<small class="muted">{ qo.Note }</small>
-						<button type="submit" class="btn-inline">Save</button>
-					</form>
-				}
-			} else {
-				<table role="table" class="data-table">
-					<thead role="rowgroup"><tr role="row"><th role="columnheader">Quota</th><th role="columnheader">Limit</th></tr></thead>
-					<tbody role="rowgroup">
-						for _, qo := range vm.QuotaOverrides {
-							<tr role="row">
-								<td role="cell">{ qo.Label } <small class="muted">{ qo.Note }</small></td>
-								<td role="cell" data-label="Limit">
-									if qo.Override != nil {
-										{ quotaLimitLabel(*qo.Override) } <span class="muted">(override)</span>
-									} else {
-										{ qo.DefaultLabel }
-									}
-								</td>
-							</tr>
-						}
-					</tbody>
-				</table>
-				<p class="muted">Only platform admins can change quotas. Request a change from Account Tenant settings.</p>
-			}
-		</section>
 	}
 }
 
@@ -1014,21 +1077,15 @@ templ HelpPage(vm HelpView) {
 		<section class="card">
 			<h2>How a request flows</h2>
 			<p class="card-subtitle">Why each piece matters at runtime.</p>
-			<pre class="flow-diagram">
-your game ──► GG Scale HTTP API
-              │
-              ├─ Authorization: Bearer &lt;api_key&gt;     → resolves to an Account Tenant (and maybe a Game Project)
-              └─ X-Session-Token: &lt;player session&gt;   → resolves to a Player inside that Account Tenant
-              │
-              ▼
-       Postgres (Row-Level Security)
-       Only rows belonging to that tenant_id are visible.</pre>
+			<pre class="flow-diagram">{ requestFlowDiagram }</pre>
 			<p>The API key tells GG Scale <em>which game</em> is calling. The optional player session tells GG Scale <em>which player</em>. The database enforces that nothing crosses Account Tenant boundaries.</p>
 		</section>
 		<section class="card">
 			<h2>What to do next</h2>
 			<ul class="next-steps">
-				<li><a href="/v1/control-panel/tenants/new">Create your first Account Tenant</a> — gets you an Account Tenant, a starter Game Project, and your first API key in one step.</li>
+				if navFactsFromContext(ctx).IsPlatformAdmin {
+					<li><a href="/v1/control-panel/tenants/new">Create your first Account Tenant</a> — gets you an Account Tenant, a starter Game Project, and your first API key in one step.</li>
+				}
 				<li>Open the <a href="/v1/control-panel">Control panel</a> to see Account Tenants you can manage.</li>
 				<li>Read the <a href="https://docs.ggscale.com/wiki/architecture/">architecture guide</a> in the docs for the deeper story (RLS, middleware, auth headers).</li>
 			</ul>
@@ -1103,7 +1160,7 @@ templ signInMethodsCard(vm AccountView) {
 					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 					@signInMethodConfirm(vm, p.Name)
 					<div class="form-actions">
-						<button type="submit" class="secondary btn-inline">Unlink { p.Label }</button>
+						<button type="submit" class="contrast outline btn-inline">Unlink { p.Label }</button>
 					</div>
 				</form>
 			} else {
@@ -1164,7 +1221,7 @@ templ twoFactorCard(vm AccountView) {
 				<input id="disable_code" name="code" type="text" autocomplete="one-time-code" required aria-describedby="disable_code-error"/>
 				@fieldError(vm.FieldErrors, "disable_code")
 				<div class="form-actions">
-					<button type="submit" class="secondary btn-inline">Disable</button>
+					<button type="submit" class="contrast outline btn-inline">Disable</button>
 				</div>
 			</form>
 		}
@@ -1201,7 +1258,7 @@ templ TwoFactorSetupPage(vm TwoFactorSetupView) {
 			<form method="post" action="/v1/control-panel/account/2fa/confirm">
 				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 				<label for="code">6-digit code</label>
-				<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required/>
+				<input id="code" name="code" type="text" class="code-input" inputmode="numeric" autocomplete="one-time-code" required/>
 				<div class="form-actions">
 					<button type="submit" class="btn-inline">Confirm and enable</button>
 				</div>
@@ -1275,7 +1332,7 @@ templ TeamPage(vm TeamView) {
 									} else {
 										<form method="post" action={ templ.URL(tenantTeamPath(vm.TenantID) + "/members/" + stringFromInt(m.MembershipID) + "/remove") } data-confirm="Remove this member?">
 											<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-											<button type="submit" class="secondary outline btn-inline">Remove</button>
+											<button type="submit" class="contrast outline btn-inline">Remove</button>
 										</form>
 									}
 								</td>
@@ -1309,7 +1366,7 @@ templ TeamPage(vm TeamView) {
 								<td role="cell" class="actions-cell">
 									<form method="post" action={ templ.URL(tenantTeamPath(vm.TenantID) + "/invites/" + stringFromInt(p.ID) + "/revoke") } data-confirm="Revoke this invite?">
 										<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-										<button type="submit" class="secondary outline btn-inline">Revoke</button>
+										<button type="submit" class="contrast outline btn-inline">Revoke</button>
 									</form>
 								</td>
 							</tr>
@@ -1471,7 +1528,7 @@ templ PlayersPage(vm PlayersView) {
 					Search email
 					<input name="q" type="search" value={ vm.Search } placeholder="email contains…"/>
 				</label>
-				<button type="submit" class="btn-inline">Search</button>
+				<button type="submit" class="secondary outline btn-inline">Search</button>
 				if vm.Search != "" {
 					<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players") } role="button" class="secondary outline btn-inline">Clear</a>
 				}
@@ -1479,7 +1536,12 @@ templ PlayersPage(vm PlayersView) {
 		</section>
 		<section class="card">
 			if len(vm.Players) == 0 {
-				<div class="empty-state"><p>No players yet.</p></div>
+				<div class="empty-state">
+					<p>{ emptyListText("players", vm.Search, vm.Page) }</p>
+					if vm.Search == "" && vm.Page <= 1 {
+						<p class="card-subtitle">Players appear here when they sign in to your game. You can also <a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players" + "/invite") }>invite one</a>.</p>
+					}
+				</div>
 			} else {
 				<table role="table" class="data-table players-table">
 					<thead role="rowgroup">
@@ -1504,14 +1566,14 @@ templ PlayersPage(vm PlayersView) {
 								<td role="cell" data-label="Status">
 									<span class="badge-stack">
 										if !p.DeleteRequestedAt.IsZero() {
-											<span class="badge badge-revoked">deletion scheduled</span>
+											<span class="badge badge-warning">deletion scheduled</span>
 										} else if !p.DisabledAt.IsZero() {
-											<span class="badge">disabled</span>
+											<span class="badge badge-revoked">disabled</span>
 										} else {
-											<span class="badge badge-role">active</span>
+											<span class="badge badge-active">active</span>
 										}
 										if !p.EmailVerifiedAt.IsZero() {
-											<span class="badge">verified</span>
+											<span class="badge badge-active">verified</span>
 										} else if p.InvitePending {
 											<span class="badge">invite pending</span>
 										} else {
@@ -1536,8 +1598,9 @@ templ PlayersPage(vm PlayersView) {
 						}
 					</tbody>
 				</table>
-				<p class="table-count">Showing { stringFromInt(int64(len(vm.Players))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
+				<p class="table-count">Showing { rowRange(vm.Page, playersPerPage, len(vm.Players), vm.Total, vm.HasNext) }.</p>
 			}
+			@pager(pagerView{Base: "/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players", Filter: searchFilter(vm.Search), Page: vm.Page, HasNext: vm.HasNext})
 		</section>
 	}
 }
@@ -1612,7 +1675,8 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 		}
 		<div class="page-header">
 			<div>
-				<h1>{ vm.Player.Email }</h1>
+				{{ local, domain := emailLineBreak(vm.Player.Email) }}
+				<h1>{ local }<wbr/>{ domain }</h1>
 				<p class="subtitle">External ID <code>{ vm.Player.ExternalID }</code></p>
 			</div>
 		</div>
@@ -1650,7 +1714,7 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 						<button type="submit" class="btn-inline">Re-enable player</button>
 					} else {
 						<input type="hidden" name="enable" value="false"/>
-						<button type="submit" class="secondary outline btn-inline">Disable player (this Game Project)</button>
+						<button type="submit" class="contrast outline btn-inline">Disable player (this Game Project)</button>
 					}
 				</form>
 				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players/" + stringFromInt(vm.Player.ID) + "/request-delete") } data-confirm="Schedule permanent deletion of this player's data in this Game Project?">
@@ -1681,9 +1745,9 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 					<dt>Account Tenant ban</dt>
 					<dd>
 						if vm.Player.TenantBanned {
-							<span class="badge badge-revoked">banned</span>
+							<span class="badge badge-warning">banned</span>
 						} else {
-							<span class="badge badge-active">not banned</span>
+							<span class="badge">not banned</span>
 						}
 					</dd>
 				</dl>
@@ -1740,7 +1804,7 @@ templ AcceptInvitePage(vm AcceptInviteView) {
 				<input type="hidden" name="code" value={ vm.Code }/>
 				if vm.NewUser {
 					<label>
-						Set a password (≥ 12 chars)
+						Set a password (at least 12 characters)
 						<input name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-error"/>
 						@fieldError(vm.FieldErrors, "password")
 					</label>
@@ -1762,47 +1826,40 @@ templ AcceptInvitePage(vm AcceptInviteView) {
 }
 
 templ FleetPage(vm FleetView) {
-	@appLayout("Fleet — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("Allocations — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
-			Fleet
+			Allocations
 		}
 		<div class="page-header">
 			<div>
 				<h1>Allocations</h1>
-				<p class="subtitle">
-					if vm.BackendName != "" {
-						backend <code>{ vm.BackendName }</code>
-					} else {
-						no backend configured
-					}
-				</p>
+				if vm.BackendName != "" {
+					<p class="subtitle">Backend <code>{ vm.BackendName }</code></p>
+				}
 			</div>
 			if vm.Enabled {
 				<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID) + "/new") } role="button" class="btn-inline">+ Manual allocate</a>
 			}
 		</div>
 		@flashSuccess(vm.Message)
-		<section class="card">
-			<form method="get" action={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) } class="filter-form">
-				<label>
-					if vm.IncludeTerminal {
-						<input type="checkbox" name="all" value="1" checked/>
-					} else {
-						<input type="checkbox" name="all" value="1"/>
-					}
-					Include terminal (shutdown / failed)
-				</label>
-				<button type="submit" class="secondary outline btn-inline">Apply</button>
-			</form>
-		</section>
 		if !vm.Enabled {
 			<section class="card">
-				<div class="empty-state">
-					<p>No fleet backend configured.</p>
-					<p class="card-subtitle">Set <code>FLEET_BACKEND</code> (e.g. <code>agones</code>, <code>plugin:ovh</code>) and restart.</p>
-				</div>
+				@noFleetBackend()
 			</section>
 		} else {
+			<section class="card">
+				<form method="get" action={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) } class="filter-form">
+					<label>
+						if vm.IncludeTerminal {
+							<input type="checkbox" name="all" value="1" checked/>
+						} else {
+							<input type="checkbox" name="all" value="1"/>
+						}
+						Include terminal (shutdown / failed)
+					</label>
+					<button type="submit" class="secondary outline btn-inline">Apply</button>
+				</form>
+			</section>
 			<section class="card"
 				hx-get={ allocationsBasePathTpl(vm.TenantID, vm.ProjectID) + "/table?" + fleetQuery(vm) }
 				hx-trigger="every 5s"
@@ -1815,7 +1872,7 @@ templ FleetPage(vm FleetView) {
 
 templ FleetTableFragment(vm FleetView) {
 	if len(vm.Allocations) == 0 {
-		<div class="empty-state"><p>No allocations.</p></div>
+		<div class="empty-state"><p>{ emptyListText("allocations", "", vm.Page) }</p></div>
 	} else {
 		<table role="table" class="data-table">
 			<thead role="rowgroup">
@@ -1832,7 +1889,7 @@ templ FleetTableFragment(vm FleetView) {
 				for _, a := range vm.Allocations {
 					<tr role="row">
 						<td role="cell">#{ stringFromInt(a.ID) }</td>
-						<td role="cell" data-label="Status"><span class="badge badge-role">{ a.Status }</span></td>
+						<td role="cell" data-label="Status">@statusBadge(a.Status)</td>
 						<td role="cell" data-label="Region">{ a.Region }</td>
 						<td role="cell" data-label="Backend ref"><code>{ a.BackendRef }</code></td>
 						<td role="cell" data-label="Address"><code>{ a.Address }</code></td>
@@ -1843,19 +1900,20 @@ templ FleetTableFragment(vm FleetView) {
 				}
 			</tbody>
 		</table>
-		<p class="table-count">Showing { stringFromInt(int64(len(vm.Allocations))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
+		<p class="table-count">Showing { rowRange(vm.Page, fleetPageSize, len(vm.Allocations), vm.Total, vm.HasNext) }.</p>
 	}
+	@pager(pagerView{Base: allocationsBasePathTpl(vm.TenantID, vm.ProjectID), Filter: allocationsFilter(vm.IncludeTerminal), Page: vm.Page, HasNext: vm.HasNext})
 }
 
 templ FleetDetailPage(vm FleetDetailView) {
 	@appLayout("Allocation — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
-			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleet</a> / #{ stringFromInt(vm.Allocation.ID) }
+			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Allocations</a> / #{ stringFromInt(vm.Allocation.ID) }
 		}
 		<div class="page-header">
 			<div>
 				<h1>Allocation #{ stringFromInt(vm.Allocation.ID) }</h1>
-				<p class="subtitle">Backend <code>{ vm.Allocation.Backend }</code> — status <span class="badge badge-role">{ vm.Allocation.Status }</span></p>
+				<p class="subtitle">Backend <code>{ vm.Allocation.Backend }</code> — status <span class={ statusBadgeClass(vm.Allocation.Status) }>{ vm.Allocation.Status }</span></p>
 			</div>
 			if !allocationTerminal(vm.Allocation.Status) {
 				<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(vm.Allocation.ID) + "/deallocate") } role="button" class="contrast outline btn-inline">Deallocate</a>
@@ -1874,7 +1932,7 @@ templ FleetDetailPage(vm FleetDetailView) {
 templ FleetDetailFragment(vm FleetDetailView) {
 	<dl class="kv">
 		<dt>ID</dt><dd>#{ stringFromInt(vm.Allocation.ID) }</dd>
-		<dt>Status</dt><dd><span class="badge badge-role">{ vm.Allocation.Status }</span></dd>
+		<dt>Status</dt><dd>@statusBadge(vm.Allocation.Status)</dd>
 		<dt>Backend</dt><dd><code>{ vm.Allocation.Backend }</code></dd>
 		<dt>Backend ref</dt><dd><code>{ vm.Allocation.BackendRef }</code></dd>
 		<dt>Region</dt><dd>{ vm.Allocation.Region }</dd>
@@ -1897,7 +1955,7 @@ templ FleetDetailFragment(vm FleetDetailView) {
 				for _, e := range vm.Events {
 					<tr role="row">
 						<td role="cell" class="date-cell">{ timeString(e.CreatedAt) }</td>
-						<td role="cell" data-label="Status"><span class="badge">{ e.Status }</span></td>
+						<td role="cell" data-label="Status">@statusBadge(e.Status)</td>
 						<td role="cell" data-label="Address"><code>{ e.Address }</code></td>
 						<td role="cell" data-label="Error">{ e.ErrMessage }</td>
 					</tr>
@@ -1910,7 +1968,7 @@ templ FleetDetailFragment(vm FleetDetailView) {
 templ NewFleetAllocationPage(vm NewAllocationView) {
 	@appLayout("Manual allocate — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
-			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleet</a> / Manual allocate
+			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Allocations</a> / Manual allocate
 		}
 		<div class="page-header">
 			<div>
@@ -1928,7 +1986,7 @@ templ NewFleetAllocationPage(vm NewAllocationView) {
 		</div>
 		<section class="card">
 			if !vm.Enabled {
-				<p role="alert">No fleet backend configured.</p>
+				@noFleetBackend()
 			} else {
 				if len(vm.Fleets) == 0 {
 					<p role="alert">
@@ -1980,7 +2038,7 @@ templ NewFleetAllocationPage(vm NewAllocationView) {
 templ DeallocateConfirmPage(vm DeallocateConfirmView) {
 	@appLayout("Deallocate — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
-			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleet</a> / <a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(vm.Allocation.ID)) }>#{ stringFromInt(vm.Allocation.ID) }</a> / Deallocate
+			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Allocations</a> / <a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(vm.Allocation.ID)) }>#{ stringFromInt(vm.Allocation.ID) }</a> / Deallocate
 		}
 		<div class="page-header">
 			<div>
@@ -2059,12 +2117,12 @@ templ FleetBackendsPage(vm FleetBackendsView) {
 templ MatchmakerQueuePage(vm MatchmakerQueueView) {
 	@appLayout("Matchmaker — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navMatchmaker, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
-			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleet</a> / Matchmaker
+			Matchmaker
 		}
 		<div class="page-header">
 			<div>
-				<h1>Queue depth</h1>
-				<p class="subtitle">Tickets grouped by region, game mode, and status.</p>
+				<h1>Matchmaker</h1>
+				<p class="subtitle">Matchmaking tickets, grouped by region, game mode, and status.</p>
 			</div>
 		</div>
 		<section class="card"
@@ -2101,7 +2159,7 @@ templ MatchmakerTableFragment(vm MatchmakerQueueView) {
 						<td role="cell" data-label="Mode">{ b.Mode }</td>
 						<td role="cell" data-label="Region">{ b.Region }</td>
 						<td role="cell" data-label="Game mode">{ b.GameMode }</td>
-						<td role="cell" data-label="Status"><span class="badge">{ b.Status }</span></td>
+						<td role="cell" data-label="Status">@statusBadge(b.Status)</td>
 						<td role="cell" data-label="Tickets">{ stringFromInt(b.Count) }</td>
 						<td role="cell" data-label="Size">{ stringFromInt(int64(b.MinCount)) }–{ stringFromInt(int64(b.MaxCount)) }</td>
 						<td role="cell" data-label="Oldest" class="date-cell">{ timeString(b.Oldest) }</td>
@@ -2159,7 +2217,7 @@ templ PlatformUsersPage(vm PlatformUsersView) {
 					Search email
 					<input name="q" type="search" value={ vm.Search } placeholder="email contains…"/>
 				</label>
-				<button type="submit" class="btn-inline">Search</button>
+				<button type="submit" class="secondary outline btn-inline">Search</button>
 				if vm.Search != "" {
 					<a href="/v1/control-panel/admin/users" role="button" class="secondary outline btn-inline">Clear</a>
 				}
@@ -2167,7 +2225,7 @@ templ PlatformUsersPage(vm PlatformUsersView) {
 		</section>
 		<section class="card">
 			if len(vm.Users) == 0 {
-				<div class="empty-state"><p>No control panel users yet.</p></div>
+				<div class="empty-state"><p>{ emptyListText("control panel users", vm.Search, vm.Page) }</p></div>
 			} else {
 				<table role="table" class="data-table users-table">
 					<thead role="rowgroup">
@@ -2221,8 +2279,9 @@ templ PlatformUsersPage(vm PlatformUsersView) {
 						}
 					</tbody>
 				</table>
-				<p class="table-count">Showing { stringFromInt(int64(len(vm.Users))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
+				<p class="table-count">Showing { rowRange(vm.Page, platformUsersPerPage, len(vm.Users), vm.Total, vm.HasNext) }.</p>
 			}
+			@pager(pagerView{Base: "/v1/control-panel/admin/users", Filter: searchFilter(vm.Search), Page: vm.Page, HasNext: vm.HasNext})
 		</section>
 	}
 }
@@ -2243,7 +2302,7 @@ templ PlayerAccountsPage(vm PlayerAccountsView) {
 					Search email
 					<input name="q" type="search" value={ vm.Search } placeholder="email starts with…"/>
 				</label>
-				<button type="submit" class="btn-inline">Search</button>
+				<button type="submit" class="secondary outline btn-inline">Search</button>
 				if vm.Search != "" {
 					<a href="/v1/control-panel/admin/player-accounts" role="button" class="secondary outline btn-inline">Clear</a>
 				}
@@ -2251,7 +2310,7 @@ templ PlayerAccountsPage(vm PlayerAccountsView) {
 		</section>
 		<section class="card">
 			if len(vm.Accounts) == 0 {
-				<div class="empty-state"><p>No player accounts found.</p></div>
+				<div class="empty-state"><p>{ emptyListText("player accounts", vm.Search, 1) }</p></div>
 			} else {
 				<table role="table" class="data-table">
 					<thead role="rowgroup">
@@ -2290,6 +2349,9 @@ templ PlayerAccountsPage(vm PlayerAccountsView) {
 						}
 					</tbody>
 				</table>
+				if vm.HasMore {
+					<p class="table-count">Showing the first { stringFromInt(playerAccountsSearchLimit) }. Search to find other accounts.</p>
+				}
 			}
 		</section>
 	}
@@ -2300,7 +2362,8 @@ templ PlayerAccountDetailPage(vm PlayerAccountDetailView) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Account Tenants</a> / <a href="/v1/control-panel/admin/player-accounts">Player accounts</a> / { vm.Email }</div>
 		<div class="page-header">
 			<div>
-				<h1>{ vm.Email }</h1>
+				{{ local, domain := emailLineBreak(vm.Email) }}
+				<h1>{ local }<wbr/>{ domain }</h1>
 				<p class="subtitle">
 					if vm.DisplayName != "" {
 						{ vm.DisplayName } —
@@ -2378,10 +2441,7 @@ templ NoFleetBackendPage(vm NoFleetBackendView) {
 			</div>
 		</div>
 		<section class="card">
-			<div class="empty-state">
-				<p>No fleet backend configured.</p>
-				<p class="card-subtitle">Set <code>FLEET_BACKEND</code> (e.g. <code>agones</code>, <code>plugin:ovh</code>) and restart.</p>
-			</div>
+			@noFleetBackend()
 		</section>
 	}
 }
@@ -2393,9 +2453,12 @@ templ FleetsListPage(vm FleetsListView) {
 		}
 		<div class="page-header">
 			<div>
-				<h1>Fleet templates</h1>
+				<h1>Fleets</h1>
 				<p class="subtitle">
-					Operator-defined recipes that allocations are drawn from. Configured backend: <code>{ vm.BackendConfigured }</code>.
+					Templates that allocations start from.
+					if vm.BackendConfigured != "" {
+						Configured backend: <code>{ vm.BackendConfigured }</code>.
+					}
 				</p>
 			</div>
 			if vm.Enabled {
@@ -2405,7 +2468,7 @@ templ FleetsListPage(vm FleetsListView) {
 		@flashSuccess(vm.Message)
 		<section class="card">
 			if !vm.Enabled {
-				<p role="alert">No fleet backend configured. Set <code>FLEET_BACKEND</code> in the server environment.</p>
+				@noFleetBackend()
 			} else if len(vm.Fleets) == 0 {
 				<p>No fleet templates yet. <a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/new") }>Create your first fleet</a>.</p>
 			} else {
@@ -2865,324 +2928,330 @@ templ leaderboardSortOrderField(sortOrder string, fieldErrors map[string]string)
 templ TenantSettingsPage(vm TenantSettingsView) {
 	@appLayout("Account Tenant settings — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenantSettings, TenantID: vm.TenantID, IsPlatformAdmin: vm.IsPlatformAdmin}) {
 		@breadcrumb() {
-			Settings
+			Account Tenant settings
 		}
 		<div class="page-header">
 			<div>
-				<h1>Settings</h1>
+				<h1>Account Tenant settings</h1>
 			</div>
 		</div>
+		@settingsTabs("Account Tenant settings", tenantSettingsTabs(vm.TenantID), vm.Tab)
 		@flashSuccess(vm.Message)
-		<section class="card">
-			<h2>Account Tenant</h2>
-			<dl class="kv">
-				<dt>Account Tenant ID</dt>
-				<dd>{ stringFromInt(vm.TenantID) }</dd>
-				<dt>Name</dt>
-				<dd>{ vm.TenantName }</dd>
-				<dt>Tier</dt>
-				<dd>{ vm.Tier }</dd>
-			</dl>
-			if vm.IsPlatformAdmin {
-				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/tier") } class="settings-form" data-confirm="Change this Account Tenant's tier?">
-					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-					<label>
-						Tier
-						<select name="tier" required>
-							<option value="0" selected?={ vm.TierClass == 0 }>tier_0</option>
-							<option value="1" selected?={ vm.TierClass == 1 }>tier_1</option>
-							<option value="2" selected?={ vm.TierClass == 2 }>tier_2</option>
-							<option value="3" selected?={ vm.TierClass == 3 }>tier_3</option>
-						</select>
-					</label>
-					<button type="submit" class="btn-inline">Save tier</button>
-				</form>
-				if len(vm.AdminFeatureGrants) > 0 {
-					<h3>Feature grants</h3>
-					<table role="table" class="data-table">
-						<thead role="rowgroup">
-							<tr role="row">
-								<th role="columnheader">Feature</th>
-								<th role="columnheader">Status</th>
-								<th role="columnheader"></th>
-							</tr>
-						</thead>
-						<tbody role="rowgroup">
-							for _, f := range vm.AdminFeatureGrants {
-								<tr role="row">
-									<td role="cell">{ f.Label }</td>
-									<td role="cell" data-label="Status">
-										@boolBadge(f.Enabled)
-										if !f.Enabled && !f.EnvAllowed {
-											<span class="muted">(server switch off)</span>
-										}
-									</td>
-									<td role="cell" class="actions-cell">
-										if f.Enabled || f.EnvAllowed {
-										<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/features") } data-confirm="Change this Account Tenant's feature grant?">
-												<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-												<input type="hidden" name="feature" value={ f.Value }/>
-												if f.Enabled {
-													<input type="hidden" name="enabled" value="off"/>
-													<button type="submit" class="secondary outline btn-inline">Disable</button>
-												} else {
-													<input type="hidden" name="enabled" value="on"/>
-													<button type="submit" class="secondary outline btn-inline">Enable</button>
-												}
-											</form>
-										}
-									</td>
-								</tr>
-							}
-						</tbody>
-					</table>
-				}
-			}
-			<p><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits") }>Invite quotas &amp; rate limits →</a></p>
-		</section>
-		<section class="card">
-			<h2>Custom token sign-in</h2>
-			<p class="card-subtitle">Your backend signs player tokens with its private key (Ed25519 or RSA); GG Scale verifies them against this public key on <code>POST /v1/auth/custom-token</code>. The private key never leaves your backend.</p>
-			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/custom-token") } class="settings-form">
-				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-				<label for="custom-token-public-key">Public key (PEM)</label>
-				if vm.CustomTokenPublicKey == "" {
-					<textarea id="custom-token-public-key" name="custom_token_public_key" rows="6" spellcheck="false" placeholder="not configured — paste a PEM public key to enable" aria-describedby="custom-token-key-help custom_token_public_key-error"></textarea>
-				} else {
-					<textarea id="custom-token-public-key" name="custom_token_public_key" rows="6" spellcheck="false" aria-describedby="custom-token-key-help custom_token_public_key-error">{ vm.CustomTokenPublicKey }</textarea>
-				}
-				<small id="custom-token-key-help">Generate a keypair with <code>openssl genpkey -algorithm ed25519 -out private.pem</code> then <code>openssl pkey -in private.pem -pubout</code>. Save an empty value to disable custom-token sign-in.</small>
-				@fieldError(vm.FieldErrors, "custom_token_public_key")
-				<button type="submit" class="btn-inline">Save signing key</button>
-			</form>
-		</section>
-		<section class="card">
-			<h2>Account Tenant status</h2>
-			if vm.Disabled {
-				<p role="alert">This Account Tenant is disabled. API keys do not resolve and players cannot play.</p>
-				if vm.DisabledBy == "platform" && !vm.IsPlatformAdmin {
-					<p class="muted">Disabled by the platform. Contact support to re-enable it.</p>
-				} else {
-					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/enable") } data-confirm="Re-enable this Account Tenant? API keys and player traffic resume within 30 seconds.">
+		switch vm.Tab {
+			case settingsTabCustomToken:
+				<section class="card">
+					<h2>Custom token sign-in</h2>
+					<p class="card-subtitle">Your backend signs player tokens with its private key (Ed25519 or RSA); GG Scale verifies them against this public key on <code>POST /v1/auth/custom-token</code>. The private key never leaves your backend.</p>
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/custom-token") } class="settings-form">
 						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-						<button type="submit" class="btn-inline">Re-enable Account Tenant</button>
-					</form>
-				}
-			} else {
-				<p class="card-subtitle">
-					Disabling blocks the Account Tenant's API keys and all player traffic.
-					Control-panel access stays, so you can re-enable or export data later.
-				</p>
-				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/disable") } data-confirm="Disable this Account Tenant? API keys and player traffic stop within 30 seconds.">
-					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-					<button type="submit" class="contrast outline btn-inline">Disable Account Tenant</button>
-				</form>
-			}
-		</section>
-		if vm.QuotasEnforced {
-			<section class="card">
-				<h2>Object storage</h2>
-				if vm.StorageWarn {
-					<p role="alert">
-						Using { vm.StorageUsedLabel } of { vm.StorageLimitLabel } ({ stringFromInt(int64(vm.StoragePercent)) }%).
-						New writes are blocked at 100%. Request a tier upgrade to raise the limit.
-					</p>
-				} else if vm.StorageLimitBytes < 0 {
-					<p>Using { vm.StorageUsedLabel } of { vm.StorageLimitLabel }.</p>
-				} else {
-					<p>Using { vm.StorageUsedLabel } of { vm.StorageLimitLabel } ({ stringFromInt(int64(vm.StoragePercent)) }%).</p>
-				}
-			</section>
-		}
-		<section class="card">
-			<h2>Plan &amp; feature requests</h2>
-			if vm.BillingUpgradeURL != "" && vm.BillingUpgradeToken != "" {
-				<p class="card-subtitle">Manage your plan and subscription through billing.</p>
-				<p><a href={ templ.URL(vm.BillingUpgradeURL + "?t=" + vm.BillingUpgradeToken) } target="_blank" rel="noopener">Upgrade →</a></p>
-				if vm.TierClass > 0 && vm.BillingPortalURL != "" {
-					<p><a href={ templ.URL(vm.BillingPortalURL) } target="_blank" rel="noopener">Manage subscription →</a></p>
-				}
-			} else {
-				<p class="card-subtitle">Request a tier upgrade or a feature grant. A platform admin reviews each request; approvals apply automatically.</p>
-				if vm.CanRequestUpgrade {
-					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/change-requests") } class="settings-form">
-						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-						<input type="hidden" name="kind" value="tier_upgrade"/>
-						<label>
-							Upgrade to
-							<select name="requested_tier" required>
-								for _, opt := range vm.UpgradeTargets {
-									<option value={ opt.Value }>{ opt.Label }</option>
-								}
-							</select>
-						</label>
-						<label>
-							Note <span class="muted">(optional)</span>
-							<input name="note"/>
-						</label>
-						<button type="submit" class="btn-inline">Request tier upgrade</button>
-					</form>
-				}
-				if len(vm.FeatureOptions) > 0 {
-					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/change-requests") } class="settings-form">
-						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-						<input type="hidden" name="kind" value="feature"/>
-						<label>
-							Feature
-							<select name="feature" required>
-								for _, opt := range vm.FeatureOptions {
-									<option value={ opt.Value }>{ opt.Label }</option>
-								}
-							</select>
-						</label>
-						<label>
-							Note <span class="muted">(optional)</span>
-							<input name="note"/>
-						</label>
-						<button type="submit" class="btn-inline">Request feature</button>
-					</form>
-				}
-				<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/change-requests") } class="settings-form">
-					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-					<input type="hidden" name="kind" value="quota_override"/>
-					<label>
-						Quota
-						<select name="axis" required>
-							for _, opt := range vm.QuotaAxisOptions {
-								<option value={ opt.Value }>{ opt.Label }</option>
-							}
-						</select>
-					</label>
-					<label>
-						Requested limit
-						<input name="requested_limit" type="number" step="1" min="-1" required/>
-					</label>
-					<label>
-						Note <span class="muted">(optional)</span>
-						<input name="note"/>
-					</label>
-					<button type="submit" class="btn-inline">Request quota change</button>
-				</form>
-			}
-			if len(vm.ChangeRequests) > 0 {
-				<h3>Your requests</h3>
-				<table role="table" class="data-table">
-					<thead role="rowgroup"><tr role="row"><th role="columnheader">Type</th><th role="columnheader">Detail</th><th role="columnheader">Note</th><th role="columnheader">Status</th><th role="columnheader">Reason</th></tr></thead>
-					<tbody role="rowgroup">
-						for _, req := range vm.ChangeRequests {
-							<tr role="row">
-								<td role="cell">{ req.Kind }</td>
-								<td role="cell" data-label="Detail">{ req.Detail }</td>
-								<td role="cell" data-label="Note">{ req.Note }</td>
-								<td role="cell" data-label="Status">{ req.Status }</td>
-								<td role="cell" data-label="Reason">
-									if req.Status == "denied" && req.ReviewReason != "" {
-										{ req.ReviewReason }
-									} else {
-										—
-									}
-								</td>
-							</tr>
+						<label for="custom-token-public-key">Public key (PEM)</label>
+						if vm.CustomTokenPublicKey == "" {
+							<textarea id="custom-token-public-key" name="custom_token_public_key" rows="6" spellcheck="false" placeholder="not configured — paste a PEM public key to enable" aria-describedby="custom-token-key-help custom_token_public_key-error"></textarea>
+						} else {
+							<textarea id="custom-token-public-key" name="custom_token_public_key" rows="6" spellcheck="false" aria-describedby="custom-token-key-help custom_token_public_key-error">{ vm.CustomTokenPublicKey }</textarea>
 						}
-					</tbody>
-				</table>
-			}
-		</section>
+						<small id="custom-token-key-help">Generate a keypair with <code>openssl genpkey -algorithm ed25519 -out private.pem</code> then <code>openssl pkey -in private.pem -pubout</code>. Save an empty value to disable custom-token sign-in.</small>
+						@fieldError(vm.FieldErrors, "custom_token_public_key")
+						<button type="submit" class="btn-inline">Save signing key</button>
+					</form>
+				</section>
+			case settingsTabPlan:
+				if vm.QuotasEnforced {
+					<section class="card">
+						<h2>Object storage</h2>
+						if vm.StorageWarn {
+							<p role="alert">
+								Using { vm.StorageUsedLabel } of { vm.StorageLimitLabel } ({ stringFromInt(int64(vm.StoragePercent)) }%).
+								New writes are blocked at 100%. Request a tier upgrade to raise the limit.
+							</p>
+						} else if vm.StorageLimitBytes < 0 {
+							<p>Using { vm.StorageUsedLabel } of { vm.StorageLimitLabel }.</p>
+						} else {
+							<p>Using { vm.StorageUsedLabel } of { vm.StorageLimitLabel } ({ stringFromInt(int64(vm.StoragePercent)) }%).</p>
+						}
+					</section>
+				}
+				<section class="card">
+					<h2>Plan and feature requests</h2>
+					if vm.BillingUpgradeURL != "" && vm.BillingUpgradeToken != "" {
+						<p class="card-subtitle">Manage your plan and subscription through billing.</p>
+						<p><a href={ templ.URL(vm.BillingUpgradeURL + "?t=" + vm.BillingUpgradeToken) } target="_blank" rel="noopener">Upgrade</a></p>
+						if vm.TierClass > 0 && vm.BillingPortalURL != "" {
+							<p><a href={ templ.URL(vm.BillingPortalURL) } target="_blank" rel="noopener">Manage subscription</a></p>
+						}
+					} else {
+						<p class="card-subtitle">Request a tier upgrade or a feature grant. A platform admin reviews each request; approvals apply automatically.</p>
+						if vm.CanRequestUpgrade {
+							<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/change-requests") } class="settings-form">
+								<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+								<input type="hidden" name="kind" value="tier_upgrade"/>
+								<label>
+									Upgrade to
+									<select name="requested_tier" required>
+										for _, opt := range vm.UpgradeTargets {
+											<option value={ opt.Value }>{ opt.Label }</option>
+										}
+									</select>
+								</label>
+								<label>
+									Note <span class="muted">(optional)</span>
+									<input name="note"/>
+								</label>
+								<button type="submit" class="btn-inline">Request tier upgrade</button>
+							</form>
+						}
+						if len(vm.FeatureOptions) > 0 {
+							<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/change-requests") } class="settings-form">
+								<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+								<input type="hidden" name="kind" value="feature"/>
+								<label>
+									Feature
+									<select name="feature" required>
+										for _, opt := range vm.FeatureOptions {
+											<option value={ opt.Value }>{ opt.Label }</option>
+										}
+									</select>
+								</label>
+								<label>
+									Note <span class="muted">(optional)</span>
+									<input name="note"/>
+								</label>
+								<button type="submit" class="btn-inline">Request feature</button>
+							</form>
+						}
+						<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/change-requests") } class="settings-form">
+							<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+							<input type="hidden" name="kind" value="quota_override"/>
+							<label>
+								Quota
+								<select name="axis" required>
+									for _, opt := range vm.QuotaAxisOptions {
+										<option value={ opt.Value }>{ opt.Label }</option>
+									}
+								</select>
+							</label>
+							<label>
+								Requested limit
+								<input name="requested_limit" type="number" step="1" min="-1" required/>
+							</label>
+							<label>
+								Note <span class="muted">(optional)</span>
+								<input name="note"/>
+							</label>
+							<button type="submit" class="btn-inline">Request quota change</button>
+						</form>
+					}
+					if len(vm.ChangeRequests) > 0 {
+						<h3>Your requests</h3>
+						<table role="table" class="data-table">
+							<thead role="rowgroup"><tr role="row"><th role="columnheader">Type</th><th role="columnheader">Detail</th><th role="columnheader">Note</th><th role="columnheader">Status</th><th role="columnheader">Reason</th></tr></thead>
+							<tbody role="rowgroup">
+								for _, req := range vm.ChangeRequests {
+									<tr role="row">
+										<td role="cell">{ req.Kind }</td>
+										<td role="cell" data-label="Detail">{ req.Detail }</td>
+										<td role="cell" data-label="Note">{ req.Note }</td>
+										<td role="cell" data-label="Status">@statusBadge(req.Status)</td>
+										<td role="cell" data-label="Reason">
+											if req.Status == "denied" && req.ReviewReason != "" {
+												{ req.ReviewReason }
+											} else {
+												—
+											}
+										</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					}
+				</section>
+			default:
+				<section class="card">
+					<h2>Account Tenant</h2>
+					<dl class="kv">
+						<dt>Account Tenant ID</dt>
+						<dd>{ stringFromInt(vm.TenantID) }</dd>
+						<dt>Name</dt>
+						<dd>{ vm.TenantName }</dd>
+						<dt>Tier</dt>
+						<dd>{ vm.Tier }</dd>
+					</dl>
+					if vm.IsPlatformAdmin {
+						<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/tier") } class="settings-form" data-confirm="Change this Account Tenant's tier?">
+							<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+							<label>
+								Tier
+								<select name="tier" required>
+									<option value="0" selected?={ vm.TierClass == 0 }>tier_0</option>
+									<option value="1" selected?={ vm.TierClass == 1 }>tier_1</option>
+									<option value="2" selected?={ vm.TierClass == 2 }>tier_2</option>
+									<option value="3" selected?={ vm.TierClass == 3 }>tier_3</option>
+								</select>
+							</label>
+							<button type="submit" class="btn-inline">Save tier</button>
+						</form>
+						if len(vm.AdminFeatureGrants) > 0 {
+							<h3>Feature grants</h3>
+							<table role="table" class="data-table">
+								<thead role="rowgroup">
+									<tr role="row">
+										<th role="columnheader">Feature</th>
+										<th role="columnheader">Status</th>
+										<th role="columnheader"></th>
+									</tr>
+								</thead>
+								<tbody role="rowgroup">
+									for _, f := range vm.AdminFeatureGrants {
+										<tr role="row">
+											<td role="cell">{ f.Label }</td>
+											<td role="cell" data-label="Status">
+												@boolBadge(f.Enabled)
+												if !f.Enabled && !f.EnvAllowed {
+													<span class="muted">(server switch off)</span>
+												}
+											</td>
+											<td role="cell" class="actions-cell">
+												if f.Enabled || f.EnvAllowed {
+												<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/features") } data-confirm="Change this Account Tenant's feature grant?">
+														<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+														<input type="hidden" name="feature" value={ f.Value }/>
+														if f.Enabled {
+															<input type="hidden" name="enabled" value="off"/>
+															<button type="submit" class="contrast outline btn-inline">Disable</button>
+														} else {
+															<input type="hidden" name="enabled" value="on"/>
+															<button type="submit" class="secondary outline btn-inline">Enable</button>
+														}
+													</form>
+												}
+											</td>
+										</tr>
+									}
+								</tbody>
+							</table>
+						}
+					}
+					<p><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits") }>View limits</a></p>
+				</section>
+				<section class="card">
+					<h2>Account Tenant status</h2>
+					if vm.Disabled {
+						<p role="alert">This Account Tenant is disabled. API keys do not resolve and players cannot play.</p>
+						if vm.DisabledBy == "platform" && !vm.IsPlatformAdmin {
+							<p class="muted">Disabled by the platform. Contact support to re-enable it.</p>
+						} else {
+							<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/enable") } data-confirm="Re-enable this Account Tenant? API keys and player traffic resume within 30 seconds.">
+								<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+								<button type="submit" class="btn-inline">Re-enable Account Tenant</button>
+							</form>
+						}
+					} else {
+						<p class="card-subtitle">
+							Disabling blocks the Account Tenant's API keys and all player traffic.
+							Control-panel access stays, so you can re-enable or export data later.
+						</p>
+						<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/disable") } data-confirm="Disable this Account Tenant? API keys and player traffic stop within 30 seconds.">
+							<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+							<button type="submit" class="contrast outline btn-inline">Disable Account Tenant</button>
+						</form>
+					}
+				</section>
+		}
 	}
 }
 
 templ ProjectSettingsPage(vm ProjectSettingsView) {
 	@appLayout("Game Project settings — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjectSettings, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
-			Settings
+			Game Project settings
 		}
 		<div class="page-header">
 			<div>
-				<h1>Settings</h1>
+				<h1>Game Project settings</h1>
 			</div>
 		</div>
+		@settingsTabs("Game Project settings", projectSettingsTabs(vm.TenantID, vm.ProjectID, vm.ManagementAPIEnabled), vm.Tab)
 		@flashSuccess(vm.Message)
-		<section class="card">
-			<h2>Remote config</h2>
-			<p class="card-subtitle">JSON values fetched by game clients from <code>GET /v1/config</code>. Changes take effect on the next fetch without a server restart.</p>
-			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/config") } class="settings-form">
-				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-				<label for="remote-config">Config JSON</label>
-				<textarea id="remote-config" name="config" rows="14" spellcheck="false" aria-describedby="config-help config-error">{ vm.RemoteConfig }</textarea>
-				<small id="config-help">A top-level JSON object, up to 64 KiB. Both publishable and secret Game Project keys can read it.</small>
-				@fieldError(vm.FieldErrors, "config")
-				<button type="submit" class="btn-inline">Save remote config</button>
-			</form>
-			@revisionHistory(vm.CSRFToken, "/v1/control-panel/tenants/"+stringFromInt(vm.TenantID)+"/projects/"+stringFromInt(vm.ProjectID)+"/config/rollback", vm.RemoteConfigRevisions, "")
-		</section>
-		<section class="card">
-			<h2>Allowed browser origins</h2>
-			<p class="card-subtitle">Origins of web builds of your game (for example <code>https://html-classic.itch.zone</code> or <code>http://localhost:5173</code>) that may call the API from a browser. The API key is still required.</p>
-			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/allowed-origins") } class="settings-form">
-				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-				<label for="allowed-origins">Origins, one per line</label>
-				<textarea id="allowed-origins" name="origins" rows="5" spellcheck="false" aria-describedby="origins-help origins-error">{ vm.AllowedOrigins }</textarea>
-				<small id="origins-help">Use scheme://host or scheme://host:port, with no path and no wildcard. At most { stringFromInt(int64(vm.MaxAllowedOrigins)) } origins. Each server uses a new list within { vm.OriginDelay }.</small>
-				@fieldError(vm.FieldErrors, "origins")
-				<button type="submit" class="btn-inline">Save origins</button>
-			</form>
-		</section>
-		if vm.ManagementAPIEnabled {
-			<section class="card">
-				<h2>Management tokens</h2>
-				<p class="card-subtitle">Tokens that let a coding agent or a script find setup problems in this Game Project and, with write scopes, change its settings. A token works for the MCP endpoint and for the <code>/v1/project</code> API.</p>
-				<a href={ templ.URL(managementTokensPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Manage tokens</a>
-			</section>
+		switch vm.Tab {
+			case settingsTabRemoteConfig:
+				<section class="card">
+					<h2>Remote config</h2>
+					<p class="card-subtitle">JSON values fetched by game clients from <code>GET /v1/config</code>. Changes take effect on the next fetch without a server restart.</p>
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/config") } class="settings-form">
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<label for="remote-config">Config JSON</label>
+						<textarea id="remote-config" name="config" rows="14" spellcheck="false" aria-describedby="config-help config-error">{ vm.RemoteConfig }</textarea>
+						<small id="config-help">A top-level JSON object, up to 64 KiB. Both publishable and secret Game Project keys can read it.</small>
+						@fieldError(vm.FieldErrors, "config")
+						<button type="submit" class="btn-inline">Save remote config</button>
+					</form>
+					@revisionHistory(vm.CSRFToken, "/v1/control-panel/tenants/"+stringFromInt(vm.TenantID)+"/projects/"+stringFromInt(vm.ProjectID)+"/config/rollback", vm.RemoteConfigRevisions, "")
+				</section>
+			case settingsTabOrigins:
+				<section class="card">
+					<h2>Allowed browser origins</h2>
+					<p class="card-subtitle">Origins of web builds of your game (for example <code>https://html-classic.itch.zone</code> or <code>http://localhost:5173</code>) that may call the API from a browser. The API key is still required.</p>
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/allowed-origins") } class="settings-form">
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<label for="allowed-origins">Origins, one per line</label>
+						<textarea id="allowed-origins" name="origins" rows="5" spellcheck="false" aria-describedby="origins-help origins-error">{ vm.AllowedOrigins }</textarea>
+						<small id="origins-help">Use scheme://host or scheme://host:port, with no path and no wildcard. At most { stringFromInt(int64(vm.MaxAllowedOrigins)) } origins. Each server uses a new list within { vm.OriginDelay }.</small>
+						@fieldError(vm.FieldErrors, "origins")
+						<button type="submit" class="btn-inline">Save origins</button>
+					</form>
+				</section>
+			case settingsTabSteam:
+				<section class="card">
+					<h2>Steam sign-in</h2>
+					<p class="card-subtitle">Lets game clients exchange a Steam session ticket for a session via <code>POST /v1/auth/steam</code>. Off until both fields are set.</p>
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/steam-auth") } class="settings-form">
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<label for="steam-app-id">App ID</label>
+						<input id="steam-app-id" name="steam_app_id" type="text" inputmode="numeric" value={ vm.SteamAppID } aria-describedby="steam-app-id-help"/>
+						<small id="steam-app-id-help">The numeric Steam App ID of your game.</small>
+						@fieldError(vm.FieldErrors, "steam_app_id")
+						<label for="steam-web-api-key">Publisher Web API key</label>
+						if vm.SteamKeyConfigured {
+							<input id="steam-web-api-key" name="steam_web_api_key" type="password" autocomplete="off" placeholder="configured — leave blank to keep" aria-describedby="steam-key-help"/>
+						} else {
+							<input id="steam-web-api-key" name="steam_web_api_key" type="password" autocomplete="off" placeholder="not configured" aria-describedby="steam-key-help"/>
+						}
+						<small id="steam-key-help">From partner.steamgames.com. Stored encrypted, shown never; enter a value only to set or replace it.</small>
+						@fieldError(vm.FieldErrors, "steam_web_api_key")
+						<label class="checkbox-label"><input type="checkbox" name="steam_clear" value="1"/> Disable Steam sign-in and delete the stored key</label>
+						<button type="submit" class="btn-inline">Save Steam settings</button>
+					</form>
+				</section>
+			default:
+				<section class="card">
+					<h2>Game Project</h2>
+					<dl class="kv">
+						<dt>Game Project ID</dt>
+						<dd>{ stringFromInt(vm.ProjectID) }</dd>
+						<dt>Name</dt>
+						<dd>{ vm.ProjectName }</dd>
+						<dt>Created</dt>
+						<dd>{ timeString(vm.CreatedAt) }</dd>
+					</dl>
+				</section>
+				<section class="card">
+					<h2>Invite quotas</h2>
+					<p class="card-subtitle">
+						Per Game Project caps on invites sent. Blank = default ({ rlNum(vm.DefaultInviterHour) }/inviter/hour, { rlNum(vm.DefaultDomainDay) }/Game Project/day).
+					</p>
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/projects/" + stringFromInt(vm.ProjectID) + "/invites") } class="settings-form">
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<input type="hidden" name="return" value={ returnProjectSettings }/>
+						<label>Invites / inviter / hour
+							<input name="inviter_per_hour" type="number" step="any" min="0" value={ rlValue(vm.InviterPerHour) } placeholder={ rlNum(vm.DefaultInviterHour) }/>
+						</label>
+						<label>Invites / Game Project / day
+							<input name="domain_per_day" type="number" step="any" min="0" value={ rlValue(vm.DomainPerDay) } placeholder={ rlNum(vm.DefaultDomainDay) }/>
+						</label>
+						<button type="submit" class="btn-inline">Save quotas</button>
+					</form>
+				</section>
 		}
-		<section class="card">
-			<h2>Steam sign-in</h2>
-			<p class="card-subtitle">Lets game clients exchange a Steam session ticket for a session via <code>POST /v1/auth/steam</code>. Off until both fields are set.</p>
-			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/steam-auth") } class="settings-form">
-				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-				<label for="steam-app-id">App ID</label>
-				<input id="steam-app-id" name="steam_app_id" type="text" inputmode="numeric" value={ vm.SteamAppID } aria-describedby="steam-app-id-help"/>
-				<small id="steam-app-id-help">The numeric Steam App ID of your game.</small>
-				@fieldError(vm.FieldErrors, "steam_app_id")
-				<label for="steam-web-api-key">Publisher Web API key</label>
-				if vm.SteamKeyConfigured {
-					<input id="steam-web-api-key" name="steam_web_api_key" type="password" autocomplete="off" placeholder="configured — leave blank to keep" aria-describedby="steam-key-help"/>
-				} else {
-					<input id="steam-web-api-key" name="steam_web_api_key" type="password" autocomplete="off" placeholder="not configured" aria-describedby="steam-key-help"/>
-				}
-				<small id="steam-key-help">From partner.steamgames.com. Stored encrypted, shown never; enter a value only to set or replace it.</small>
-				@fieldError(vm.FieldErrors, "steam_web_api_key")
-				<label class="checkbox-label"><input type="checkbox" name="steam_clear" value="1"/> Disable Steam sign-in and delete the stored key</label>
-				<button type="submit" class="btn-inline">Save Steam settings</button>
-			</form>
-		</section>
-		<section class="card">
-			<h2>Invite quotas</h2>
-			<p class="card-subtitle">
-				Per Game Project caps on invites sent. Blank = default ({ rlNum(vm.DefaultInviterHour) }/inviter/hour, { rlNum(vm.DefaultDomainDay) }/Game Project/day).
-			</p>
-			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/rate-limits/projects/" + stringFromInt(vm.ProjectID) + "/invites") } class="settings-form">
-				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-				<input type="hidden" name="return" value={ returnProjectSettings }/>
-				<label>Invites / inviter / hour
-					<input name="inviter_per_hour" type="number" step="any" min="0" value={ rlValue(vm.InviterPerHour) } placeholder={ rlNum(vm.DefaultInviterHour) }/>
-				</label>
-				<label>Invites / Game Project / day
-					<input name="domain_per_day" type="number" step="any" min="0" value={ rlValue(vm.DomainPerDay) } placeholder={ rlNum(vm.DefaultDomainDay) }/>
-				</label>
-				<button type="submit" class="btn-inline">Save quotas</button>
-			</form>
-		</section>
-		<section class="card">
-			<h2>Game Project</h2>
-			<dl class="kv">
-				<dt>Game Project ID</dt>
-				<dd>{ stringFromInt(vm.ProjectID) }</dd>
-				<dt>Name</dt>
-				<dd>{ vm.ProjectName }</dd>
-				<dt>Created</dt>
-				<dd>{ timeString(vm.CreatedAt) }</dd>
-			</dl>
-		</section>
 	}
 }
 
@@ -3242,7 +3311,7 @@ templ ServerSettingsPage(vm ServerSettingsView) {
 				<dt>Leaderboards per Game Project</dt>
 				<dd>{ stringFromInt(int64(vm.Snapshot.LeaderboardMaxPerProject)) }</dd>
 			</dl>
-			<p class="card-subtitle">LEADERBOARD_MAX_PER_PROJECT. Always applies. A platform admin can change it for one Account Tenant on its rate-limits page.</p>
+			<p class="card-subtitle">LEADERBOARD_MAX_PER_PROJECT. Always applies. A platform admin can change it for one Account Tenant on its Limits page.</p>
 		</section>
 		if vm.Snapshot.FeatureManagementAPIEnabled {
 			<section class="card">
@@ -3350,21 +3419,21 @@ templ revisionHistory(csrf, action string, revs []RevisionView, note string) {
 templ ManagementTokensPage(vm ManagementTokensView) {
 	@appLayout("Management tokens — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjectSettings, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
-			<a href={ templ.URL(projectSettingsPathTpl(vm.TenantID, vm.ProjectID)) }>Settings</a> / Management tokens
+			Game Project settings
 		}
 		<div class="page-header">
 			<div>
-				<h1>Management tokens</h1>
-				<p class="subtitle">Let a coding agent (Claude Code, Cursor, Codex) or a script find setup problems in this Game Project and, with write scopes, change remote config, leaderboards, publishable API keys, and browser origins. A token works for the MCP endpoint (<code>/mcp</code>) and for the <code>/v1/project</code> API. It works for this Game Project only, and never has more rights than the person who created it.</p>
+				<h1>Game Project settings</h1>
 			</div>
 		</div>
+		@settingsTabs("Game Project settings", projectSettingsTabs(vm.TenantID, vm.ProjectID, true), settingsTabTokens)
 		@flashSuccess(vm.Message)
 		if vm.NewToken != "" {
 			<section class="color-block color-block--lime">
 				<p class="reveal-warning">Store this token now. It will not be shown again.</p>
 				<dl class="kv">
 					<dt>Token</dt>
-					<dd><code>{ vm.NewToken }</code></dd>
+					<dd>@copyValue(vm.NewToken)</dd>
 				</dl>
 				<p>Access: { vm.NewTokenAccess }</p>
 				<p>Example for Claude Code:</p>
@@ -3372,7 +3441,8 @@ templ ManagementTokensPage(vm ManagementTokensView) {
 			</section>
 		}
 		<section class="card">
-			<h2>New token</h2>
+			<h2>New management token</h2>
+			<p class="card-subtitle">For a coding agent or a script that checks or changes this Game Project, through <code>/mcp</code> or <code>/v1/project</code>. A token never has more rights than the person who created it.</p>
 			@errorAlert(vm.Error)
 			if vm.RiskyNotice != "" {
 				<p role="status">A link checked risky access in this form: { vm.RiskyNotice } Read it before you create the token. Uncheck the box if you do not want it.</p>
@@ -3434,8 +3504,8 @@ templ ManagementTokensPage(vm ManagementTokensView) {
 				</div>
 				<p>
 					Quick fill:
-					<a href={ templ.URL(managementTokensPath(vm.TenantID, vm.ProjectID) + "?fill=read_only") } role="button" class="secondary outline btn-inline">Read only</a>
-					<a href={ templ.URL(managementTokensPath(vm.TenantID, vm.ProjectID) + "?fill=read_write") } role="button" class="secondary outline btn-inline">Read and write</a>
+					<a href={ templ.URL(managementTokensPath(vm.TenantID, vm.ProjectID) + "?fill=read_only") } role="button" data-fill="read" class="secondary outline btn-inline">Read only</a>
+					<a href={ templ.URL(managementTokensPath(vm.TenantID, vm.ProjectID) + "?fill=read_write") } role="button" data-fill="write" class="secondary outline btn-inline">Read and write</a>
 				</p>
 				if len(vm.Risky) > 0 {
 					<fieldset>
@@ -3454,7 +3524,9 @@ templ ManagementTokensPage(vm ManagementTokensView) {
 						}
 					</fieldset>
 				}
-				<button type="submit" class="btn-inline">Create token</button>
+				<div class="form-actions">
+					<button type="submit" class="btn-inline">Create token</button>
+				</div>
 			</form>
 		</section>
 		<section class="card">

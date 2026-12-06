@@ -311,7 +311,7 @@ SELECT
     (SELECT COUNT(*)::bigint FROM control_panel_memberships m WHERE m.control_panel_user_id = u.id) AS tenant_count
 FROM control_panel_users u
 WHERE (sqlc.narg(email_filter)::text IS NULL OR u.email::text ILIKE '%' || sqlc.narg(email_filter)::text || '%')
-ORDER BY u.created_at DESC
+ORDER BY u.created_at DESC, u.id DESC
 LIMIT sqlc.arg(lim) OFFSET sqlc.arg(off);
 
 -- name: CountControlPanelUsersForPlatformAdmin :one
