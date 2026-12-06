@@ -109,17 +109,24 @@ func TestTurnstile_should_refuse_every_checked_form_without_a_token(t *testing.T
 	assert.Empty(t, rec.Snapshot())
 }
 
-// The token for the action on the page passes and reaches the password check
-// (401 for an unknown account); a token for another action does not.
+// The widget sends the named action, and a token for it passes and reaches the
+// password check (401 for an unknown account); a token for another action does
+// not. The names are literals so a wrong constant fails the test.
 func TestTurnstile_login_should_accept_only_the_action_its_widget_sends(t *testing.T) {
 	c := startCluster(t)
 	srv, _ := newTurnstileServer(t, c, turnstile.NewWithEndpoint("site-key", "secret", turnstileTestHost, fakeSiteverify(t)), nil)
-	for _, path := range []string{"/v1/control-panel/login", "/v1/players/account/login"} {
+	cases := []struct{ path, action string }{
+		{"/v1/control-panel/login", "cp_login"},
+		{"/v1/players/account/login", "player_login"},
+	}
+	for _, tc := range cases {
+		path := tc.path
 		t.Run(path, func(t *testing.T) {
 			client := jarClient(t)
 			body, csrf := getTurnstileForm(t, client, srv.URL+path)
 			m := dataActionRe.FindStringSubmatch(body)
 			require.Len(t, m, 2, "widget action not found")
+			require.Equal(t, tc.action, m[1])
 			post := func(token string) int {
 				resp := postForm(t, client, srv.URL+path, url.Values{
 					"_csrf": {csrf}, "email": {"nobody@example.com"}, "password": {"correct-horse-battery"},
