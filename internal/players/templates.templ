@@ -63,9 +63,11 @@ templ playerBrandLink() {
 // must not carry id attributes.
 templ playerSidebarLinks(active playerNavDestination, accountEmail, csrfToken string) {
 	<div class="nav-scroll">
-		@playerNavLink("/v1/players/account/", "Account", active == playerNavAccount)
-		@playerNavLink("/v1/players/account/friends", "Friends", active == playerNavFriends)
-		@playerNavLink("/v1/players/account/2fa", "Security", active == playerNavSecurity)
+		<ul class="nav-list">
+			<li>@playerNavLink("/v1/players/account/", "Account", active == playerNavAccount)</li>
+			<li>@playerNavLink("/v1/players/account/friends", "Friends", active == playerNavFriends)</li>
+			<li>@playerNavLink("/v1/players/account/2fa", "Security", active == playerNavSecurity)</li>
+		</ul>
 	</div>
 	<div class="nav-account">
 		if accountEmail != "" {

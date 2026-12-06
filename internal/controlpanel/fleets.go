@@ -180,14 +180,15 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 // values. Name can change; backend is fixed (changing backend would break
 // existing allocations referencing the row).
 func (h *Handler) fleetsEditPage(w http.ResponseWriter, r *http.Request) {
-	if !h.fleetEnabled() {
-		tenantID, projectID, ok := h.parseTenantAndProject(w, r)
-		if ok {
-			h.noFleetBackendPage(w, r, tenantID, projectID, "Fleet", navFleets)
-		}
+	tenantID, projectID, ok := h.parseTenantAndProject(w, r)
+	if !ok {
 		return
 	}
-	tenantID, projectID, f, ok := h.projectFleet(w, r, false)
+	if !h.fleetEnabled() {
+		h.noFleetBackendPage(w, r, tenantID, projectID, "Fleet", navFleets)
+		return
+	}
+	_, _, f, ok := h.projectFleet(w, r, false)
 	if !ok {
 		return
 	}

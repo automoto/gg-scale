@@ -28,8 +28,8 @@ async function firstProject(page: Page) {
   return match![1];
 }
 
-// The sign-in limit is 10 per minute for all tests (one IP). Only these two flows sign in through a form,
-// on desktop only. Every other flow uses the saved sessions from auth.setup.ts.
+// The sign-in limit is 10 posts per minute for all tests (one IP); auth.setup.ts has the count. Of the flows,
+// only these two sign in through a form, on desktop only. Every other flow uses the saved sessions.
 test.describe('control panel sign in', () => {
   test('should sign in and sign out of the control panel @smoke', async ({ page }, info) => {
     test.skip(isPhone(info), 'sign-in limit: desktop only');

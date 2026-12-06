@@ -26,6 +26,12 @@ func TestAccountSignupPage_should_refuse_when_signup_disabled(t *testing.T) {
 		[]any{rec.Code, strings.Contains(rec.Body.String(), signupClosedMessage)})
 }
 
+func TestAccountSignupPage_should_send_html_content_type_with_the_refusal(t *testing.T) {
+	rec := serveSignupSite(true, httptest.NewRequest(http.MethodGet, "/account/signup", nil))
+
+	assert.Equal(t, "text/html; charset=utf-8", rec.Result().Header.Get("Content-Type"))
+}
+
 func TestAccountSignup_should_refuse_when_signup_disabled(t *testing.T) {
 	form := url.Values{webutil.CSRFFormField: {"tok"}, "email": {"new@example.com"}, "password": {"correct-horse-battery"}}
 	req := httptest.NewRequest(http.MethodPost, "/account/signup", strings.NewReader(form.Encode()))

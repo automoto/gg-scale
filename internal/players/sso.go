@@ -98,10 +98,7 @@ func (h *Handler) signInMethods(ctx context.Context, accountID pgtype.UUID) ([]S
 }
 
 func (h *Handler) renderAccountLogin(w http.ResponseWriter, r *http.Request, status int, email, errMsg string) {
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
-	webutil.Render(r, w, AccountLoginPage(AccountLoginView{
+	webutil.RenderStatus(r, w, status, AccountLoginPage(AccountLoginView{
 		Email:            email,
 		Error:            errMsg,
 		CSRFToken:        h.csrf(r),

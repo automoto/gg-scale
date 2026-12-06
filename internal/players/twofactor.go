@@ -378,10 +378,7 @@ func (h *Handler) renderAccountTwoFactor(w http.ResponseWriter, r *http.Request,
 	if mutate != nil {
 		mutate(&vm)
 	}
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
-	webutil.Render(r, w, AccountTwoFactorPage(vm))
+	webutil.RenderStatus(r, w, status, AccountTwoFactorPage(vm))
 }
 
 func (h *Handler) accountTwoFactorPage(w http.ResponseWriter, r *http.Request) {
@@ -438,10 +435,7 @@ func (h *Handler) renderAccountTwoFactorSetup(w http.ResponseWriter, r *http.Req
 		return
 	}
 	webutil.NoStore(w)
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
-	webutil.Render(r, w, AccountTwoFactorSetupPage(AccountTwoFactorSetupView{
+	webutil.RenderStatus(r, w, status, AccountTwoFactorSetupPage(AccountTwoFactorSetupView{
 		AccountEmail: accountEmail,
 		CSRFToken:    h.csrf(r),
 		QRDataURI:    qr,

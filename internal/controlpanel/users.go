@@ -60,7 +60,6 @@ const navFactsContextKey contextKey = "control-panel-nav-facts"
 type navFacts struct {
 	IsPlatformAdmin bool
 	PluginsEnabled  bool
-	FleetEnabled    bool
 }
 
 // sessionContext installs the session and the nav facts every authenticated
@@ -70,7 +69,6 @@ func (h *Handler) sessionContext(ctx context.Context, session controlPanelSessio
 	return context.WithValue(ctx, navFactsContextKey, navFacts{
 		IsPlatformAdmin: session.User.IsPlatformAdmin,
 		PluginsEnabled:  h.pluginInfo != nil,
-		FleetEnabled:    h.cfg.FleetEnabled,
 	})
 }
 

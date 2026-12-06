@@ -285,23 +285,24 @@ func (h *Handler) invitePlayerHandler(w http.ResponseWriter, r *http.Request) {
 			TenantID: tenantID, ProjectID: projectID, Email: email,
 		}
 		var throttled *projectadmin.InviteThrottledError
+		var status int
 		switch {
 		case errors.As(err, &throttled):
 			w.Header().Set("Retry-After", strconv.Itoa(throttled.RetryAfter))
 			view.Error = "Too many invites in a short time. Try again in " + strconv.Itoa(throttled.RetryAfter) + "s."
-			w.WriteHeader(http.StatusTooManyRequests)
+			status = http.StatusTooManyRequests
 		case errors.Is(err, projectadmin.ErrProjectNotInTenant):
 			view.Error = "That Game Project does not belong to this Account Tenant."
-			w.WriteHeader(http.StatusNotFound)
+			status = http.StatusNotFound
 		case errors.Is(err, projectadmin.ErrInvitePending):
 			view.Error = "An invite for that email is already pending."
-			w.WriteHeader(http.StatusConflict)
+			status = http.StatusConflict
 		default:
 			slog.ErrorContext(r.Context(), "player invite: create", "err", err)
 			view.Error = "Invite could not be sent."
-			w.WriteHeader(http.StatusInternalServerError)
+			status = http.StatusInternalServerError
 		}
-		webutil.Render(r, w, InvitePlayerPage(view))
+		webutil.RenderStatus(r, w, status, InvitePlayerPage(view))
 		return
 	}
 	target := pathTenantsPrefix + strconv.FormatInt(tenantID, 10) +

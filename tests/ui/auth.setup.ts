@@ -3,8 +3,9 @@ import { test as setup, expect } from '@playwright/test';
 const dashboardPassword = 'Password123!';
 const playerPassword = 'PlayerPass123!';
 
-// The server allows 10 sign-ins per minute per IP. A run signs in 5 times (admin, owner, owner 2, player, player 2),
-// so add new sign-ins here only after checking that count.
+// The server allows 10 sign-in posts per minute per IP, failed ones too. A full run posts up to 9: 5 here (admin,
+// owner, owner 2, player, player 2), 2 desktop sign-in flows (flows.spec.ts) and 2 "login with an error" shots
+// (visual.spec.ts). The CI smoke run posts 7. Check that count before you add a sign-in.
 async function signIn(page, loginPath: string, email: string, password: string, file: string, loggedInPath: RegExp) {
   await page.goto(loginPath);
   await page.locator('input[name=email]').fill(email);

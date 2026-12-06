@@ -1410,3 +1410,10 @@ func TestTables_should_wrap_an_email_only_before_the_at_sign(t *testing.T) {
 		})
 	}
 }
+
+// Screen readers announce a list and its item count; bare links give neither.
+func TestSidebar_should_put_each_nav_group_in_a_list(t *testing.T) {
+	html := renderToString(t, HomePage(HomeView{UserEmail: "admin@example.com", CSRFToken: "tok", IsPlatformAdmin: true}))
+
+	assert.Contains(t, html, `<p class="nav-group">Admin</p><ul class="nav-list"><li><a href="/v1/control-panel/admin/users">`)
+}

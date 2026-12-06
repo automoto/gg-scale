@@ -68,38 +68,44 @@ templ sidebarLinks(userEmail, csrfToken string, nav AppNav) {
 		</div>
 		if nav.TenantID > 0 {
 			<p class="nav-group">Account Tenant</p>
-			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects", "Game Projects", nav.IsActive(navProjects))
-			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/api-keys", "API keys", nav.IsActive(navAPIKeys))
-			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/team", "Team", nav.IsActive(navTeam))
-			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/settings", "Settings", nav.IsActive(navTenantSettings))
-			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/rate-limits", "Limits", nav.IsActive(navRateLimits))
+			<ul class="nav-list">
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects", "Game Projects", nav.IsActive(navProjects))</li>
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/api-keys", "API keys", nav.IsActive(navAPIKeys))</li>
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/team", "Team", nav.IsActive(navTeam))</li>
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/settings", "Settings", nav.IsActive(navTenantSettings))</li>
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/rate-limits", "Limits", nav.IsActive(navRateLimits))</li>
+			</ul>
 		}
 		if nav.TenantID > 0 && nav.ProjectID > 0 {
 			<p class="nav-group">Game Project</p>
-			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/players", "Players", nav.IsActive(navPlayers))
-			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/leaderboards", "Leaderboards", nav.IsActive(navLeaderboards))
-			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/settings", "Game Project settings", nav.IsActive(navProjectSettings))
-			if nav.fleetEnabled(ctx) && s.FleetRead {
-				@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/fleets", "Fleets", nav.IsActive(navFleets))
-			}
-			if nav.fleetEnabled(ctx) && s.AllocationRead {
-				@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/allocations", "Allocations", nav.IsActive(navAllocations))
-			}
-			if nav.fleetEnabled(ctx) && s.MatchmakerRead {
-				@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/matchmaker", "Matchmaker", nav.IsActive(navMatchmaker))
-			}
+			<ul class="nav-list">
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/players", "Players", nav.IsActive(navPlayers))</li>
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/leaderboards", "Leaderboards", nav.IsActive(navLeaderboards))</li>
+				<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/settings", "Game Project settings", nav.IsActive(navProjectSettings))</li>
+				if s.FleetRead {
+					<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/fleets", "Fleets", nav.IsActive(navFleets))</li>
+				}
+				if s.AllocationRead {
+					<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/allocations", "Allocations", nav.IsActive(navAllocations))</li>
+				}
+				if s.MatchmakerRead {
+					<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/matchmaker", "Matchmaker", nav.IsActive(navMatchmaker))</li>
+				}
+			</ul>
 		}
 		if nav.isPlatformAdmin(ctx) {
 			<p class="nav-group">Admin</p>
-			@navLink("/v1/control-panel/admin/users", "Control panel users", nav.IsActive(navPlatformUsers))
-			@navLink("/v1/control-panel/admin/tenant-signups", "Account Tenant sign-ups", nav.IsActive(navTenantSignups))
-			@navLink("/v1/control-panel/admin/change-requests", "Change requests", nav.IsActive(navChangeRequests))
-			@navLink("/v1/control-panel/admin/player-accounts", "Player accounts", nav.IsActive(navPlayerAccounts))
-			@navLink("/v1/control-panel/admin/team", "Platform admins", nav.IsActive(navPlatformTeam))
-			@navLink("/v1/control-panel/admin/settings", "Server settings", nav.IsActive(navServerSettings))
-			if nav.pluginsEnabled(ctx) {
-				@navLink("/v1/control-panel/admin/plugins", "Plugins", nav.IsActive(navPlugins))
-			}
+			<ul class="nav-list">
+				<li>@navLink("/v1/control-panel/admin/users", "Control panel users", nav.IsActive(navPlatformUsers))</li>
+				<li>@navLink("/v1/control-panel/admin/tenant-signups", "Account Tenant sign-ups", nav.IsActive(navTenantSignups))</li>
+				<li>@navLink("/v1/control-panel/admin/change-requests", "Change requests", nav.IsActive(navChangeRequests))</li>
+				<li>@navLink("/v1/control-panel/admin/player-accounts", "Player accounts", nav.IsActive(navPlayerAccounts))</li>
+				<li>@navLink("/v1/control-panel/admin/team", "Platform admins", nav.IsActive(navPlatformTeam))</li>
+				<li>@navLink("/v1/control-panel/admin/settings", "Server settings", nav.IsActive(navServerSettings))</li>
+				if nav.pluginsEnabled(ctx) {
+					<li>@navLink("/v1/control-panel/admin/plugins", "Plugins", nav.IsActive(navPlugins))</li>
+				}
+			</ul>
 		}
 	</div>
 	<div class="nav-account">

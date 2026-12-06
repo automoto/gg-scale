@@ -285,6 +285,20 @@ details.dropdown-right > summary + ul { left: auto; right: 0; }
   scrollbar-width: thin;
   scrollbar-color: var(--hairline) transparent;
 }
+/* Each nav group is a list, so screen readers announce it and its item count.
+   These rules undo Pico's inline nav lists, so the links look as before. */
+.nav-scroll .nav-list {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.125rem;
+  margin: 0;
+}
+.nav-list > li {
+  display: block;
+  padding: 0;
+}
+.nav-list > li::before { content: none; }
+.nav-list a { margin: 0; }
 :is(.sidebar, .drawer-panel) a {
   display: block;
   padding: 0.4rem 0.75rem;

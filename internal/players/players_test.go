@@ -346,3 +346,10 @@ func TestPlayerLayout_should_not_render_old_top_bar(t *testing.T) {
 
 	assert.NotContains(t, html, "app-header")
 }
+
+// Screen readers announce a list and its item count; bare links give neither.
+func TestPlayerSidebar_should_put_the_nav_links_in_a_list(t *testing.T) {
+	html := renderPlayerLayout(t, playerNavFriends, "a@example.com")
+
+	assert.Contains(t, html, `<ul class="nav-list"><li><a href="/v1/players/account/">Account</a></li>`)
+}

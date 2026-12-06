@@ -116,7 +116,7 @@ var (
 func main() {
 	force := flag.Bool("force", false, "truncate existing demo data and re-seed")
 	randSeed := flag.Uint64("rand-seed", 0, "fixed random seed for repeatable data (0 = time-based)")
-	nowFlag := flag.String("now", "", "fixed current time, RFC 3339 (empty = real time)")
+	nowFlag := flag.String("now", "", "fixed current time, RFC 3339 (empty = real time). Moves every later created_at in the database to this time: use it only on a seed-only database")
 	flag.Parse()
 
 	now := time.Now()
@@ -177,10 +177,11 @@ func main() {
 	log.Println("done")
 }
 
-// pinCreatedAt moves every created_at that the database clock set during
-// this run back to the fixed -now time, so seeded dates are the same on
-// every run. It needs a role that bypasses row-level security, like the
-// compose superuser.
+// pinCreatedAt moves every created_at later than the fixed -now time back to
+// it, in every public table, so seeded dates are the same on every run. Rows
+// the seed did not write move too, so use -now only on a seed-only database
+// such as the UI test stack. It needs a role that bypasses row-level
+// security, like the compose superuser.
 func pinCreatedAt(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
 	rows, err := pool.Query(ctx,
 		`SELECT c.table_name FROM information_schema.columns c

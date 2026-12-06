@@ -243,12 +243,6 @@ func (n AppNav) pluginsEnabled(ctx context.Context) bool {
 	return n.PluginsEnabled || navFactsFromContext(ctx).PluginsEnabled
 }
 
-// fleetEnabled reports whether the fleet switch is on, from the request
-// context. Each fleet nav entry also needs the member's read right (pageScope).
-func (n AppNav) fleetEnabled(ctx context.Context) bool {
-	return navFactsFromContext(ctx).FleetEnabled
-}
-
 // HomeView is the data rendered by the control panel landing page.
 type HomeView struct {
 	UserEmail       string

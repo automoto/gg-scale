@@ -293,19 +293,20 @@ func (h *Handler) invitePlatformAdminHandler(w http.ResponseWriter, r *http.Requ
 			CSRFToken: session.CSRFToken,
 			Email:     email,
 		}
+		var status int
 		switch {
 		case errors.Is(err, errInvalidInviteEmail):
 			view.FieldErrors = map[string]string{"email": "Enter a valid email address"}
-			w.WriteHeader(http.StatusUnprocessableEntity)
+			status = http.StatusUnprocessableEntity
 		case errors.Is(err, errInviteExists):
 			view.Error = "An invite for that email is already pending."
-			w.WriteHeader(http.StatusConflict)
+			status = http.StatusConflict
 		default:
 			slog.ErrorContext(r.Context(), "platform admin invite create", "err", err)
 			view.Error = "Invite could not be sent."
-			w.WriteHeader(http.StatusInternalServerError)
+			status = http.StatusInternalServerError
 		}
-		webutil.Render(r, w, InvitePlatformAdminPage(view))
+		webutil.RenderStatus(r, w, status, InvitePlatformAdminPage(view))
 		return
 	}
 	h.sendInviteEmail(r.Context(), res, inviteEmailSubjectPlatform, "", "")
