@@ -237,6 +237,8 @@ func TestPlayerSignup_SMTPRejectionIsUniformAndDropsUndeliveredAccount(t *testin
 	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`# HELP ggscale_mail_sends_total Transactional mail sends by result.
 # TYPE ggscale_mail_sends_total counter
 ggscale_mail_sends_total{result="error"} 2
+ggscale_mail_sends_total{result="limited"} 0
+ggscale_mail_sends_total{result="ok"} 0
 `), "ggscale_mail_sends_total"))
 
 	testMailer.accept()

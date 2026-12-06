@@ -354,8 +354,8 @@ type Config struct {
 
 	// Cloudflare Turnstile on the public forms that mail a typed address
 	// (player signup and forgot-password, control panel request-access and
-	// forgot-password). Both empty turns the check off. The secret supports
-	// the _FILE convention.
+	// forgot-password) and on both login forms. Both empty turns the check
+	// off. The secret supports the _FILE convention.
 	TurnstileSiteKey   string `env:"TURNSTILE_SITE_KEY"`
 	TurnstileSecretKey string `env:"TURNSTILE_SECRET_KEY" envFile:"true"`
 

@@ -30,6 +30,20 @@ ggscale_signups_total{kind="account"} 2
 	assert.Equal(t, 1, testutil.CollectAndCount(reg, "ggscale_logins_total"))
 }
 
+func TestNewMetrics_mail_sends_start_at_zero(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	observability.NewMetrics(reg)
+
+	expected := `
+# HELP ggscale_mail_sends_total Transactional mail sends by result.
+# TYPE ggscale_mail_sends_total counter
+ggscale_mail_sends_total{result="error"} 0
+ggscale_mail_sends_total{result="limited"} 0
+ggscale_mail_sends_total{result="ok"} 0
+`
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(expected), "ggscale_mail_sends_total"))
+}
+
 func TestMetrics_player_session_lifecycle_counts(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := observability.NewMetrics(reg)

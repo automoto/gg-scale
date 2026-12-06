@@ -1,6 +1,6 @@
-// Package turnstile checks Cloudflare Turnstile tokens on public forms that
-// send mail to an address the visitor types. It is off unless both keys are
-// set.
+// Package turnstile checks Cloudflare Turnstile tokens on the public forms
+// that send mail to an address the visitor types, and on the login forms. It
+// is off unless both keys are set.
 package turnstile
 
 import (
@@ -34,6 +34,8 @@ const (
 	ActionPlayerReset   = "player_reset"
 	ActionTenantRequest = "tenant_request"
 	ActionCPReset       = "cp_reset"
+	ActionPlayerLogin   = "player_login"
+	ActionCPLogin       = "cp_login"
 )
 
 // ErrFailed means the token is missing, malformed, or Cloudflare rejected it.
@@ -61,6 +63,16 @@ func New(siteKey, secret, hostname string) *Verifier {
 		endpoint: Origin + "/turnstile/v0/siteverify",
 		client:   &http.Client{Timeout: 5 * time.Second},
 	}
+}
+
+// NewWithEndpoint is New with another siteverify URL, for tests that fake
+// Cloudflare.
+func NewWithEndpoint(siteKey, secret, hostname, endpoint string) *Verifier {
+	v := New(siteKey, secret, hostname)
+	if v != nil {
+		v.endpoint = endpoint
+	}
+	return v
 }
 
 // Key returns the public site key, or "" when the check is off.

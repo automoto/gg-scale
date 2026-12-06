@@ -31,7 +31,7 @@
 - Maintain derived and counter state in the Go write paths, not in database triggers.
 - `make openapi` regenerates `openapi.yaml`. Do not edit it by hand.
 - `make templ-generate` regenerates the `*_templ.go` files. Do not edit them by hand. Run it and commit the output after changing a `.templ` file and whenever the `github.com/a-h/templ` version in `go.mod` changes, including Dependabot bumps. CI fails when they are out of date.
-- Frontend (control panel and player UI): self-hosted assets only. No CDN, no Tailwind or Alpine, no inline `<script>` or `<style>`. One exception: when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set, the four public forms that mail a typed address load the Cloudflare Turnstile script (`webassets.TurnstileWidget`, CSP opened by `webutil.AllowTurnstile` on those routes only).
+- Frontend (control panel and player UI): self-hosted assets only. No CDN, no Tailwind or Alpine, no inline `<script>` or `<style>`. One exception: when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set, the four public forms that mail a typed address and the two login forms load the Cloudflare Turnstile script (`webassets.TurnstileWidget`, CSP opened by `webutil.AllowTurnstile` on those routes only).
 - After completing a task, update the planning document that tracks it so completed work is marked done.
 
 ## Cloud Agent Environment

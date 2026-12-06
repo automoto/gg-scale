@@ -232,6 +232,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Help: "WebSocket connections closed by lifecycle revalidation, by reason (revoked/unverifiable).",
 		}, []string{"reason"}),
 	}
+	// Start every mail result at 0: an increase() alert misses a series' first sample.
+	for _, r := range []string{MailOK, MailError, MailLimited} {
+		m.mailSends.WithLabelValues(r)
+	}
 	reg.MustRegister(
 		m.signups, m.verifications, m.logins, m.invitesSent, m.friendRequests,
 		m.bansIssued, m.playerSessions, m.matchmakerTicket, m.matchmakerMatch,
@@ -409,7 +413,7 @@ func (m *Metrics) RelayNoEligibleNodes() {
 	m.relayNoEligibleNodes.Inc()
 }
 
-// MailSend counts a mail send by result (see MailOK / MailError).
+// MailSend counts a mail send by result (see MailOK / MailError / MailLimited).
 func (m *Metrics) MailSend(result string) {
 	if m == nil {
 		return

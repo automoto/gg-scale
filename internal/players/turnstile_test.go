@@ -33,7 +33,7 @@ func postAccountForm(path string, form url.Values) *http.Request {
 }
 
 func TestHumanCheck_should_refuse_a_form_post_without_a_token(t *testing.T) {
-	for _, path := range []string{"/account/signup", "/account/forgot-password"} {
+	for _, path := range []string{"/account/signup", "/account/forgot-password", "/account/login"} {
 		t.Run(path, func(t *testing.T) {
 			rec := serveHumanCheckSite(true, postAccountForm(path, url.Values{"email": {"new@example.com"}, "password": {"correct-horse-battery"}}))
 
@@ -44,7 +44,7 @@ func TestHumanCheck_should_refuse_a_form_post_without_a_token(t *testing.T) {
 }
 
 func TestHumanCheck_should_render_widget_and_open_csp_only_when_on(t *testing.T) {
-	for _, path := range []string{"/account/signup", "/account/forgot-password"} {
+	for _, path := range []string{"/account/signup", "/account/forgot-password", "/account/login"} {
 		for _, on := range []bool{true, false} {
 			rec := serveHumanCheckSite(on, httptest.NewRequest(http.MethodGet, path, nil))
 
@@ -54,10 +54,4 @@ func TestHumanCheck_should_render_widget_and_open_csp_only_when_on(t *testing.T)
 				"%s on=%v", path, on)
 		}
 	}
-}
-
-func TestHumanCheck_should_leave_the_login_page_csp_closed(t *testing.T) {
-	rec := serveHumanCheckSite(true, httptest.NewRequest(http.MethodGet, "/account/login", nil))
-
-	assert.NotContains(t, rec.Header().Get("Content-Security-Policy"), turnstile.Origin)
 }
