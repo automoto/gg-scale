@@ -27,6 +27,7 @@
 - Do not wait for a command with a shell loop that checks `pgrep -f` or `pkill -f` for a pattern that is also in the loop's own command line, for example `until ! pgrep -f "make test-ui"; do sleep 5; done`. The loop finds itself and never ends.
 - Run long commands (`make test-ui`, integration suites, Docker builds) in the background and wait for the completion notification. Or write output to a log file and wait for its final line.
 - Give every wait loop a limit, for example a maximum number of tries. macOS has no `timeout` command.
+- Do not wait by running `sleep` commands (for example `sleep 890`). They can be moved to the background and keep running after you stop.
 - Before you report, make sure that no wait loop or background command that you started is still running.
 
 ## Repository Rules
