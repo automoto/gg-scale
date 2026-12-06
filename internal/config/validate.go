@@ -188,6 +188,9 @@ func (c *Config) checkDBPool() error {
 
 // checkMailProvider validates the selected mail provider name.
 func (c *Config) checkMailProvider() error {
+	if c.MailSendMaxPerHour < 0 {
+		return fmt.Errorf("MAIL_SEND_MAX_PER_HOUR %d: must be a non-negative integer", c.MailSendMaxPerHour)
+	}
 	switch c.MailProvider {
 	case "", "smtp", "noop":
 		return nil

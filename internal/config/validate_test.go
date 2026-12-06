@@ -84,6 +84,13 @@ func TestValidateRejectsShortRelaySecret(t *testing.T) {
 	assert.ErrorContains(t, err, "RELAY_SHARED_SECRET")
 }
 
+func TestValidateRejectsNegativeMailSendCeiling(t *testing.T) {
+	c := baseProd()
+	c.MailSendMaxPerHour = -1
+	err := c.Validate()
+	assert.ErrorContains(t, err, "MAIL_SEND_MAX_PER_HOUR")
+}
+
 func TestValidateRequiresBothTurnstileKeys(t *testing.T) {
 	c := baseProd()
 	c.TurnstileSiteKey = "site"

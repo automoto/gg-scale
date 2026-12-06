@@ -322,7 +322,7 @@ func run() error {
 	}
 	// One wrap covers every surface: the same Mailer instance fans out to the
 	// api, control panel, and player-site handlers.
-	m = mailer.Metered(m, metrics)
+	m = mailer.Metered(mailer.Capped(m, cfg.MailSendMaxPerHour), metrics)
 
 	appPool := db.NewPoolWithTimeout(pool, cfg.DBStatementTimeout)
 	observability.RegisterPoolStats(registry, "primary", appPool.Stat)
