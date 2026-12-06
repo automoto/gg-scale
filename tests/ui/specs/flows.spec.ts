@@ -69,6 +69,8 @@ test.describe('owner of tenant 2', () => {
 
     await expect(page.getByText('Store this API key now')).toBeVisible();
     await expect(page.locator('main dd code')).not.toBeEmpty();
+    await page.getByRole('button', { name: 'Copy' }).click();
+    await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
     await page.goto(`${tenant}/api-keys`);
     await expect(page.getByText('Store this API key now')).toHaveCount(0);
     const row = page.locator('tr', { hasText: label });
@@ -121,6 +123,31 @@ test.describe('owner of tenant 2', () => {
     await page.locator('input[name=q]').fill('no-such-player-zzz');
     await page.getByRole('button', { name: 'Search' }).click();
     await expect(page.locator('main tbody tr')).toHaveCount(0);
+    await expect(page.locator('main')).toContainText('No players match “no-such-player-zzz”.');
+  });
+
+  test('should save a setting and stay on its tab @smoke', async ({ page }) => {
+    const project = await firstProject(page);
+    await page.goto(`${project}/settings`);
+    await page.locator('.tabs').getByRole('link', { name: 'Browser origins' }).click();
+    await page.locator('textarea[name=origins]').fill('https://smoke.example.test');
+
+    await page.getByRole('button', { name: 'Save origins' }).click();
+
+    await expect(page).toHaveURL(at(`${project}/settings/browser-origins`));
+    await expect(page.locator('.flash-success')).toBeVisible();
+    await expect(page.locator('textarea[name=origins]')).toHaveValue('https://smoke.example.test');
+  });
+
+  test('should keep the typed label when Quick fill changes the access @smoke', async ({ page }) => {
+    const project = await firstProject(page);
+    await page.goto(`${project}/management-tokens`);
+    await page.locator('input[name=label]').fill('typed label');
+
+    await page.getByRole('button', { name: 'Read and write' }).click();
+
+    await expect(page.locator('input[name=label]')).toHaveValue('typed label');
+    await expect(page.locator('input[name^=access_][value=write]:checked').first()).toBeVisible();
   });
 
   test('should create a leaderboard and list it @smoke', async ({ page }, info) => {
@@ -153,6 +180,30 @@ test.describe('owner of tenant 2', () => {
 
     await expect(page).toHaveURL(at(`${tenant}/api-keys`));
     await expect(page.getByRole('heading', { name: 'API keys', level: 1 })).toBeVisible();
+  });
+});
+
+test.describe('owner of tenant 1', () => {
+  test.use({ storageState: '.auth/owner.json' });
+
+  test('should go to the next page of players and back @smoke', async ({ page }) => {
+    await page.goto(`${cp}/tenants/1/projects/1/players`);
+    const first = await page.locator('main tbody tr').first().innerText();
+
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.locator('.table-count')).toContainText('Showing 26 to');
+    await page.getByRole('button', { name: 'Previous' }).click();
+
+    await expect(page.locator('.table-count')).toContainText('Showing 1 to 25');
+    expect(await page.locator('main tbody tr').first().innerText()).toBe(first);
+  });
+
+  test('should open Help from the nav @smoke', async ({ page }, info) => {
+    await page.goto(`${cp}/tenants/1/projects`);
+
+    await (await nav(page, info)).getByRole('link', { name: 'Help' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Concepts & quick start' })).toBeVisible();
   });
 });
 

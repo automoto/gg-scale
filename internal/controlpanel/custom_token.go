@@ -72,7 +72,7 @@ func (h *Handler) updateCustomTokenKeyHandler(w http.ResponseWriter, r *http.Req
 	if pemKey == "" {
 		code = flashCustomTokenDisabled
 	}
-	h.redirectTenantSettings(w, r, tenantID, code)
+	h.redirectTenantSettings(w, r, tenantID, settingsTabCustomToken, code)
 }
 
 // renderCustomTokenKeyError re-renders the settings page with a field error.
@@ -93,6 +93,7 @@ func (h *Handler) renderCustomTokenKeyError(w http.ResponseWriter, r *http.Reque
 	view.FieldErrors = map[string]string{ //nolint:gosec // form-field name + help text, not credentials
 		"custom_token_public_key": customTokenKeyErrorMessage(pemKey),
 	}
+	view.Tab = settingsTabCustomToken
 	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, TenantSettingsPage(view))
 }
 

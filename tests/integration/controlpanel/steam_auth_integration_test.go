@@ -75,7 +75,7 @@ func TestSteamAuth_settings_page_never_shows_the_key(t *testing.T) {
 		url.Values{"_csrf": {csrf}, "steam_app_id": {"480"}, "steam_web_api_key": {testSteamKey}})
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 
-	resp, page := tfGet(t, admin, srv.URL+projectSettingsPath(tenantID, projectA))
+	resp, page := tfGet(t, admin, srv.URL+projectSettingsPath(tenantID, projectA)+"/steam")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.NotContains(t, page, testSteamKey)
 	assert.Contains(t, page, "configured — leave blank to keep")

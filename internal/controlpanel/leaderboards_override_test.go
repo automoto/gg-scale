@@ -69,10 +69,13 @@ func TestBuildQuotaOverrideRows_should_say_the_leaderboards_limit_always_applies
 	assert.Contains(t, got, "always applies")
 }
 
-func TestBuildQuotaOverrideRows_should_say_other_limits_apply_with_enforcement_on(t *testing.T) {
-	got := quotaRow(quota.AxisPlayers).Note
+func TestRateLimitsPage_should_say_once_that_quotas_need_enforcement(t *testing.T) {
+	html := renderToString(t, RateLimitsPage(RateLimitsView{
+		TenantID:       7,
+		QuotaOverrides: []QuotaOverrideRowView{quotaRow(quota.AxisPlayers), quotaRow(quota.AxisProjects)},
+	}))
 
-	assert.Contains(t, got, "quota enforcement is on")
+	assert.Equal(t, 1, strings.Count(html, "quota enforcement is on"))
 }
 
 func TestRateLimitsPage_should_show_the_leaderboards_row_note_and_min(t *testing.T) {

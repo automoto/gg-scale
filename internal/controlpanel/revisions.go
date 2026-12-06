@@ -103,7 +103,7 @@ func (h *Handler) remoteConfigRollbackHandler(w http.ResponseWriter, r *http.Req
 	if !writeRollbackError(w, r, "remote config rollback", err) {
 		return
 	}
-	redirectFlash(w, r, projectSettingsPathTpl(tenantID, projectID), flashRemoteConfigRolledBack)
+	redirectFlash(w, r, projectSettingsTabPath(tenantID, projectID, settingsTabRemoteConfig), flashRemoteConfigRolledBack)
 }
 
 func (h *Handler) leaderboardRollbackHandler(w http.ResponseWriter, r *http.Request) {

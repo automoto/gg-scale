@@ -441,7 +441,7 @@ func TestRemoteConfig_settings_page_shows_history_after_save(t *testing.T) {
 		"/projects/" + strconv.FormatInt(projectA, 10)
 	tfPostForm(t, admin, projectURL+"/config", url.Values{"_csrf": {csrf}, "config": {`{"a":1}`}})
 
-	_, body := tfGet(t, admin, projectURL+"/settings")
+	_, body := tfGet(t, admin, projectURL+"/settings/remote-config")
 
 	assert.Contains(t, body, `name="expected_revision" value="2"`)
 }

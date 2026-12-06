@@ -126,11 +126,11 @@ func (h *Handler) disableTenantHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !changed {
-		h.redirectTenantSettings(w, r, tenantID, flashTenantAlreadyDisabled)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashTenantAlreadyDisabled)
 		return
 	}
 	h.dropTenantCaches(tenantID)
-	h.redirectTenantSettings(w, r, tenantID, flashTenantDisabled)
+	h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashTenantDisabled)
 }
 
 func (h *Handler) enableTenantHandler(w http.ResponseWriter, r *http.Request) {
@@ -179,9 +179,9 @@ func (h *Handler) enableTenantHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !changed {
-		h.redirectTenantSettings(w, r, tenantID, flashTenantNotReenabled)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashTenantNotReenabled)
 		return
 	}
 	h.dropTenantCaches(tenantID)
-	h.redirectTenantSettings(w, r, tenantID, flashTenantReenabled)
+	h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashTenantReenabled)
 }

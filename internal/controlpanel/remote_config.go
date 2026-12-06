@@ -49,7 +49,7 @@ func (h *Handler) updateRemoteConfigHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	redirectFlash(w, r, projectSettingsPathTpl(tenantID, projectID), flashRemoteConfigSaved)
+	redirectFlash(w, r, projectSettingsTabPath(tenantID, projectID, settingsTabRemoteConfig), flashRemoteConfigSaved)
 }
 
 func (h *Handler) renderRemoteConfigError(w http.ResponseWriter, r *http.Request, tenantID, projectID int64, raw string) {
@@ -69,6 +69,7 @@ func (h *Handler) renderRemoteConfigError(w http.ResponseWriter, r *http.Request
 	view.FieldErrors = map[string]string{
 		"config": "Enter a JSON object no larger than 64 KiB.",
 	}
+	view.Tab = settingsTabRemoteConfig
 	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ProjectSettingsPage(view))
 }
 

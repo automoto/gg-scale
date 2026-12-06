@@ -279,36 +279,36 @@ func (h *Handler) submitChangeRequestHandler(w http.ResponseWriter, r *http.Requ
 		tierStr := r.Form.Get("requested_tier")
 		tierNum, perr := parseRequestedTier(tierStr)
 		if perr != nil {
-			h.redirectTenantSettings(w, r, tenantID, flashRequestClassInvalid)
+			h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestClassInvalid)
 			return
 		}
 		params.RequestedTier = &tierNum
 	case changeKindFeature:
 		feature := r.Form.Get("feature")
 		if !h.isRequestableFeature(feature) {
-			h.redirectTenantSettings(w, r, tenantID, flashRequestFeatureInvalid)
+			h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestFeatureInvalid)
 			return
 		}
 		params.Feature = &feature
 	case changeKindQuotaOverride:
 		axis := r.Form.Get("axis")
 		if !isQuotaAxis(axis) {
-			h.redirectTenantSettings(w, r, tenantID, flashRequestQuotaInvalid)
+			h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestQuotaInvalid)
 			return
 		}
 		limit, perr := parseRequestedLimit(r.Form.Get("requested_limit"))
 		if perr != nil {
-			h.redirectTenantSettings(w, r, tenantID, flashRequestLimitInvalid)
+			h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestLimitInvalid)
 			return
 		}
 		if verr := validateOverrideLimit(axis, limit); verr != nil {
-			h.redirectTenantSettings(w, r, tenantID, flashSessionsAboveCap)
+			h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashSessionsAboveCap)
 			return
 		}
 		params.Feature = &axis
 		params.RequestedLimit = &limit
 	default:
-		h.redirectTenantSettings(w, r, tenantID, flashRequestTypeUnknown)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestTypeUnknown)
 		return
 	}
 
@@ -339,22 +339,22 @@ func (h *Handler) submitChangeRequestHandler(w http.ResponseWriter, r *http.Requ
 		return cerr
 	})
 	if errors.Is(err, errNotAnUpgrade) {
-		h.redirectTenantSettings(w, r, tenantID, flashRequestClassNotAbove)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestClassNotAbove)
 		return
 	}
 	if errors.Is(err, errFeatureAlreadyEnabled) {
-		h.redirectTenantSettings(w, r, tenantID, flashRequestFeatureEnabled)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestFeatureEnabled)
 		return
 	}
 	if isUniqueViolation(err) {
-		h.redirectTenantSettings(w, r, tenantID, flashRequestPending)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestPending)
 		return
 	}
 	if err != nil {
 		webutil.InternalError(w, "change request: create", err)
 		return
 	}
-	h.redirectTenantSettings(w, r, tenantID, flashRequestSubmitted)
+	h.redirectTenantSettings(w, r, tenantID, settingsTabPlan, flashRequestSubmitted)
 }
 
 func (h *Handler) isRequestableFeature(feature string) bool {
@@ -374,8 +374,8 @@ func parseRequestedTier(s string) (int16, error) {
 	return int16(n), nil //nolint:gosec // bounded to 0..3 by the check above
 }
 
-func (h *Handler) redirectTenantSettings(w http.ResponseWriter, r *http.Request, tenantID int64, code flashCode) {
-	htmxRedirect(w, r, withFlash(pathTenantsPrefix+strconv.FormatInt(tenantID, 10)+"/settings", code))
+func (h *Handler) redirectTenantSettings(w http.ResponseWriter, r *http.Request, tenantID int64, tab settingsTab, code flashCode) {
+	htmxRedirect(w, r, withFlash(tenantSettingsTabPath(tenantID, tab), code))
 }
 
 // --- platform-admin side ---------------------------------------------------

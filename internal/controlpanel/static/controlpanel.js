@@ -42,6 +42,48 @@
 		}
 	});
 
+	// Copy buttons next to a key or token. The clipboard API needs HTTPS, so on
+	// plain HTTP the value is selected and copied the old way.
+	function copyFallback(source) {
+		window.getSelection().selectAllChildren(source);
+		return document.execCommand("copy");
+	}
+
+	document.addEventListener("click", function (event) {
+		var button = event.target instanceof Element ? event.target.closest("[data-copy]") : null;
+		var source = button === null ? null : button.parentElement.querySelector("code");
+		if (source === null) {
+			return;
+		}
+		var done = function (ok) {
+			button.textContent = ok ? "Copied" : "Copy failed";
+			window.setTimeout(function () { button.textContent = "Copy"; }, 2000);
+		};
+		if (!navigator.clipboard) {
+			done(copyFallback(source));
+			return;
+		}
+		navigator.clipboard.writeText(source.textContent).then(function () { done(true); }, function () { done(copyFallback(source)); });
+	});
+
+	// Quick fill on the token form: choose the access in place, so a typed label
+	// stays. An option that is off steps down, as on the server (fillAccess).
+	document.addEventListener("click", function (event) {
+		var link = event.target instanceof Element ? event.target.closest("a[data-fill]") : null;
+		var form = link === null ? null : link.closest("form");
+		if (form === null) {
+			return;
+		}
+		event.preventDefault();
+		var order = link.getAttribute("data-fill") === "write" ? ["write", "read", "none"] : ["read", "none"];
+		form.querySelectorAll(".access-table tbody tr").forEach(function (row) {
+			var value = order.find(function (v) { return row.querySelector("input[value=" + v + "]:not([disabled])") !== null; });
+			if (value) {
+				row.querySelector("input[value=" + value + "]").checked = true;
+			}
+		});
+	});
+
 	// Row menus (<details class="row-menu">): close on outside click or
 	// Escape, and keep at most one open at a time.
 	var menuSelector = "details.row-menu";

@@ -16,7 +16,7 @@ templ ChangeRequestsPage(vm ChangeRequestsView) {
 				<div class="empty-state"><p>No pending requests.</p></div>
 			} else {
 				for _, req := range vm.Requests {
-					<article class="card">
+					<article class="request">
 						<dl class="kv">
 							<dt>Account Tenant</dt>
 							<dd>{ req.TenantName } <span class="muted">#{ stringFromInt(req.TenantID) }</span></dd>

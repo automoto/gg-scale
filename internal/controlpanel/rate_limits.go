@@ -428,7 +428,6 @@ func buildQuotaOverrideRows(tier tenant.Tier, overrides map[string]int64) []Quot
 			Axis:         a.Value,
 			Label:        a.Label,
 			DefaultLabel: quotaLimitLabel(defaults[a.Value]),
-			Note:         "Applies when quota enforcement is on. -1 = unlimited.",
 			Min:          "-1",
 		}
 		// validateOverrideLimit refuses -1 for these axes.
@@ -437,7 +436,7 @@ func buildQuotaOverrideRows(tier tenant.Tier, overrides map[string]int64) []Quot
 			row.Note = "This limit always applies, also when quota enforcement is off. It cannot be unlimited."
 			row.Min = "0"
 		case quota.AxisOpenSessions:
-			row.Note = "Applies when quota enforcement is on. It cannot be unlimited or above " +
+			row.Note = "It cannot be unlimited or above " +
 				strconv.Itoa(gamesession.SessionsHardCap) + "."
 			row.Min = "0"
 		}

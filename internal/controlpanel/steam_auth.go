@@ -50,7 +50,7 @@ func (h *Handler) updateSteamAuthHandler(w http.ResponseWriter, r *http.Request)
 	case err != nil:
 		webutil.InternalError(w, "steam auth: update", err)
 	default:
-		redirectFlash(w, r, projectSettingsPathTpl(tenantID, projectID), flashSteamSaved)
+		redirectFlash(w, r, projectSettingsTabPath(tenantID, projectID, settingsTabSteam), flashSteamSaved)
 	}
 }
 
@@ -64,7 +64,7 @@ func (h *Handler) clearSteamAuth(w http.ResponseWriter, r *http.Request, tenantI
 		webutil.InternalError(w, "steam auth: clear", err)
 		return
 	}
-	redirectFlash(w, r, projectSettingsPathTpl(tenantID, projectID), flashSteamDisabled)
+	redirectFlash(w, r, projectSettingsTabPath(tenantID, projectID, settingsTabSteam), flashSteamDisabled)
 }
 
 func (h *Handler) renderSteamAuthError(w http.ResponseWriter, r *http.Request, tenantID, projectID int64, appID, field, msg string) {
@@ -82,5 +82,6 @@ func (h *Handler) renderSteamAuthError(w http.ResponseWriter, r *http.Request, t
 	view.CSRFToken = session.CSRFToken
 	view.SteamAppID = appID
 	view.FieldErrors = map[string]string{field: msg}
+	view.Tab = settingsTabSteam
 	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ProjectSettingsPage(view))
 }

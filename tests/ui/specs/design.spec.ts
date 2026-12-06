@@ -126,6 +126,49 @@ test.describe('phone tables', () => {
   });
 });
 
+// Each value of a label and value list must show. A long label once took all the width on phones.
+test.describe('value lists', () => {
+  test.use({ storageState: '.auth/admin.json' });
+
+  test('should show every value on server settings @design', async ({ page }) => {
+    await openPage(page, '/v1/control-panel/admin/settings');
+
+    const cut = await page.locator('main dl.kv dd').evaluateAll((values) =>
+      values.filter((dd) => {
+        const card = dd.closest('section')!.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(dd);
+        const text = range.getBoundingClientRect();
+        return text.width < 1 || text.right > card.right || dd.getBoundingClientRect().width < 40;
+      }).map((dd) => `${dd.previousElementSibling?.textContent}: ${dd.textContent}`));
+
+    expect(cut).toEqual([]);
+  });
+});
+
+// The text of the chosen option must fit: a cut one hid what a key type means.
+test.describe('select boxes', () => {
+  test.use({ storageState: '.auth/owner.json' });
+
+  for (const path of ['api-keys/new', 'team/invite', 'settings/plan', 'projects/1/leaderboards/new', 'projects/1/fleets/new']) {
+    test(`should not cut the chosen option on ${path} @design`, async ({ page }, info) => {
+      test.skip(info.project.name.endsWith('phone'), 'desktop only: phones cut long options');
+      await openPage(page, `/v1/control-panel/tenants/1/${path}`);
+
+      const cut = await page.locator('main select').evaluateAll((selects) =>
+        (selects as HTMLSelectElement[]).filter((s) => {
+          const cs = getComputedStyle(s);
+          const ctx = document.createElement('canvas').getContext('2d')!;
+          ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+          const room = s.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+          return ctx.measureText(s.selectedOptions[0]?.text ?? '').width > room + 1;
+        }).map((s) => s.name));
+
+      expect(cut).toEqual([]);
+    });
+  }
+});
+
 test.describe('desktop tables', () => {
   test.use({ storageState: '.auth/owner.json' });
 
@@ -165,12 +208,12 @@ test.describe('tenant 2 project tables', () => {
 
   test('should match design rules on the revision history with a snapshot open @design', async ({ page }, info) => {
     for (const value of ['{"ui_test": 1}', '{"ui_test": 2}']) {
-      await openPage(page, `${project}/settings`);
+      await openPage(page, `${project}/settings/remote-config`);
       await page.locator('#remote-config').fill(value);
       await page.locator('form[action$="/config"] button[type=submit]').click();
       await page.locator('.flash-success').waitFor();
     }
-    await openPage(page, `${project}/settings`);
+    await openPage(page, `${project}/settings/remote-config`);
 
     await page.locator('main table summary').first().click();
 
@@ -179,8 +222,6 @@ test.describe('tenant 2 project tables', () => {
 
   test('should match design rules on the management tokens table @design', async ({ page }, info) => {
     await openPage(page, `${project}/management-tokens`);
-    await page.getByRole('button', { name: 'Read only' }).click();
-    await page.waitForURL(/fill=read_only/);
     await page.locator('input[name=label]').fill(`ui test ${info.project.name}`);
     await page.locator('form.token-form button[type=submit]').click();
     await page.locator('main .token-table').waitFor();

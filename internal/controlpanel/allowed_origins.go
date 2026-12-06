@@ -50,7 +50,7 @@ func (h *Handler) updateAllowedOriginsHandler(w http.ResponseWriter, r *http.Req
 	if h.originsChanged != nil {
 		h.originsChanged()
 	}
-	redirectFlash(w, r, projectSettingsPathTpl(tenantID, projectID), flashOriginsSaved)
+	redirectFlash(w, r, projectSettingsTabPath(tenantID, projectID, settingsTabOrigins), flashOriginsSaved)
 }
 
 func (h *Handler) renderAllowedOriginsError(w http.ResponseWriter, r *http.Request, tenantID, projectID int64, raw, msg string) {
@@ -68,5 +68,6 @@ func (h *Handler) renderAllowedOriginsError(w http.ResponseWriter, r *http.Reque
 	view.CSRFToken = session.CSRFToken
 	view.AllowedOrigins = raw
 	view.FieldErrors = map[string]string{"origins": msg}
+	view.Tab = settingsTabOrigins
 	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ProjectSettingsPage(view))
 }

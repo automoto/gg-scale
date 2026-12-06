@@ -29,6 +29,7 @@
   --surface: #272729;
   --surface-raised: #2a2a2c;
   --hairline: #424245;
+  --field-border: #7a7a7e;
   --divider-soft: #333336;
   --text: #f5f5f7;
   --text-muted: #cccccc;
@@ -55,6 +56,8 @@
 /* === Pico dark mapping ====================================
    Comes after pico.min.css, so equal selectors here win. */
 [data-theme="dark"] {
+  /* Pico grows the base size with the screen. A tool full of tables keeps 16px. */
+  --pico-font-size: 100%;
   --pico-font-family: var(--font-sans);
   --pico-font-family-sans-serif: var(--font-sans);
   --pico-font-family-monospace: var(--font-mono);
@@ -100,7 +103,7 @@
 
   --pico-form-element-background-color: var(--surface-raised);
   --pico-form-element-selected-background-color: var(--surface-raised);
-  --pico-form-element-border-color: var(--hairline);
+  --pico-form-element-border-color: var(--field-border);
   --pico-form-element-color: var(--text);
   --pico-form-element-placeholder-color: var(--text-muted);
   --pico-form-element-label-color: var(--text);
@@ -143,11 +146,18 @@
   --pico-ins-color: var(--success);
 }
 
+/* Compact controls (about 42px) on desktop. Phones keep the taller ones. */
+@media (min-width: 768px) {
+  [data-theme="dark"] { --pico-form-element-spacing-vertical: 0.5rem; }
+}
+
 /* === Type =================================================== */
 h1, h2, h3, h4, h5, h6 {
   font-weight: 600;
   letter-spacing: -0.01em;
+  text-wrap: balance;
 }
+p, small { text-wrap: pretty; }
 strong, b { font-weight: 600; }
 
 /* === Buttons ================================================ */
@@ -332,6 +342,7 @@ details.dropdown-right > summary + ul { left: auto; right: 0; }
   display: flex;
   flex-direction: column;
   gap: 0.125rem;
+  padding-block: 0.25rem;
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-compact);
@@ -357,9 +368,7 @@ details.dropdown-right > summary + ul { left: auto; right: 0; }
   margin: 0.75rem 0 0.25rem;
   padding: 0 0.75rem;
   color: var(--text-muted);
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 0.8rem;
 }
 .nav-account {
   flex-shrink: 0;
@@ -447,11 +456,9 @@ details.dropdown-right > summary + ul { left: auto; right: 0; }
     white-space: nowrap;
     vertical-align: middle;
   }
-  .badge-stack { flex-direction: column; align-items: flex-start; }
-  /* The row count under a table starts where the cell text starts (Pico cells
-     have 1rem side padding, the players table 0.5rem; the card has 1.5rem). */
-  section.card > .data-table + .table-count { margin-left: -0.5rem; }
-  section.card > :is(.players-table, .users-table) + .table-count { margin-left: -1rem; }
+  /* The first and last cell start and end where the card title does. */
+  section.card .data-table :is(th, td):first-child { padding-left: 1.5rem; }
+  section.card .data-table :is(th, td):last-child { padding-right: 1.5rem; }
   .topbar,
   .nav-drawer,
   .breadcrumb-scope { display: none; }
@@ -460,12 +467,11 @@ details.dropdown-right > summary + ul { left: auto; right: 0; }
     /* Keeps the column black for the whole page height, including full-page captures. */
     background-image: linear-gradient(to right, var(--nav-bg) 239px, var(--hairline) 239px 240px, transparent 240px);
   }
-  /* Compact desktop sidebar: rows about 32px (Pico scales the root font up to
-     20px at 1280px), so the longest project nav fits a 1280x800 laptop. The
-     phone drawer keeps its 44px touch targets. */
+  /* Compact desktop sidebar: rows about 30px, so the longest nav fits a
+     1280x800 laptop. The phone drawer keeps its 44px touch targets. */
   .sidebar { padding-block: 0.75rem; }
   .sidebar a {
-    padding-block: 0.2rem;
+    padding-block: 0.3rem;
     line-height: 1.3;
   }
   .sidebar .brand {
@@ -511,12 +517,39 @@ main.app-main {
 .page-header > div { min-width: 0; }
 .page-header .subtitle { font-size: 0.9rem; color: var(--text-muted); margin: 0.25rem 0 0; }
 .breadcrumb { display: block; font-size: 0.875rem; color: var(--text-muted); margin-bottom: 0.5rem; }
-.caption {
-  font-size: 0.7rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+/* Without a link to go back to, it only repeats the title. */
+.breadcrumb:not(:has(a)) { display: none; }
+@media (min-width: 768px) {
+  .breadcrumb:not(:has(> a)) { display: none; }
 }
+
+/* Pages of one settings area. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 0 1.5rem;
+  margin-bottom: 1.5rem;
+  border-bottom: 1px solid var(--hairline);
+}
+.tabs a {
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: -1px;
+  padding-block: 0.5rem;
+  border-bottom: 2px solid transparent;
+  text-decoration: none;
+}
+.tabs a:hover { border-color: var(--hairline); }
+.tabs a[aria-current="page"] { border-color: var(--link); color: var(--link); font-weight: 600; }
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+.pager [role="button"] { margin: 0; }
 
 /* === Auth shell =========================================== */
 .auth-shell {
@@ -532,14 +565,14 @@ main.app-main {
   padding: 0 1.5rem 1rem;
   text-align: center;
 }
-.legal-footer small {
-  font-size: 0.6em;
-}
+.legal-footer small { font-size: 0.75rem; }
+.legal-footer a { white-space: nowrap; }
 .auth-shell article {
   width: 100%;
   max-width: 420px;
   margin: 0;
 }
+.auth-shell .brand-logo { margin: 0 auto 1rem; }
 .auth-shell h1 {
   text-align: center;
   font-size: 1.5rem;
@@ -565,7 +598,22 @@ section.card {
   background: var(--pico-card-background-color);
   overflow-x: auto;
 }
+/* The card padding is the space at the bottom: the last block adds none. */
+section.card > :last-child,
+section.card > form:last-child > :last-child { margin-bottom: 0; }
 section.card > h2 { margin-top: 0; font-size: 1.1rem; font-weight: 600; }
+/* Requests in one card, divided by a line. */
+.request {
+  margin: 0;
+  padding: 1.5rem 0;
+  border: 0;
+  border-top: 1px solid var(--divider-soft);
+  border-radius: 0;
+  background: transparent;
+}
+h2 + .request { padding-top: 0; border-top: 0; }
+.request:last-child { padding-bottom: 0; }
+.request dl.kv { margin-top: 0; }
 section.card > .card-subtitle { color: var(--text-muted); font-size: 0.875rem; margin: 0 0 1rem; }
 section.card > h3 { margin: 1.5rem 0 0.75rem; font-size: 1rem; }
 
@@ -586,6 +634,30 @@ input.btn-inline {
 }
 .form-actions button,
 .form-actions [role="button"] { width: auto; margin: 0; }
+/* A checkbox or radio sits left of its text, so the second line starts under
+   the first word and not under the box. Dialog rows, the access matrix and
+   filters have their own layout. */
+label:has(> :is([type="checkbox"], [type="radio"])):not(.feature-dialog-row, .access-table label, .filter-form label) {
+  position: relative;
+  margin-bottom: 0.75rem;
+  padding-left: 1.85rem;
+}
+label:not(.feature-dialog-row, .access-table label, .filter-form label) > :is([type="checkbox"], [type="radio"]) {
+  position: absolute;
+  top: 0.125em;
+  left: 0;
+  margin: 0;
+}
+label:has(> :is([type="checkbox"], [type="radio"])) > small {
+  display: block;
+  margin: 0.125rem 0 0;
+  color: var(--text-muted);
+}
+input.code-input { max-width: 12rem; }
+label > input.code-input { display: block; }
+.copy-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.copy-value code { flex: 1 1 16rem; min-width: 0; }
+.copy-value button { margin: 0; }
 .auth-shell .form-actions { display: block; }
 .auth-shell .form-actions button { width: 100%; }
 /* Player friends lists: label followed by inline action buttons. */
@@ -598,14 +670,15 @@ input.btn-inline {
   padding: 0.5rem 0;
   border-bottom: 1px solid var(--divider-soft);
 }
-.friends-list li:last-child { border-bottom: 0; }
+.friends-list li { margin: 0; }
+.friends-list li:last-child { padding-bottom: 0; border-bottom: 0; }
 .friends-list .friend-name { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .friends-list li form { margin: 0; }
 @media (max-width: 767px) {
   .friends-list .friend-name { flex-basis: 100%; }
 }
 .friends-list button,
-.friends-list [role="button"] { padding: 4px 14px; font-size: 0.8rem; }
+.friends-list [role="button"] { margin: 0; padding: 0.35rem 0.875rem; font-size: 0.8rem; }
 .filter-form,
 .settings-form {
   display: flex;
@@ -633,6 +706,8 @@ input.btn-inline {
   width: auto;
   margin: 0;
 }
+/* The main button is on the right, also when it falls to its own line. */
+.settings-form button { margin-left: auto; }
 .rate-limit-row {
   display: grid;
   grid-template-columns: minmax(10rem, 1fr) repeat(2, minmax(10rem, 14rem)) auto;
@@ -644,7 +719,7 @@ input.btn-inline {
 .rate-limit-row:first-of-type { border-top: 0; }
 .rate-limit-row label { margin: 0; }
 .rate-limit-row input { margin-bottom: 0; }
-.rate-limit-row button { width: auto; margin: 0; }
+.rate-limit-row button { grid-column: -2 / -1; width: auto; margin: 0; }
 /* Secondary action stacked below a primary form (e.g. the verify page's
    "Send a new code" under "Verify") — separate it so the two don't crowd. */
 .resend-form { margin-top: 1.5rem; }
@@ -657,13 +732,12 @@ section.card .data-table {
   margin-right: -1.5rem;
   width: calc(100% + 3rem);
 }
+section.card .data-table + p { margin-top: 1rem; }
 /* Pico paints cells in the page colour; cards show their own surface through them. */
 section.card :is(th, td) { background-color: transparent; }
 .data-table th {
-  font-size: 0.65rem;
+  font-size: 0.8rem;
   font-weight: 400;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   color: var(--text-muted);
   border-bottom: 1px solid var(--divider-soft);
 }
@@ -677,7 +751,7 @@ section.card :is(th, td) { background-color: transparent; }
 .data-table .actions-cell [role="button"] {
   width: auto;
   margin: 0 0 0 0.5rem;
-  padding: 4px 14px;
+  padding: 0.35rem 0.875rem;
   font-size: 0.8rem;
 }
 /* Row "Manage" dropdowns use Pico's details.dropdown; only the pill-styled
@@ -730,9 +804,10 @@ details.row-menu > summary:hover {
   gap: 0.4rem;
   flex-wrap: wrap;
 }
-.feature-summary button {
-  margin-left: 0.25rem;
-  padding: 4px 14px;
+.feature-summary button,
+.scope-toggle button {
+  margin: 0;
+  padding: 0.35rem 0.875rem;
   font-size: 0.8rem;
   white-space: nowrap;
 }
@@ -740,7 +815,7 @@ details.row-menu > summary:hover {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  margin: 0 0.5rem 0.25rem 0;
+  margin: 0;
 }
 .feature-dialog {
   width: auto;
@@ -803,12 +878,11 @@ details.row-menu > summary:hover {
   display: inline-block;
   padding: 2px 10px;
   border-radius: var(--radius-pill);
-  font-size: 0.65rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
   white-space: nowrap;
   border: 1px solid var(--hairline);
 }
+.badge::first-letter { text-transform: uppercase; }
 .badge-active  { border-color: var(--success); color: var(--success); }
 .badge-revoked { color: var(--text-muted); }
 .badge-role    { border-color: var(--link); color: var(--link); }
@@ -838,7 +912,7 @@ details.row-menu > summary:hover {
   display: block;
   margin-top: -0.5rem;
   margin-bottom: 0.75rem;
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   color: var(--error);
 }
 .empty-state {
@@ -846,9 +920,8 @@ details.row-menu > summary:hover {
   padding: 2rem 1rem;
   color: var(--text-muted);
   font-size: 0.9rem;
-  border: 1px dashed var(--hairline);
-  border-radius: var(--radius-card);
 }
+.empty-state > :last-child { margin-bottom: 0; }
 
 /* === API key reveal ======================================= */
 dl.kv {
@@ -859,15 +932,18 @@ dl.kv {
   margin: 1rem 0 1.5rem;
 }
 dl.kv dt {
-  font-size: 0.65rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-size: 0.8rem;
   color: var(--text-muted);
   align-self: center;
 }
 dl.kv dd { margin: 0; font-size: 0.875rem; overflow-wrap: anywhere; min-width: 0; }
 dl.kv code { display: block; padding: 0.75rem 1rem; font-size: 0.875rem; }
 dl.kv .kv-inline code { display: inline; padding: 0.15rem 0.4rem; }
+/* On phones the value goes under its label: a long label left it no width. */
+@media (max-width: 767px) {
+  dl.kv { grid-template-columns: minmax(0, 1fr); row-gap: 0.125rem; }
+  dl.kv dd { margin-bottom: 0.5rem; }
+}
 
 .color-block {
   border-radius: var(--radius-card);
@@ -944,7 +1020,9 @@ section.card .table-scroll .data-table { margin: 0; width: 100%; }
 .token-table .row-actions form { display: block; }
 .access-table th, .access-table td { padding-left: 0.5rem; padding-right: 0.5rem; }
 .access-table label { margin: 0; }
-.token-form fieldset label > small { display: block; margin: 0.25rem 0 0.75rem 1.75rem; }
+@media (min-width: 768px) {
+  .access-table :is(th, td):first-child { padding-left: 1.5rem; }
+}
 @media (max-width: 640px) {
   section.card .table-scroll { margin: 0 -1rem; }
   .access-table th, .access-table td { padding-left: 0.25rem; padding-right: 0.25rem; font-size: 0.8rem; }
@@ -1054,4 +1132,5 @@ section.card .table-scroll .data-table { margin: 0; width: 100%; }
     min-height: 44px;
   }
   button { min-width: 44px; }
+  .tabs a { min-height: 44px; }
 }

@@ -154,7 +154,7 @@ func TestChangeRequestsPage_empty_state(t *testing.T) {
 
 func TestTenantSettingsPage_renders_denied_reason(t *testing.T) {
 	html := renderToString(t, TenantSettingsPage(TenantSettingsView{
-		TenantID: 3, TenantName: "acme", Tier: "tier_0",
+		Tab: settingsTabPlan, TenantID: 3, TenantName: "acme", Tier: "tier_0",
 		CanRequestUpgrade: true,
 		UpgradeTargets:    []FeatureOptionView{{Value: "1", Label: "tier_1"}},
 		ChangeRequests: []ChangeRequestView{

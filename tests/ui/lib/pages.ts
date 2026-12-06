@@ -46,8 +46,10 @@ export const pages: PageDef[] = [
   page('new api key', `${tenant}/api-keys/new`, 'owner', 'tenant', false),
   page('team', `${tenant}/team`, 'owner', 'tenant', false),
   page('invite teammate', `${tenant}/team/invite`, 'owner', 'tenant', false),
-  // Owner view: change request forms and the "Your requests" table (seeded on tenant 1).
+  // Owner view. The plan tab has the change request forms and the "Your requests" table (seeded on tenant 1).
   page('tenant settings', `${tenant}/settings`, 'owner', 'tenant'),
+  page('tenant custom token', `${tenant}/settings/custom-token`, 'owner', 'tenant', false),
+  page('tenant plan', `${tenant}/settings/plan`, 'owner', 'tenant'),
   // Admin view: tier form and the feature grants table.
   page('tenant settings as admin', `${tenant}/settings`, 'admin', 'tenant', false),
   // Owner view: read-only quota table. Admin view: the limit forms.
@@ -64,6 +66,11 @@ export const pages: PageDef[] = [
   page('new leaderboard', `${project}/leaderboards/new`, 'owner', 'project'),
   page('leaderboard detail', `${project}/leaderboards/1`, 'owner', 'project', false),
   page('project settings', `${project}/settings`, 'owner', 'project', false),
+  page('remote config', `${project}/settings/remote-config`, 'owner', 'project', false),
+  page('browser origins', `${project}/settings/browser-origins`, 'owner', 'project', false),
+  page('steam sign-in', `${project}/settings/steam`, 'owner', 'project', false),
+  page('players without a match', `${project}/players?q=zzzz`, 'owner', 'project', false),
+  page('players page 2', `${project}/players?page=2`, 'owner', 'project', false),
   page('management tokens', `${project}/management-tokens`, 'owner', 'project', false),
   page('fleets', `${project}/fleets`, 'owner', 'project', false),
   page('fleet detail', `${project}/fleets/1`, 'owner', 'project', false, 503),

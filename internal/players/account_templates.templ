@@ -175,7 +175,7 @@ templ AccountSignupPage(vm AccountSignupView) {
 				<input name="display_name" type="text" value={ vm.DisplayName } autocomplete="nickname" maxlength="64"/>
 			</label>
 			<label>
-				Password (≥ 8 chars)
+				Password (at least 8 characters)
 				<input name="password" type="password" autocomplete="new-password" minlength="8" required/>
 				if msg, ok := vm.FieldErrors["password"]; ok {
 					<small class="field-error">{ msg }</small>
@@ -312,7 +312,9 @@ templ AccountTwoFactorPage(vm AccountTwoFactorView) {
 						<small class="field-error">{ msg }</small>
 					}
 				</label>
-				<button type="submit" class="btn-inline">Regenerate backup codes</button>
+				<div class="form-actions">
+					<button type="submit" class="btn-inline">Regenerate backup codes</button>
+				</div>
 			</form>
 			</section>
 			<section class="card">
@@ -336,7 +338,9 @@ templ AccountTwoFactorPage(vm AccountTwoFactorView) {
 						<small class="field-error">{ msg }</small>
 					}
 				</label>
-				<button class="contrast outline btn-inline" type="submit">Disable</button>
+				<div class="form-actions">
+					<button class="contrast outline btn-inline" type="submit">Disable</button>
+				</div>
 			</form>
 			</section>
 		}
@@ -354,22 +358,30 @@ type AccountTwoFactorSetupView struct {
 
 templ AccountTwoFactorSetupPage(vm AccountTwoFactorSetupView) {
 	@playerLayout("Set up two-factor", playerNavSecurity, vm.CSRFToken, vm.AccountEmail) {
-		<h1>Set up two-factor authentication</h1>
-		<p class="subtitle">Scan the QR code with an authenticator app (Google Authenticator, Aegis, 1Password, …), then confirm with the 6-digit code it shows.</p>
-		if vm.Error != "" {
-			<p role="alert">{ vm.Error }</p>
-		}
-		<img src={ templ.SafeURL(vm.QRDataURI) } alt="Authenticator enrollment QR code" width="220" height="220"/>
-		<p>Can&apos;t scan? Enter this key manually:</p>
-		<p><code>{ vm.Secret }</code></p>
-		<form method="post" action={ templ.URL("/v1/players/account/2fa/confirm") }>
-			<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-			<label>
-				6-digit code
-				<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required/>
-			</label>
-			<button type="submit" class="btn-inline">Confirm and enable</button>
-		</form>
+		<div class="page-header">
+			<div>
+				<h1>Set up two-factor authentication</h1>
+			</div>
+		</div>
+		<section class="card">
+			<p class="card-subtitle">Scan the QR code with an authenticator app (Google Authenticator, Aegis, 1Password, …), then confirm with the 6-digit code it shows.</p>
+			if vm.Error != "" {
+				<p role="alert">{ vm.Error }</p>
+			}
+			<img src={ templ.SafeURL(vm.QRDataURI) } alt="Authenticator enrollment QR code" width="220" height="220"/>
+			<p>Can&apos;t scan? Enter this key manually:</p>
+			<p><code>{ vm.Secret }</code></p>
+			<form method="post" action={ templ.URL("/v1/players/account/2fa/confirm") }>
+				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+				<label>
+					6-digit code
+					<input name="code" type="text" class="code-input" inputmode="numeric" autocomplete="one-time-code" required/>
+				</label>
+				<div class="form-actions">
+					<button type="submit" class="btn-inline">Confirm and enable</button>
+				</div>
+			</form>
+		</section>
 	}
 }
 

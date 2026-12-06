@@ -22,26 +22,28 @@ import (
 	"github.com/automoto/gg-scale/internal/webutil"
 )
 
-// tenantSettingsPage consolidates tenant-scoped configuration (API rate limit,
-// tenant facts) on one page. Gated by the tenant group's
-// requireTenantAccess(roleAdmin).
-func (h *Handler) tenantSettingsPage(w http.ResponseWriter, r *http.Request) {
-	tenantID, ok := parsePathID(w, r, "tenantID")
-	if !ok {
-		return
+// tenantSettingsPage serves one tab of the tenant settings. Gated by the
+// tenant group's requireTenantAccess(roleAdmin).
+func (h *Handler) tenantSettingsPage(tab settingsTab) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, ok := parsePathID(w, r, "tenantID")
+		if !ok {
+			return
+		}
+		view, err := h.tenantSettingsView(r.Context(), tenantID)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "tenant settings load failed", "err", err)
+			http.Error(w, "settings load failed", http.StatusInternalServerError)
+			return
+		}
+		session, _ := sessionFromContext(r.Context())
+		view.UserEmail = session.User.Email
+		view.CSRFToken = session.CSRFToken
+		view.IsPlatformAdmin = session.User.IsPlatformAdmin
+		view.Tab = tab
+		view.Message = flashMessage(r)
+		webutil.Render(r, w, TenantSettingsPage(view))
 	}
-	view, err := h.tenantSettingsView(r.Context(), tenantID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "tenant settings load failed", "err", err)
-		http.Error(w, "settings load failed", http.StatusInternalServerError)
-		return
-	}
-	session, _ := sessionFromContext(r.Context())
-	view.UserEmail = session.User.Email
-	view.CSRFToken = session.CSRFToken
-	view.IsPlatformAdmin = session.User.IsPlatformAdmin
-	view.Message = flashMessage(r)
-	webutil.Render(r, w, TenantSettingsPage(view))
 }
 
 // tenantSettingsView loads the tenant facts and API override in a single
@@ -139,7 +141,7 @@ func (h *Handler) updateTenantTierHandler(w http.ResponseWriter, r *http.Request
 	}
 	target, err := parseRequestedTier(r.Form.Get("tier"))
 	if err != nil {
-		h.redirectTenantSettings(w, r, tenantID, flashTierInvalid)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashTierInvalid)
 		return
 	}
 	changed, err := h.setTenantTier(r.Context(), session.User.ID, tenantID, target)
@@ -152,11 +154,11 @@ func (h *Handler) updateTenantTierHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !changed {
-		h.redirectTenantSettings(w, r, tenantID, flashTierUnchanged)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashTierUnchanged)
 		return
 	}
 	h.dropTenantCaches(tenantID)
-	h.redirectTenantSettings(w, r, tenantID, flashTierChanged)
+	h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashTierChanged)
 }
 
 func (h *Handler) setTenantTier(ctx context.Context, actorID, tenantID int64, target int16) (bool, error) {
@@ -226,12 +228,12 @@ func (h *Handler) updateTenantFeatureHandler(w http.ResponseWriter, r *http.Requ
 	}
 	feature := r.Form.Get("feature")
 	if !isGrantableFeature(feature) {
-		h.redirectTenantSettings(w, r, tenantID, flashFeatureInvalid)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashFeatureInvalid)
 		return
 	}
 	enable := r.Form.Get("enabled") == "on"
 	if enable && !h.featureEnabledByEnv(feature) {
-		h.redirectTenantSettings(w, r, tenantID, flashFeatureSwitchOff)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashFeatureSwitchOff)
 		return
 	}
 	changed, err := h.setTenantFeatureGrant(r.Context(), session.User.ID, tenantID, feature, enable)
@@ -248,13 +250,13 @@ func (h *Handler) updateTenantFeatureHandler(w http.ResponseWriter, r *http.Requ
 	}
 	switch {
 	case !changed && enable:
-		h.redirectTenantSettings(w, r, tenantID, flashFeatureAlreadyEnabled)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashFeatureAlreadyEnabled)
 	case !changed:
-		h.redirectTenantSettings(w, r, tenantID, flashFeatureAlreadyDisabled)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashFeatureAlreadyDisabled)
 	case enable:
-		h.redirectTenantSettings(w, r, tenantID, flashFeatureEnabled)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashFeatureEnabled)
 	default:
-		h.redirectTenantSettings(w, r, tenantID, flashFeatureDisabled)
+		h.redirectTenantSettings(w, r, tenantID, settingsTabGeneral, flashFeatureDisabled)
 	}
 }
 
@@ -316,28 +318,30 @@ func (h *Handler) setTenantFeatureGrant(ctx context.Context, actorID, tenantID i
 	return changed, err
 }
 
-// projectSettingsPage consolidates per-project configuration (invite quotas,
-// project facts).
-func (h *Handler) projectSettingsPage(w http.ResponseWriter, r *http.Request) {
-	tenantID, projectID, ok := h.parseTenantAndProject(w, r)
-	if !ok {
-		return
+// projectSettingsPage serves one tab of the project settings.
+func (h *Handler) projectSettingsPage(tab settingsTab) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, projectID, ok := h.parseTenantAndProject(w, r)
+		if !ok {
+			return
+		}
+		view, err := h.projectSettingsView(r.Context(), tenantID, projectID)
+		if errors.Is(err, errProjectNotInTenant) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			slog.ErrorContext(r.Context(), "project settings load failed", "err", err)
+			http.Error(w, "settings load failed", http.StatusInternalServerError)
+			return
+		}
+		session, _ := sessionFromContext(r.Context())
+		view.UserEmail = session.User.Email
+		view.CSRFToken = session.CSRFToken
+		view.Tab = tab
+		view.Message = flashMessage(r)
+		webutil.Render(r, w, ProjectSettingsPage(view))
 	}
-	view, err := h.projectSettingsView(r.Context(), tenantID, projectID)
-	if errors.Is(err, errProjectNotInTenant) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		slog.ErrorContext(r.Context(), "project settings load failed", "err", err)
-		http.Error(w, "settings load failed", http.StatusInternalServerError)
-		return
-	}
-	session, _ := sessionFromContext(r.Context())
-	view.UserEmail = session.User.Email
-	view.CSRFToken = session.CSRFToken
-	view.Message = flashMessage(r)
-	webutil.Render(r, w, ProjectSettingsPage(view))
 }
 
 func (h *Handler) projectSettingsView(ctx context.Context, tenantID, projectID int64) (ProjectSettingsView, error) {

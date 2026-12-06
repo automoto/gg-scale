@@ -8,7 +8,7 @@ import (
 
 func TestProjectSettingsPage_shows_steam_auth_card(t *testing.T) {
 	html := renderToString(t, ProjectSettingsPage(ProjectSettingsView{
-		TenantID: 3, ProjectID: 8, ProjectName: "arcade",
+		Tab: settingsTabSteam, TenantID: 3, ProjectID: 8, ProjectName: "arcade",
 		SteamAppID: "480",
 	}))
 	assert.Contains(t, html, "/v1/control-panel/tenants/3/projects/8/steam-auth")
@@ -21,7 +21,7 @@ func TestProjectSettingsPage_shows_steam_auth_card(t *testing.T) {
 
 func TestProjectSettingsPage_never_renders_steam_key_value(t *testing.T) {
 	html := renderToString(t, ProjectSettingsPage(ProjectSettingsView{
-		TenantID: 3, ProjectID: 8, ProjectName: "arcade",
+		Tab: settingsTabSteam, TenantID: 3, ProjectID: 8, ProjectName: "arcade",
 		SteamAppID: "480", SteamKeyConfigured: true,
 	}))
 	// The view model has no key field at all; the password input must stay

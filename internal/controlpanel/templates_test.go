@@ -40,7 +40,7 @@ func TestPlayersPage_LabelsNonFinalPageAsApproximate(t *testing.T) {
 		HasNext:   true,
 	}))
 
-	assert.Contains(t, html, "Showing 1 of at least 26.")
+	assert.Contains(t, html, "Showing 1 to 1 of at least 26.")
 }
 
 func TestAccountPage_TwoFactorCardStates(t *testing.T) {
@@ -558,10 +558,10 @@ func TestNewAPIKeyPage_KeyTypeSelector(t *testing.T) {
 			html := renderToString(t, NewAPIKeyPage(tc.view))
 			assert.Contains(t, html, `name="key_type"`, "form must include key_type input")
 			if tc.publishableActive {
-				assert.Contains(t, html, `<option value="publishable" selected>`)
+				assert.Contains(t, html, `name="key_type" value="publishable" checked`)
 			}
 			if tc.secretActive {
-				assert.Contains(t, html, `<option value="secret" selected>`)
+				assert.Contains(t, html, `name="key_type" value="secret" checked`)
 			}
 		})
 	}
@@ -616,7 +616,7 @@ func TestNewAPIKeyPage_MarksSelectedKeyType(t *testing.T) {
 	html := renderToString(t, NewAPIKeyPage(NewAPIKeyView{
 		KeyType: "secret",
 	}))
-	assert.Contains(t, html, `<option value="secret" selected>`)
+	assert.Contains(t, html, `name="key_type" value="secret" checked`)
 	assert.NotContains(t, html, `<option value="publishable" selected>`)
 }
 
@@ -834,7 +834,7 @@ func TestTenantSettingsPage_should_render_feature_grants_as_table(t *testing.T) 
 	assert.Contains(t, html, "P2P relay")
 	assert.Contains(t, html, ">Disable</button>")
 	assert.Contains(t, html, "server switch off")
-	assert.Contains(t, html, `class="secondary outline btn-inline"`)
+	assert.Contains(t, html, `class="contrast outline btn-inline">Disable</button>`)
 }
 
 func TestInviteTeamPage_should_explain_roles_at_selection(t *testing.T) {
@@ -977,7 +977,7 @@ func TestBreadcrumb_should_link_names_only_when_page_scope_is_set(t *testing.T) 
 	named := render(scoped)
 
 	// Assert
-	assert.Contains(t, bare, "Settings")
+	assert.Contains(t, bare, "Game Project settings")
 	assert.NotContains(t, bare, "<a ")
 	assert.Contains(t, named, `/tenants/1/projects">acme</a>`)
 	assert.Contains(t, named, `/projects/2/settings">game</a>`)
@@ -1022,7 +1022,7 @@ func TestAppLayout_should_render_sidebar_and_drawer_with_same_links(t *testing.T
 		project + "/fleets", project + "/allocations", project + "/matchmaker",
 		cp + "/admin/users", cp + "/admin/tenant-signups", cp + "/admin/change-requests",
 		cp + "/admin/player-accounts", cp + "/admin/team", cp + "/admin/settings",
-		cp + "/account/password",
+		cp + "/help", cp + "/account/password",
 	} {
 		want[href] = true
 	}
@@ -1128,7 +1128,7 @@ func TestAppLayout_should_put_full_email_in_account_link_title(t *testing.T) {
 	html := renderAppLayout(t, context.Background(), AppNav{})
 
 	_, rest, _ := strings.Cut(html, `<div class="nav-account">`)
-	assert.Contains(t, rest, `<a href="/v1/control-panel/account/password" title="owner@example.com">owner@example.com</a>`)
+	assert.Contains(t, rest, `<a href="/v1/control-panel/account/password" title="owner@example.com"><span class="nav-caption">Account</span> <span class="nav-name">owner@example.com</span></a>`)
 }
 
 func TestBreadcrumb_should_wrap_tenant_and_project_in_scope_part(t *testing.T) {
@@ -1217,7 +1217,10 @@ func TestTenantTables_should_stack_on_phones(t *testing.T) {
 		{"tenant settings", TenantSettingsPage(TenantSettingsView{
 			TenantID: 1, IsPlatformAdmin: true,
 			AdminFeatureGrants: []AdminFeatureGrantView{{Value: "relay", Label: "P2P relay", Enabled: true, EnvAllowed: true}},
-			ChangeRequests:     []ChangeRequestView{{Kind: "feature", Detail: "matchmaker", Status: "pending"}},
+		})},
+		{"tenant plan", TenantSettingsPage(TenantSettingsView{
+			Tab: settingsTabPlan, TenantID: 1,
+			ChangeRequests: []ChangeRequestView{{Kind: "feature", Detail: "matchmaker", Status: "pending"}},
 		})},
 		{"rate limits", RateLimitsPage(RateLimitsView{TenantID: 1, QuotaOverrides: []QuotaOverrideRowView{{Axis: "players", Label: "Players", Override: &limit}}})},
 	}
@@ -1270,7 +1273,7 @@ func TestProjectTables_should_stack_on_phones(t *testing.T) {
 			Deleted:      []projectadmin.DeletedLeaderboard{{ID: 2, Name: "old", DeletedAt: when}},
 		})},
 		{"leaderboard detail", EditLeaderboardPage(LeaderboardFormView{TenantID: 1, ProjectID: 2, LeaderboardID: 1, Revisions: revisions})},
-		{"project settings", ProjectSettingsPage(ProjectSettingsView{TenantID: 1, ProjectID: 2, RemoteConfigRevisions: revisions})},
+		{"remote config", ProjectSettingsPage(ProjectSettingsView{Tab: settingsTabRemoteConfig, TenantID: 1, ProjectID: 2, RemoteConfigRevisions: revisions})},
 		{"management tokens", ManagementTokensPage(ManagementTokensView{
 			TenantID: 1, ProjectID: 2,
 			Tokens: []ManagementTokenRowView{{ID: 1, Label: "agent", Hint: "abcd", Access: "read only"}},
