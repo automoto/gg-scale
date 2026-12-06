@@ -1,0 +1,19 @@
+# Override for the UI test stack. Run with:
+#   docker compose -p ggscale-ui -f docker-compose.yml -f tests/ui/compose.yml up
+# It moves every published port and the token file away from the dev stack.
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:15432:5432"
+  ggscale-server:
+    environment:
+      FEATURE_FLEET_ENABLED: "true"
+      FEATURE_MANAGEMENT_API_ENABLED: "true"
+    volumes: !override
+      - ./tests/ui/.data:/run/ggscale
+    ports: !override
+      - "127.0.0.1:18080:8080"
+  mailpit:
+    ports: !override
+      - "127.0.0.1:11025:1025"
+      - "127.0.0.1:18025:8025"

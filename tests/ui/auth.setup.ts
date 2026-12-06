@@ -1,0 +1,33 @@
+import { test as setup, expect } from '@playwright/test';
+
+const dashboardPassword = 'Password123!';
+const playerPassword = 'PlayerPass123!';
+
+async function signIn(page, loginPath: string, email: string, password: string, file: string, loggedInPath: RegExp) {
+  await page.goto(loginPath);
+  await page.locator('input[name=email]').fill(email);
+  await page.locator('input[name=password]').fill(password);
+  await page.locator(`form[action="${loginPath}"] button[type=submit]`).click();
+  await expect(page).toHaveURL(loggedInPath);
+  await page.context().storageState({ path: file });
+}
+
+setup('should sign in admin', async ({ page }) => {
+  await signIn(page, '/v1/control-panel/login', 'admin@demo.ggscale', dashboardPassword, '.auth/admin.json', /\/v1\/control-panel\/?$/);
+  // The request access form is closed by default; the auth pages need it open.
+  await page.goto('/v1/control-panel/admin/tenant-signups');
+  const enable = page.getByRole('button', { name: 'Enable public sign-up' });
+  if (await enable.count()) {
+    await enable.click();
+    await expect(page.locator('.flash-success')).toBeVisible();
+  }
+  await expect(page.locator('section.card', { hasText: 'Public sign-up' }).locator('.badge-active')).toHaveText('enabled');
+});
+
+setup('should sign in owner', async ({ page }) => {
+  await signIn(page, '/v1/control-panel/login', 'owner-1@demo.ggscale', dashboardPassword, '.auth/owner.json', /\/v1\/control-panel\/?$/);
+});
+
+setup('should sign in player', async ({ page }) => {
+  await signIn(page, '/v1/players/account/login', 'player@demo.ggscale', playerPassword, '.auth/player.json', /\/v1\/players\/account\/?$/);
+});

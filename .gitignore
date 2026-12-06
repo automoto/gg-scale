@@ -58,3 +58,12 @@ package-lock.json
 package.json
 .kimi-code/
 /cmd/ggscale-server/ggscale-server
+
+# UI test harness
+!tests/ui/package.json
+!tests/ui/package-lock.json
+tests/ui/.auth/
+tests/ui/.data/
+tests/ui/test-results/
+tests/ui/playwright-report/
+tests/ui/node_modules/

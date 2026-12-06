@@ -7,7 +7,8 @@
 	up-full down-full \
 	bootstrap-token \
 	docker-image docker-push \
-	preflight clean clean-full
+	preflight clean clean-full \
+	ui-up ui-seed ui-down test-ui test-ui-update
 
 .DEFAULT_GOAL := help
 
@@ -262,3 +263,32 @@ docker-push: ## Push a multi-arch ($(PLATFORMS)) manifest to GHCR; requires TAG=
 
 preflight: ## Verify docker daemon + .env before `up`
 	@bash scripts/preflight.sh
+
+# ─── UI tests (Playwright in Docker; separate stack, ports 18080/15432) ─
+
+UI_COMPOSE  := docker compose -p ggscale-ui -f docker-compose.yml -f tests/ui/compose.yml
+UI_IMAGE    ?= mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
+UI_RUN      := docker run --rm --ipc=host --network ggscale-ui_default -v $(CURDIR)/tests/ui:/work -w /work -e BASE_URL=http://ggscale-server:8080 $(UI_IMAGE) sh -c
+UI_ARGS     ?=
+# A --project in UI_ARGS replaces the default browser projects.
+UI_PROJECTS = $(if $(filter --project=%,$(UI_ARGS)),,--project=chromium-desktop --project=chromium-phone)
+
+ui-up: ## Start the UI test stack (separate from the dev stack)
+	mkdir -p tests/ui/.data
+	$(UI_COMPOSE) up -d --build --wait
+
+ui-seed: ## Seed fixed demo data into the UI test stack
+	DATABASE_URL='postgres://ggscale:ggscale@localhost:15432/ggscale?sslmode=disable' \
+		go run ./scripts/ggscale-seed -force -rand-seed 1 -now 2026-01-15T12:00:00Z
+
+ui-down: ## Stop the UI test stack and delete its volumes
+	$(UI_COMPOSE) down -v --remove-orphans
+
+test-ui: ui-down ui-up ## Browser tests on a fresh UI test stack (needs Docker)
+	$(UI_RUN) 'npm ci && npx playwright test --project=fresh --pass-with-no-tests $(filter-out --project=%,$(UI_ARGS))'
+	$(MAKE) ui-seed
+	$(UI_RUN) 'npm ci && npx playwright test --project=setup $(UI_PROJECTS) $(UI_ARGS)'
+	@echo "Report: tests/ui/playwright-report/index.html"
+
+test-ui-update: override UI_ARGS += --update-snapshots
+test-ui-update: test-ui ## Same as test-ui, but rewrite the screenshot baselines
