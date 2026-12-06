@@ -95,7 +95,7 @@ var (
 	}
 
 	emailDomains = []string{
-		"gmail.com", "outlook.com", "proton.me", "fastmail.com", "icloud.com",
+		"example.com", "example.org", "example.net", "mail.example.com", "players.example.org",
 	}
 
 	leaderboardNames = []string{
