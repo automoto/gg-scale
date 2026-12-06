@@ -8,7 +8,7 @@
 	bootstrap-token \
 	docker-image docker-push \
 	preflight clean clean-full \
-	ui-up ui-seed ui-down test-ui test-ui-update
+	ui-up ui-seed ui-down test-ui test-ui-fast test-ui-update
 
 .DEFAULT_GOAL := help
 
@@ -272,6 +272,8 @@ UI_RUN      := docker run --rm --ipc=host --network ggscale-ui_default -v $(CURD
 UI_ARGS     ?=
 # A --project in UI_ARGS replaces the default browser projects.
 UI_PROJECTS = $(if $(filter --project=%,$(UI_ARGS)),,--project=chromium-desktop --project=chromium-phone)
+# Install node packages only when the lock file changed (node_modules stays in tests/ui).
+UI_NPM      := [ "$$(cat node_modules/.lock-sha 2>/dev/null)" = "$$(sha1sum package-lock.json)" ] || { npm ci && sha1sum package-lock.json > node_modules/.lock-sha; }
 
 ui-up: ## Start the UI test stack (separate from the dev stack)
 	mkdir -p tests/ui/.data
@@ -285,10 +287,14 @@ ui-down: ## Stop the UI test stack and delete its volumes
 	$(UI_COMPOSE) down -v --remove-orphans
 
 test-ui: ui-down ui-up ## Browser tests on a fresh UI test stack (needs Docker)
-	$(UI_RUN) 'npm ci && npx playwright test --project=fresh --pass-with-no-tests $(filter-out --project=%,$(UI_ARGS))'
+	$(UI_RUN) '$(UI_NPM) && npx playwright test --project=fresh --pass-with-no-tests $(filter-out --project=%,$(UI_ARGS))'
 	$(MAKE) ui-seed
-	$(UI_RUN) 'npm ci && npx playwright test --project=setup $(UI_PROJECTS) $(UI_ARGS)'
+	$(UI_RUN) '$(UI_NPM) && npx playwright test --project=setup $(UI_PROJECTS) $(UI_ARGS)'
 	@echo "Report: tests/ui/playwright-report/index.html"
+
+test-ui-fast: ## Re-seed and run browser tests on the running UI stack (no rebuild: only for test-file changes)
+	$(MAKE) ui-seed
+	$(UI_RUN) '$(UI_NPM) && npx playwright test --project=setup $(UI_PROJECTS) $(UI_ARGS)'
 
 test-ui-update: override UI_ARGS += --update-snapshots
 test-ui-update: test-ui ## Same as test-ui, but rewrite the screenshot baselines

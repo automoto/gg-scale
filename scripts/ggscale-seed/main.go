@@ -282,6 +282,11 @@ func seed(ctx context.Context, pool *pgxpool.Pool, randSeed uint64, fixedSeed bo
 		now:   now,
 		fixed: fixedSeed,
 	}
+	playerHash, err := bcrypt.GenerateFromPassword([]byte(playerPassword), bcryptCost)
+	if err != nil {
+		return fmt.Errorf("hash player password: %w", err)
+	}
+	s.playerHash = playerHash
 
 	// 1. Platform admin
 	adminID, err := s.createDashboardUser(ctx, "admin@demo.ggscale", dashboardPassword, true)
@@ -440,6 +445,9 @@ type seeder struct {
 	fixed bool
 	// users counts the control panel users created so far.
 	users int
+	// playerHash is the bcrypt hash of playerPassword. Every seeded player
+	// shares the password, so it is hashed once instead of once per player.
+	playerHash []byte
 }
 
 // Casbin grouping-row helpers. The control panel writes these subject→role rows
@@ -531,10 +539,7 @@ func (s *seeder) createDashboardUser(ctx context.Context, email, password string
 
 func (s *seeder) createFixedPlayer(ctx context.Context, tenantID, projectID int64) error {
 	const email = "player@demo.ggscale"
-	passHash, err := bcrypt.GenerateFromPassword([]byte(playerPassword), bcryptCost)
-	if err != nil {
-		return err
-	}
+	passHash := s.playerHash
 	return s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		var acc string
 		if err := tx.QueryRow(ctx,
@@ -576,7 +581,7 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 
 		err := s.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
 			if email != nil {
-				passHash, _ := bcrypt.GenerateFromPassword([]byte(playerPassword), bcryptCost)
+				passHash := s.playerHash
 				var acc string
 				if err := tx.QueryRow(ctx,
 					`INSERT INTO player_accounts (id, email, password_hash, display_name, email_verified_at)

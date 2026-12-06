@@ -20,6 +20,9 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never' }]],
   fullyParallel: true,
   retries: 0,
+  // Fail fast: a broken page should not wait out long timeouts.
+  timeout: 15000,
+  expect: { timeout: 2000 },
   use: { baseURL, colorScheme: 'dark' },
   projects: [
     { name: 'setup', testMatch: 'auth.setup.ts', use: { ...devices['Desktop Chrome'] } },
