@@ -143,11 +143,14 @@ test.describe('owner of tenant 2', () => {
     const project = await firstProject(page);
     await page.goto(`${project}/management-tokens`);
     await page.locator('input[name=label]').fill('typed label');
+    await page.locator('input[name=risky]:enabled').first().check();
 
     await page.getByRole('button', { name: 'Read and write' }).click();
 
     await expect(page.locator('input[name=label]')).toHaveValue('typed label');
     await expect(page.locator('input[name^=access_][value=write]:checked').first()).toBeVisible();
+    // Quick fill never leaves risky access on.
+    await expect(page.locator('input[name=risky]:checked')).toHaveCount(0);
   });
 
   test('should create a leaderboard and list it @smoke', async ({ page }, info) => {

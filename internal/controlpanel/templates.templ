@@ -1900,7 +1900,7 @@ templ FleetTableFragment(vm FleetView) {
 				}
 			</tbody>
 		</table>
-		<p class="table-count">Showing { rowRange(vm.Page, fleetPageSize, len(vm.Allocations), vm.Total, false) }.</p>
+		<p class="table-count">Showing { rowRange(vm.Page, fleetPageSize, len(vm.Allocations), vm.Total, vm.HasNext) }.</p>
 	}
 	@pager(pagerView{Base: allocationsBasePathTpl(vm.TenantID, vm.ProjectID), Filter: allocationsFilter(vm.IncludeTerminal), Page: vm.Page, HasNext: vm.HasNext})
 }

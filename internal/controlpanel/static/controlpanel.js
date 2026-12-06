@@ -67,7 +67,8 @@
 	});
 
 	// Quick fill on the token form: choose the access in place, so a typed label
-	// stays. An option that is off steps down, as on the server (fillAccess).
+	// stays. As on the server (fillAccess), an option that is off steps down, and
+	// no risky box stays checked.
 	document.addEventListener("click", function (event) {
 		var link = event.target instanceof Element ? event.target.closest("a[data-fill]") : null;
 		var form = link === null ? null : link.closest("form");
@@ -82,6 +83,7 @@
 				row.querySelector("input[value=" + value + "]").checked = true;
 			}
 		});
+		form.querySelectorAll("input[name=risky]").forEach(function (box) { box.checked = false; });
 	});
 
 	// Row menus (<details class="row-menu">): close on outside click or

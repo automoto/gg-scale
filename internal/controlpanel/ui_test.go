@@ -23,6 +23,7 @@ func TestEmptyListText(t *testing.T) {
 		{"should_say_none_yet_without_a_search", "", 1, "No players yet."},
 		{"should_name_the_search_without_a_match", "zzzz", 1, "No players match “zzzz”."},
 		{"should_not_claim_there_is_no_data_past_the_last_page", "", 3, "No players on this page."},
+		{"should_not_claim_there_is_no_match_past_the_last_page", "kim", 3, "No players on this page."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,6 +90,13 @@ func TestPagedLists_should_link_the_next_page(t *testing.T) {
 			assert.Contains(t, renderToString(t, tt.page), tt.want)
 		})
 	}
+}
+
+// With a next page, the total is only what the query saw so far.
+func TestFleetTableFragment_should_not_show_a_lower_bound_as_the_total(t *testing.T) {
+	html := renderToString(t, FleetTableFragment(FleetView{Page: 1, HasNext: true, Total: 26, Allocations: []AllocationView{{ID: 3}}}))
+
+	assert.Contains(t, html, "of at least 26.")
 }
 
 func TestPlayersPage_should_link_back_from_a_page_past_the_end(t *testing.T) {

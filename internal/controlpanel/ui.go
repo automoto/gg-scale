@@ -17,14 +17,15 @@ const requestFlowDiagram = `your game ──► GG Scale HTTP API
        Postgres (Row-Level Security)
        Only rows belonging to that tenant_id are visible.`
 
-// emptyListText says why a list shows no rows: the search has no match, the
-// page is past the end, or there is no data yet.
+// emptyListText says why a list shows no rows: the page is past the end, the
+// search has no match, or there is no data yet. The page comes first, because
+// an earlier page can have matches.
 func emptyListText(noun, search string, page int) string {
-	if search != "" {
-		return "No " + noun + " match “" + search + "”."
-	}
 	if page > 1 {
 		return "No " + noun + " on this page."
+	}
+	if search != "" {
+		return "No " + noun + " match “" + search + "”."
 	}
 	return "No " + noun + " yet."
 }

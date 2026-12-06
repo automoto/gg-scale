@@ -162,7 +162,7 @@ WHERE p.tenant_id = $1
   AND u.project_id = $2
   AND u.deleted_at IS NULL
   AND ($3::text IS NULL OR coalesce(u.email, '')::text ILIKE '%' || $3::text || '%')
-ORDER BY u.created_at DESC
+ORDER BY u.created_at DESC, u.id DESC
 LIMIT $5 OFFSET $4
 `
 
