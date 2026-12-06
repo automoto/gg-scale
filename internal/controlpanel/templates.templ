@@ -1,6 +1,8 @@
 package controlpanel
 
 import (
+	"cmp"
+
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/turnstile"
@@ -25,63 +27,20 @@ templ appLayout(title, userEmail, csrfToken string, nav AppNav) {
 	<!doctype html>
 	<html lang="en" data-theme="dark">
 		@baseHead(title)
-		<body>
-			<header class="app-header">
-				<nav class="app-nav" aria-label="Control panel navigation">
-					<a class="brand" href="/v1/control-panel"><img src={ webassets.URL("logo.svg") } alt="ggscale" class="brand-logo"/></a>
-					<div class="nav-links">
-						<details class="dropdown nav-menu">
-							<summary>Menu</summary>
-							<ul>
-								<li>@navLink("/v1/control-panel", "All Account Tenants", nav.IsActive(navTenants))</li>
-								if nav.TenantID > 0 {
-									<li class="nav-divider"></li>
-									<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects", "Game Projects", nav.IsActive(navProjects))</li>
-									<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/api-keys", "API keys", nav.IsActive(navAPIKeys))</li>
-									<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/team", "Team", nav.IsActive(navTeam))</li>
-									<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/settings", "Settings", nav.IsActive(navTenantSettings))</li>
-									<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/rate-limits", "Limits", nav.IsActive(navRateLimits))</li>
-								}
-								if nav.TenantID > 0 && nav.ProjectID > 0 {
-									<li class="nav-divider"></li>
-									<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/players", "Players", nav.IsActive(navPlayers))</li>
-									<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/leaderboards", "Leaderboards", nav.IsActive(navLeaderboards))</li>
-									<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/settings", "Game Project settings", nav.IsActive(navProjectSettings))</li>
-									if nav.FleetEnabled {
-										<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/fleets", "Fleets", nav.IsActive(navFleets))</li>
-										<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/allocations", "Allocations", nav.IsActive(navAllocations))</li>
-										<li>@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/matchmaker", "Matchmaker", nav.IsActive(navMatchmaker))</li>
-									}
-								}
-								if nav.isPlatformAdmin(ctx) {
-									<li class="nav-section">Admin</li>
-									<li>@navLink("/v1/control-panel/admin/users", "Control panel users", nav.IsActive(navPlatformUsers))</li>
-									<li>@navLink("/v1/control-panel/admin/tenant-signups", "Account Tenant sign-ups", nav.IsActive(navTenantSignups))</li>
-									<li>@navLink("/v1/control-panel/admin/change-requests", "Change requests", nav.IsActive(navChangeRequests))</li>
-									<li>@navLink("/v1/control-panel/admin/player-accounts", "Player accounts", nav.IsActive(navPlayerAccounts))</li>
-									<li>@navLink("/v1/control-panel/admin/team", "Platform admins", nav.IsActive(navPlatformTeam))</li>
-									<li>@navLink("/v1/control-panel/admin/settings", "Server settings", nav.IsActive(navServerSettings))</li>
-									if nav.pluginsEnabled(ctx) {
-										<li>@navLink("/v1/control-panel/admin/plugins", "Plugins", nav.IsActive(navPlugins))</li>
-									}
-								}
-							</ul>
-						</details>
-					</div>
-					<details class="dropdown nav-menu account-menu dropdown-right">
-						<summary>{ userEmail }</summary>
-						<ul>
-							<li>@navLink("/v1/control-panel/account/password", "Account Settings", nav.IsActive(navAccount))</li>
-							<li>
-								<form method="post" action="/v1/control-panel/logout">
-									<input type="hidden" name="_csrf" value={ csrfToken }/>
-									<button type="submit" class="secondary outline btn-inline">Sign out</button>
-								</form>
-							</li>
-						</ul>
-					</details>
-				</nav>
+		<body class="has-sidebar">
+			<header class="topbar">
+				@brandLink()
+				<details class="nav-drawer">
+					<summary>Menu</summary>
+					<nav class="drawer-panel" aria-label="Control panel navigation">
+						@sidebarLinks(userEmail, csrfToken, nav)
+					</nav>
+				</details>
 			</header>
+			<nav class="sidebar" aria-label="Control panel navigation">
+				@brandLink()
+				@sidebarLinks(userEmail, csrfToken, nav)
+			</nav>
 			<main class="app-main">
 				{ children... }
 			</main>
@@ -89,6 +48,82 @@ templ appLayout(title, userEmail, csrfToken string, nav AppNav) {
 			<div id="modal-root"></div>
 		</body>
 	</html>
+}
+
+templ brandLink() {
+	<a class="brand" href="/v1/control-panel"><img src={ webassets.URL("logo.svg") } alt="GG Scale" class="brand-logo"/></a>
+}
+
+// sidebarLinks is the control panel navigation. appLayout renders it twice:
+// in the desktop sidebar and in the phone drawer. CSS shows only one, so it
+// must not carry id attributes.
+templ sidebarLinks(userEmail, csrfToken string, nav AppNav) {
+	{{ s := pageScopeFromContext(ctx) }}
+	<div class="nav-scroll">
+		<div class="nav-context">
+			@contextLink("/v1/control-panel", "Account Tenant", nav.contextTenantName(s.TenantName), nav.IsActive(navTenants))
+			if nav.TenantID > 0 {
+				@contextLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects", "Game Project", cmp.Or(s.ProjectName, "Choose a Game Project"), false)
+			}
+		</div>
+		if nav.TenantID > 0 {
+			<p class="nav-group">Account Tenant</p>
+			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects", "Game Projects", nav.IsActive(navProjects))
+			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/api-keys", "API keys", nav.IsActive(navAPIKeys))
+			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/team", "Team", nav.IsActive(navTeam))
+			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/settings", "Settings", nav.IsActive(navTenantSettings))
+			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/rate-limits", "Limits", nav.IsActive(navRateLimits))
+		}
+		if nav.TenantID > 0 && nav.ProjectID > 0 {
+			<p class="nav-group">Game Project</p>
+			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/players", "Players", nav.IsActive(navPlayers))
+			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/leaderboards", "Leaderboards", nav.IsActive(navLeaderboards))
+			@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/settings", "Game Project settings", nav.IsActive(navProjectSettings))
+			if nav.fleetEnabled(ctx) && s.FleetRead {
+				@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/fleets", "Fleets", nav.IsActive(navFleets))
+			}
+			if nav.fleetEnabled(ctx) && s.AllocationRead {
+				@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/allocations", "Allocations", nav.IsActive(navAllocations))
+			}
+			if nav.fleetEnabled(ctx) && s.MatchmakerRead {
+				@navLink("/v1/control-panel/tenants/"+stringFromInt(nav.TenantID)+"/projects/"+stringFromInt(nav.ProjectID)+"/matchmaker", "Matchmaker", nav.IsActive(navMatchmaker))
+			}
+		}
+		if nav.isPlatformAdmin(ctx) {
+			<p class="nav-group">Admin</p>
+			@navLink("/v1/control-panel/admin/users", "Control panel users", nav.IsActive(navPlatformUsers))
+			@navLink("/v1/control-panel/admin/tenant-signups", "Account Tenant sign-ups", nav.IsActive(navTenantSignups))
+			@navLink("/v1/control-panel/admin/change-requests", "Change requests", nav.IsActive(navChangeRequests))
+			@navLink("/v1/control-panel/admin/player-accounts", "Player accounts", nav.IsActive(navPlayerAccounts))
+			@navLink("/v1/control-panel/admin/team", "Platform admins", nav.IsActive(navPlatformTeam))
+			@navLink("/v1/control-panel/admin/settings", "Server settings", nav.IsActive(navServerSettings))
+			if nav.pluginsEnabled(ctx) {
+				@navLink("/v1/control-panel/admin/plugins", "Plugins", nav.IsActive(navPlugins))
+			}
+		}
+	</div>
+	<div class="nav-account">
+		if nav.IsActive(navAccount) {
+			<a href="/v1/control-panel/account/password" title={ userEmail } aria-current="page">{ userEmail }</a>
+		} else {
+			<a href="/v1/control-panel/account/password" title={ userEmail }>{ userEmail }</a>
+		}
+		<form method="post" action="/v1/control-panel/logout">
+			<input type="hidden" name="_csrf" value={ csrfToken }/>
+			<button type="submit" class="secondary outline">Sign out</button>
+		</form>
+	</div>
+}
+
+// contextLink is one entry of the sidebar context block: a muted caption
+// over the name. On the tenant list the "All Account Tenants" entry is the
+// current page; CSS keeps it plain, not a filled nav row.
+templ contextLink(href, caption, name string, current bool) {
+	if current {
+		<a href={ templ.URL(href) } aria-current="page"><span class="nav-caption">{ caption }</span>{ " " }<span class="nav-name">{ name }</span></a>
+	} else {
+		<a href={ templ.URL(href) }><span class="nav-caption">{ caption }</span>{ " " }<span class="nav-name">{ name }</span></a>
+	}
 }
 
 templ navLink(href, label string, active bool) {
@@ -141,17 +176,18 @@ templ fieldError(errs map[string]string, name string) {
 }
 
 // breadcrumb draws "Tenant / Project / " from the page scope, then the page
-// trail. Names that are missing from the scope are left out.
+// trail. Names that are missing from the scope are left out. The sidebar
+// shows the names from 768px up, so CSS hides .breadcrumb-scope there.
 templ breadcrumb() {
 	{{ s := pageScopeFromContext(ctx) }}
 	<nav class="breadcrumb" aria-label="Breadcrumb">
 		if s.TenantID > 0 {
-			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(s.TenantID) + "/projects") }>{ s.TenantName }</a>
-			{ " / " }
-		}
-		if s.ProjectID > 0 {
-			<a href={ templ.URL(projectSettingsPathTpl(s.TenantID, s.ProjectID)) }>{ s.ProjectName }</a>
-			{ " / " }
+			<span class="breadcrumb-scope">
+				<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(s.TenantID) + "/projects") }>{ s.TenantName }</a>{ " / " }
+				if s.ProjectID > 0 {
+					<a href={ templ.URL(projectSettingsPathTpl(s.TenantID, s.ProjectID)) }>{ s.ProjectName }</a>{ " / " }
+				}
+			</span>
 		}
 		{ children... }
 	</nav>
@@ -175,8 +211,8 @@ templ ssoButtons(providers []SSOProviderView, basePath, csrfToken, code, verb st
 }
 
 templ LoginPage(vm LoginView) {
-	@authLayout("Sign in — ggscale") {
-		<h1>ggscale Control panel</h1>
+	@authLayout("Sign in — GG Scale") {
+		<h1>GG Scale Control panel</h1>
 		<p class="subtitle">Sign in to your admin account.</p>
 		@errorAlert(vm.Error)
 		<form method="post" action="/v1/control-panel/login">
@@ -194,7 +230,7 @@ templ LoginPage(vm LoginView) {
 }
 
 templ ForgotPasswordPage(vm ForgotPasswordView) {
-	@authLayout("Forgot password — ggscale") {
+	@authLayout("Forgot password — GG Scale") {
 		<h1>Forgot password</h1>
 		if vm.Submitted {
 			<p>If an account matches that email, a reset link is on its way. The link works once and expires in 1 hour.</p>
@@ -216,7 +252,7 @@ templ ForgotPasswordPage(vm ForgotPasswordView) {
 }
 
 templ ResetPasswordPage(vm ResetPasswordView) {
-	@authLayout("Reset password — ggscale") {
+	@authLayout("Reset password — GG Scale") {
 		<h1>Set a new password</h1>
 		<form method="post" action="/v1/control-panel/reset-password">
 			<input type="hidden" name="token" value={ vm.Token }/>
@@ -229,7 +265,7 @@ templ ResetPasswordPage(vm ResetPasswordView) {
 }
 
 templ ResetPasswordDonePage() {
-	@authLayout("Password updated — ggscale") {
+	@authLayout("Password updated — GG Scale") {
 		<h1>Password updated</h1>
 		<p>Your password is changed and every open session was signed out.</p>
 		<p><a href="/v1/control-panel/login">Sign in</a></p>
@@ -237,7 +273,7 @@ templ ResetPasswordDonePage() {
 }
 
 templ ResetPasswordInvalidPage() {
-	@authLayout("Reset link invalid — ggscale") {
+	@authLayout("Reset link invalid — GG Scale") {
 		<h1>Reset link invalid</h1>
 		<p>This reset link is invalid, already used, or expired. Request a new one.</p>
 		<p><a href="/v1/control-panel/forgot-password">Request a new link</a></p>
@@ -245,8 +281,8 @@ templ ResetPasswordInvalidPage() {
 }
 
 templ SetupTokenPage(vm SetupTokenView) {
-	@authLayout("Set up — ggscale") {
-		<h1>Set up ggscale</h1>
+	@authLayout("Set up — GG Scale") {
+		<h1>Set up GG Scale</h1>
 		<p class="subtitle">Step 1 of 2 — paste the bootstrap token to start setup.</p>
 		if vm.TokenFilePath != "" {
 			<p>The token was written to <code>{ vm.TokenFilePath }</code> on the server. Read it from there.</p>
@@ -264,7 +300,7 @@ templ SetupTokenPage(vm SetupTokenView) {
 }
 
 templ SetupAdminPage(vm SetupAdminView) {
-	@authLayout("Set up — ggscale") {
+	@authLayout("Set up — GG Scale") {
 		<h1>Create admin account</h1>
 		<p class="subtitle">Step 2 of 2 — set the email and password for the first administrator.</p>
 		@errorAlert(vm.Error)
@@ -282,7 +318,7 @@ templ SetupAdminPage(vm SetupAdminView) {
 }
 
 templ HomePage(vm HomeView) {
-	@appLayout("ggscale Control panel", vm.UserEmail, vm.CSRFToken, vm.nav()) {
+	@appLayout("GG Scale Control panel", vm.UserEmail, vm.CSRFToken, vm.nav()) {
 		<div class="page-header">
 			<div>
 				<h1>Account Tenants</h1>
@@ -303,20 +339,20 @@ templ HomePage(vm HomeView) {
 					}
 				</div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Account Tenant</th>
-							<th>Role</th>
-							<th></th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Account Tenant</th>
+							<th role="columnheader">Role</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, tenant := range vm.Tenants {
-							<tr>
-								<td><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(tenant.ID) + "/projects") }>{ tenant.Name }</a></td>
-								<td><span class="badge badge-role">{ tenant.Role }</span></td>
-								<td class="actions-cell">
+							<tr role="row">
+								<td role="cell"><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(tenant.ID) + "/projects") }>{ tenant.Name }</a></td>
+								<td role="cell" data-label="Role"><span class="badge badge-role">{ tenant.Role }</span></td>
+								<td role="cell" class="actions-cell">
 									<details class="dropdown row-menu dropdown-right">
 										<summary>Manage</summary>
 										<ul>
@@ -336,7 +372,7 @@ templ HomePage(vm HomeView) {
 }
 
 templ NewTenantPage(vm NewTenantView) {
-	@appLayout("New Account Tenant — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenants}) {
+	@appLayout("New Account Tenant — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenants}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Account Tenants</a> / New</div>
 		<div class="page-header">
 			<div>
@@ -376,7 +412,7 @@ templ NewTenantPage(vm NewTenantView) {
 }
 
 templ ProjectsPage(vm ProjectsView) {
-	@appLayout("Game Projects — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjects, TenantID: vm.TenantID, FleetEnabled: vm.FleetEnabled}) {
+	@appLayout("Game Projects — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjects, TenantID: vm.TenantID}) {
 		@breadcrumb() {
 			Game Projects
 		}
@@ -394,20 +430,20 @@ templ ProjectsPage(vm ProjectsView) {
 					<p><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/new") } role="button" class="btn-inline">Create your first Game Project</a></p>
 				</div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Name</th>
-							<th>Created</th>
-							<th></th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Name</th>
+							<th role="columnheader">Created</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, p := range vm.Projects {
-							<tr>
-								<td><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(p.ID) + "/players") }>{ p.Name }</a></td>
-								<td>{ timeString(p.CreatedAt) }</td>
-								<td class="actions-cell">
+							<tr role="row">
+								<td role="cell"><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(p.ID) + "/players") }>{ p.Name }</a></td>
+								<td role="cell" data-label="Created" class="date-cell">{ timeString(p.CreatedAt) }</td>
+								<td role="cell" class="actions-cell">
 									<details class="dropdown row-menu dropdown-right">
 										<summary>Manage</summary>
 										<ul>
@@ -432,7 +468,7 @@ templ ProjectsPage(vm ProjectsView) {
 }
 
 templ NewProjectPage(vm NewProjectView) {
-	@appLayout("New Game Project — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjects, TenantID: vm.TenantID}) {
+	@appLayout("New Game Project — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjects, TenantID: vm.TenantID}) {
 		@breadcrumb() {
 			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects") }>Game Projects</a> / New
 		}
@@ -481,7 +517,7 @@ templ SignupSuccessPage(vm SignupSuccessView) {
 }
 
 templ APIKeyCreatedPage(vm SignupSuccessView, userEmail, csrfToken string) {
-	@appLayout("API key created — ggscale", userEmail, csrfToken, AppNav{Active: navAPIKeys, TenantID: vm.TenantID}) {
+	@appLayout("API key created — GG Scale", userEmail, csrfToken, AppNav{Active: navAPIKeys, TenantID: vm.TenantID}) {
 		@breadcrumb() {
 			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys") }>API keys</a> / Created
 		}
@@ -507,7 +543,7 @@ templ APIKeyCreatedPage(vm SignupSuccessView, userEmail, csrfToken string) {
 }
 
 templ NewAPIKeyPage(vm NewAPIKeyView) {
-	@appLayout("New API key — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAPIKeys, TenantID: vm.TenantID}) {
+	@appLayout("New API key — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAPIKeys, TenantID: vm.TenantID}) {
 		@breadcrumb() {
 			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys") }>API keys</a> / New
 		}
@@ -556,7 +592,7 @@ templ NewAPIKeyPage(vm NewAPIKeyView) {
 }
 
 templ APIKeysPage(vm APIKeysView) {
-	@appLayout("API keys — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAPIKeys, TenantID: vm.TenantID}) {
+	@appLayout("API keys — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAPIKeys, TenantID: vm.TenantID}) {
 		@breadcrumb() {
 			API keys
 		}
@@ -574,22 +610,22 @@ templ APIKeysPage(vm APIKeysView) {
 					<p><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys/new") } role="button" class="btn-inline">Create your first API key</a></p>
 				</div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Game Project</th>
-							<th>Key Name</th>
-							<th>Type</th>
-							<th>Feature access</th>
-							<th>Created</th>
-							<th>Status</th>
-							<th></th>
+				<table role="table" class="data-table keys-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Game Project</th>
+							<th role="columnheader">Key Name</th>
+							<th role="columnheader">Type</th>
+							<th role="columnheader">Feature access</th>
+							<th role="columnheader">Created</th>
+							<th role="columnheader">Status</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, key := range vm.Keys {
-							<tr>
-								<td>
+							<tr role="row">
+								<td role="cell" data-label="Game Project">
 									if key.ProjectID == nil {
 										<span class="muted">all Game Projects</span>
 									} else if key.ProjectName != "" {
@@ -598,7 +634,7 @@ templ APIKeysPage(vm APIKeysView) {
 										<span class="muted">(deleted)</span>
 									}
 								</td>
-								<td class="label-cell">
+								<td role="cell" class="label-cell row-title">
 									<details class="label-edit">
 										<summary class="label-edit-toggle" aria-label="Edit name" title="Edit name">
 											<span class="label-display">{ key.Label }</span>
@@ -611,21 +647,21 @@ templ APIKeysPage(vm APIKeysView) {
 										</form>
 									</details>
 								</td>
-								<td>{ key.TypeLabel() }</td>
-								<td class="feature-cell">
+								<td role="cell" data-label="Type">{ key.TypeLabel() }</td>
+								<td role="cell" data-label="Feature access" class="feature-cell">
 									if key.RevokedAt != nil {
 										<span class="muted">—</span>
 									} else {
 										@apiKeyFeatureCell(vm.TenantID, vm.CSRFToken, key)
 									}
 								</td>
-								<td>{ timeString(key.CreatedAt) }</td>
+								<td role="cell" data-label="Created" class="date-cell">{ timeString(key.CreatedAt) }</td>
 								if key.RevokedAt != nil {
-									<td><span class="badge badge-revoked">Revoked</span></td>
-									<td class="actions-cell"><small>{ timeString(*key.RevokedAt) }</small></td>
+									<td role="cell" data-label="Status"><span class="badge badge-revoked">Revoked</span></td>
+									<td role="cell" data-label="Revoked" class="actions-cell date-cell"><small>{ timeString(*key.RevokedAt) }</small></td>
 								} else {
-									<td><span class="badge badge-active">Active</span></td>
-									<td class="actions-cell">
+									<td role="cell" data-label="Status"><span class="badge badge-active">Active</span></td>
+									<td role="cell" class="actions-cell">
 										<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/api-keys/" + stringFromInt(key.ID) + "/revoke") } data-confirm="Revoke this API key? Clients using it lose access within 30 seconds.">
 											<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 											<button type="submit" class="contrast outline">Revoke</button>
@@ -764,7 +800,7 @@ templ apiLimitCard(vm APILimitCardView) {
 }
 
 templ RateLimitsPage(vm RateLimitsView) {
-	@appLayout("Rate limits — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navRateLimits, TenantID: vm.TenantID, IsPlatformAdmin: vm.IsPlatformAdmin}) {
+	@appLayout("Rate limits — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navRateLimits, TenantID: vm.TenantID, IsPlatformAdmin: vm.IsPlatformAdmin}) {
 		@breadcrumb() {
 			Rate limits
 		}
@@ -898,13 +934,13 @@ templ RateLimitsPage(vm RateLimitsView) {
 					</form>
 				}
 			} else {
-				<table>
-					<thead><tr><th>Quota</th><th>Limit</th></tr></thead>
-					<tbody>
+				<table role="table" class="data-table">
+					<thead role="rowgroup"><tr role="row"><th role="columnheader">Quota</th><th role="columnheader">Limit</th></tr></thead>
+					<tbody role="rowgroup">
 						for _, qo := range vm.QuotaOverrides {
-							<tr>
-								<td>{ qo.Label } <small class="muted">{ qo.Note }</small></td>
-								<td>
+							<tr role="row">
+								<td role="cell">{ qo.Label } <small class="muted">{ qo.Note }</small></td>
+								<td role="cell" data-label="Limit">
 									if qo.Override != nil {
 										{ quotaLimitLabel(*qo.Override) } <span class="muted">(override)</span>
 									} else {
@@ -922,20 +958,20 @@ templ RateLimitsPage(vm RateLimitsView) {
 }
 
 templ HelpPage(vm HelpView) {
-	@appLayout("Help — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navHelp}) {
+	@appLayout("Help — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navHelp}) {
 		<div class="page-header">
 			<div>
 				<h1>Concepts &amp; quick start</h1>
-				<p class="subtitle">A 2-minute tour of how ggscale fits together.</p>
+				<p class="subtitle">A 2-minute tour of how GG Scale fits together.</p>
 			</div>
 		</div>
 		<section class="card">
 			<h2>The 30-second version</h2>
-			<p class="card-subtitle">What you need to put ggscale in front of players.</p>
+			<p class="card-subtitle">What you need to put GG Scale in front of players.</p>
 			<ol class="quick-steps">
 				<li><strong>Create an Account Tenant.</strong> The control panel sets up an Account Tenant, a starter Game Project, and a first API key in one step.</li>
-				<li><strong>Drop the API key into your game.</strong> Your game (or game server) uses the key to call ggscale&apos;s HTTP API or SDK.</li>
-				<li><strong>Players show up.</strong> ggscale handles their accounts, saves, leaderboards, and friends — gated by the Account Tenant&apos;s API key.</li>
+				<li><strong>Drop the API key into your game.</strong> Your game (or game server) uses the key to call GG Scale&apos;s HTTP API or SDK.</li>
+				<li><strong>Players show up.</strong> GG Scale handles their accounts, saves, leaderboards, and friends — gated by the Account Tenant&apos;s API key.</li>
 			</ol>
 		</section>
 		<section class="card">
@@ -947,11 +983,11 @@ templ HelpPage(vm HelpView) {
 				<dt>Game Project</dt>
 				<dd>A workload partition inside an Account Tenant. Most studios use one Game Project per game (e.g. <code>arcade-prod</code>, <code>arcade-staging</code>). Splitting Game Projects keeps production and staging data separate while still rolling up to one Account Tenant for billing and administration.</dd>
 				<dt>API key</dt>
-				<dd>How your game authenticates to ggscale. Always scoped to an Account Tenant. Optionally pinned to a single Game Project; otherwise it can act on any Game Project in the Account Tenant. Generated once, hashed at rest — copy it when you create it. Revoke + replace if it leaks.</dd>
+				<dd>How your game authenticates to GG Scale. Always scoped to an Account Tenant. Optionally pinned to a single Game Project; otherwise it can act on any Game Project in the Account Tenant. Generated once, hashed at rest — copy it when you create it. Revoke + replace if it leaks.</dd>
 				<dt>Control panel user</dt>
 				<dd>You. Humans who log in here to manage Account Tenants, Game Projects, and keys. Control panel users are separate from players; they get Account Tenant memberships with <code>owner</code>, <code>admin</code>, or <code>member</code> roles (see Team roles below).</dd>
 				<dt>Player</dt>
-				<dd>The people who actually play your game. They sign up, log in, and store data through ggscale&apos;s <code>/v1/auth/...</code> APIs — your game calls those on their behalf using the Account Tenant&apos;s API key. Players never touch this control panel.</dd>
+				<dd>The people who actually play your game. They sign up, log in, and store data through GG Scale&apos;s <code>/v1/auth/...</code> APIs — your game calls those on their behalf using the Account Tenant&apos;s API key. Players never touch this control panel.</dd>
 			</dl>
 		</section>
 		<section class="card" id="roles">
@@ -970,7 +1006,7 @@ templ HelpPage(vm HelpView) {
 			<h2>How a request flows</h2>
 			<p class="card-subtitle">Why each piece matters at runtime.</p>
 			<pre class="flow-diagram">
-your game ──► ggscale HTTP API
+your game ──► GG Scale HTTP API
               │
               ├─ Authorization: Bearer &lt;api_key&gt;     → resolves to an Account Tenant (and maybe a Game Project)
               └─ X-Session-Token: &lt;player session&gt;   → resolves to a Player inside that Account Tenant
@@ -978,7 +1014,7 @@ your game ──► ggscale HTTP API
               ▼
        Postgres (Row-Level Security)
        Only rows belonging to that tenant_id are visible.</pre>
-			<p>The API key tells ggscale <em>which game</em> is calling. The optional player session tells ggscale <em>which player</em>. The database enforces that nothing crosses Account Tenant boundaries.</p>
+			<p>The API key tells GG Scale <em>which game</em> is calling. The optional player session tells GG Scale <em>which player</em>. The database enforces that nothing crosses Account Tenant boundaries.</p>
 		</section>
 		<section class="card">
 			<h2>What to do next</h2>
@@ -992,7 +1028,7 @@ your game ──► ggscale HTTP API
 }
 
 templ AccountPage(vm AccountView) {
-	@appLayout("Account — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAccount}) {
+	@appLayout("Account — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAccount}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Control panel</a> / Account</div>
 		<div class="page-header">
 			<div>
@@ -1127,7 +1163,7 @@ templ twoFactorCard(vm AccountView) {
 }
 
 templ TwoFactorChallengePage(vm TwoFactorChallengeView) {
-	@authLayout("Two-factor check — ggscale") {
+	@authLayout("Two-factor check — GG Scale") {
 		<h1>Two-factor check</h1>
 		<p class="subtitle">Enter the 6-digit code from your authenticator app, or one of your backup codes.</p>
 		@errorAlert(vm.Error)
@@ -1144,7 +1180,7 @@ templ TwoFactorChallengePage(vm TwoFactorChallengeView) {
 }
 
 templ TwoFactorSetupPage(vm TwoFactorSetupView) {
-	@appLayout("Set up two-factor — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAccount}) {
+	@appLayout("Set up two-factor — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAccount}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Control panel</a> / <a href="/v1/control-panel/account/password">Account</a> / Two-factor</div>
 		<section class="card">
 			<h2>Set up two-factor authentication</h2>
@@ -1166,7 +1202,7 @@ templ TwoFactorSetupPage(vm TwoFactorSetupView) {
 }
 
 templ TwoFactorBackupCodesPage(vm TwoFactorBackupCodesView) {
-	@appLayout("Backup codes — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAccount}) {
+	@appLayout("Backup codes — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAccount}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Control panel</a> / <a href="/v1/control-panel/account/password">Account</a> / Backup codes</div>
 		<section class="card">
 			<h2>Backup codes</h2>
@@ -1183,7 +1219,7 @@ templ TwoFactorBackupCodesPage(vm TwoFactorBackupCodesView) {
 }
 
 templ TeamPage(vm TeamView) {
-	@appLayout("Team — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTeam, TenantID: vm.TenantID, FleetEnabled: vm.FleetEnabled}) {
+	@appLayout("Team — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTeam, TenantID: vm.TenantID}) {
 		@breadcrumb() {
 			Team
 		}
@@ -1200,30 +1236,30 @@ templ TeamPage(vm TeamView) {
 			if len(vm.Members) == 0 {
 				<div class="empty-state"><p>No members yet.</p></div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Email</th>
-							<th>Role</th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Email</th>
+							<th role="columnheader">Role</th>
 							if vm.FleetEnabled {
-								<th>Fleet access</th>
+								<th role="columnheader">Fleet access</th>
 							}
-							<th>Joined</th>
-							<th></th>
+							<th role="columnheader">Joined</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, m := range vm.Members {
-							<tr>
-								<td>{ m.Email }</td>
-								<td><span class="badge badge-role">{ m.Role }</span></td>
+							<tr role="row">
+								<td role="cell">{ m.Email }</td>
+								<td role="cell" data-label="Role"><span class="badge badge-role">{ m.Role }</span></td>
 								if vm.FleetEnabled {
-									<td class="feature-cell">
+									<td role="cell" data-label="Fleet access" class="feature-cell">
 										@fleetOperatorToggle(vm.TenantID, vm.CSRFToken, m)
 									</td>
 								}
-								<td>{ timeString(m.JoinedAt) }</td>
-								<td class="actions-cell">
+								<td role="cell" data-label="Joined" class="date-cell">{ timeString(m.JoinedAt) }</td>
+								<td role="cell" class="actions-cell">
 									if m.UserID == vm.IsOwnerID {
 										<span class="badge">you</span>
 									} else {
@@ -1244,22 +1280,22 @@ templ TeamPage(vm TeamView) {
 			if len(vm.Pending) == 0 {
 				<div class="empty-state"><p>No pending invites.</p></div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Email</th>
-							<th>Role</th>
-							<th>Expires</th>
-							<th></th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Email</th>
+							<th role="columnheader">Role</th>
+							<th role="columnheader">Expires</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, p := range vm.Pending {
-							<tr>
-								<td>{ p.Email }</td>
-								<td><span class="badge badge-role">{ p.Role }</span></td>
-								<td>{ timeString(p.ExpiresAt) }</td>
-								<td class="actions-cell">
+							<tr role="row">
+								<td role="cell">{ p.Email }</td>
+								<td role="cell" data-label="Role"><span class="badge badge-role">{ p.Role }</span></td>
+								<td role="cell" data-label="Expires" class="date-cell">{ timeString(p.ExpiresAt) }</td>
+								<td role="cell" class="actions-cell">
 									<form method="post" action={ templ.URL(tenantTeamPath(vm.TenantID) + "/invites/" + stringFromInt(p.ID) + "/revoke") } data-confirm="Revoke this invite?">
 										<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 										<button type="submit" class="secondary outline btn-inline">Revoke</button>
@@ -1275,7 +1311,7 @@ templ TeamPage(vm TeamView) {
 }
 
 templ InviteTeamPage(vm InviteTeamView) {
-	@appLayout("Invite teammate — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTeam, TenantID: vm.TenantID}) {
+	@appLayout("Invite teammate — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTeam, TenantID: vm.TenantID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(tenantTeamPath(vm.TenantID)) }>Team</a> / Invite
 		}
@@ -1316,7 +1352,7 @@ templ InviteTeamPage(vm InviteTeamView) {
 }
 
 templ PlatformTeamPage(vm PlatformTeamView) {
-	@appLayout("Platform admins — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlatformTeam, IsPlatformAdmin: true}) {
+	@appLayout("Platform admins — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlatformTeam, IsPlatformAdmin: true}) {
 		<div class="breadcrumb">Platform admins</div>
 		<div class="page-header">
 			<div>
@@ -1331,20 +1367,20 @@ templ PlatformTeamPage(vm PlatformTeamView) {
 			if len(vm.Admins) == 0 {
 				<div class="empty-state"><p>No platform admins yet.</p></div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Email</th>
-							<th>Last login</th>
-							<th>Joined</th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Email</th>
+							<th role="columnheader">Last login</th>
+							<th role="columnheader">Joined</th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, a := range vm.Admins {
-							<tr>
-								<td>{ a.Email }</td>
-								<td>{ timeString(a.LastLoginAt) }</td>
-								<td>{ timeString(a.JoinedAt) }</td>
+							<tr role="row">
+								<td role="cell">{ a.Email }</td>
+								<td role="cell" data-label="Last login" class="date-cell">{ timeString(a.LastLoginAt) }</td>
+								<td role="cell" data-label="Joined" class="date-cell">{ timeString(a.JoinedAt) }</td>
 							</tr>
 						}
 					</tbody>
@@ -1356,18 +1392,18 @@ templ PlatformTeamPage(vm PlatformTeamView) {
 			if len(vm.Pending) == 0 {
 				<div class="empty-state"><p>No pending invites.</p></div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Email</th>
-							<th>Expires</th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Email</th>
+							<th role="columnheader">Expires</th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, p := range vm.Pending {
-							<tr>
-								<td>{ p.Email }</td>
-								<td>{ timeString(p.ExpiresAt) }</td>
+							<tr role="row">
+								<td role="cell">{ p.Email }</td>
+								<td role="cell" data-label="Expires" class="date-cell">{ timeString(p.ExpiresAt) }</td>
 							</tr>
 						}
 					</tbody>
@@ -1378,7 +1414,7 @@ templ PlatformTeamPage(vm PlatformTeamView) {
 }
 
 templ InvitePlatformAdminPage(vm InvitePlatformAdminView) {
-	@appLayout("Invite platform admin — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlatformTeam, IsPlatformAdmin: true}) {
+	@appLayout("Invite platform admin — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlatformTeam, IsPlatformAdmin: true}) {
 		<div class="breadcrumb"><a href="/v1/control-panel/admin/team">Platform admins</a> / Invite</div>
 		<div class="page-header">
 			<div>
@@ -1405,7 +1441,7 @@ templ InvitePlatformAdminPage(vm InvitePlatformAdminView) {
 }
 
 templ PlayersPage(vm PlayersView) {
-	@appLayout("Players — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("Players — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			Players
 		}
@@ -1432,42 +1468,46 @@ templ PlayersPage(vm PlayersView) {
 			if len(vm.Players) == 0 {
 				<div class="empty-state"><p>No players yet.</p></div>
 			} else {
-				<table class="data-table players-table">
-					<thead>
-						<tr>
-							<th>Email</th>
-							<th>External ID</th>
-							<th>Verified</th>
-							<th>Status</th>
-							<th>Joined</th>
-							<th></th>
+				<table role="table" class="data-table players-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Email</th>
+							<th role="columnheader">External ID</th>
+							<th role="columnheader">Status</th>
+							<th role="columnheader">Joined</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, p := range vm.Players {
-							<tr>
-								<td>{ p.Email }</td>
-								<td><code>{ p.ExternalID }</code></td>
-								<td>
-									if !p.EmailVerifiedAt.IsZero() {
-										<span class="badge">verified</span>
-									} else if p.InvitePending {
-										<span class="badge">invite pending</span>
-									} else {
-										<span class="badge">unverified</span>
-									}
+							<tr role="row">
+								if p.Email == "" {
+									<td role="cell"><span class="muted">No email</span></td>
+								} else {
+									{{ local, domain := emailLineBreak(p.Email) }}
+									<td role="cell">{ local }<wbr/>{ domain }</td>
+								}
+								<td role="cell" data-label="External ID" class="id-cell"><code title={ p.ExternalID }>{ p.ExternalID }</code></td>
+								<td role="cell" data-label="Status">
+									<span class="badge-stack">
+										if !p.DeleteRequestedAt.IsZero() {
+											<span class="badge badge-revoked">deletion scheduled</span>
+										} else if !p.DisabledAt.IsZero() {
+											<span class="badge">disabled</span>
+										} else {
+											<span class="badge badge-role">active</span>
+										}
+										if !p.EmailVerifiedAt.IsZero() {
+											<span class="badge">verified</span>
+										} else if p.InvitePending {
+											<span class="badge">invite pending</span>
+										} else {
+											<span class="badge">unverified</span>
+										}
+									</span>
 								</td>
-								<td>
-									if !p.DeleteRequestedAt.IsZero() {
-										<span class="badge badge-revoked">deletion scheduled</span>
-									} else if !p.DisabledAt.IsZero() {
-										<span class="badge">disabled</span>
-									} else {
-										<span class="badge badge-role">active</span>
-									}
-								</td>
-								<td>{ timeString(p.CreatedAt) }</td>
-								<td class="actions-cell">
+								<td role="cell" data-label="Joined" class="date-cell">{ timeString(p.CreatedAt) }</td>
+								<td role="cell" class="actions-cell">
 									if p.EmailVerifiedAt.IsZero() {
 										<button
 											type="button"
@@ -1483,7 +1523,7 @@ templ PlayersPage(vm PlayersView) {
 						}
 					</tbody>
 				</table>
-				<p>Showing { stringFromInt(int64(len(vm.Players))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
+				<p class="table-count">Showing { stringFromInt(int64(len(vm.Players))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
 			}
 		</section>
 	}
@@ -1512,7 +1552,7 @@ templ LinkPlayerDialog(vm LinkPlayerView) {
 				</label>
 				<label>
 					Email
-					<input type="email" name="email" value={ vm.Email } placeholder="player@example.com" autocomplete="off" required/>
+					<input type="email" name="email" value={ vm.Email } placeholder="player@example.com" autocomplete="off" required autofocus/>
 				</label>
 			</div>
 			<footer class="form-actions">
@@ -1524,7 +1564,7 @@ templ LinkPlayerDialog(vm LinkPlayerView) {
 }
 
 templ InvitePlayerPage(vm InvitePlayerView) {
-	@appLayout("Invite player — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("Invite player — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players") }>Players</a> / Invite
 		}
@@ -1553,7 +1593,7 @@ templ InvitePlayerPage(vm InvitePlayerView) {
 }
 
 templ PlayerDetailPage(vm PlayerDetailView) {
-	@appLayout("Player — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("Player — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players") }>Players</a> / { vm.Player.Email }
 		}
@@ -1608,7 +1648,7 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 		</section>
 		if vm.Player.AccountID != "" {
 			<section class="card">
-				<h2>gg-scale account</h2>
+				<h2>GG Scale account</h2>
 				<dl class="kv">
 					<dt>Account</dt>
 					<dd><code>{ vm.Player.AccountID }</code></dd>
@@ -1653,7 +1693,7 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 }
 
 templ VerifyPage(vm VerifyView) {
-	@authLayout("Verify email — ggscale") {
+	@authLayout("Verify email — GG Scale") {
 		<h1>Verify your email</h1>
 		<p class="subtitle">We sent a 6-digit code to <code>{ vm.Email }</code>. Enter it below.</p>
 		@flashSuccess(vm.Message)
@@ -1670,13 +1710,13 @@ templ VerifyPage(vm VerifyView) {
 }
 
 templ AcceptInvitePage(vm AcceptInviteView) {
-	@authLayout("Accept invite — ggscale") {
+	@authLayout("Accept invite — GG Scale") {
 		<h1>Accept invite</h1>
 		if vm.Error != "" {
 			<p role="alert">{ vm.Error }</p>
 		} else {
 			if vm.IsPlatform {
-				<p class="subtitle">You've been invited to ggscale as a <strong>platform admin</strong>.</p>
+				<p class="subtitle">You've been invited to GG Scale as a <strong>platform admin</strong>.</p>
 			} else {
 				<p class="subtitle">You've been invited to <strong>{ vm.TenantName }</strong> as <strong>{ vm.Role }</strong>.</p>
 			}
@@ -1692,7 +1732,7 @@ templ AcceptInvitePage(vm AcceptInviteView) {
 						@fieldError(vm.FieldErrors, "password")
 					</label>
 				} else {
-					<p>Enter your existing ggscale password to confirm and attach this role to your account.</p>
+					<p>Enter your existing GG Scale password to confirm and attach this role to your account.</p>
 					<label>
 						Password
 						<input name="password" type="password" autocomplete="current-password" required aria-describedby="password-error"/>
@@ -1709,7 +1749,7 @@ templ AcceptInvitePage(vm AcceptInviteView) {
 }
 
 templ FleetPage(vm FleetView) {
-	@appLayout("Fleet — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID, FleetEnabled: true}) {
+	@appLayout("Fleet — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			Fleet
 		}
@@ -1764,38 +1804,38 @@ templ FleetTableFragment(vm FleetView) {
 	if len(vm.Allocations) == 0 {
 		<div class="empty-state"><p>No allocations.</p></div>
 	} else {
-		<table class="data-table">
-			<thead>
-				<tr>
-					<th>ID</th>
-					<th>Status</th>
-					<th>Region</th>
-					<th>Backend ref</th>
-					<th>Address</th>
-					<th></th>
+		<table role="table" class="data-table">
+			<thead role="rowgroup">
+				<tr role="row">
+					<th role="columnheader">ID</th>
+					<th role="columnheader">Status</th>
+					<th role="columnheader">Region</th>
+					<th role="columnheader">Backend ref</th>
+					<th role="columnheader">Address</th>
+					<th role="columnheader"></th>
 				</tr>
 			</thead>
-			<tbody>
+			<tbody role="rowgroup">
 				for _, a := range vm.Allocations {
-					<tr>
-						<td>#{ stringFromInt(a.ID) }</td>
-						<td><span class="badge badge-role">{ a.Status }</span></td>
-						<td>{ a.Region }</td>
-						<td><code>{ a.BackendRef }</code></td>
-						<td><code>{ a.Address }</code></td>
-						<td class="actions-cell">
-							<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(a.ID)) } role="button" class="secondary outline">View</a>
+					<tr role="row">
+						<td role="cell">#{ stringFromInt(a.ID) }</td>
+						<td role="cell" data-label="Status"><span class="badge badge-role">{ a.Status }</span></td>
+						<td role="cell" data-label="Region">{ a.Region }</td>
+						<td role="cell" data-label="Backend ref"><code>{ a.BackendRef }</code></td>
+						<td role="cell" data-label="Address"><code>{ a.Address }</code></td>
+						<td role="cell" class="actions-cell">
+							<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(a.ID)) } role="button" class="secondary outline btn-inline">View</a>
 						</td>
 					</tr>
 				}
 			</tbody>
 		</table>
-		<p>Showing { stringFromInt(int64(len(vm.Allocations))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
+		<p class="table-count">Showing { stringFromInt(int64(len(vm.Allocations))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
 	}
 }
 
 templ FleetDetailPage(vm FleetDetailView) {
-	@appLayout("Allocation — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID, FleetEnabled: true}) {
+	@appLayout("Allocation — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleet</a> / #{ stringFromInt(vm.Allocation.ID) }
 		}
@@ -1831,22 +1871,22 @@ templ FleetDetailFragment(vm FleetDetailView) {
 	if len(vm.Events) == 0 {
 		<div class="empty-state"><p>No events yet.</p></div>
 	} else {
-		<table class="data-table">
-			<thead>
-				<tr>
-					<th>When</th>
-					<th>Status</th>
-					<th>Address</th>
-					<th>Error</th>
+		<table role="table" class="data-table">
+			<thead role="rowgroup">
+				<tr role="row">
+					<th role="columnheader">When</th>
+					<th role="columnheader">Status</th>
+					<th role="columnheader">Address</th>
+					<th role="columnheader">Error</th>
 				</tr>
 			</thead>
-			<tbody>
+			<tbody role="rowgroup">
 				for _, e := range vm.Events {
-					<tr>
-						<td>{ timeString(e.CreatedAt) }</td>
-						<td><span class="badge">{ e.Status }</span></td>
-						<td><code>{ e.Address }</code></td>
-						<td>{ e.ErrMessage }</td>
+					<tr role="row">
+						<td role="cell" class="date-cell">{ timeString(e.CreatedAt) }</td>
+						<td role="cell" data-label="Status"><span class="badge">{ e.Status }</span></td>
+						<td role="cell" data-label="Address"><code>{ e.Address }</code></td>
+						<td role="cell" data-label="Error">{ e.ErrMessage }</td>
 					</tr>
 				}
 			</tbody>
@@ -1855,7 +1895,7 @@ templ FleetDetailFragment(vm FleetDetailView) {
 }
 
 templ NewFleetAllocationPage(vm NewAllocationView) {
-	@appLayout("Manual allocate — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID, FleetEnabled: true}) {
+	@appLayout("Manual allocate — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleet</a> / Manual allocate
 		}
@@ -1925,7 +1965,7 @@ templ NewFleetAllocationPage(vm NewAllocationView) {
 }
 
 templ DeallocateConfirmPage(vm DeallocateConfirmView) {
-	@appLayout("Deallocate — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID, FleetEnabled: true}) {
+	@appLayout("Deallocate — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navAllocations, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleet</a> / <a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(vm.Allocation.ID)) }>#{ stringFromInt(vm.Allocation.ID) }</a> / Deallocate
 		}
@@ -1958,7 +1998,7 @@ templ DeallocateConfirmPage(vm DeallocateConfirmView) {
 }
 
 templ FleetBackendsPage(vm FleetBackendsView) {
-	@appLayout("Backends — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, FleetEnabled: true}) {
+	@appLayout("Backends — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID}) {
 		@breadcrumb() {
 			Backends
 		}
@@ -1990,11 +2030,11 @@ templ FleetBackendsPage(vm FleetBackendsView) {
 			if len(vm.Backends) == 0 {
 				<div class="empty-state"><p>No allocations recorded for this Account Tenant.</p></div>
 			} else {
-				<table class="data-table">
-					<thead><tr><th>Backend</th><th>Allocation count</th></tr></thead>
-					<tbody>
+				<table role="table" class="data-table">
+					<thead role="rowgroup"><tr role="row"><th role="columnheader">Backend</th><th role="columnheader">Allocation count</th></tr></thead>
+					<tbody role="rowgroup">
 						for _, b := range vm.Backends {
-							<tr><td><code>{ b.Name }</code></td><td>{ stringFromInt(b.AllocationCount) }</td></tr>
+							<tr role="row"><td role="cell"><code>{ b.Name }</code></td><td role="cell" data-label="Allocation count">{ stringFromInt(b.AllocationCount) }</td></tr>
 						}
 					</tbody>
 				</table>
@@ -2004,7 +2044,7 @@ templ FleetBackendsPage(vm FleetBackendsView) {
 }
 
 templ MatchmakerQueuePage(vm MatchmakerQueueView) {
-	@appLayout("Matchmaker — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navMatchmaker, TenantID: vm.TenantID, ProjectID: vm.ProjectID, FleetEnabled: true}) {
+	@appLayout("Matchmaker — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navMatchmaker, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleet</a> / Matchmaker
 		}
@@ -2038,20 +2078,20 @@ templ MatchmakerTableFragment(vm MatchmakerQueueView) {
 	if len(vm.Buckets) == 0 {
 		<div class="empty-state"><p>No tickets in flight.</p></div>
 	} else {
-		<table class="data-table">
-			<thead>
-				<tr><th>Mode</th><th>Region</th><th>Game mode</th><th>Status</th><th>Tickets</th><th>Size</th><th>Oldest</th></tr>
+		<table role="table" class="data-table">
+			<thead role="rowgroup">
+				<tr role="row"><th role="columnheader">Mode</th><th role="columnheader">Region</th><th role="columnheader">Game mode</th><th role="columnheader">Status</th><th role="columnheader">Tickets</th><th role="columnheader">Size</th><th role="columnheader">Oldest</th></tr>
 			</thead>
-			<tbody>
+			<tbody role="rowgroup">
 				for _, b := range vm.Buckets {
-					<tr>
-						<td>{ b.Mode }</td>
-						<td>{ b.Region }</td>
-						<td>{ b.GameMode }</td>
-						<td><span class="badge">{ b.Status }</span></td>
-						<td>{ stringFromInt(b.Count) }</td>
-						<td>{ stringFromInt(int64(b.MinCount)) }–{ stringFromInt(int64(b.MaxCount)) }</td>
-						<td>{ timeString(b.Oldest) }</td>
+					<tr role="row">
+						<td role="cell" data-label="Mode">{ b.Mode }</td>
+						<td role="cell" data-label="Region">{ b.Region }</td>
+						<td role="cell" data-label="Game mode">{ b.GameMode }</td>
+						<td role="cell" data-label="Status"><span class="badge">{ b.Status }</span></td>
+						<td role="cell" data-label="Tickets">{ stringFromInt(b.Count) }</td>
+						<td role="cell" data-label="Size">{ stringFromInt(int64(b.MinCount)) }–{ stringFromInt(int64(b.MaxCount)) }</td>
+						<td role="cell" data-label="Oldest" class="date-cell">{ timeString(b.Oldest) }</td>
 					</tr>
 				}
 			</tbody>
@@ -2060,7 +2100,7 @@ templ MatchmakerTableFragment(vm MatchmakerQueueView) {
 }
 
 templ PlatformPluginsPage(vm PlatformPluginsView) {
-	@appLayout("Plugins — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlugins, IsPlatformAdmin: true, PluginsEnabled: true}) {
+	@appLayout("Plugins — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlugins, IsPlatformAdmin: true, PluginsEnabled: true}) {
 		<div class="breadcrumb">Platform admin / Plugins</div>
 		<div class="page-header">
 			<div>
@@ -2091,7 +2131,7 @@ templ PlatformPluginsPage(vm PlatformPluginsView) {
 }
 
 templ PlatformUsersPage(vm PlatformUsersView) {
-	@appLayout("Control panel users — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlatformUsers, IsPlatformAdmin: true}) {
+	@appLayout("Control panel users — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlatformUsers, IsPlatformAdmin: true}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Account Tenants</a> / Control panel users</div>
 		<div class="page-header">
 			<div>
@@ -2116,40 +2156,40 @@ templ PlatformUsersPage(vm PlatformUsersView) {
 			if len(vm.Users) == 0 {
 				<div class="empty-state"><p>No control panel users yet.</p></div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Email</th>
-							<th>Role</th>
-							<th>Account Tenants</th>
-							<th>Status</th>
-							<th>Last login</th>
-							<th>Joined</th>
-							<th></th>
+				<table role="table" class="data-table users-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Email</th>
+							<th role="columnheader">Account Tenants</th>
+							<th role="columnheader">Status</th>
+							<th role="columnheader">Last login</th>
+							<th role="columnheader">Joined</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, u := range vm.Users {
-							<tr>
-								<td>{ u.Email }</td>
-								<td>
-									if u.IsPlatformAdmin {
-										<span class="badge badge-role">platform admin</span>
-									} else {
-										<span class="badge">member</span>
-									}
+							<tr role="row">
+								{{ local, domain := emailLineBreak(u.Email) }}
+								<td role="cell">{ local }<wbr/>{ domain }</td>
+								<td role="cell" data-label="Account Tenants">{ stringFromInt(u.TenantCount) }</td>
+								<td role="cell" data-label="Status">
+									<span class="badge-stack">
+										if !u.DisabledAt.IsZero() {
+											<span class="badge badge-revoked">disabled</span>
+										} else {
+											<span class="badge badge-active">active</span>
+										}
+										if u.IsPlatformAdmin {
+											<span class="badge badge-role">platform admin</span>
+										} else {
+											<span class="badge">member</span>
+										}
+									</span>
 								</td>
-								<td>{ stringFromInt(u.TenantCount) }</td>
-								<td>
-									if !u.DisabledAt.IsZero() {
-										<span class="badge badge-revoked">disabled</span>
-									} else {
-										<span class="badge badge-active">active</span>
-									}
-								</td>
-								<td>{ timeString(u.LastLoginAt) }</td>
-								<td>{ timeString(u.CreatedAt) }</td>
-								<td class="actions-cell">
+								<td role="cell" data-label="Last login" class="date-cell">{ timeString(u.LastLoginAt) }</td>
+								<td role="cell" data-label="Joined" class="date-cell">{ timeString(u.CreatedAt) }</td>
+								<td role="cell" class="actions-cell">
 									if u.IsSelf {
 										<span class="badge">you</span>
 									} else if !u.DisabledAt.IsZero() {
@@ -2168,19 +2208,19 @@ templ PlatformUsersPage(vm PlatformUsersView) {
 						}
 					</tbody>
 				</table>
-				<p>Showing { stringFromInt(int64(len(vm.Users))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
+				<p class="table-count">Showing { stringFromInt(int64(len(vm.Users))) } of { approximateTotalLabel(vm.Total, vm.HasNext) }.</p>
 			}
 		</section>
 	}
 }
 
 templ PlayerAccountsPage(vm PlayerAccountsView) {
-	@appLayout("Player accounts — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayerAccounts, IsPlatformAdmin: true}) {
+	@appLayout("Player accounts — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayerAccounts, IsPlatformAdmin: true}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Account Tenants</a> / Player accounts</div>
 		<div class="page-header">
 			<div>
 				<h1>Player accounts</h1>
-				<p class="subtitle">Global gg-scale accounts across every Game Project. Disabling locks the account out of the platform and revokes its sessions.</p>
+				<p class="subtitle">Global GG Scale accounts across every Game Project. Disabling locks the account out of the platform and revokes its sessions.</p>
 			</div>
 		</div>
 		@flashSuccess(vm.Message)
@@ -2200,36 +2240,36 @@ templ PlayerAccountsPage(vm PlayerAccountsView) {
 			if len(vm.Accounts) == 0 {
 				<div class="empty-state"><p>No player accounts found.</p></div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Email</th>
-							<th>Verified</th>
-							<th>Status</th>
-							<th>Joined</th>
-							<th></th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Email</th>
+							<th role="columnheader">Verified</th>
+							<th role="columnheader">Status</th>
+							<th role="columnheader">Joined</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, a := range vm.Accounts {
-							<tr>
-								<td>{ a.Email }</td>
-								<td>
+							<tr role="row">
+								<td role="cell">{ a.Email }</td>
+								<td role="cell" data-label="Verified">
 									if a.Verified {
 										<span class="badge badge-active">verified</span>
 									} else {
 										<span class="badge">unverified</span>
 									}
 								</td>
-								<td>
+								<td role="cell" data-label="Status">
 									if a.Disabled {
 										<span class="badge badge-revoked">disabled</span>
 									} else {
 										<span class="badge badge-active">active</span>
 									}
 								</td>
-								<td>{ timeString(a.CreatedAt) }</td>
-								<td class="actions-cell">
+								<td role="cell" data-label="Joined" class="date-cell">{ timeString(a.CreatedAt) }</td>
+								<td role="cell" class="actions-cell">
 									<a href={ templ.URL("/v1/control-panel/admin/player-accounts/" + a.ID) } role="button" class="secondary outline btn-inline">View</a>
 								</td>
 							</tr>
@@ -2242,7 +2282,7 @@ templ PlayerAccountsPage(vm PlayerAccountsView) {
 }
 
 templ PlayerAccountDetailPage(vm PlayerAccountDetailView) {
-	@appLayout("Player account — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayerAccounts, IsPlatformAdmin: true}) {
+	@appLayout("Player account — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayerAccounts, IsPlatformAdmin: true}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Account Tenants</a> / <a href="/v1/control-panel/admin/player-accounts">Player accounts</a> / { vm.Email }</div>
 		<div class="page-header">
 			<div>
@@ -2290,20 +2330,20 @@ templ PlayerAccountDetailPage(vm PlayerAccountDetailView) {
 			if len(vm.Projects) == 0 {
 				<div class="empty-state"><p>No games linked.</p></div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Game Project</th>
-							<th>Account Tenant</th>
-							<th>External ID</th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Game Project</th>
+							<th role="columnheader">Account Tenant</th>
+							<th role="columnheader">External ID</th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, p := range vm.Projects {
-							<tr>
-								<td>{ p.ProjectName }</td>
-								<td>{ stringFromInt(p.TenantID) }</td>
-								<td><code>{ p.ExternalID }</code></td>
+							<tr role="row">
+								<td role="cell">{ p.ProjectName }</td>
+								<td role="cell" data-label="Account Tenant">{ stringFromInt(p.TenantID) }</td>
+								<td role="cell" data-label="External ID"><code>{ p.ExternalID }</code></td>
 							</tr>
 						}
 					</tbody>
@@ -2313,8 +2353,27 @@ templ PlayerAccountDetailPage(vm PlayerAccountDetailView) {
 	}
 }
 
+templ NoFleetBackendPage(vm NoFleetBackendView) {
+	@appLayout(vm.Title+" — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: vm.Active, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+		@breadcrumb() {
+			{ vm.Title }
+		}
+		<div class="page-header">
+			<div>
+				<h1>{ vm.Title }</h1>
+			</div>
+		</div>
+		<section class="card">
+			<div class="empty-state">
+				<p>No fleet backend configured.</p>
+				<p class="card-subtitle">Set <code>FLEET_BACKEND</code> (e.g. <code>agones</code>, <code>plugin:ovh</code>) and restart.</p>
+			</div>
+		</section>
+	}
+}
+
 templ FleetsListPage(vm FleetsListView) {
-	@appLayout("Fleets — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID, FleetEnabled: true}) {
+	@appLayout("Fleets — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			Fleets
 		}
@@ -2329,36 +2388,34 @@ templ FleetsListPage(vm FleetsListView) {
 				<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/new") } role="button" class="btn-inline">+ New fleet</a>
 			}
 		</div>
+		@flashSuccess(vm.Message)
 		<section class="card">
-			if vm.Message != "" {
-				<p class="flash">{ vm.Message }</p>
-			}
 			if !vm.Enabled {
 				<p role="alert">No fleet backend configured. Set <code>FLEET_BACKEND</code> in the server environment.</p>
 			} else if len(vm.Fleets) == 0 {
 				<p>No fleet templates yet. <a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/new") }>Create your first fleet</a>.</p>
 			} else {
-				<table>
-					<thead>
-						<tr>
-							<th>Name</th>
-							<th>Backend</th>
-							<th>Summary</th>
-							<th></th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Name</th>
+							<th role="columnheader">Backend</th>
+							<th role="columnheader">Summary</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, f := range vm.Fleets {
-							<tr>
-								<td><code>{ f.Name }</code></td>
-								<td>
+							<tr role="row">
+								<td role="cell" class="wrap-cell"><code>{ f.Name }</code></td>
+								<td role="cell" data-label="Backend">
 									<code>{ f.Backend }</code>
 									if !f.BackendMatches {
 										<small class="muted"> (not active)</small>
 									}
 								</td>
-								<td><code>{ f.Summary }</code></td>
-								<td class="actions-cell">
+								<td role="cell" data-label="Summary" class="wrap-cell"><code>{ f.Summary }</code></td>
+								<td role="cell" class="actions-cell">
 									<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(f.ID)) } role="button" class="secondary outline btn-inline">Edit</a>
 								</td>
 							</tr>
@@ -2371,20 +2428,20 @@ templ FleetsListPage(vm FleetsListView) {
 			<section class="card">
 				<h2>Deleted fleets</h2>
 				<div class="table-scroll">
-				<table class="data-table deleted-table">
-					<thead>
-						<tr>
-							<th>Name</th>
-							<th>Backend</th>
-							<th></th>
+				<table role="table" class="data-table deleted-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Name</th>
+							<th role="columnheader">Backend</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, f := range vm.DeletedFleets {
-							<tr>
-								<td class="wrap-cell"><code>{ f.Name }</code></td>
-								<td><code>{ f.Backend }</code></td>
-								<td class="actions-cell">
+							<tr role="row">
+								<td role="cell" class="wrap-cell"><code>{ f.Name }</code></td>
+								<td role="cell" data-label="Backend"><code>{ f.Backend }</code></td>
+								<td role="cell" class="actions-cell">
 									<form method="post" action={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(f.ID) + "/restore") }>
 										<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 										<button type="submit" class="secondary outline btn-inline">Restore</button>
@@ -2401,7 +2458,7 @@ templ FleetsListPage(vm FleetsListView) {
 }
 
 templ NewFleetPage(vm NewFleetView) {
-	@appLayout("New fleet — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID, FleetEnabled: true}) {
+	@appLayout("New fleet — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleets</a> / New
 		}
@@ -2518,7 +2575,7 @@ templ pluginFleetFields(vm NewFleetView) {
 }
 
 templ EditFleetPage(vm EditFleetView) {
-	@appLayout("Edit fleet — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID, FleetEnabled: true}) {
+	@appLayout("Edit fleet — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID)) }>Fleets</a> / <code>{ vm.Name }</code>
 		}
@@ -2561,7 +2618,7 @@ templ EditFleetPage(vm EditFleetView) {
 }
 
 templ LeaderboardsListPage(vm LeaderboardsListView) {
-	@appLayout("Leaderboards — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navLeaderboards, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("Leaderboards — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navLeaderboards, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			Leaderboards
 		}
@@ -2582,28 +2639,28 @@ templ LeaderboardsListPage(vm LeaderboardsListView) {
 					<p><a href={ templ.URL(leaderboardsBasePath(vm.TenantID, vm.ProjectID) + "/new") } role="button" class="btn-inline">Create your first leaderboard</a></p>
 				</div>
 			} else {
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Name</th>
-							<th>Sort order</th>
-							<th>Created</th>
-							<th></th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Name</th>
+							<th role="columnheader">Sort order</th>
+							<th role="columnheader">Created</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, lb := range vm.Leaderboards {
-							<tr>
-								<td>{ lb.Name }</td>
-								<td>
+							<tr role="row">
+								<td role="cell">{ lb.Name }</td>
+								<td role="cell" data-label="Sort order">
 									if lb.SortOrder == "asc" {
 										<span class="badge">Low score first</span>
 									} else {
-										<span class="badge badge-active">High score first</span>
+										<span class="badge">High score first</span>
 									}
 								</td>
-								<td>{ timeString(lb.CreatedAt) }</td>
-								<td class="actions-cell">
+								<td role="cell" data-label="Created" class="date-cell">{ timeString(lb.CreatedAt) }</td>
+								<td role="cell" class="actions-cell">
 									<a href={ templ.URL(leaderboardsBasePath(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(lb.ID)) } role="button" class="secondary outline btn-inline">Edit</a>
 								</td>
 							</tr>
@@ -2616,20 +2673,20 @@ templ LeaderboardsListPage(vm LeaderboardsListView) {
 			<section class="card">
 				<h2>Deleted leaderboards</h2>
 				<p class="card-subtitle">Restore puts a leaderboard back with its scores. It fails if a live leaderboard uses the same name.</p>
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th>Name</th>
-							<th>Deleted</th>
-							<th></th>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Name</th>
+							<th role="columnheader">Deleted</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, lb := range vm.Deleted {
-							<tr>
-								<td>{ lb.Name }</td>
-								<td>{ timeString(lb.DeletedAt) }</td>
-								<td class="actions-cell">
+							<tr role="row">
+								<td role="cell">{ lb.Name }</td>
+								<td role="cell" data-label="Deleted" class="date-cell">{ timeString(lb.DeletedAt) }</td>
+								<td role="cell" class="actions-cell">
 									<form method="post" action={ templ.URL(leaderboardsBasePath(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(lb.ID) + "/restore") }>
 										<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 										<button type="submit" class="secondary outline btn-inline">Restore</button>
@@ -2706,7 +2763,7 @@ templ leaderboardFeatureFields(vm LeaderboardFormView, edit bool) {
 }
 
 templ NewLeaderboardPage(vm LeaderboardFormView) {
-	@appLayout("New leaderboard — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navLeaderboards, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("New leaderboard — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navLeaderboards, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(leaderboardsBasePath(vm.TenantID, vm.ProjectID)) }>Leaderboards</a> / New
 		}
@@ -2737,7 +2794,7 @@ templ NewLeaderboardPage(vm LeaderboardFormView) {
 }
 
 templ EditLeaderboardPage(vm LeaderboardFormView) {
-	@appLayout("Edit leaderboard — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navLeaderboards, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("Edit leaderboard — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navLeaderboards, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(leaderboardsBasePath(vm.TenantID, vm.ProjectID)) }>Leaderboards</a> / Edit
 		}
@@ -2792,7 +2849,7 @@ templ leaderboardSortOrderField(sortOrder string, fieldErrors map[string]string)
 }
 
 templ TenantSettingsPage(vm TenantSettingsView) {
-	@appLayout("Account Tenant settings — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenantSettings, TenantID: vm.TenantID, IsPlatformAdmin: vm.IsPlatformAdmin}) {
+	@appLayout("Account Tenant settings — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navTenantSettings, TenantID: vm.TenantID, IsPlatformAdmin: vm.IsPlatformAdmin}) {
 		@breadcrumb() {
 			Settings
 		}
@@ -2828,25 +2885,25 @@ templ TenantSettingsPage(vm TenantSettingsView) {
 				</form>
 				if len(vm.AdminFeatureGrants) > 0 {
 					<h3>Feature grants</h3>
-					<table class="data-table">
-						<thead>
-							<tr>
-								<th>Feature</th>
-								<th>Status</th>
-								<th></th>
+					<table role="table" class="data-table">
+						<thead role="rowgroup">
+							<tr role="row">
+								<th role="columnheader">Feature</th>
+								<th role="columnheader">Status</th>
+								<th role="columnheader"></th>
 							</tr>
 						</thead>
-						<tbody>
+						<tbody role="rowgroup">
 							for _, f := range vm.AdminFeatureGrants {
-								<tr>
-									<td>{ f.Label }</td>
-									<td>
+								<tr role="row">
+									<td role="cell">{ f.Label }</td>
+									<td role="cell" data-label="Status">
 										@boolBadge(f.Enabled)
 										if !f.Enabled && !f.EnvAllowed {
 											<span class="muted">(server switch off)</span>
 										}
 									</td>
-									<td class="actions-cell">
+									<td role="cell" class="actions-cell">
 										if f.Enabled || f.EnvAllowed {
 										<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/features") } data-confirm="Change this Account Tenant's feature grant?">
 												<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
@@ -2871,7 +2928,7 @@ templ TenantSettingsPage(vm TenantSettingsView) {
 		</section>
 		<section class="card">
 			<h2>Custom token sign-in</h2>
-			<p class="card-subtitle">Your backend signs player tokens with its private key (Ed25519 or RSA); ggscale verifies them against this public key on <code>POST /v1/auth/custom-token</code>. The private key never leaves your backend.</p>
+			<p class="card-subtitle">Your backend signs player tokens with its private key (Ed25519 or RSA); GG Scale verifies them against this public key on <code>POST /v1/auth/custom-token</code>. The private key never leaves your backend.</p>
 			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/custom-token") } class="settings-form">
 				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 				<label for="custom-token-public-key">Public key (PEM)</label>
@@ -2995,16 +3052,16 @@ templ TenantSettingsPage(vm TenantSettingsView) {
 			}
 			if len(vm.ChangeRequests) > 0 {
 				<h3>Your requests</h3>
-				<table>
-					<thead><tr><th>Type</th><th>Detail</th><th>Note</th><th>Status</th><th>Reason</th></tr></thead>
-					<tbody>
+				<table role="table" class="data-table">
+					<thead role="rowgroup"><tr role="row"><th role="columnheader">Type</th><th role="columnheader">Detail</th><th role="columnheader">Note</th><th role="columnheader">Status</th><th role="columnheader">Reason</th></tr></thead>
+					<tbody role="rowgroup">
 						for _, req := range vm.ChangeRequests {
-							<tr>
-								<td>{ req.Kind }</td>
-								<td>{ req.Detail }</td>
-								<td>{ req.Note }</td>
-								<td>{ req.Status }</td>
-								<td>
+							<tr role="row">
+								<td role="cell">{ req.Kind }</td>
+								<td role="cell" data-label="Detail">{ req.Detail }</td>
+								<td role="cell" data-label="Note">{ req.Note }</td>
+								<td role="cell" data-label="Status">{ req.Status }</td>
+								<td role="cell" data-label="Reason">
 									if req.Status == "denied" && req.ReviewReason != "" {
 										{ req.ReviewReason }
 									} else {
@@ -3021,7 +3078,7 @@ templ TenantSettingsPage(vm TenantSettingsView) {
 }
 
 templ ProjectSettingsPage(vm ProjectSettingsView) {
-	@appLayout("Game Project settings — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjectSettings, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("Game Project settings — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjectSettings, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			Settings
 		}
@@ -3116,7 +3173,7 @@ templ ProjectSettingsPage(vm ProjectSettingsView) {
 }
 
 templ ServerSettingsPage(vm ServerSettingsView) {
-	@appLayout("Server settings — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navServerSettings, IsPlatformAdmin: true}) {
+	@appLayout("Server settings — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navServerSettings, IsPlatformAdmin: true}) {
 		<div class="breadcrumb"><a href="/v1/control-panel">Account Tenants</a> / Server settings</div>
 		<div class="page-header">
 			<div>
@@ -3235,29 +3292,29 @@ templ revisionHistory(csrf, action string, revs []RevisionView, note string) {
 	if len(revs) == 0 {
 		<p class="muted">No revisions yet. The first save records one.</p>
 	} else {
-		<table class="data-table">
-			<thead>
-				<tr>
-					<th>Revision</th>
-					<th>Source</th>
-					<th>Changed by</th>
-					<th>Time</th>
-					<th></th>
+		<table role="table" class="data-table">
+			<thead role="rowgroup">
+				<tr role="row">
+					<th role="columnheader">Revision</th>
+					<th role="columnheader">Source</th>
+					<th role="columnheader">Changed by</th>
+					<th role="columnheader">Time</th>
+					<th role="columnheader"></th>
 				</tr>
 			</thead>
-			<tbody>
+			<tbody role="rowgroup">
 				for i, rev := range revs {
-					<tr>
-						<td>
+					<tr role="row">
+						<td role="cell">
 							<details>
 								<summary>{ stringFromInt(rev.Revision) }</summary>
 								<pre>{ rev.Snapshot }</pre>
 							</details>
 						</td>
-						<td>{ rev.Source }</td>
-						<td>{ rev.Actor }</td>
-						<td>{ timeString(rev.CreatedAt) }</td>
-						<td class="actions-cell">
+						<td role="cell" data-label="Source">{ rev.Source }</td>
+						<td role="cell" data-label="Changed by">{ rev.Actor }</td>
+						<td role="cell" data-label="Time" class="date-cell">{ timeString(rev.CreatedAt) }</td>
+						<td role="cell" class="actions-cell">
 							if i == 0 {
 								<span class="badge badge-active">Current</span>
 							} else {
@@ -3277,7 +3334,7 @@ templ revisionHistory(csrf, action string, revs []RevisionView, note string) {
 }
 
 templ ManagementTokensPage(vm ManagementTokensView) {
-	@appLayout("Management tokens — ggscale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjectSettings, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+	@appLayout("Management tokens — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navProjectSettings, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
 			<a href={ templ.URL(projectSettingsPathTpl(vm.TenantID, vm.ProjectID)) }>Settings</a> / Management tokens
 		}
@@ -3339,19 +3396,19 @@ templ ManagementTokensPage(vm ManagementTokensView) {
 										<small id={ "access-" + row.Name + "-reason" }>{ row.Reason }</small>
 									}
 								</th>
-								<td><input type="radio" name={ "access_" + row.Name } value="none" checked?={ row.Selected == accessNone } aria-label={ row.Label + ": No access" }/></td>
-								<td><input type="radio" name={ "access_" + row.Name } value="read" checked?={ row.Selected == accessRead } disabled?={ !row.CanRead } aria-label={ row.Label + ": Read" }
+								<td><label><input type="radio" name={ "access_" + row.Name } value="none" checked?={ row.Selected == accessNone } aria-label={ row.Label + ": No access" }/></label></td>
+								<td><label><input type="radio" name={ "access_" + row.Name } value="read" checked?={ row.Selected == accessRead } disabled?={ !row.CanRead } aria-label={ row.Label + ": Read" }
 									if !row.CanRead {
 										aria-describedby={ "access-" + row.Name + "-reason" }
 									}
-								/></td>
+								/></label></td>
 								<td>
 									if row.HasWrite {
-										<input type="radio" name={ "access_" + row.Name } value="write" checked?={ row.Selected == accessWrite } disabled?={ !row.CanWrite } aria-label={ row.Label + ": Read and write" }
+										<label><input type="radio" name={ "access_" + row.Name } value="write" checked?={ row.Selected == accessWrite } disabled?={ !row.CanWrite } aria-label={ row.Label + ": Read and write" }
 											if !row.CanWrite {
 												aria-describedby={ "access-" + row.Name + "-reason" }
 											}
-										/>
+										/></label>
 									} else {
 										—
 									}
@@ -3393,29 +3450,29 @@ templ ManagementTokensPage(vm ManagementTokensView) {
 				<p class="muted">No tokens.</p>
 			} else {
 				<div class="table-scroll">
-				<table class="data-table token-table">
-					<thead>
-						<tr>
-							<th>Label</th>
-							<th>Token</th>
-							<th>Access</th>
-							<th>Created by</th>
-							<th>Expires</th>
-							<th>Last used</th>
-							<th></th>
+				<table role="table" class="data-table token-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Label</th>
+							<th role="columnheader">Token</th>
+							<th role="columnheader">Access</th>
+							<th role="columnheader">Created by</th>
+							<th role="columnheader">Expires</th>
+							<th role="columnheader">Last used</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						for _, t := range vm.Tokens {
-							<tr>
-								<td data-label="Label" class="wrap-cell">
+							<tr role="row">
+								<td role="cell" data-label="Label" class="wrap-cell">
 									{ t.Label }
 									if t.Inactive {
 										<span class="badge badge-revoked">inactive</span>
 									}
 								</td>
-								<td data-label="Token"><code>…{ t.Hint }</code></td>
-								<td data-label="Access" class="access-cell">
+								<td role="cell" data-label="Token"><code>…{ t.Hint }</code></td>
+								<td role="cell" data-label="Access" class="access-cell">
 									{ t.Access }
 									if t.Risky {
 										<span class="badge badge-warning">risky</span>
@@ -3425,8 +3482,8 @@ templ ManagementTokensPage(vm ManagementTokensView) {
 										<small>{ lostScopesText(t.LostScopes) }</small>
 									}
 								</td>
-								<td data-label="Created by">{ t.CreatorEmail }</td>
-								<td data-label="Expires">
+								<td role="cell" data-label="Created by">{ t.CreatorEmail }</td>
+								<td role="cell" data-label="Expires">
 									{ timeString(t.ExpiresAt) }
 									if t.Expired {
 										<span class="badge badge-revoked">expired</span>
@@ -3434,14 +3491,14 @@ templ ManagementTokensPage(vm ManagementTokensView) {
 										<span class="badge">expires soon</span>
 									}
 								</td>
-								<td data-label="Last used">
+								<td role="cell" data-label="Last used">
 									if t.LastUsedAt != nil {
 										{ timeString(*t.LastUsedAt) }
 									} else {
 										never
 									}
 								</td>
-								<td class="actions-cell">
+								<td role="cell" class="actions-cell">
 									<div class="row-actions">
 									<a href={ templ.URL(t.LikeURL) } role="button" class="secondary outline btn-inline">New token like this</a>
 									<form method="post" action={ templ.URL(managementTokensPath(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(t.ID) + "/revoke") } data-confirm="Revoke this token?">

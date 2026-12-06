@@ -36,12 +36,14 @@ func TestPlatformUsers_lists_for_platform_admin(t *testing.T) {
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	raw, _ := io.ReadAll(resp.Body)
+	// The users table puts a <wbr> before the "@" of each email.
+	body := strings.ReplaceAll(string(raw), "<wbr>", "")
 
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-	assert.Contains(t, string(body), "admin@example.test")
-	assert.Contains(t, string(body), "alice@example.test")
-	assert.Contains(t, string(body), "bob@example.test")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Contains(t, body, "admin@example.test")
+	assert.Contains(t, body, "alice@example.test")
+	assert.Contains(t, body, "bob@example.test")
 }
 
 func TestPlatformUsers_forbidden_for_non_platform_admin(t *testing.T) {
@@ -71,11 +73,12 @@ func TestPlatformUsers_search_filters_by_email(t *testing.T) {
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	raw, _ := io.ReadAll(resp.Body)
+	body := strings.ReplaceAll(string(raw), "<wbr>", "")
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Contains(t, string(body), "alice@example.test")
-	assert.NotContains(t, string(body), "bob@example.test")
+	assert.Contains(t, body, "alice@example.test")
+	assert.NotContains(t, body, "bob@example.test")
 }
 
 func TestPlatformUsers_disable_revokes_sessions_invites_and_writes_audit(t *testing.T) {

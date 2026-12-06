@@ -139,9 +139,9 @@ func TestServerSettingsPage_is_read_only(t *testing.T) {
 		Snapshot: ServerSettingsSnapshot{Env: "production", HTTPAddr: ":8080"},
 	}))
 	assert.Contains(t, html, "production")
-	// Read-only: no settings forms or editable controls (the only <form> is the
-	// layout's logout form in the header chrome).
-	assert.Equal(t, 1, strings.Count(html, "<form"), "server settings page adds no forms")
+	// Read-only: no settings forms or editable controls (the only forms are the
+	// layout's logout forms in the sidebar and the phone drawer).
+	assert.Equal(t, 2, strings.Count(html, "<form"), "server settings page adds no forms")
 	assert.NotContains(t, html, `name="return"`)
 	assert.NotContains(t, html, "Save")
 }

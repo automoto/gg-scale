@@ -114,3 +114,12 @@ func TestTurnstileWidget_should_render_the_widget_and_script_when_on(t *testing.
 	assert.Equal(t, []bool{true, true, true},
 		[]bool{strings.Contains(html, `data-sitekey="site-key"`), strings.Contains(html, `data-action="player_signup"`), strings.Contains(html, `src="https://challenges.cloudflare.com/turnstile/v0/api.js"`)}, html)
 }
+
+func TestHandler_should_serve_player_logo_with_player_accent(t *testing.T) {
+	rec := get(t, strings.TrimPrefix(webassets.URL("logo-player.svg"), "/v1/assets"))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Header().Get("Cache-Control"), "immutable")
+	assert.Contains(t, rec.Body.String(), `fill="#40c8e0"`)
+	assert.NotContains(t, rec.Body.String(), "#2997ff")
+}

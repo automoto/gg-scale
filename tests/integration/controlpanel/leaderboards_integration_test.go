@@ -132,7 +132,7 @@ func createBoardViaHTTP(t *testing.T, c *http.Client, csrf, base string, tenantI
 // first" / "Low score first") for the list-page row matching name.
 func sortBadgeForRow(t *testing.T, body, name string) string {
 	t.Helper()
-	re := regexp.MustCompile(`<td>` + regexp.QuoteMeta(name) + `</td>\s*<td>\s*<span class="badge[^"]*">([^<]+)</span>`)
+	re := regexp.MustCompile(`<td[^>]*>` + regexp.QuoteMeta(name) + `</td>\s*<td[^>]*>\s*<span class="badge[^"]*">([^<]+)</span>`)
 	m := re.FindStringSubmatch(body)
 	require.Len(t, m, 2, "row for %q not found in list page:\n%s", name, body)
 	return m[1]

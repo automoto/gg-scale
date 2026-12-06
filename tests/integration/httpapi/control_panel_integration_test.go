@@ -729,3 +729,86 @@ func noRedirectClient() *http.Client {
 		},
 	}
 }
+
+func controlPanelGet(t *testing.T, cookie *http.Cookie, rawURL string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	require.NoError(t, err)
+	req.AddCookie(cookie)
+	resp, err := noRedirectClient().Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(body)
+}
+
+// The server runs as ggscale_app here, so row-level security applies to the
+// name lookup the same way it does in production.
+func TestControlPanelSidebar_should_show_tenant_and_project_names(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "named")
+	userID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, userID, tenantID, "owner")
+	srv := newControlPanelIntegrationServer(t, c, controlpanel.DisabledBootstrap())
+	cookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
+	playersURL := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantID, 10) + "/projects/" + strconv.FormatInt(projectID, 10) + "/players"
+
+	// Act
+	_, body := controlPanelGet(t, cookie, playersURL)
+
+	// Assert
+	_, rest, _ := strings.Cut(body, `<nav class="sidebar"`)
+	sidebar, _, _ := strings.Cut(rest, `</nav>`)
+	assert.Equal(t, []bool{true, true}, []bool{strings.Contains(sidebar, `class="nav-name">tenant-named</span>`), strings.Contains(sidebar, `class="nav-name">project-named</span>`)})
+}
+
+// A member of one tenant gets 403 from the tenant access check on another
+// tenant's pages, before the name lookup can run, so no name leaks.
+func TestControlPanelSidebar_should_not_load_names_of_a_tenant_without_access(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	ownTenant, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "own")
+	otherTenant, otherProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "hidden")
+	userID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, userID, ownTenant, "owner")
+	srv := newControlPanelIntegrationServer(t, c, controlpanel.DisabledBootstrap())
+	cookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
+	otherBase := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(otherTenant, 10)
+
+	// Act
+	settingsStatus, settingsBody := controlPanelGet(t, cookie, otherBase+"/settings")
+	playersStatus, playersBody := controlPanelGet(t, cookie, otherBase+"/projects/"+strconv.FormatInt(otherProject, 10)+"/players")
+
+	// Assert
+	assert.Equal(t,
+		[]any{http.StatusForbidden, http.StatusForbidden, false},
+		[]any{settingsStatus, playersStatus, strings.Contains(settingsBody+playersBody, "-hidden")})
+}
+
+// The tenant check passes for the user's own tenant, so the name lookup runs.
+// It must not return the name of a project that belongs to another tenant.
+func TestControlPanelSidebar_should_not_load_the_name_of_another_tenants_project(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	ownTenant, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "own")
+	_, otherProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "hidden")
+	userID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, userID, ownTenant, "owner")
+	srv := newControlPanelIntegrationServer(t, c, controlpanel.DisabledBootstrap())
+	cookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
+	url := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(ownTenant, 10) + "/projects/" + strconv.FormatInt(otherProject, 10) + "/players"
+
+	// Act
+	status, body := controlPanelGet(t, cookie, url)
+
+	// Assert
+	// The page renders (200) and the lookup ran for the own tenant, but the
+	// foreign project gives no name.
+	_, rest, _ := strings.Cut(body, `<nav class="sidebar"`)
+	sidebar, _, _ := strings.Cut(rest, `</nav>`)
+	assert.Equal(t,
+		[]any{http.StatusOK, true, false},
+		[]any{status, strings.Contains(sidebar, `class="nav-name">tenant-own</span>`), strings.Contains(body, "project-hidden")})
+}

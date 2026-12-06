@@ -1,6 +1,7 @@
 package players
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a-h/templ"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
@@ -232,4 +234,115 @@ func TestPlayerSite_should_trust_a_post_from_the_base_url_origin(t *testing.T) {
 
 	// The request passed the origin check and reached the CSRF check.
 	assert.Equal(t, "missing csrf cookie\n", rec.Body.String())
+}
+
+func TestPlayerLayouts_should_mark_html_with_product_attribute(t *testing.T) {
+	const want = `<html lang="en" data-theme="dark" data-product="player">`
+	layouts := map[string]templ.Component{
+		"playerLayout":     playerLayout("t", playerNavFriends, "csrf", "a@example.com"),
+		"playerAuthLayout": playerAuthLayout("t"),
+	}
+
+	for name, c := range layouts {
+		var sb strings.Builder
+		require.NoError(t, c.Render(context.Background(), &sb), name)
+
+		assert.Contains(t, sb.String(), want, name)
+	}
+}
+
+func renderPlayerLayout(t *testing.T, active playerNavDestination, email string) string {
+	t.Helper()
+	var sb strings.Builder
+	require.NoError(t, playerLayout("t", active, "tok", email).Render(context.Background(), &sb))
+	return sb.String()
+}
+
+// between returns the text after the first start marker, up to the next end marker.
+func between(t *testing.T, html, start, end string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(html, start)
+	require.True(t, ok, "missing %s", start)
+	block, _, ok := strings.Cut(rest, end)
+	require.True(t, ok, "missing %s after %s", end, start)
+	return block
+}
+
+func hrefSet(block string) map[string]bool {
+	hrefs := map[string]bool{}
+	for _, m := range regexp.MustCompile(`href="([^"]+)"`).FindAllStringSubmatch(block, -1) {
+		hrefs[m[1]] = true
+	}
+	return hrefs
+}
+
+func TestPlayerLayout_should_render_player_sidebar_and_drawer_with_same_links(t *testing.T) {
+	want := map[string]bool{
+		"/v1/players/account/":        true,
+		"/v1/players/account/friends": true,
+		"/v1/players/account/2fa":     true,
+	}
+
+	html := renderPlayerLayout(t, playerNavAccount, "p@example.com")
+
+	sidebar := hrefSet(between(t, html, `<nav class="sidebar"`, `</nav>`))
+	drawer := hrefSet(between(t, html, `<details class="nav-drawer">`, `</details>`))
+	assert.Equal(t, []map[string]bool{want, want}, []map[string]bool{sidebar, drawer})
+}
+
+func TestPlayerLayout_should_mark_active_player_link(t *testing.T) {
+	cases := map[playerNavDestination]string{
+		playerNavAccount:  "Account",
+		playerNavFriends:  "Friends",
+		playerNavSecurity: "Security",
+	}
+	current := regexp.MustCompile(`aria-current="page">([^<]*)</a>`)
+
+	for active, label := range cases {
+		html := renderPlayerLayout(t, active, "p@example.com")
+
+		var got []string
+		for _, m := range current.FindAllStringSubmatch(html, -1) {
+			got = append(got, m[1])
+		}
+		assert.Equal(t, []string{label, label}, got, string(active))
+	}
+}
+
+func TestPlayerLayout_should_show_player_email_as_text_and_sign_out_form(t *testing.T) {
+	html := renderPlayerLayout(t, playerNavFriends, "p@example.com")
+
+	block := between(t, between(t, html, `<nav class="sidebar"`, `</nav>`), `<div class="nav-account">`, `</form>`)
+	assert.Equal(t, []bool{true, false, true, true}, []bool{
+		strings.Contains(block, "p@example.com"),
+		strings.Contains(block, "<a "),
+		strings.Contains(block, `<form method="post" action="/v1/players/account/logout">`),
+		strings.Contains(block, `name="_csrf" value="tok"`),
+	})
+}
+
+func TestPlayerLayout_should_put_full_email_in_title(t *testing.T) {
+	html := renderPlayerLayout(t, playerNavFriends, "p@example.com")
+
+	block := between(t, between(t, html, `<nav class="sidebar"`, `</nav>`), `<div class="nav-account">`, `</form>`)
+	assert.Contains(t, block, `<p class="nav-email" title="p@example.com">`)
+}
+
+func TestPlayerLayout_should_omit_email_line_when_email_is_empty(t *testing.T) {
+	html := renderPlayerLayout(t, playerNavAccount, "")
+
+	block := between(t, between(t, html, `<nav class="sidebar"`, `</nav>`), `<div class="nav-account">`, `</form>`)
+	assert.NotContains(t, block, "<p")
+}
+
+func TestPlayerLayout_should_link_logo_to_account_home(t *testing.T) {
+	html := renderPlayerLayout(t, playerNavFriends, "p@example.com")
+
+	assert.Equal(t, 2, strings.Count(html, `<a class="brand" href="/v1/players/account/"><img src="`+webassets.URL("logo-player.svg")+`" alt="GG Scale" class="brand-logo"></a>`))
+}
+
+func TestPlayerLayout_should_not_render_old_top_bar(t *testing.T) {
+	html := renderPlayerLayout(t, playerNavAccount, "p@example.com")
+
+	assert.NotContains(t, html, "app-header")
 }

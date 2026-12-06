@@ -209,13 +209,25 @@ type AppNav struct {
 	TenantID        int64
 	ProjectID       int64
 	IsPlatformAdmin bool
-	FleetEnabled    bool
 	PluginsEnabled  bool
 }
 
 // IsActive reports whether dest is the currently active nav destination.
 func (n AppNav) IsActive(dest navDestination) bool {
 	return n.Active == dest
+}
+
+// contextTenantName is the name line of the sidebar's tenant entry. The
+// tenant list is the list of all tenants, also when a single-tenant owner is
+// scoped to their tenant there.
+func (n AppNav) contextTenantName(name string) string {
+	if name != "" {
+		return name
+	}
+	if n.TenantID > 0 && !n.IsActive(navTenants) {
+		return "Unnamed Account Tenant"
+	}
+	return "All Account Tenants"
 }
 
 // isPlatformAdmin reports whether the Admin nav section renders. The request
@@ -228,6 +240,12 @@ func (n AppNav) isPlatformAdmin(ctx context.Context) bool {
 // pluginsEnabled mirrors isPlatformAdmin for the Plugins nav entry.
 func (n AppNav) pluginsEnabled(ctx context.Context) bool {
 	return n.PluginsEnabled || navFactsFromContext(ctx).PluginsEnabled
+}
+
+// fleetEnabled reports whether the fleet switch is on, from the request
+// context. Each fleet nav entry also needs the member's read right (pageScope).
+func (n AppNav) fleetEnabled(ctx context.Context) bool {
+	return navFactsFromContext(ctx).FleetEnabled
 }
 
 // HomeView is the data rendered by the control panel landing page.
@@ -888,6 +906,17 @@ type FleetOption struct {
 	BackendConfigured string
 }
 
+// NoFleetBackendView is the data rendered by a fleet detail page when no
+// fleet backend is set.
+type NoFleetBackendView struct {
+	UserEmail string
+	CSRFToken string
+	TenantID  int64
+	ProjectID int64
+	Title     string
+	Active    navDestination
+}
+
 // FleetsListView is the data rendered by /fleets.
 type FleetsListView struct {
 	UserEmail         string
@@ -1161,6 +1190,16 @@ func capacityString(c int) string {
 // which only see the string form of status.
 func allocationTerminal(status string) bool {
 	return status == "shutdown" || status == "failed"
+}
+
+// emailLineBreak splits an email before its "@", so a narrow table cell
+// wraps it there and not inside the name.
+func emailLineBreak(email string) (local, domain string) {
+	i := strings.LastIndex(email, "@")
+	if i <= 0 {
+		return email, ""
+	}
+	return email[:i], email[i:]
 }
 
 func timeString(t time.Time) string {

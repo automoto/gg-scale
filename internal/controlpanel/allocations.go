@@ -94,6 +94,10 @@ func (h *Handler) allocationsDetailPage(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if !h.fleetEnabled() {
+		h.noFleetBackendPage(w, r, tenantID, projectID, "Allocation", navAllocations)
+		return
+	}
 	allocID, ok := parsePathID(w, r, "allocID")
 	if !ok {
 		return
@@ -466,6 +470,22 @@ func (h *Handler) loadAllocations(ctx context.Context, tenantID, projectID int64
 		out = append(out, allocToView(a))
 	}
 	return out, total, nil
+}
+
+// noFleetBackendPage answers a fleet detail page when no fleet backend is set:
+// the app layout with a "not configured" state and 503. Callers check the
+// project first, so a foreign project still gets 404.
+func (h *Handler) noFleetBackendPage(w http.ResponseWriter, r *http.Request, tenantID, projectID int64, title string, active navDestination) {
+	session, _ := sessionFromContext(r.Context())
+	w.WriteHeader(http.StatusServiceUnavailable)
+	webutil.Render(r, w, NoFleetBackendPage(NoFleetBackendView{
+		UserEmail: session.User.Email,
+		CSRFToken: session.CSRFToken,
+		TenantID:  tenantID,
+		ProjectID: projectID,
+		Title:     title,
+		Active:    active,
+	}))
 }
 
 func (h *Handler) loadAllocationDetail(ctx context.Context, tenantID, projectID, allocID int64) (*fleet.Allocation, []EventView, error) {
