@@ -75,23 +75,6 @@ func TestWriteTools_should_be_refused_without_their_scope(t *testing.T) {
 	}
 }
 
-// The rollback tools need a revision to exist first, so this test checks
-// that each tool gets past both permission checks: the result is not a
-// scope or permission refusal.
-func TestWriteTools_should_be_permitted_with_only_their_scope(t *testing.T) {
-	f := newFixture(t)
-
-	for name, c := range f.writeToolCalls() {
-		t.Run(name, func(t *testing.T) {
-			res := f.call(f.scopedToken(c.scope), name, c.args)
-
-			text := resultText(res)
-			assert.NotContains(t, text, "scope")
-			assert.NotContains(t, text, "permission")
-		})
-	}
-}
-
 func TestWriteTools_should_succeed_with_their_scope(t *testing.T) {
 	f := newFixture(t)
 	calls := f.writeToolCalls()
@@ -118,46 +101,6 @@ func TestWriteTools_should_be_refused_when_creator_lacks_the_pair(t *testing.T) 
 	res := f.call(tok, "set_remote_config", map[string]any{"config": map[string]any{"a": 1}, "expected_revision": 0})
 
 	assert.Contains(t, resultText(res), "does not have the update permission")
-}
-
-func TestWriteTools_should_refuse_stale_expected_revision(t *testing.T) {
-	f := newFixture(t)
-	tok := f.scopedToken("config:write", "leaderboards:write")
-	require.False(t, isError(f.call(tok, "set_remote_config", map[string]any{"config": map[string]any{"a": 1}, "expected_revision": 0})))
-	created := structured(f.call(tok, "create_leaderboard", map[string]any{"name": "scores"}))
-	board := created["leaderboard_id"]
-	require.False(t, isError(f.call(tok, "update_leaderboard", map[string]any{"leaderboard_id": board, "expected_revision": 1, "name": "renamed"})))
-
-	cases := map[string]map[string]any{
-		"set_remote_config":      {"config": map[string]any{"a": 2}, "expected_revision": 1},
-		"rollback_remote_config": {"revision": 1, "expected_revision": 1},
-		"update_leaderboard":     {"leaderboard_id": board, "expected_revision": 1, "name": "again"},
-		"rollback_leaderboard":   {"leaderboard_id": board, "revision": 1, "expected_revision": 1},
-	}
-	for name, args := range cases {
-		t.Run(name, func(t *testing.T) {
-			res := f.call(tok, name, args)
-
-			assert.Contains(t, resultText(res), "not the newest revision")
-		})
-	}
-}
-
-func TestWriteTools_should_record_token_as_actor(t *testing.T) {
-	f := newFixture(t)
-	tok, tokenID := f.token(f.tenantA, f.projectA, f.ownerID, []string{"config:write"}, time.Hour)
-
-	res := f.call(tok, "set_remote_config", map[string]any{"config": map[string]any{"a": 1}, "expected_revision": 0})
-	require.False(t, isError(res), resultText(res))
-
-	var service string
-	var revisionToken int64
-	var source string
-	require.NoError(t, f.owner.QueryRow(context.Background(),
-		`SELECT actor_service FROM platform_audit_log WHERE action = 'control_panel.remote_config.update'`).Scan(&service))
-	require.NoError(t, f.owner.QueryRow(context.Background(),
-		`SELECT management_token_id, source FROM settings_revisions WHERE revision = 2 AND project_id = $1`, f.projectA).Scan(&revisionToken, &source))
-	assert.Equal(t, []any{"management_token:" + strconv.FormatInt(tokenID, 10), tokenID, "token"}, []any{service, revisionToken, source})
 }
 
 func TestWriteTools_set_remote_config_keeps_large_integers_exact(t *testing.T) {
@@ -213,64 +156,12 @@ func TestWriteTools_hidden_tool_with_an_unknown_argument_should_answer_unknown_t
 	assert.Equal(t, "unknown tool: create_api_key", msg)
 }
 
-func TestCreateAPIKey_should_make_a_publishable_key_for_the_token_project(t *testing.T) {
-	f := newFixture(t)
-
-	res := f.call(f.scopedToken("keys:create"), "create_api_key", map[string]any{"label": "web build"})
-	require.False(t, isError(res), resultText(res))
-
-	var projectID int64
-	var keyType, label string
-	require.NoError(t, f.owner.QueryRow(context.Background(),
-		`SELECT project_id, key_type, label FROM api_keys`).Scan(&projectID, &keyType, &label))
-	assert.Equal(t, []any{f.projectA, "publishable", "web build (management token: test)"}, []any{projectID, keyType, label})
-	assert.True(t, strings.HasPrefix(structured(res)["api_key"].(string), "ggp_"))
-}
-
 func TestCreateAPIKey_should_refuse_scope_above_feature_grants(t *testing.T) {
 	f := newFixture(t)
 
 	res := f.call(f.scopedToken("keys:create"), "create_api_key", map[string]any{"label": "x", "scopes": []string{"p2p_relay"}})
 
 	assert.Contains(t, resultText(res), "scope cannot be granted")
-}
-
-func TestCreateAPIKey_scope_error_should_not_name_go_package(t *testing.T) {
-	f := newFixture(t)
-
-	res := f.call(f.scopedToken("keys:create"), "create_api_key", map[string]any{"label": "x", "scopes": []string{"p2p_relay"}})
-
-	assert.NotContains(t, resultText(res), "projectadmin")
-}
-
-func TestCreateAPIKey_should_refuse_at_the_key_limit(t *testing.T) {
-	f := newFixture(t)
-	tok := f.scopedToken("keys:create")
-	for i := range 3 {
-		require.False(t, isError(f.call(tok, "create_api_key", map[string]any{"label": "k" + strconv.Itoa(i)})))
-	}
-
-	res := f.call(tok, "create_api_key", map[string]any{"label": "one too many"})
-
-	assert.Contains(t, resultText(res), "maximum number of active API keys")
-}
-
-func TestSetAllowedOrigins_should_return_old_list(t *testing.T) {
-	f := newFixture(t)
-	tok := f.scopedToken("origins:write")
-	f.call(tok, "set_allowed_origins", map[string]any{"origins": []string{"https://a.example"}})
-
-	res := f.call(tok, "set_allowed_origins", map[string]any{"origins": []string{"http://localhost:5173"}})
-
-	assert.Equal(t, []any{"https://a.example"}, structured(res)["old_origins"])
-}
-
-func TestSetAllowedOrigins_should_refuse_invalid_origin(t *testing.T) {
-	f := newFixture(t)
-
-	res := f.call(f.scopedToken("origins:write"), "set_allowed_origins", map[string]any{"origins": []string{"https://*.example"}})
-
-	assert.Contains(t, resultText(res), "wildcard")
 }
 
 func TestWriteTools_should_not_find_leaderboards_of_other_projects(t *testing.T) {

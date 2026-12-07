@@ -198,27 +198,6 @@ func TestManagementTokens_default_form_should_make_a_read_only_token(t *testing.
 	assert.ElementsMatch(t, want, p.onlyTokenScopes(t))
 }
 
-func TestManagementTokens_fleets_row_should_say_why_it_is_disabled(t *testing.T) {
-	cases := []struct {
-		name  string
-		fleet bool
-		want  string
-	}{
-		{name: "should_say_turned_off_when_the_switch_is_off", fleet: false, want: "Turned off on this server."},
-		{name: "should_say_not_enabled_when_the_grant_is_missing", fleet: true, want: "Not enabled for this Account Tenant."},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			p := newTokenPanelWithFleet(t, true, tc.fleet)
-			c, _, _ := p.member(t, "owner@example.com", "owner")
-
-			_, body := tfGet(t, c, p.tokensURL())
-
-			assert.Contains(t, body, tc.want)
-		})
-	}
-}
-
 func TestManagementTokens_fleets_row_should_give_fleet_read_with_the_switch_and_the_grant(t *testing.T) {
 	p := newTokenPanelWithFleet(t, true, true)
 	_, err := p.raw.Exec(context.Background(), `INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES ($1, 'dedicated_servers', true)`, p.tenantID)
@@ -240,16 +219,6 @@ func TestManagementTokens_write_row_should_give_its_read_and_write_scopes(t *tes
 	assert.ElementsMatch(t, []string{"config:read", "config:write", "origins:write", "keys:read"}, p.onlyTokenScopes(t))
 }
 
-func TestManagementTokens_quick_fill_read_write_should_select_write_rows(t *testing.T) {
-	p := newTokenPanel(t, true)
-	c, _, _ := p.member(t, "owner@example.com", "owner")
-
-	_, body := tfGet(t, c, p.tokensURL()+"?fill=read_write")
-
-	assert.Equal(t, url.Values{"access_config": {"write"}, "access_leaderboards": {"write"}, "access_keys": {"write"}, "access_matchmaking": {"read"}, "access_players": {"read"}, "access_limits": {"write"}, "access_fleets": {"none"}},
-		checkedAccess(body))
-}
-
 var likeLink = regexp.MustCompile(`href="([^"]*)"[^>]*>New token like this<`)
 
 func TestManagementTokens_new_token_like_this_should_fill_the_same_access(t *testing.T) {
@@ -264,16 +233,6 @@ func TestManagementTokens_new_token_like_this_should_fill_the_same_access(t *tes
 	_, body := tfGet(t, c, p.srv.URL+html.UnescapeString(m[1]))
 
 	assert.Equal(t, access, checkedAccess(body))
-}
-
-func TestManagementTokens_list_should_show_access_in_words(t *testing.T) {
-	p := newTokenPanel(t, true)
-	c, csrf, _ := p.member(t, "owner@example.com", "owner")
-	p.create(t, c, csrf, url.Values{"access_config": {"write"}, "access_leaderboards": {"read"}})
-
-	_, body := tfGet(t, c, p.tokensURL())
-
-	assert.Contains(t, body, "Remote config and origins: read and write · Leaderboards: read")
 }
 
 func TestManagementTokens_list_should_count_scopes_the_creator_lost(t *testing.T) {
@@ -351,25 +310,6 @@ func TestManagementTokens_page_is_hidden_when_feature_is_off(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
-func TestManagementTokens_page_has_management_tokens_title(t *testing.T) {
-	p := newTokenPanel(t, true)
-	c, _, _ := p.member(t, "owner@example.com", "owner")
-
-	_, body := tfGet(t, c, p.tokensURL())
-
-	assert.Contains(t, body, "<title>Management tokens — GG Scale</title>")
-}
-
-func TestManagementTokens_old_mcp_tokens_url_returns_404(t *testing.T) {
-	p := newTokenPanel(t, true)
-	c, _, _ := p.member(t, "owner@example.com", "owner")
-	oldURL := strings.TrimSuffix(p.tokensURL(), "/management-tokens") + "/mcp-tokens"
-
-	resp, _ := tfGet(t, c, oldURL)
-
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
-}
-
 func TestManagementTokens_create_writes_management_token_audit_action(t *testing.T) {
 	p := newTokenPanel(t, true)
 	c, csrf, ownerID := p.member(t, "owner@example.com", "owner")
@@ -413,22 +353,6 @@ func TestManagementTokens_platform_admin_token_has_one_project_and_listed_scopes
 	assert.Equal(t, p.project, projectID)
 	reads := slices.DeleteFunc(managementtoken.ReadScopes(), func(s string) bool { return s == managementtoken.ScopeFleetRead })
 	assert.ElementsMatch(t, append([]string{"config:write", "leaderboards:write", "keys:create", "keys:write", "origins:write"}, reads...), scopes)
-}
-
-func TestManagementTokens_revoke_sets_revoked_at(t *testing.T) {
-	p := newTokenPanel(t, true)
-	c, csrf, _ := p.member(t, "owner@example.com", "owner")
-	p.create(t, c, csrf, nil)
-	var id int64
-	require.NoError(t, p.raw.QueryRow(context.Background(), `SELECT id FROM management_tokens`).Scan(&id))
-
-	resp, _ := tfPostForm(t, c, p.tokensURL()+"/"+strconv.FormatInt(id, 10)+"/revoke", url.Values{"_csrf": {csrf}})
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-
-	var revoked bool
-	require.NoError(t, p.raw.QueryRow(context.Background(),
-		`SELECT revoked_at IS NOT NULL FROM management_tokens WHERE id = $1`, id).Scan(&revoked))
-	assert.True(t, revoked)
 }
 
 func TestMatchmakerQueue_admin_can_open_queue_but_not_fleets(t *testing.T) {

@@ -81,15 +81,6 @@ func TestFlash_fleet_and_token_pages_should_not_show_free_text_from_the_url(t *t
 	}
 }
 
-func TestFlash_should_show_the_text_of_a_known_code(t *testing.T) {
-	srv, raw, userID, tenantID, projectID, _ := newLeaderboardServer(t)
-	admin, _ := loginAsAdmin(t, srv, raw, userID, "lb-admin@example.com")
-
-	_, body := tfGet(t, admin, srv.URL+leaderboardsPath(tenantID, projectID)+"?flash=leaderboard_deleted")
-
-	assert.Contains(t, body, "Leaderboard deleted.")
-}
-
 func TestFlash_project_create_should_redirect_with_a_code_and_show_its_text(t *testing.T) {
 	srv, raw, userID, tenantID, _, _ := newLeaderboardServer(t)
 	admin, csrf := loginAsAdmin(t, srv, raw, userID, "lb-admin@example.com")

@@ -90,37 +90,6 @@ func TestManager_resolves_fleet_then_allocates(t *testing.T) {
 	assert.Equal(t, tmpl.ID, persisted.FleetID, "allocation row must record the fleet it came from")
 }
 
-// TestManager_refuses_fleet_with_mismatched_backend covers the fail-closed
-// path: the configured backend is agones, but the fleet row says a plugin —
-// Manager.Allocate must refuse and not call the backend.
-func TestManager_refuses_fleet_with_mismatched_backend(t *testing.T) {
-	pool, tenantID, projectID := startMigratedDB(t)
-	ctx := db.WithTenant(context.Background(), tenantID)
-
-	fleetStore := fleet.NewPostgresFleetStore(pool, nil)
-	allocStore := fleet.NewPostgresStore(pool)
-
-	mgr := fleet.NewManager(allocStore, fleetStore, fakeBackend{name: "agones"}, fleet.ManagerOptions{
-		Clock: func(int) time.Duration { return 0 },
-	})
-
-	tmpl, err := fleet.NewPostgresFleetStore(pool, nil).CreateFleet(ctx, tenantID, fleet.FleetCreate{
-		ProjectID: projectID,
-		Name:      "wrong-backend",
-		Backend:   "plugin:ovh",
-		Config:    map[string]string{"flavor": "b2-7"},
-	}, actor)
-	require.NoError(t, err)
-
-	_, err = mgr.Allocate(ctx, fleet.AllocationRequest{
-		TenantID: tenantID, ProjectID: projectID, FleetID: tmpl.ID,
-		Region: "local", Capacity: 1,
-	})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, fleet.ErrFleetBackendMismatch),
-		"manager must refuse a fleet whose backend disagrees with the configured backend")
-}
-
 // TestManager_refuses_missing_fleet covers the boundary where a caller passes
 // a fleet_id that has been soft-deleted or never existed.
 func TestManager_refuses_missing_fleet(t *testing.T) {

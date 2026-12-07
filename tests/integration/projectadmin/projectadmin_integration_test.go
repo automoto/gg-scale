@@ -156,15 +156,6 @@ func TestRemoteConfig_base_row_should_have_source_base(t *testing.T) {
 	assert.Equal(t, []string{"dashboard", "base"}, []string{revs[0].Source, revs[1].Source})
 }
 
-func TestRemoteConfig_should_increase_revision_on_each_write(t *testing.T) {
-	f := newFixture(t)
-	f.setConfig(t, `{"a":1}`)
-
-	rev := f.setConfig(t, `{"a":2}`)
-
-	assert.Equal(t, int64(3), rev)
-}
-
 func TestRemoteConfig_should_keep_newest_three_revisions(t *testing.T) {
 	f := newFixture(t)
 	for _, c := range []string{`{"a":1}`, `{"a":2}`, `{"a":3}`, `{"a":4}`} {

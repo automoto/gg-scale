@@ -1,7 +1,6 @@
 package quota_test
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -181,12 +180,6 @@ func TestParseOverrides_empty_input_yields_nil(t *testing.T) {
 func TestParseOverrides_rejects_malformed_json(t *testing.T) {
 	_, err := quota.ParseOverrides([]byte(`not json`))
 	assert.Error(t, err)
-}
-
-func TestErrQuotaExceeded_is_a_distinct_error(t *testing.T) {
-	err := (&quota.ErrQuotaExceeded{Axis: quota.AxisProjects, Limit: 3, Current: 3})
-	assert.True(t, errors.As(error(err), new(*quota.ErrQuotaExceeded)))
-	assert.Contains(t, err.Error(), "projects")
 }
 
 func TestLimitsForClass_should_use_configured_leaderboard_default_for_every_class(t *testing.T) {

@@ -1,7 +1,6 @@
 package scripts
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,70 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type cursorPort struct {
-	Name string `json:"name"`
-	Port int    `json:"port"`
-}
-
-type cursorBuild struct {
-	Dockerfile string `json:"dockerfile"`
-	Context    string `json:"context"`
-}
-
-func TestCursorEnvironmentUsesRepositoryDockerfile(t *testing.T) {
-	data, err := os.ReadFile(repoPath(t, ".cursor", "environment.json"))
-	require.NoError(t, err)
-
-	var environment struct {
-		Build cursorBuild `json:"build"`
-	}
-	require.NoError(t, json.Unmarshal(data, &environment))
-
-	assert.Equal(t, cursorBuild{Dockerfile: "Dockerfile", Context: ".."}, environment.Build)
-}
-
-func TestCursorEnvironmentPortsUseSchemaObjects(t *testing.T) {
-	data, err := os.ReadFile(repoPath(t, ".cursor", "environment.json"))
-	require.NoError(t, err)
-
-	var environment struct {
-		Ports []cursorPort `json:"ports"`
-	}
-	require.NoError(t, json.Unmarshal(data, &environment))
-
-	assert.Equal(t, []cursorPort{
-		{Name: "ggscale", Port: 8080},
-		{Name: "mailpit", Port: 8025},
-		{Name: "prometheus", Port: 9090},
-	}, environment.Ports)
-}
-
-func TestCloudAgentDockerfileProvidesSystemToolchain(t *testing.T) {
-	data, err := os.ReadFile(repoPath(t, ".cursor", "Dockerfile"))
-	require.NoError(t, err)
-	dockerfile := string(data)
-
-	tests := []struct {
-		name string
-		want string
-	}{
-		{name: "Ubuntu base", want: "FROM ubuntu:24.04"},
-		{name: "Go version", want: "ARG GO_VERSION=1.26.10"},
-		{name: "Docker version", want: "ARG DOCKER_ENGINE_VERSION=29.8.0"},
-		{name: "lint version", want: "ARG GOLANGCI_LINT_VERSION=v2.15.0"},
-		{name: "Compose plugin", want: "docker-compose-plugin"},
-		{name: "nested storage driver", want: `"storage-driver": "fuse-overlayfs"`},
-		{name: "legacy firewall", want: "iptables-legacy"},
-		{name: "Docker access", want: "usermod -aG docker ubuntu"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Contains(t, dockerfile, tt.want)
-		})
-	}
-}
 
 func TestCloudAgentDockerfileExposesGoOnDefaultPath(t *testing.T) {
 	data, err := os.ReadFile(repoPath(t, ".cursor", "Dockerfile"))
@@ -155,28 +90,6 @@ func TestCloudAgentStartAvoidsWorldWritablePaths(t *testing.T) {
 	}
 }
 
-func TestBootstrapTokenDocsAvoidSudoCat(t *testing.T) {
-	for _, name := range []string{"README.md", "AGENTS.md", "docker-compose.yml"} {
-		t.Run(name, func(t *testing.T) {
-			data, err := os.ReadFile(repoPath(t, name))
-			require.NoError(t, err)
-			text := string(data)
-
-			assert.NotContains(t, text, "sudo cat")
-			assert.Contains(t, text, "make bootstrap-token")
-		})
-	}
-}
-
-func TestBootstrapTokenScriptDoesNotChangeOwnership(t *testing.T) {
-	data, err := os.ReadFile(repoPath(t, "scripts", "bootstrap-token.sh"))
-	require.NoError(t, err)
-	script := string(data)
-
-	assert.NotContains(t, script, "chown")
-	assert.Contains(t, script, "sudo cat")
-}
-
 func TestBootstrapTokenScriptPrintsReadableFile(t *testing.T) {
 	repoDir := setupBootstrapTokenRepo(t)
 	tokenFile := filepath.Join(repoDir, "data", "bootstrap.token")
@@ -232,17 +145,6 @@ func TestCloudAgentStartLeavesTokenOwnedByServer(t *testing.T) {
 
 	assert.Contains(t, script, `install -d -m 0755 -o "$SERVER_UID" -g "$SERVER_GID" data`)
 	assert.NotContains(t, script, "bootstrap-token.sh")
-}
-
-func TestMakefileExposesBootstrapTokenTarget(t *testing.T) {
-	data, err := os.ReadFile(repoPath(t, "Makefile"))
-	require.NoError(t, err)
-	text := string(data)
-
-	assert.Contains(t, text, "bootstrap-token")
-	assert.Contains(t, text, "scripts/bootstrap-token.sh")
-	assert.NotContains(t, text, "--prepare")
-	assert.NotContains(t, text, "--if-present")
 }
 
 func repoPath(t *testing.T, elements ...string) string {

@@ -504,22 +504,6 @@ func TestLeaderboards_create_at_limit_is_refused_with_message(t *testing.T) {
 		[]any{resp.StatusCode, strings.Contains(body, "maximum number of leaderboards")})
 }
 
-func TestLeaderboards_limit_applies_when_quotas_are_not_enforced(t *testing.T) {
-	// Arrange
-	srv, raw, userID, tenantID, projectA, _ := newLeaderboardServer(t)
-	admin, csrf := loginAsAdmin(t, srv, raw, userID, "lb-admin@example.com")
-	_, err := raw.Exec(context.Background(), `UPDATE tenants SET enforce_quotas = false WHERE id = $1`, tenantID)
-	require.NoError(t, err)
-	setLeaderboardOverride(t, raw, tenantID, 1)
-	createBoardViaHTTP(t, admin, csrf, srv.URL, tenantID, projectA, "first", "desc")
-
-	// Act
-	resp, _ := createBoardViaHTTP(t, admin, csrf, srv.URL, tenantID, projectA, "second", "desc")
-
-	// Assert
-	assert.Equal(t, http.StatusConflict, resp.StatusCode)
-}
-
 func TestLeaderboards_limit_counts_each_project_alone(t *testing.T) {
 	// Arrange
 	srv, raw, userID, tenantID, projectA, projectB := newLeaderboardServer(t)

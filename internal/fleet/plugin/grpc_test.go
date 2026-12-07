@@ -145,9 +145,15 @@ type fakeBackend struct {
 	healthCheck func() error
 
 	deallocCalls []fleet.AllocationID
+	nameCalls    int
 }
 
-func (f *fakeBackend) Name() string { return f.name }
+func (f *fakeBackend) Name() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nameCalls++
+	return f.name
+}
 
 func (f *fakeBackend) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return f.allocate(req)
@@ -325,12 +331,7 @@ func TestRoundTripHealthCheckSurfacesError(t *testing.T) {
 }
 
 func TestRoundTripNameIsCached(t *testing.T) {
-	calls := 0
 	impl := &fakeBackend{name: "fake"}
-	impl.allocate = func(fleet.AllocationRequest) (*fleet.Allocation, error) {
-		calls++
-		return &fleet.Allocation{}, nil
-	}
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
 
@@ -339,6 +340,9 @@ func TestRoundTripNameIsCached(t *testing.T) {
 
 	assert.Equal(t, "fake", first)
 	assert.Equal(t, first, second)
+	impl.mu.Lock()
+	defer impl.mu.Unlock()
+	assert.Equal(t, 1, impl.nameCalls)
 }
 
 func TestRoundTripPingReturnsNoError(t *testing.T) {

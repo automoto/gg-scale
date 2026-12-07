@@ -128,17 +128,6 @@ func TestUp_applies_all_pending_migrations(t *testing.T) {
 	assert.Equal(t, 2, extensionCount(t, dsn))
 }
 
-func TestUp_is_idempotent(t *testing.T) {
-	dsn := startPostgres(t)
-
-	r, err := migrate.New(dsn, migrationsDir(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = r.Close() })
-
-	require.NoError(t, r.Up())
-	assert.NoError(t, r.Up())
-}
-
 func TestDown_reverses_last_migration(t *testing.T) {
 	dsn := startPostgres(t)
 

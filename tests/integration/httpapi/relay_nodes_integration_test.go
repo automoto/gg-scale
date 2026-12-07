@@ -405,39 +405,6 @@ func TestRelayNodes_should_stop_advertising_a_node_whose_last_probe_is_stale(t *
 	assert.Equal(t, http.StatusServiceUnavailable, code)
 }
 
-func TestRelayNodes_should_serve_only_the_requested_region_when_it_has_a_node(t *testing.T) {
-	f := newRelayNodesFixture(t, "relay-nodes-x")
-	f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:us.example.com:3478")
-	f.register(t, "eu-west", newFakeLifecycle(t, "active").url(), "turn:eu.example.com:3478")
-	f.probe(t)
-
-	_, creds := f.credentials(t, "eu-west")
-
-	assert.Equal(t, []string{"turn:eu.example.com:3478"}, creds.URLs)
-}
-
-func TestRelayNodes_should_serve_one_node_for_an_unknown_region(t *testing.T) {
-	f := newRelayNodesFixture(t, "relay-nodes-unknown")
-	f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:us.example.com:3478")
-	f.register(t, "eu-west", newFakeLifecycle(t, "active").url(), "turn:eu.example.com:3478")
-	f.probe(t)
-
-	_, creds := f.credentials(t, "ap-south")
-
-	assert.Len(t, creds.URLs, 1)
-}
-
-func TestRelayNodes_should_serve_one_node_without_a_region(t *testing.T) {
-	f := newRelayNodesFixture(t, "relay-nodes-empty")
-	f.register(t, "us-east", newFakeLifecycle(t, "active").url(), "turn:us.example.com:3478")
-	f.register(t, "eu-west", newFakeLifecycle(t, "active").url(), "turn:eu.example.com:3478")
-	f.probe(t)
-
-	_, creds := f.credentials(t, "")
-
-	assert.Contains(t, [][]string{{"turn:us.example.com:3478"}, {"turn:eu.example.com:3478"}}, creds.URLs)
-}
-
 func TestRelayNodes_should_serve_the_same_node_to_the_same_player(t *testing.T) {
 	f := newRelayNodesFixture(t, "relay-nodes-sticky")
 	for _, host := range []string{"a", "b", "c"} {

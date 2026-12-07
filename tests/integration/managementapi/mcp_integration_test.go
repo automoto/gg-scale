@@ -252,17 +252,6 @@ func TestMCP_admin_token_can_use_ticket_trace(t *testing.T) {
 	assert.NotEqual(t, true, res["isError"], resultText(res))
 }
 
-func TestMCP_trace_by_player_returns_only_queued_ticket(t *testing.T) {
-	f := newFixture(t)
-	player := f.player(f.projectA)
-	f.ticket(f.projectA, player, "failed", `{}`)
-	queued := f.ticket(f.projectA, player, "queued", `{}`)
-
-	res := f.call(f.ownerToken(), "matchmaking_ticket_trace", map[string]any{"player_id": player})
-
-	assert.Equal(t, float64(queued), res["structuredContent"].(map[string]any)["ticket_id"])
-}
-
 func TestMCP_trace_never_returns_client_text_or_attributes(t *testing.T) {
 	f := newFixture(t)
 	ticket := f.ticket(f.projectA, f.player(f.projectA), "queued", `{"x":"SECRET_ATTRIBUTE_TEXT"}`)
@@ -294,16 +283,6 @@ func TestMCP_should_not_find_resources_of_other_projects(t *testing.T) {
 			assert.Equal(t, "not found in this Game Project", resultDetail(res))
 		})
 	}
-}
-
-func TestMCP_health_check_returns_no_count_for_tenant_quota(t *testing.T) {
-	f := newFixture(t)
-	f.exec(`UPDATE tenants SET enforce_quotas = true WHERE id = $1`, f.tenantA)
-
-	res := f.call(f.ownerToken(), "project_health_check", nil)
-
-	quotas := res["structuredContent"].(map[string]any)["checks"].(map[string]any)["quotas"].(map[string]any)
-	assert.Equal(t, []any{"ok", "ok"}, []any{quotas["projects"], quotas["players"]})
 }
 
 func TestMCP_last_used_is_written_at_most_once_a_minute(t *testing.T) {

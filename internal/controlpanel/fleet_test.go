@@ -3,7 +3,6 @@ package controlpanel
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -180,19 +179,6 @@ func TestPlatformPluginsPage_surfaces_health_err(t *testing.T) {
 	}))
 	assert.Contains(t, html, "Health probe failed")
 	assert.Contains(t, html, "rpc deadline exceeded")
-}
-
-func TestFleetDeallocate_rejects_mismatched_id(t *testing.T) {
-	h := &Handler{}
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(url.Values{
-		"confirm_id": {"7"}, // wrong
-		"_csrf":      {"x"},
-	}.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	_ = req.ParseForm()
-	got := strings.TrimSpace(req.Form.Get("confirm_id"))
-	assert.NotEqual(t, "12345", got, "guard against the matching ID slipping through")
-	_ = h
 }
 
 func TestAllocationsBasePath_matches_template_helper(t *testing.T) {

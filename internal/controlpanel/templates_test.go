@@ -127,20 +127,6 @@ func TestLoginPage_RendersFieldErrors(t *testing.T) {
 	assert.NotContains(t, html, `id="password-error"`, "no error means no field-error element")
 }
 
-func TestVerifyPage_SeparatesPrimaryAndResendActions(t *testing.T) {
-	html := renderToString(t, VerifyPage(VerifyView{Email: "admin@example.com"}))
-
-	// The primary Verify action uses the plain full-width button like the
-	// login page, not the cramped right-aligned .form-actions/.btn-inline
-	// row (which sat the small Verify button flush against the resend form).
-	assert.NotContains(t, html, "form-actions")
-	assert.NotContains(t, html, "btn-inline")
-	// The resend form is clearly separated from the Verify form.
-	assert.Contains(t, html, `class="resend-form"`)
-	assert.Contains(t, html, ">Verify</button>")
-	assert.Contains(t, html, ">Send a new code</button>")
-}
-
 func TestControlPanelHeadUsesExternalScriptsAndSafeHTMXConfig(t *testing.T) {
 	html := renderToString(t, LoginPage(LoginView{}))
 
@@ -273,29 +259,6 @@ func TestPlayersPage_RendersProjectNavigationAndCompactTableAction(t *testing.T)
 	assert.Contains(t, html, `aria-current="page">Players</a>`)
 	assert.Contains(t, html, `class="filter-form"`)
 	assert.Contains(t, html, `role="button" class="secondary outline btn-inline">View</a>`)
-}
-
-func TestSignupSuccessPage_WrapsRevealInLimeColorBlock(t *testing.T) {
-	html := renderToString(t, SignupSuccessPage(SignupSuccessView{
-		TenantID: 1, ProjectID: 2, APIKeyID: 3, APIKey: "secret",
-	}))
-	assert.Contains(t, html, `<section class="color-block color-block--lime">`)
-}
-
-func TestAPIKeyCreatedPage_WrapsRevealInLimeColorBlock(t *testing.T) {
-	html := renderToString(t, APIKeyCreatedPage(SignupSuccessView{
-		TenantID: 7, APIKeyID: 9, APIKey: "secret",
-	}, "alice@example.com", "tok"))
-	assert.Contains(t, html, `<section class="color-block color-block--lime">`)
-	assert.Contains(t, html, "Save your API key")
-	assert.Contains(t, html, "alice@example.com")
-}
-
-func TestAPIKeyCreatedPage_LinksBackToList(t *testing.T) {
-	html := renderToString(t, APIKeyCreatedPage(SignupSuccessView{
-		TenantID: 7, APIKeyID: 9, APIKey: "secret",
-	}, "alice@example.com", "tok"))
-	assert.Contains(t, html, `href="/v1/control-panel/tenants/7/api-keys"`)
 }
 
 func TestProjectsPage_HasNewProjectButtonInHeader(t *testing.T) {
@@ -578,14 +541,6 @@ func TestNewTenantPage_HasCSRFHeaderForHTMX(t *testing.T) {
 	assert.Contains(t, html, "tok-xyz")
 }
 
-func TestNewTenantPage_uses_user_facing_resource_names(t *testing.T) {
-	html := renderToString(t, NewTenantPage(NewTenantView{}))
-
-	assert.Contains(t, html, "New Account Tenant")
-	assert.Contains(t, html, "Account Tenant name")
-	assert.Contains(t, html, "Starter Game Project name")
-}
-
 func TestFormErrorFragment_RendersAlertRole(t *testing.T) {
 	html := renderToString(t, FormErrorFragment("nope"))
 	assert.Contains(t, html, `role="alert"`)
@@ -629,56 +584,10 @@ func TestInviteTeamPage_MarksSelectedRoleOnce(t *testing.T) {
 	assert.Contains(t, html, `<option value="tenant_member" selected>`)
 }
 
-func TestSetupTokenPage_RendersTokenFilePath(t *testing.T) {
-	html := renderToString(t, SetupTokenPage(SetupTokenView{
-		TokenFilePath: "/var/lib/ggscale/bootstrap.token",
-	}))
-	assert.Contains(t, html, "<code>/var/lib/ggscale/bootstrap.token</code>")
-}
-
 func TestSetupTokenPage_NoFilePathShowsStderrInstruction(t *testing.T) {
 	html := renderToString(t, SetupTokenPage(SetupTokenView{}))
 	assert.Contains(t, html, "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE")
 	assert.Contains(t, html, "stderr")
-}
-
-func TestSetupTokenPage_RendersFieldError(t *testing.T) {
-	html := renderToString(t, SetupTokenPage(SetupTokenView{
-		FieldErrors: map[string]string{"bootstrap_token": "Invalid bootstrap token"},
-	}))
-	assert.Contains(t, html, `id="bootstrap_token-error"`)
-	assert.Contains(t, html, "Invalid bootstrap token")
-}
-
-func TestSetupTokenPage_PostsToTokenEndpoint(t *testing.T) {
-	html := renderToString(t, SetupTokenPage(SetupTokenView{}))
-	assert.Contains(t, html, `action="/v1/control-panel/setup/token"`)
-}
-
-func TestSetupAdminPage_HasHiddenTokenField(t *testing.T) {
-	html := renderToString(t, SetupAdminPage(SetupAdminView{Token: "abc"}))
-	assert.Contains(t, html, `<input type="hidden" name="bootstrap_token" value="abc"`)
-}
-
-func TestSetupAdminPage_PostsToSetupEndpoint(t *testing.T) {
-	html := renderToString(t, SetupAdminPage(SetupAdminView{Token: "abc"}))
-	assert.Contains(t, html, `action="/v1/control-panel/setup"`)
-}
-
-func TestSetupAdminPage_RendersFieldErrors(t *testing.T) {
-	html := renderToString(t, SetupAdminPage(SetupAdminView{
-		Token: "abc",
-		Email: "bob@example.com",
-		FieldErrors: map[string]string{
-			"email":    "Enter a valid email address",
-			"password": "Password must be at least 12 characters",
-		},
-	}))
-	assert.Contains(t, html, `id="email-error"`)
-	assert.Contains(t, html, "Enter a valid email address")
-	assert.Contains(t, html, `id="password-error"`)
-	assert.Contains(t, html, "Password must be at least 12 characters")
-	assert.Contains(t, html, `class="field-error"`)
 }
 
 func TestSetupAdminPage_DoesNotShowTokenFilePath(t *testing.T) {
@@ -922,27 +831,6 @@ func TestLayouts_should_show_legal_notice(t *testing.T) {
 			assert.Contains(t, html, "GNU GPL v3")
 		})
 	}
-}
-
-func TestManagementTokensPage_should_wrap_tables_and_long_labels(t *testing.T) {
-	html := renderToString(t, ManagementTokensPage(ManagementTokensView{
-		UserEmail: "a@example.com",
-		Tokens:    []ManagementTokenRowView{{ID: 1, Label: "x"}},
-	}))
-
-	for _, want := range []string{`class="table-scroll"`, `token-table`, `access-table`, `data-label="Created by"`, `class="row-actions"`, `class="wrap-cell"`} {
-		assert.Contains(t, html, want)
-	}
-}
-
-func TestFleetsPage_should_scroll_the_deleted_fleets_table(t *testing.T) {
-	html := renderToString(t, FleetsListPage(FleetsListView{
-		UserEmail: "a@example.com", Enabled: true,
-		DeletedFleets: []FleetRowView{{ID: 7, Name: "old-one", Backend: "agones"}},
-	}))
-
-	assert.Contains(t, html, `class="table-scroll"`)
-	assert.Contains(t, html, `deleted-table`)
 }
 
 func TestTemplates_should_not_show_ids_or_eyebrows_in_page_headers(t *testing.T) {

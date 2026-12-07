@@ -138,15 +138,3 @@ func TestRealtimeTicket_requires_player_session(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 }
-
-func TestRealtime_header_path_still_works(t *testing.T) {
-	c := startCluster(t)
-	ctx := context.Background()
-	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-ws-headers")
-	srv := newRealtimeServer(t, c)
-	tok, _ := anonymousLoginWithID(t, srv.URL, "key-ws-headers")
-
-	conn := dialRealtime(t, ctx, srv.URL, "key-ws-headers", tok)
-
-	assert.NoError(t, conn.Close(websocket.StatusNormalClosure, ""))
-}

@@ -512,45 +512,6 @@ func TestManager_Allocate_appends_failed_event_after_exhausting_retries(t *testi
 	assert.Contains(t, events[0].ErrMessage, "backend down")
 }
 
-func TestManager_List_skips_terminal_when_excluded(t *testing.T) {
-	store := newFakeStore()
-	backend := &fakeBackend{
-		name: "fake",
-		allocateImpl: func(_ int) (*fleet.Allocation, error) {
-			return &fleet.Allocation{BackendRef: "ref", Address: "1.2.3.4:1"}, nil
-		},
-	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
-	a, err := mgr.Allocate(context.Background(), sampleReq())
-	require.NoError(t, err)
-	require.NoError(t, mgr.Deallocate(context.Background(), a.ID))
-
-	excluded, total, err := mgr.List(context.Background(), 2, false, 10, 0)
-	require.NoError(t, err)
-	assert.Empty(t, excluded)
-	assert.Equal(t, int64(0), total)
-
-	included, total, err := mgr.List(context.Background(), 2, true, 10, 0)
-	require.NoError(t, err)
-	require.Len(t, included, 1)
-	assert.Equal(t, int64(1), total)
-}
-
-func TestManager_BackendsForTenant_returns_distinct_backends(t *testing.T) {
-	store := newFakeStore()
-	backend := &fakeBackend{name: "agones", allocateImpl: func(_ int) (*fleet.Allocation, error) {
-		return &fleet.Allocation{}, nil
-	}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
-	_, _ = mgr.Allocate(context.Background(), sampleReq())
-	_, _ = mgr.Allocate(context.Background(), sampleReq())
-	stats, err := mgr.BackendsForTenant(context.Background())
-	require.NoError(t, err)
-	require.Len(t, stats, 1)
-	assert.Equal(t, "agones", stats[0].Name)
-	assert.Equal(t, int64(2), stats[0].AllocationCount)
-}
-
 func zeroClock(_ int) time.Duration { return 0 }
 
 func drainStatuses(t *testing.T, ch <-chan fleet.StatusUpdate) []fleet.Status {

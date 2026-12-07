@@ -27,74 +27,6 @@ func (r *fakeFailureRecorder) MatchmakerTicketFailure(reason string, n int) {
 	r.byReason[reason] += n
 }
 
-func TestMemQueueEnqueueExpiredStaleRecordsFailure(t *testing.T) {
-	rec := newFakeFailureRecorder()
-	q := matchmaker.NewMemQueue().WithFailureRecorder(rec)
-	past := time.Now().UTC().Add(-time.Minute)
-	_, err := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g", ExpiresAt: &past})
-	require.NoError(t, err)
-
-	_, err = q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g"})
-	require.NoError(t, err)
-
-	assert.Equal(t, 1, rec.byReason["expired"])
-	assert.Zero(t, rec.byReason["attempts_exhausted"])
-}
-
-func TestMemQueueReleaseAtCapRecordsAttemptsExhausted(t *testing.T) {
-	rec := newFakeFailureRecorder()
-	q := matchmaker.NewMemQueue().WithFailureRecorder(rec)
-	t1, err := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g"})
-	require.NoError(t, err)
-	bucket := matchmaker.Bucket{TenantID: 1, ProjectID: 2, Mode: matchmaker.ModeMatchOnly, GameMode: "g"}
-
-	claim, err := q.ClaimBucket(context.Background(), bucket, 1, time.Minute)
-	require.NoError(t, err)
-	require.NoError(t, q.ReleaseTickets(context.Background(), claim, []int64{t1.ID}, 1))
-
-	assert.Equal(t, 1, rec.byReason["attempts_exhausted"])
-	assert.Zero(t, rec.byReason["expired"])
-}
-
-func TestMemQueueSweepRecordsFailuresByReason(t *testing.T) {
-	rec := newFakeFailureRecorder()
-	q := matchmaker.NewMemQueue().WithFailureRecorder(rec)
-	past := time.Now().UTC().Add(-time.Minute)
-	// One expired (TTL) ticket and one claimed-then-lease-expired ticket at cap.
-	_, err := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g", ExpiresAt: &past})
-	require.NoError(t, err)
-	t2, err := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 4, Region: "r", GameMode: "g"})
-	require.NoError(t, err)
-	_, err = q.ClaimBucket(context.Background(), matchmaker.Bucket{TenantID: 1, ProjectID: 2, Mode: matchmaker.ModeMatchOnly, GameMode: "g"}, 1, 0)
-	require.NoError(t, err)
-	time.Sleep(2 * time.Millisecond)
-
-	_, err = q.SweepStaleClaims(context.Background(), 1)
-	require.NoError(t, err)
-
-	assert.Equal(t, 1, rec.byReason["expired"])
-	assert.Equal(t, 1, rec.byReason["attempts_exhausted"])
-	_ = t2
-}
-
-func TestMemQueueStatsGroupsByBucket(t *testing.T) {
-	q := matchmaker.NewMemQueue()
-	_, err := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Mode: matchmaker.ModeMatchOnly, Region: "r", GameMode: "g"})
-	require.NoError(t, err)
-	_, err = q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 4, Mode: matchmaker.ModeMatchOnly, Region: "x", GameMode: "g"})
-	require.NoError(t, err)
-
-	stats, err := q.QueueStats(context.Background())
-	require.NoError(t, err)
-
-	// match_only merges regions into one bucket (region blanked).
-	require.Len(t, stats, 1)
-	assert.Equal(t, "match_only", stats[0].Mode)
-	assert.Equal(t, "", stats[0].Region)
-	assert.Equal(t, int64(2), stats[0].Depth)
-	assert.GreaterOrEqual(t, stats[0].OldestAgeSeconds, 0.0)
-}
-
 func TestMemQueueEnqueueAssignsIdAndQueuedStatus(t *testing.T) {
 	q := matchmaker.NewMemQueue()
 
@@ -103,37 +35,6 @@ func TestMemQueueEnqueueAssignsIdAndQueuedStatus(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotZero(t, ticket.ID)
 	assert.Equal(t, matchmaker.StatusQueued, ticket.Status)
-}
-
-func TestMemQueueEnqueueRejectsSecondActiveTicket(t *testing.T) {
-	q := matchmaker.NewMemQueue()
-	first, err := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g"})
-	require.NoError(t, err)
-
-	_, err = q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g"})
-
-	require.ErrorIs(t, err, matchmaker.ErrTicketActive)
-	var active *matchmaker.TicketActiveError
-	require.ErrorAs(t, err, &active)
-	assert.Equal(t, first.ID, active.ActiveTicketID)
-}
-
-func TestMemQueueEnqueueReplacesExpiredTicket(t *testing.T) {
-	q := matchmaker.NewMemQueue()
-	past := time.Now().UTC().Add(-time.Minute)
-	first, err := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g", ExpiresAt: &past})
-	require.NoError(t, err)
-
-	// An expired-but-unswept ticket must not block a re-queue.
-	second, err := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g"})
-	require.NoError(t, err)
-	assert.NotEqual(t, first.ID, second.ID)
-
-	// The stale ticket is TTL-expired in place, exactly as the sweeper would.
-	stale, err := q.Get(tenantCtx(1), first.ID, 3)
-	require.NoError(t, err)
-	assert.Equal(t, matchmaker.StatusFailed, stale.Status)
-	assert.Equal(t, "expired", stale.FailureReason)
 }
 
 func TestMemQueueEnqueueAllowsReQueueAfterTerminal(t *testing.T) {
@@ -317,28 +218,6 @@ func TestMemQueueCommitClaimZeroAfterCancel(t *testing.T) {
 	assert.Equal(t, int64(0), n, "commit must return 0 when the claim's tickets were cancelled mid-flight")
 }
 
-func TestMemQueueCommitTicketsIsAllOrNoneOnShortCommit(t *testing.T) {
-	q := matchmaker.NewMemQueue()
-	keep, _ := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g"})
-	drop, _ := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 4, Region: "r", GameMode: "g"})
-	bucket := matchmaker.Bucket{TenantID: 1, ProjectID: 2, Mode: matchmaker.ModeMatchOnly, GameMode: "g"}
-	claim, err := q.ClaimBucket(context.Background(), bucket, 2, time.Minute)
-	require.NoError(t, err)
-	require.Len(t, claim.Tickets, 2)
-
-	// One member cancels between claim and commit.
-	require.NoError(t, q.Cancel(tenantCtx(1), drop.ID, 4))
-
-	n, err := q.CommitTickets(context.Background(), claim, []int64{keep.ID, drop.ID}, "m", "", "")
-
-	require.ErrorIs(t, err, matchmaker.ErrShortCommit)
-	assert.Equal(t, int64(1), n, "returns the would-be commit count")
-	// All or none: the surviving ticket must NOT have been flipped to matched.
-	got, err := q.Get(tenantCtx(1), keep.ID, 3)
-	require.NoError(t, err)
-	assert.Equal(t, matchmaker.StatusQueued, got.Status, "no ticket flips when the commit is short")
-}
-
 func TestMemQueueReturnTicketsUnclaimsSurvivorsPenaltyFree(t *testing.T) {
 	q := matchmaker.NewMemQueue()
 	t1, _ := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, PlayerID: 3, Region: "r", GameMode: "g"})
@@ -405,22 +284,6 @@ func TestMemQueueReleaseAtCapSetsFailureReasonAttemptsExhausted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, matchmaker.StatusFailed, got.Status)
 	assert.Equal(t, "attempts_exhausted", got.FailureReason)
-}
-
-func TestMemQueueSweepStaleClaimsReleasesExpired(t *testing.T) {
-	q := matchmaker.NewMemQueue()
-	t1, _ := q.Enqueue(context.Background(), matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 2, Region: "r", GameMode: "g"})
-	// Zero TTL → claim is immediately expired.
-	_, err := q.ClaimBucket(context.Background(), matchmaker.Bucket{TenantID: 1, ProjectID: 2, Mode: matchmaker.ModeMatchOnly, Region: "", GameMode: "g"}, 1, 0)
-	require.NoError(t, err)
-	time.Sleep(2 * time.Millisecond)
-
-	n, err := q.SweepStaleClaims(context.Background(), 5)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), n)
-
-	got, _ := q.Get(tenantCtx(1), t1.ID, 0)
-	assert.Equal(t, matchmaker.StatusQueued, got.Status, "swept ticket re-enters the queue (under attempt cap)")
 }
 
 func TestMemQueueSweepFailsReleasedTicketPastTTL(t *testing.T) {

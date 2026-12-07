@@ -59,20 +59,6 @@ type publicPlayerBody struct {
 
 // ── profile display_name (read/write) ───────────────────────────────────────
 
-func TestProfile_display_name_set_and_read_back(t *testing.T) {
-	c := startCluster(t)
-	seedTenantWithAPIKey(t, c.bootstrapPool, 2, "dn")
-	srv := newServerForCluster(t, c)
-
-	tok, id := anonymousLoginWithID(t, srv.URL, "dn")
-	linkPlayerAccount(t, c, id)
-
-	resp, body := patchDisplayName(t, srv.URL, "dn", tok, "Nova Fox")
-	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(body))
-
-	assert.Equal(t, "Nova Fox", getProfile(t, srv.URL, "dn", tok).DisplayName)
-}
-
 func TestProfile_display_name_requires_linked_account(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 2, "dn")

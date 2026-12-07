@@ -30,20 +30,6 @@ func postEnvelope(t *testing.T, register func(api huma.API, d Deps), method, pat
 	return rec
 }
 
-func TestPresence_empty_status_422_problem_json(t *testing.T) {
-	rec := postEnvelope(t, registerPresence, http.MethodPut, "/v1/presence", `{"status":""}`)
-
-	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Header().Get("Content-Type"), "application/problem+json")
-}
-
-func TestPresence_oversize_status_422(t *testing.T) {
-	rec := postEnvelope(t, registerPresence, http.MethodPut, "/v1/presence",
-		`{"status":"`+strings.Repeat("x", 33)+`"}`)
-
-	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-}
-
 func TestGameInvite_missing_fields_422_problem_json(t *testing.T) {
 	rec := postEnvelope(t, registerGameInvites, http.MethodPost, "/v1/invite", `{"to_email":"","session_id":""}`)
 

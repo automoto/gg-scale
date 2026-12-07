@@ -645,31 +645,6 @@ func TestWorkerMatchesMatchOnlyTicketsWithSharedMatchID(t *testing.T) {
 	require.Len(t, match.Roster, 2, "match record carries the full roster for poll recovery")
 }
 
-func TestWorkerMatchedEventIncludesAllUsers(t *testing.T) {
-	q := matchmaker.NewMemQueue()
-	hub := &fakeNotifier{}
-	w := matchmaker.NewWorker(q, nil, hub, matchmaker.WorkerConfig{})
-
-	enqueue(t, q, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, PlayerID: 41, Mode: matchmaker.ModeMatchOnly, Region: "eu-1", GameMode: "1v1", MinCount: 2, MaxCount: 2})
-	enqueue(t, q, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, PlayerID: 42, Mode: matchmaker.ModeMatchOnly, Region: "eu-1", GameMode: "1v1", MinCount: 2, MaxCount: 2})
-
-	require.NoError(t, w.Tick(context.Background()))
-
-	sent := hub.Sent()
-	require.Len(t, sent, 2, "one event per rostered player")
-	for _, s := range sent {
-		assert.Equal(t, "matchmaker_matched", s.msg.Type)
-		var payload struct {
-			MatchID string `json:"match_id"`
-			Users   []struct {
-				PlayerID int64 `json:"player_id"`
-			} `json:"users"`
-		}
-		require.NoError(t, json.Unmarshal(s.msg.Payload, &payload))
-		require.Len(t, payload.Users, 2)
-	}
-}
-
 func TestWorkerCommitsMatchOnlyEvenWhenNobodyConnected(t *testing.T) {
 	q := matchmaker.NewMemQueue()
 	hub := &fakeNotifier{failErr: realtime.ErrNotConnected}

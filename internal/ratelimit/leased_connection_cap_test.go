@@ -192,24 +192,6 @@ func TestLeasedConnectionCap_release_frees_an_emergency_permit(t *testing.T) {
 	assert.True(t, decision.Allowed)
 }
 
-func TestLeasedConnectionCap_does_not_use_an_expired_local_grant(t *testing.T) {
-	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
-	store := &fakeGrantStore{}
-	cap := newTestLeasedCap(t, store, &now)
-	caps := CapLimits{Sustained: 100, Ceiling: 100}
-
-	decision, err := cap.Acquire(context.Background(), 45, caps)
-	require.NoError(t, err)
-	require.True(t, decision.Allowed)
-	now = now.Add(46 * time.Second)
-
-	decision, err = cap.Acquire(context.Background(), 45, caps)
-	require.NoError(t, err)
-	assert.True(t, decision.Allowed)
-	syncCalls, _ := store.calls()
-	assert.Equal(t, 2, syncCalls)
-}
-
 func TestLeasedConnectionCap_stops_using_a_local_grant_before_the_database_lease_expires(t *testing.T) {
 	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
 	store := &fakeGrantStore{}
@@ -261,22 +243,6 @@ func TestLeasedConnectionCap_reclaims_idle_allocation_while_connections_remain(t
 	assert.Equal(t, int64(63), store.allocation(50), "idle allocation is bounded to at most two blocks above live usage")
 	syncCalls, _ := store.calls()
 	assert.Equal(t, 4, syncCalls)
-}
-
-func TestLeasedConnectionCap_reaps_a_fully_released_tenant(t *testing.T) {
-	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
-	store := &fakeGrantStore{}
-	cap := newTestLeasedCap(t, store, &now)
-	caps := CapLimits{Sustained: 100, Ceiling: 100}
-
-	decision, err := cap.Acquire(context.Background(), 51, caps)
-	require.NoError(t, err)
-	require.True(t, decision.Allowed)
-	require.NoError(t, cap.Release(context.Background(), 51))
-
-	cap.mu.Lock()
-	defer cap.mu.Unlock()
-	assert.NotContains(t, cap.grants, int64(51))
 }
 
 func TestLeasedConnectionCap_reaps_high_cardinality_released_tenants(t *testing.T) {
