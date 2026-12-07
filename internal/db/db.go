@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 )
 
 // ErrNoTenant is returned when a code path that requires tenant scoping is
@@ -257,4 +259,46 @@ func (p *Pool) BootstrapQ(ctx context.Context, fn func(pgx.Tx) error) error {
 	}
 	committed = true
 	return nil
+}
+
+// ServerSecret returns the server_secrets value stored under name, or nil when
+// there is no such row.
+func (p *Pool) ServerSecret(ctx context.Context, name string) ([]byte, error) {
+	var value []byte
+	err := p.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		var qerr error
+		value, qerr = sqlcgen.New(tx).GetServerSecret(ctx, name)
+		return qerr
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load: %w", err)
+	}
+	return value, nil
+}
+
+// EnsureServerSecret stores fresh under name unless a row already exists, then
+// returns the stored value. It reads back rather than trusting its own insert:
+// a racing instance may have won the ON CONFLICT, and everyone must converge
+// on the same value.
+func (p *Pool) EnsureServerSecret(ctx context.Context, name string, fresh []byte) ([]byte, error) {
+	if err := p.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		_, qerr := sqlcgen.New(tx).InsertServerSecret(ctx, sqlcgen.InsertServerSecretParams{
+			Name:  name,
+			Value: fresh,
+		})
+		return qerr
+	}); err != nil {
+		return nil, fmt.Errorf("persist: %w", err)
+	}
+	stored, err := p.ServerSecret(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return nil, errors.New("missing after insert")
+	}
+	return stored, nil
 }

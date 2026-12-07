@@ -3,14 +3,10 @@ package twofactor
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"log/slog"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/automoto/gg-scale/internal/db"
-	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 )
 
 // keySecretName is the server_secrets row holding the auto-generated
@@ -32,9 +28,9 @@ func Load(ctx context.Context, pool *db.Pool, envHexKey string) (*Cipher, error)
 		}
 		envKey = k
 	}
-	dbKey, err := getStoredKey(ctx, pool)
+	dbKey, err := pool.ServerSecret(ctx, keySecretName)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("two-factor key: %w", err)
 	}
 
 	switch {
@@ -53,40 +49,10 @@ func Load(ctx context.Context, pool *db.Pool, envHexKey string) (*Cipher, error)
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("two-factor key: %w", err)
 	}
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, qerr := sqlcgen.New(tx).InsertServerSecret(ctx, sqlcgen.InsertServerSecretParams{
-			Name:  keySecretName,
-			Value: fresh,
-		})
-		return qerr
-	}); err != nil {
-		return nil, fmt.Errorf("two-factor key: persist: %w", err)
-	}
-	// Read back rather than trusting our insert: a racing instance may have
-	// won the ON CONFLICT, and everyone must converge on the same key.
-	dbKey, err = getStoredKey(ctx, pool)
+	dbKey, err = pool.EnsureServerSecret(ctx, keySecretName, fresh)
 	if err != nil {
-		return nil, err
-	}
-	if dbKey == nil {
-		return nil, errors.New("two-factor key: missing after insert")
+		return nil, fmt.Errorf("two-factor key: %w", err)
 	}
 	slog.Info("two-factor: generated a key into the database; set TWO_FACTOR_ENC_KEY to keep it out of DB backups")
 	return NewCipherKeyring(dbKey)
-}
-
-func getStoredKey(ctx context.Context, pool *db.Pool) ([]byte, error) {
-	var value []byte
-	err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var qerr error
-		value, qerr = sqlcgen.New(tx).GetServerSecret(ctx, keySecretName)
-		return qerr
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("two-factor key: load: %w", err)
-	}
-	return value, nil
 }

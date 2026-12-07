@@ -1,11 +1,6 @@
 -- name: CountControlPanelUsers :one
 SELECT count(*)::bigint FROM control_panel_users;
 
--- name: CreateControlPanelUser :one
-INSERT INTO control_panel_users (email, password_hash, is_platform_admin)
-VALUES (sqlc.arg(email), sqlc.arg(password_hash), sqlc.arg(is_platform_admin))
-RETURNING id, email::text AS email, is_platform_admin, created_at;
-
 -- name: CreateFirstControlPanelAdmin :one
 INSERT INTO control_panel_users (email, password_hash, is_platform_admin)
 SELECT sqlc.arg(email), sqlc.arg(password_hash), true
@@ -88,12 +83,6 @@ SET email_verification_code_hash    = sqlc.narg(previous_code_hash)::bytea,
 WHERE id = sqlc.arg(id)
   AND email_verification_code_hash = sqlc.arg(expected_code_hash)::bytea;
 
--- name: IncrementControlPanelVerificationAttempts :one
-UPDATE control_panel_users
-SET email_verification_attempts = email_verification_attempts + 1
-WHERE id = sqlc.arg(id)
-RETURNING email_verification_attempts;
-
 -- name: ReserveControlPanelVerifyAttempt :one
 -- Atomic check-and-bump used in place of the previous fetch-then-increment
 -- pattern: two parallel wrong codes used to both pass the cap check before
@@ -106,14 +95,6 @@ SET email_verification_attempts = email_verification_attempts + 1,
 WHERE id = sqlc.arg(id)
   AND email_verification_attempts < sqlc.arg(max_attempts)::int
 RETURNING email_verification_attempts, email_verification_lifetime_attempts;
-
--- name: ClearControlPanelVerificationCode :exec
-UPDATE control_panel_users
-SET email_verification_code_hash    = NULL,
-    email_verification_salt         = NULL,
-    email_verification_expires_at   = NULL,
-    email_verification_attempts     = 0
-WHERE id = sqlc.arg(id);
 
 -- name: MarkControlPanelUserVerified :exec
 UPDATE control_panel_users
@@ -313,11 +294,6 @@ FROM control_panel_users u
 WHERE (sqlc.narg(email_filter)::text IS NULL OR u.email::text ILIKE '%' || sqlc.narg(email_filter)::text || '%')
 ORDER BY u.created_at DESC, u.id DESC
 LIMIT sqlc.arg(lim) OFFSET sqlc.arg(off);
-
--- name: CountControlPanelUsersForPlatformAdmin :one
-SELECT COUNT(*)::bigint
-FROM control_panel_users u
-WHERE (sqlc.narg(email_filter)::text IS NULL OR u.email::text ILIKE '%' || sqlc.narg(email_filter)::text || '%');
 
 -- name: CountEnabledPlatformAdmins :one
 SELECT COUNT(*)::bigint

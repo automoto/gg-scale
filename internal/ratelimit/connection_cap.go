@@ -2,12 +2,8 @@ package ratelimit
 
 import (
 	"context"
-	"fmt"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-
-	"github.com/automoto/gg-scale/internal/cache"
 	"github.com/automoto/gg-scale/internal/tenant"
 )
 
@@ -21,8 +17,6 @@ const CloseCodeTenantConnectionCap = 1013
 // CloseReasonTenantConnectionCap is the reason string reserved for a future
 // post-upgrade close alongside CloseCodeTenantConnectionCap.
 const CloseReasonTenantConnectionCap = "tenant_connection_cap"
-
-const cacheConnectionCapTTL = 6 * time.Hour
 
 // ConnectionBurstBudget is how much full-2× wall time a tenant may sustain
 // above its sustained cap before the burst bucket clamps it back. Brief
@@ -91,63 +85,4 @@ type CapDecision struct {
 type ConnectionCap interface {
 	Acquire(ctx context.Context, tenantID int64, caps CapLimits) (CapDecision, error)
 	Release(ctx context.Context, tenantID int64) error
-}
-
-// CacheConnectionCap is the single-process ConnectionCap implementation used
-// by focused tests. Managed production uses LeasedConnectionCap.
-type CacheConnectionCap struct {
-	store      cache.Store
-	rejections *prometheus.CounterVec
-}
-
-// NewCacheConnectionCap wraps store as a ConnectionCap. When reg is non-nil it
-// registers a rejection counter labelled by reason (ceiling vs budget).
-func NewCacheConnectionCap(store cache.Store, reg prometheus.Registerer) *CacheConnectionCap {
-	c := &CacheConnectionCap{store: store}
-	if reg != nil {
-		c.rejections = prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "ggscale_connection_cap_rejections_total",
-			Help: "WebSocket connections rejected by the tenant CCU cap, by reason (ceiling vs exhausted burst budget).",
-		}, []string{"reason"})
-		reg.MustRegister(c.rejections)
-	}
-	return c
-}
-
-// Acquire reserves one slot within the class burst envelope. On success the
-// caller must invoke Release exactly once.
-func (c *CacheConnectionCap) Acquire(ctx context.Context, tenantID int64, caps CapLimits) (CapDecision, error) {
-	key := ConnectionCapKey(tenantID)
-	ok, current, err := c.store.AcquireSlotBurst(ctx, key, caps.Sustained, caps.Ceiling, ConnectionBurstBudget, cacheConnectionCapTTL)
-	if err != nil {
-		return CapDecision{}, fmt.Errorf("connection cap acquire: %w", err)
-	}
-	d := CapDecision{Allowed: ok, Current: current}
-	if !ok {
-		d.Reason = CapRejectBudget
-		if current >= caps.Ceiling {
-			d.Reason = CapRejectCeiling
-		}
-		if c.rejections != nil {
-			c.rejections.WithLabelValues(d.Reason).Inc()
-		}
-	}
-	return d, nil
-}
-
-// Release decrements the counter under key, clamped at zero so a spurious
-// double-release cannot drive the counter negative.
-func (c *CacheConnectionCap) Release(ctx context.Context, tenantID int64) error {
-	key := ConnectionCapKey(tenantID)
-	if err := c.store.ReleaseSlotBurst(ctx, key); err != nil {
-		return fmt.Errorf("connection cap release: %w", err)
-	}
-	return nil
-}
-
-// ConnectionCapKey is the canonical cache key for a tenant's WebSocket
-// counter. Centralised so the Phase-2 WS handler and any
-// observability/admin tooling agree on the key shape.
-func ConnectionCapKey(tenantID int64) string {
-	return fmt.Sprintf("wsconn:%d", tenantID)
 }

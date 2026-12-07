@@ -102,17 +102,6 @@ func (q *Queries) DeleteExpiredGameSessionsForTenant(ctx context.Context) (int64
 	return result.RowsAffected(), nil
 }
 
-const deleteGameSession = `-- name: DeleteGameSession :exec
-DELETE FROM game_session
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
-`
-
-func (q *Queries) DeleteGameSession(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, deleteGameSession, id)
-	return err
-}
-
 const extendGameSessionExpiry = `-- name: ExtendGameSessionExpiry :exec
 UPDATE game_session
 SET expires_at = greatest(expires_at, $1)

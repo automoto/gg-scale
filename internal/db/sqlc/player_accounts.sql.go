@@ -164,9 +164,8 @@ type CreatePlayerAccountRow struct {
 
 // Global player accounts. Platform-global (no tenant RLS): every query here is
 // run through db.Pool.BootstrapQ.
-// Creates an unverified account with its first verification code inlined
-// (mirrors CreatePlayer). Fails on the UNIQUE email constraint if an
-// account already exists.
+// Creates an unverified account with its first verification code inlined.
+// Fails on the UNIQUE email constraint if an account already exists.
 func (q *Queries) CreatePlayerAccount(ctx context.Context, arg CreatePlayerAccountParams) (CreatePlayerAccountRow, error) {
 	row := q.db.QueryRow(ctx, createPlayerAccount,
 		arg.Email,

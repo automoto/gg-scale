@@ -20,15 +20,6 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
 ORDER BY u.created_at DESC, u.id DESC
 LIMIT sqlc.arg(lim) OFFSET sqlc.arg(off);
 
--- name: CountPlayersForProject :one
-SELECT COUNT(*)::bigint
-FROM project_players u
-JOIN projects p ON p.id = u.project_id
-WHERE p.tenant_id = sqlc.arg(tenant_id)
-  AND u.project_id = sqlc.arg(project_id)
-  AND u.deleted_at IS NULL
-  AND (sqlc.narg(email_filter)::text IS NULL OR coalesce(u.email, '')::text ILIKE '%' || sqlc.narg(email_filter)::text || '%');
-
 -- name: GetPlayerForProject :one
 -- Enriched with the linked global account: remote addresses (project admins
 -- may read them; publishable keys never) and tenant-ban status. player_accounts
@@ -136,4 +127,3 @@ WHERE u.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND (sqlc.arg(before_id)::bigint = 0 OR u.id < sqlc.arg(before_id)::bigint)
 ORDER BY u.id DESC
 LIMIT sqlc.arg(row_limit);
-

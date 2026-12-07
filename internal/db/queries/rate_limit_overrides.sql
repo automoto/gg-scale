@@ -25,11 +25,6 @@ FROM rate_limit_overrides
 WHERE tenant_id = $1
 ORDER BY project_id NULLS FIRST, kind;
 
--- name: GetTenantTier :one
--- The tenant's billing tier, used to show the correct compiled default on the
--- rate-limits page (enforcement keys off the same tier via the API key).
-SELECT tier FROM tenants WHERE id = $1;
-
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: UpsertRateLimitOverride :exec
 INSERT INTO rate_limit_overrides (tenant_id, project_id, kind, rate, burst, updated_by, updated_at)

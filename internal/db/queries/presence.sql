@@ -13,12 +13,6 @@ DO UPDATE SET
     session_id = EXCLUDED.session_id,
     updated_at = now();
 
--- name: GetPresence :one
-SELECT status, session_id, updated_at
-FROM presence
-WHERE tenant_id   = current_setting('app.tenant_id', true)::bigint
-  AND player_id = sqlc.arg('player_id');
-
 -- name: ListPresenceForUsers :many
 SELECT player_id, status, session_id
 FROM presence

@@ -79,19 +79,6 @@ func (q *Queries) GetInviteRateLimitOverride(ctx context.Context, arg GetInviteR
 	return i, err
 }
 
-const getTenantTier = `-- name: GetTenantTier :one
-SELECT tier FROM tenants WHERE id = $1
-`
-
-// The tenant's billing tier, used to show the correct compiled default on the
-// rate-limits page (enforcement keys off the same tier via the API key).
-func (q *Queries) GetTenantTier(ctx context.Context, id int64) (int16, error) {
-	row := q.db.QueryRow(ctx, getTenantTier, id)
-	var tier int16
-	err := row.Scan(&tier)
-	return tier, err
-}
-
 const listAllRateLimitOverridesForTenant = `-- name: ListAllRateLimitOverridesForTenant :many
 SELECT id, project_id, kind, rate, burst, updated_by, updated_at
 FROM rate_limit_overrides

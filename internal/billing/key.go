@@ -4,14 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/automoto/gg-scale/internal/db"
-	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 )
 
 // keySecretName is the server_secrets row holding the auto-generated handoff
@@ -31,9 +27,9 @@ func LoadHandoffKey(ctx context.Context, pool *db.Pool, envHexKey string) ([]byt
 		}
 		return key, nil
 	}
-	key, err := getStoredKey(ctx, pool)
+	key, err := pool.ServerSecret(ctx, keySecretName)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("billing handoff key: %w", err)
 	}
 	if key != nil {
 		return key, nil
@@ -43,41 +39,11 @@ func LoadHandoffKey(ctx context.Context, pool *db.Pool, envHexKey string) ([]byt
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("billing handoff key: %w", err)
 	}
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, qerr := sqlcgen.New(tx).InsertServerSecret(ctx, sqlcgen.InsertServerSecretParams{
-			Name:  keySecretName,
-			Value: fresh,
-		})
-		return qerr
-	}); err != nil {
-		return nil, fmt.Errorf("billing handoff key: persist: %w", err)
-	}
-	// Read back rather than trusting our insert: a racing instance may have
-	// won the ON CONFLICT, and everyone must converge on the same key.
-	key, err = getStoredKey(ctx, pool)
+	key, err = pool.EnsureServerSecret(ctx, keySecretName, fresh)
 	if err != nil {
-		return nil, err
-	}
-	if key == nil {
-		return nil, errors.New("billing handoff key: missing after insert")
+		return nil, fmt.Errorf("billing handoff key: %w", err)
 	}
 	slog.Info("billing: generated a handoff key into server_secrets; the billing service needs the same key to verify upgrade tokens",
 		"secret_name", keySecretName)
 	return key, nil
-}
-
-func getStoredKey(ctx context.Context, pool *db.Pool) ([]byte, error) {
-	var value []byte
-	err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var qerr error
-		value, qerr = sqlcgen.New(tx).GetServerSecret(ctx, keySecretName)
-		return qerr
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("billing handoff key: load: %w", err)
-	}
-	return value, nil
 }

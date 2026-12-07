@@ -41,29 +41,6 @@ func (q *Queries) CancelPlayerDeleteInProject(ctx context.Context, arg CancelPla
 	return result.RowsAffected(), nil
 }
 
-const countPlayersForProject = `-- name: CountPlayersForProject :one
-SELECT COUNT(*)::bigint
-FROM project_players u
-JOIN projects p ON p.id = u.project_id
-WHERE p.tenant_id = $1
-  AND u.project_id = $2
-  AND u.deleted_at IS NULL
-  AND ($3::text IS NULL OR coalesce(u.email, '')::text ILIKE '%' || $3::text || '%')
-`
-
-type CountPlayersForProjectParams struct {
-	TenantID    int64
-	ProjectID   int64
-	EmailFilter *string
-}
-
-func (q *Queries) CountPlayersForProject(ctx context.Context, arg CountPlayersForProjectParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countPlayersForProject, arg.TenantID, arg.ProjectID, arg.EmailFilter)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const getPlayerForProject = `-- name: GetPlayerForProject :one
 SELECT
     u.id,

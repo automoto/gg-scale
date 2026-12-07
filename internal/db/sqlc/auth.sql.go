@@ -49,21 +49,6 @@ func (q *Queries) ClearPlayerPasswordResetLock(ctx context.Context, id int64) er
 	return err
 }
 
-const clearPlayerVerificationCode = `-- name: ClearPlayerVerificationCode :exec
-UPDATE project_players
-SET email_verification_code_hash    = NULL,
-    email_verification_salt         = NULL,
-    email_verification_expires_at   = NULL,
-    email_verification_attempts     = 0
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
-`
-
-func (q *Queries) ClearPlayerVerificationCode(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, clearPlayerVerificationCode, id)
-	return err
-}
-
 const clearPlayerVerificationLock = `-- name: ClearPlayerVerificationLock :exec
 UPDATE project_players
 SET email_verification_lifetime_attempts = 0,
@@ -523,21 +508,6 @@ func (q *Queries) GetTenantCustomTokenPublicKey(ctx context.Context) (string, er
 	var custom_token_public_key string
 	err := row.Scan(&custom_token_public_key)
 	return custom_token_public_key, err
-}
-
-const incrementPlayerVerificationAttempts = `-- name: IncrementPlayerVerificationAttempts :one
-UPDATE project_players
-SET email_verification_attempts = email_verification_attempts + 1
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
-RETURNING email_verification_attempts
-`
-
-func (q *Queries) IncrementPlayerVerificationAttempts(ctx context.Context, id int64) (int32, error) {
-	row := q.db.QueryRow(ctx, incrementPlayerVerificationAttempts, id)
-	var email_verification_attempts int32
-	err := row.Scan(&email_verification_attempts)
-	return email_verification_attempts, err
 }
 
 const linkPlayerEmailCredentials = `-- name: LinkPlayerEmailCredentials :execrows

@@ -145,72 +145,6 @@ func (q *Queries) InsertAllocationEvent(ctx context.Context, arg InsertAllocatio
 	return err
 }
 
-const listActiveAllocations = `-- name: ListActiveAllocations :many
-SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
-       status::text AS status, metadata, requested_at, ready_at, released_at
-FROM game_server_allocations
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $1
-  AND released_at IS NULL
-ORDER BY id DESC
-LIMIT $2
-`
-
-type ListActiveAllocationsParams struct {
-	ProjectID int64
-	Limit     int32
-}
-
-type ListActiveAllocationsRow struct {
-	ID          int64
-	TenantID    int64
-	ProjectID   int64
-	FleetID     *int64
-	Backend     string
-	BackendRef  string
-	Region      string
-	Address     string
-	Status      string
-	Metadata    []byte
-	RequestedAt pgtype.Timestamptz
-	ReadyAt     pgtype.Timestamptz
-	ReleasedAt  pgtype.Timestamptz
-}
-
-func (q *Queries) ListActiveAllocations(ctx context.Context, arg ListActiveAllocationsParams) ([]ListActiveAllocationsRow, error) {
-	rows, err := q.db.Query(ctx, listActiveAllocations, arg.ProjectID, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListActiveAllocationsRow
-	for rows.Next() {
-		var i ListActiveAllocationsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.TenantID,
-			&i.ProjectID,
-			&i.FleetID,
-			&i.Backend,
-			&i.BackendRef,
-			&i.Region,
-			&i.Address,
-			&i.Status,
-			&i.Metadata,
-			&i.RequestedAt,
-			&i.ReadyAt,
-			&i.ReleasedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listAllocationBackendsForTenant = `-- name: ListAllocationBackendsForTenant :many
 SELECT backend, count(*)::bigint AS allocation_count
 FROM game_server_allocations
@@ -523,21 +457,4 @@ func (q *Queries) ReleasePendingAllocationWithoutRef(ctx context.Context, id int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const setAllocationStatus = `-- name: SetAllocationStatus :exec
-UPDATE game_server_allocations
-SET status = $2
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
-`
-
-type SetAllocationStatusParams struct {
-	ID     int64
-	Status AllocationStatus
-}
-
-func (q *Queries) SetAllocationStatus(ctx context.Context, arg SetAllocationStatusParams) error {
-	_, err := q.db.Exec(ctx, setAllocationStatus, arg.ID, arg.Status)
-	return err
 }
