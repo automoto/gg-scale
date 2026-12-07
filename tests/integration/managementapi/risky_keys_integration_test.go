@@ -130,15 +130,6 @@ func TestRevokeAPIKey_should_return_403_for_a_secret_key_when_the_creator_lacks_
 		[]any{denied.status, allowed.status, f.keyRevoked(secret), f.keyRevoked(public)}, denied.raw+allowed.raw)
 }
 
-func TestRevokeAPIKey_tool_should_revoke_the_key(t *testing.T) {
-	f := newFixture(t)
-	id := f.key(f.tenantA, f.projectA, "publishable", "k")
-
-	res := f.call(f.scopedToken("keys:revoke"), "revoke_api_key", map[string]any{"api_key_id": id})
-
-	assert.Equal(t, []any{false, true}, []any{isError(res), f.keyRevoked(id)}, resultText(res))
-}
-
 // lockedBuffer is a log sink that parallel tests may write at once.
 type lockedBuffer struct {
 	mu  sync.Mutex
@@ -259,15 +250,6 @@ func TestCreateSecretAPIKey_should_return_422_for_a_bad_label_or_scope(t *testin
 
 	assert.Equal(t, []any{http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, 0},
 		[]any{empty.status, scope.status, f.count(`SELECT count(*) FROM api_keys`)}, empty.raw+scope.raw)
-}
-
-func TestCreateSecretAPIKey_tool_should_return_a_secret_key(t *testing.T) {
-	f := newFixture(t)
-
-	res := f.call(f.scopedToken("keys:secret"), "create_secret_api_key", map[string]any{"label": "ci"})
-
-	value, _ := structured(res)["api_key"].(string)
-	assert.Equal(t, []any{false, true}, []any{isError(res), strings.HasPrefix(value, "ggs_")}, resultText(res))
 }
 
 func TestRevokeAPIKey_should_notify_other_hosts_to_drop_the_tenant_keys(t *testing.T) {

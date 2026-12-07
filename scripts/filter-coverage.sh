@@ -32,7 +32,7 @@ FNR == 1 {
 	if (index(path, prefix) == 1) {
 		path = substr(path, length(prefix) + 1)
 	}
-	if (path ~ /^(scripts\/|examples\/|cmd\/openapi-dump\/|internal\/cache\/storetest\/|internal\/sso\/ssotest\/)/) {
+	if (path ~ /^(scripts\/|examples\/|cmd\/openapi-dump\/|internal\/sso\/ssotest\/)/) {
 		next
 	}
 	print

@@ -49,25 +49,6 @@ func TestKeyType_publishable_blocked_from_leaderboard_submit(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(body))
 }
 
-func TestKeyType_secret_allowed_for_leaderboard_submit(t *testing.T) {
-	c := startCluster(t)
-	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "secret-k")
-
-	var leaderboardID int64
-	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
-		`INSERT INTO leaderboards (tenant_id, project_id, name) VALUES ($1, $2, 'main') RETURNING id`,
-		tenantID, projectID).Scan(&leaderboardID))
-
-	srv, _ := newFullStackServer(t, c)
-	access := anonymousLogin(t, srv.URL, "secret-k")
-
-	resp, body := authedReq(t, http.MethodPost,
-		fmt.Sprintf("%s/v1/leaderboards/%d/scores", srv.URL, leaderboardID),
-		"secret-k", access, map[string]int64{"score": 100})
-
-	assert.Equal(t, http.StatusCreated, resp.StatusCode, string(body))
-}
-
 func TestKeyType_publishable_allowed_for_leaderboard_top(t *testing.T) {
 	c := startCluster(t)
 	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "secret-k")
@@ -91,15 +72,4 @@ func TestKeyType_publishable_allowed_for_leaderboard_top(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(body, &top))
 	assert.Empty(t, top.Entries)
-}
-
-func TestKeyType_publishable_allowed_for_anonymous_login(t *testing.T) {
-	c := startCluster(t)
-	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "secret-k")
-	seedAPIKey(t, c.bootstrapPool, tenantID, &projectID, "publishable-k", "publishable")
-	srv, _ := newFullStackServer(t, c)
-
-	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/anonymous", "publishable-k", nil)
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 }

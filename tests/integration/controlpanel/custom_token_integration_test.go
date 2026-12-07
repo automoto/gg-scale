@@ -73,21 +73,6 @@ func TestCustomTokenKey_invalid_key_rejected_and_nothing_persists(t *testing.T) 
 	assert.Empty(t, storedCustomTokenKey(t, raw, tenantID))
 }
 
-func TestCustomTokenKey_empty_save_clears_the_key(t *testing.T) {
-	srv, raw, userID, tenantID, _, _ := newLeaderboardServer(t)
-	admin, csrf := loginAsAdmin(t, srv, raw, userID, "lb-admin@example.com")
-
-	resp, _ := tfPostForm(t, admin, srv.URL+customTokenSettingsPath(tenantID),
-		url.Values{"_csrf": {csrf}, "custom_token_public_key": {ed25519PublicPEM(t)}})
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-
-	resp, _ = tfPostForm(t, admin, srv.URL+customTokenSettingsPath(tenantID),
-		url.Values{"_csrf": {csrf}, "custom_token_public_key": {""}})
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-
-	assert.Empty(t, storedCustomTokenKey(t, raw, tenantID))
-}
-
 func ed25519PrivatePEM(t *testing.T) string {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(cryptorand.Reader)

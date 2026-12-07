@@ -65,18 +65,6 @@ func countRows(t *testing.T, c *cluster, table string, tenantID int64) int {
 	return n
 }
 
-// SweepExpiredGameSessions removes only expired rows, leaving live ones.
-func TestGameSessionGC_sweep_deletes_only_expired(t *testing.T) {
-	c := startCluster(t)
-	tenantID := seedGCFixtures(t, c, "swp")
-
-	require.NoError(t, jobs.SweepExpiredGameSessions(context.Background(), db.NewPool(c.appPool)))
-
-	assert.Equal(t, 1, countRows(t, c, "game_session", tenantID), "only the live session should remain")
-	assert.Equal(t, 1, countRows(t, c, "game_invite", tenantID), "only the live invite should remain")
-	assert.Equal(t, 1, countRows(t, c, "game_session_signal", tenantID), "only the live signal should remain")
-}
-
 // End-to-end through River: validates the client wiring and, critically, that
 // ggscale_app has the grants it needs on the river_* tables (migration 0055).
 func TestGameSessionGC_runs_via_river(t *testing.T) {

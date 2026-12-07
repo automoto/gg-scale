@@ -2,14 +2,10 @@ package main
 
 import (
 	"encoding/json"
-	"io"
-	"net"
-	"net/http"
 	"testing"
 	"time"
 
 	"github.com/automoto/gg-scale/internal/config"
-	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/relaynode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,29 +71,6 @@ func TestMigrationURLUsesElevatedCredentialWhenConfigured(t *testing.T) {
 			assert.Equal(t, tt.want, migrationURL(cfg))
 		})
 	}
-}
-
-func TestServer_listens_and_responds_to_v1_healthz(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	srv := &http.Server{
-		Handler:           httpapi.NewRouter(httpapi.Deps{Version: "v1", Commit: "test"}),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
-
-	url := "http://" + ln.Addr().String() + "/v1/healthz"
-	resp, err := http.Get(url)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	assert.Contains(t, string(body), `"status":"ok"`)
 }
 
 func TestEmbeddedRelayNode_should_advertise_the_udp_listener_without_a_region(t *testing.T) {

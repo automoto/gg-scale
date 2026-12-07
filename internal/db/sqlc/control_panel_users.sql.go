@@ -55,20 +55,6 @@ func (q *Queries) BumpControlPanelLoginFailure(ctx context.Context, arg BumpCont
 	return i, err
 }
 
-const clearControlPanelVerificationCode = `-- name: ClearControlPanelVerificationCode :exec
-UPDATE control_panel_users
-SET email_verification_code_hash    = NULL,
-    email_verification_salt         = NULL,
-    email_verification_expires_at   = NULL,
-    email_verification_attempts     = 0
-WHERE id = $1
-`
-
-func (q *Queries) ClearControlPanelVerificationCode(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, clearControlPanelVerificationCode, id)
-	return err
-}
-
 const consumeControlPanelPasswordReset = `-- name: ConsumeControlPanelPasswordReset :one
 UPDATE control_panel_password_resets
 SET used_at = now()
@@ -92,19 +78,6 @@ SELECT count(*)::bigint FROM control_panel_users
 
 func (q *Queries) CountControlPanelUsers(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countControlPanelUsers)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const countControlPanelUsersForPlatformAdmin = `-- name: CountControlPanelUsersForPlatformAdmin :one
-SELECT COUNT(*)::bigint
-FROM control_panel_users u
-WHERE ($1::text IS NULL OR u.email::text ILIKE '%' || $1::text || '%')
-`
-
-func (q *Queries) CountControlPanelUsersForPlatformAdmin(ctx context.Context, emailFilter *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countControlPanelUsersForPlatformAdmin, emailFilter)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -181,37 +154,6 @@ func (q *Queries) CreateControlPanelSession(ctx context.Context, arg CreateContr
 	)
 	var i CreateControlPanelSessionRow
 	err := row.Scan(&i.ID, &i.ExpiresAt, &i.CreatedAt)
-	return i, err
-}
-
-const createControlPanelUser = `-- name: CreateControlPanelUser :one
-INSERT INTO control_panel_users (email, password_hash, is_platform_admin)
-VALUES ($1, $2, $3)
-RETURNING id, email::text AS email, is_platform_admin, created_at
-`
-
-type CreateControlPanelUserParams struct {
-	Email           string
-	PasswordHash    []byte
-	IsPlatformAdmin bool
-}
-
-type CreateControlPanelUserRow struct {
-	ID              int64
-	Email           string
-	IsPlatformAdmin bool
-	CreatedAt       pgtype.Timestamptz
-}
-
-func (q *Queries) CreateControlPanelUser(ctx context.Context, arg CreateControlPanelUserParams) (CreateControlPanelUserRow, error) {
-	row := q.db.QueryRow(ctx, createControlPanelUser, arg.Email, arg.PasswordHash, arg.IsPlatformAdmin)
-	var i CreateControlPanelUserRow
-	err := row.Scan(
-		&i.ID,
-		&i.Email,
-		&i.IsPlatformAdmin,
-		&i.CreatedAt,
-	)
 	return i, err
 }
 
@@ -533,20 +475,6 @@ func (q *Queries) GetControlPanelUserVerificationState(ctx context.Context, id i
 		&i.EmailVerificationLastSentAt,
 	)
 	return i, err
-}
-
-const incrementControlPanelVerificationAttempts = `-- name: IncrementControlPanelVerificationAttempts :one
-UPDATE control_panel_users
-SET email_verification_attempts = email_verification_attempts + 1
-WHERE id = $1
-RETURNING email_verification_attempts
-`
-
-func (q *Queries) IncrementControlPanelVerificationAttempts(ctx context.Context, id int64) (int32, error) {
-	row := q.db.QueryRow(ctx, incrementControlPanelVerificationAttempts, id)
-	var email_verification_attempts int32
-	err := row.Scan(&email_verification_attempts)
-	return email_verification_attempts, err
 }
 
 const invalidateControlPanelPasswordResets = `-- name: InvalidateControlPanelPasswordResets :exec

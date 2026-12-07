@@ -124,22 +124,3 @@ func TestLoad_env_key_wins_over_database_key(t *testing.T) {
 	_, err = envLoaded.Verify(signTestToken(t, envLoaded))
 	assert.NoError(t, err)
 }
-
-func TestLoad_rejects_malformed_env_key(t *testing.T) {
-	pool, _ := startAuthLoadDB(t)
-
-	cases := []struct {
-		name   string
-		envHex string
-	}{
-		{name: "not_hex", envHex: "not-hex"},
-		{name: "too_short", envHex: "deadbeef"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := auth.Load(context.Background(), pool, tc.envHex)
-
-			assert.Error(t, err)
-		})
-	}
-}

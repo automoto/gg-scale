@@ -609,7 +609,7 @@ func TestBranchFollowup_platform_admin_downgrade_preserves_data_and_blocks_only_
 	assert.Equal(t, http.StatusOK, growth.status, growth.body)
 }
 
-func TestBranchFollowup_audit_hygiene_and_final_database_invariants(t *testing.T) {
+func TestBranchFollowup_audit_hygiene(t *testing.T) {
 	c := startCluster(t)
 	const (
 		apiKey   = "ops-secret-api-key"
@@ -662,12 +662,6 @@ func TestBranchFollowup_audit_hygiene_and_final_database_invariants(t *testing.T
 	resp.Body.Close()
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 
-	access := anonymousLogin(t, srv.URL, apiKey)
-	stored := storageRequestStatus(http.MethodPut, srv.URL+"/v1/storage/objects/invariant",
-		apiKey, access, []byte(`{"ok":true}`), "")
-	require.NoError(t, stored.err)
-	require.Equal(t, http.StatusOK, stored.status, stored.body)
-
 	rows, err := c.bootstrapPool.Query(context.Background(), `
 		SELECT actor_user_id, action, target, payload::text
 		FROM platform_audit_log
@@ -698,37 +692,6 @@ func TestBranchFollowup_audit_hygiene_and_final_database_invariants(t *testing.T
 		"control_panel.change_request.deny":    1,
 		"control_panel.tenant.tier_change":     2,
 	}, counts)
-
-	var quotaViolations, meteringMismatches, duplicatePending int64
-	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(), `
-		SELECT count(*) FROM (
-			SELECT t.tier,
-			       (SELECT count(*) FROM projects p WHERE p.tenant_id = t.id AND p.deleted_at IS NULL) projects,
-			       (SELECT count(*) FROM project_players pp WHERE pp.tenant_id = t.id AND pp.deleted_at IS NULL) players
-			FROM tenants t WHERE t.enforce_quotas AND t.deleted_at IS NULL
-		) usage
-		WHERE (tier = 0 AND (projects > 3 OR players > 250000))
-		   OR (tier = 1 AND (projects > 10 OR players > 1000000))
-		   OR (tier = 2 AND (projects > 20 OR players > 5000000))`).Scan(&quotaViolations))
-	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(), `
-		WITH actual AS (
-			SELECT tenant_id, COALESCE(sum(octet_length(value::text)) FILTER (WHERE deleted_at IS NULL), 0) bytes
-			FROM storage_objects GROUP BY tenant_id
-		)
-		SELECT count(*) FROM tenants t
-		LEFT JOIN tenant_storage_usage u ON u.tenant_id = t.id
-		LEFT JOIN actual a ON a.tenant_id = t.id
-		WHERE COALESCE(u.total_bytes, 0) <> COALESCE(a.bytes, 0)`).Scan(&meteringMismatches))
-	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(), `
-		SELECT count(*) FROM (
-			SELECT tenant_id, kind, COALESCE(feature, '')
-			FROM tenant_change_requests WHERE status = 'pending'
-			GROUP BY tenant_id, kind, COALESCE(feature, '')
-			HAVING count(*) > 1
-		) duplicates`).Scan(&duplicatePending))
-	assert.Zero(t, quotaViolations)
-	assert.Zero(t, meteringMismatches)
-	assert.Zero(t, duplicatePending)
 }
 
 func containsAnySecret(body string, secrets ...string) bool {

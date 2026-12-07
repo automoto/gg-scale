@@ -80,19 +80,6 @@ WITH current_tenant AS MATERIALIZED (
 )
 SELECT old_tier, new_tier FROM updated;
 
--- name: SetTenantPublicJoining :exec
-UPDATE tenants
-SET public_joining_enabled = sqlc.arg(enabled)
-WHERE id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL;
-
--- name: SetProjectPublicJoining :exec
-UPDATE projects
-SET public_joining_enabled = sqlc.arg(enabled)
-WHERE id = sqlc.arg(project_id)
-  AND tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL;
-
 -- name: CreateProjectForTenant :one
 INSERT INTO projects (tenant_id, name)
 VALUES (

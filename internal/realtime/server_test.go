@@ -135,19 +135,17 @@ func TestServeWSIdleConnectionSurvivesPastReadTimeoutWindow(t *testing.T) {
 
 func TestServeWSRejectsWhenTenantCapExceeded(t *testing.T) {
 	hub := realtime.NewHub()
-	store := memory.New()
-	capKey := ratelimit.ConnectionCapKey(1)
+	cap := &countingCap{}
 	// Pre-fill the fixed (override) envelope so the first upgrade can't acquire.
 	for i := 0; i < 3; i++ {
-		ok, _, err := store.AcquireSlotBurst(context.Background(), capKey, 3, 3, time.Minute, time.Hour)
+		d, err := cap.Acquire(context.Background(), 1, ratelimit.CapLimits{Sustained: 3, Ceiling: 3})
 		require.NoError(t, err)
-		require.True(t, ok)
+		require.True(t, d.Allowed)
 	}
 
 	srv := httptest.NewServer(wrap(1, 42, realtime.ServeWS(realtime.Options{
 		Hub:             hub,
-		Cache:           store,
-		TenantCap:       ratelimit.NewCacheConnectionCap(store, nil),
+		TenantCap:       cap,
 		EnvMaxPerTenant: 3,
 	})))
 	defer srv.Close()
@@ -158,24 +156,6 @@ func TestServeWSRejectsWhenTenantCapExceeded(t *testing.T) {
 
 	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	assert.NotEmpty(t, resp.Header.Get("Retry-After"), "rejected client is told when to retry")
-}
-
-func TestServeWSTenantCapErrorRejectsWithoutAnUnboundedFailOpen(t *testing.T) {
-	hub := realtime.NewHub()
-	// The production leased cap handles grant-sync failures with a bounded local
-	// allowance. An unexpected error at this boundary must reject.
-	url, stop := newTestServer(t, hub, realtime.Options{
-		TenantCap:         errCap{},
-		HeartbeatInterval: time.Hour,
-	}, 1, 42)
-	defer stop()
-
-	resp, err := http.Get("http" + strings.TrimPrefix(url, "ws"))
-	require.NoError(t, err)
-	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
-	assert.Zero(t, hub.Count())
 }
 
 type trackingCap struct {
@@ -310,11 +290,9 @@ func TestServeWSTenantCapErrorDoesNotScheduleUnmatchedRelease(t *testing.T) {
 
 func TestServeWSReleasesTenantCapOnDisconnect(t *testing.T) {
 	hub := realtime.NewHub()
-	store := memory.New()
-	capKey := ratelimit.ConnectionCapKey(1)
+	cap := &countingCap{}
 	url, stop := newTestServer(t, hub, realtime.Options{
-		Cache:             store,
-		TenantCap:         ratelimit.NewCacheConnectionCap(store, nil),
+		TenantCap:         cap,
 		EnvMaxPerTenant:   3,
 		HeartbeatInterval: time.Hour,
 	}, 1, 42)
@@ -325,28 +303,33 @@ func TestServeWSReleasesTenantCapOnDisconnect(t *testing.T) {
 	conn, _, err := websocket.Dial(ctx, url, nil)
 	require.NoError(t, err)
 
-	// Slot reserved while connected: a probe acquire sees count >= 1.
-	require.Eventually(t, func() bool {
-		ok, current, _ := store.AcquireSlotBurst(ctx, capKey, 3, 3, time.Minute, time.Hour)
-		if ok {
-			_ = store.ReleaseSlotBurst(ctx, capKey)
-		}
-		return current >= 1
-	}, time.Second, 10*time.Millisecond)
+	// Slot reserved while connected.
+	require.Eventually(t, func() bool { return cap.inUse.Load() == 1 }, time.Second, 10*time.Millisecond)
 
 	require.NoError(t, conn.Close(websocket.StatusNormalClosure, ""))
 
 	// Slot released after the server observes the close.
-	require.Eventually(t, func() bool { return hub.Count() == 0 }, 2*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return hub.Count() == 0 && cap.inUse.Load() == 0 }, 2*time.Second, 10*time.Millisecond)
 }
 
-// errCap is a ratelimit.ConnectionCap whose Acquire always fails.
-type errCap struct{}
-
-func (errCap) Acquire(context.Context, int64, ratelimit.CapLimits) (ratelimit.CapDecision, error) {
-	return ratelimit.CapDecision{}, errors.New("cache unavailable")
+// countingCap is a ratelimit.ConnectionCap that counts held slots and rejects
+// at the ceiling. It has no burst budget.
+type countingCap struct {
+	inUse atomic.Int64
 }
-func (errCap) Release(context.Context, int64) error { return nil }
+
+func (c *countingCap) Acquire(_ context.Context, _ int64, caps ratelimit.CapLimits) (ratelimit.CapDecision, error) {
+	if n := c.inUse.Add(1); n <= caps.Ceiling {
+		return ratelimit.CapDecision{Allowed: true, Current: n}, nil
+	}
+	c.inUse.Add(-1)
+	return ratelimit.CapDecision{Current: caps.Ceiling, Reason: ratelimit.CapRejectCeiling}, nil
+}
+
+func (c *countingCap) Release(context.Context, int64) error {
+	c.inUse.Add(-1)
+	return nil
+}
 
 func dialFromOrigin(t *testing.T, opts realtime.Options, origin string) (*http.Response, error) {
 	t.Helper()

@@ -55,11 +55,6 @@ WHERE tenant_id  = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg('project_id')
   AND id = sqlc.arg('id');
 
--- name: DeleteGameSession :exec
-DELETE FROM game_session
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = sqlc.arg('id');
-
 -- name: LockProjectForGameSessionCreate :exec
 -- Transaction-scoped advisory lock serializing session creation per project
 -- so the open-session cap can't be raced past. Released on commit/rollback.

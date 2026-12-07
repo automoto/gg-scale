@@ -75,13 +75,6 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND id = $2;
 
--- name: IncrementPlayerVerificationAttempts :one
-UPDATE project_players
-SET email_verification_attempts = email_verification_attempts + 1
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
-RETURNING email_verification_attempts;
-
 -- name: ReservePlayerVerifyAttempt :one
 -- Atomic check-and-bump (see ReserveControlPanelVerifyAttempt for the
 -- TOCTOU explanation). Returns 0 rows when already at cap.
@@ -92,15 +85,6 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg('id')
   AND email_verification_attempts < sqlc.arg('max_attempts')::int
 RETURNING email_verification_attempts, email_verification_lifetime_attempts;
-
--- name: ClearPlayerVerificationCode :exec
-UPDATE project_players
-SET email_verification_code_hash    = NULL,
-    email_verification_salt         = NULL,
-    email_verification_expires_at   = NULL,
-    email_verification_attempts     = 0
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1;
 
 -- name: MarkPlayerVerified :exec
 -- A proven verification also restarts the lifetime budget and drops any

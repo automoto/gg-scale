@@ -61,6 +61,8 @@ func TestRouter_v1_healthz_returns_200_with_version_header(t *testing.T) {
 	var payload map[string]string
 	require.NoError(t, json.Unmarshal(body, &payload))
 	assert.Equal(t, "ok", payload["status"])
+	assert.Equal(t, "v1", payload["version"])
+	assert.Equal(t, "test", payload["commit"])
 }
 
 func TestRouter_cors_preflight_returns_allow_headers(t *testing.T) {

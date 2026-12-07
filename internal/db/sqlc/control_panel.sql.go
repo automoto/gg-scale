@@ -288,36 +288,6 @@ func (q *Queries) ListProjectsForTenant(ctx context.Context) ([]ListProjectsForT
 	return items, nil
 }
 
-const setProjectPublicJoining = `-- name: SetProjectPublicJoining :exec
-UPDATE projects
-SET public_joining_enabled = $1
-WHERE id = $2
-  AND tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL
-`
-
-type SetProjectPublicJoiningParams struct {
-	Enabled   bool
-	ProjectID int64
-}
-
-func (q *Queries) SetProjectPublicJoining(ctx context.Context, arg SetProjectPublicJoiningParams) error {
-	_, err := q.db.Exec(ctx, setProjectPublicJoining, arg.Enabled, arg.ProjectID)
-	return err
-}
-
-const setTenantPublicJoining = `-- name: SetTenantPublicJoining :exec
-UPDATE tenants
-SET public_joining_enabled = $1
-WHERE id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL
-`
-
-func (q *Queries) SetTenantPublicJoining(ctx context.Context, enabled bool) error {
-	_, err := q.db.Exec(ctx, setTenantPublicJoining, enabled)
-	return err
-}
-
 const setTenantTierByID = `-- name: SetTenantTierByID :one
 WITH current_tenant AS MATERIALIZED (
     SELECT tenants.id, tenants.tier AS old_tier

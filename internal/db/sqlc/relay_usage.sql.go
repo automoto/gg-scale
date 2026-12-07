@@ -11,20 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getRelaySessionUsage = `-- name: GetRelaySessionUsage :one
-SELECT sessions
-FROM relay_session_usage
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND month = $1
-`
-
-func (q *Queries) GetRelaySessionUsage(ctx context.Context, month pgtype.Date) (int64, error) {
-	row := q.db.QueryRow(ctx, getRelaySessionUsage, month)
-	var sessions int64
-	err := row.Scan(&sessions)
-	return sessions, err
-}
-
 const incrementRelaySessions = `-- name: IncrementRelaySessions :one
 INSERT INTO relay_session_usage (tenant_id, month, sessions)
 VALUES (current_setting('app.tenant_id', true)::bigint, $1, 1)

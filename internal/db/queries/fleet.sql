@@ -20,12 +20,6 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
   AND status = 'pending';
 
--- name: SetAllocationStatus :exec
-UPDATE game_server_allocations
-SET status = $2
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1;
-
 -- name: MarkAllocationFailed :exec
 -- A released row stays 'shutdown'. A 'ready' row can still fail, because the
 -- commit of MarkAllocationReady can succeed and report an error.
@@ -61,16 +55,6 @@ SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, addres
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1;
-
--- name: ListActiveAllocations :many
-SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
-       status::text AS status, metadata, requested_at, ready_at, released_at
-FROM game_server_allocations
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $1
-  AND released_at IS NULL
-ORDER BY id DESC
-LIMIT $2;
 
 -- name: ListAllocationsForProject :many
 -- Control panel fleet list: optionally include terminal rows (shutdown/failed)

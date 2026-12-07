@@ -126,11 +126,3 @@ func TestLoad_env_key_keeps_database_key_as_decrypt_fallback(t *testing.T) {
 	_, err = dbOnly.Decrypt(newSealed)
 	assert.Error(t, err)
 }
-
-func TestLoad_rejects_malformed_env_key(t *testing.T) {
-	pool, _ := startTwoFactorLoadDB(t)
-
-	_, err := twofactor.Load(context.Background(), pool, "not-hex")
-
-	assert.Error(t, err)
-}

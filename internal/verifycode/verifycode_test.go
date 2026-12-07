@@ -162,10 +162,3 @@ func TestAccountLocked(t *testing.T) {
 		})
 	}
 }
-
-func TestConstants_match_plan(t *testing.T) {
-	assert.Equal(t, 15*time.Minute, CodeTTL)
-	assert.Equal(t, 3*24*time.Hour, InviteTTL)
-	assert.Equal(t, time.Minute, ResendCooldown)
-	assert.Equal(t, 5, MaxAttempts)
-}

@@ -32,14 +32,6 @@ WHERE u.id = sqlc.arg(player_id)
   AND u.deleted_at IS NULL
 LIMIT 1;
 
--- name: ListTenantPlayerBans :many
--- Control panel list for a tenant, enriched with the banned account's email.
-SELECT b.player_account_id, a.email::text AS email, b.reason, b.created_at
-FROM tenant_player_bans b
-JOIN player_accounts a ON a.id = b.player_account_id
-WHERE b.tenant_id = sqlc.arg(tenant_id)
-ORDER BY b.created_at DESC;
-
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: BumpPlayerSessionEpoch :exec
 -- Single player (project disable path).

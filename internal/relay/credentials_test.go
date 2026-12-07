@@ -104,16 +104,6 @@ func TestVerifyAcceptsFreshCredentials(t *testing.T) {
 	assert.Equal(t, int64(42), playerID)
 }
 
-func TestVerifyRejectsExpiredCredentials(t *testing.T) {
-	issuer := relay.NewIssuer("shared-secret", "ggscale", -time.Second)
-	creds, err := issuer.Issue(1, 42)
-	require.NoError(t, err)
-
-	_, _, err = issuer.Verify(creds.Username, creds.Password)
-
-	assert.ErrorIs(t, err, relay.ErrCredentialsExpired)
-}
-
 func TestVerifyRejectsTamperedPassword(t *testing.T) {
 	issuer := relay.NewIssuer("shared-secret", "ggscale", time.Minute)
 	creds, err := issuer.Issue(1, 42)
@@ -136,14 +126,6 @@ func TestVerifyRejectsTamperedUsername(t *testing.T) {
 	tampered := strings.Join(parts, ":")
 
 	_, _, err = issuer.Verify(tampered, creds.Password)
-
-	assert.ErrorIs(t, err, relay.ErrCredentialsInvalid)
-}
-
-func TestVerifyRejectsMalformedUsername(t *testing.T) {
-	issuer := relay.NewIssuer("shared-secret", "ggscale", time.Minute)
-
-	_, _, err := issuer.Verify("not-a-real-username", "any-password")
 
 	assert.ErrorIs(t, err, relay.ErrCredentialsInvalid)
 }

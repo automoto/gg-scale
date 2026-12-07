@@ -11,12 +11,6 @@ import (
 	"github.com/automoto/gg-scale/internal/fleet"
 )
 
-func TestNoopBackendNameIsExample(t *testing.T) {
-	b := newNoopBackend()
-
-	assert.Equal(t, "example", b.Name())
-}
-
 func TestNoopBackendAllocateReturnsReadyWithHardcodedAddress(t *testing.T) {
 	b := newNoopBackend()
 
@@ -56,23 +50,6 @@ func TestNoopBackendAllocateAssignsUniqueBackendRef(t *testing.T) {
 	assert.NotEqual(t, a.BackendRef, b2.BackendRef)
 }
 
-func TestNoopBackendDeallocateReturnsNil(t *testing.T) {
-	b := newNoopBackend()
-
-	err := b.Deallocate(context.Background(), 1, "ref-1")
-
-	assert.NoError(t, err)
-}
-
-func TestNoopBackendStatusIsReady(t *testing.T) {
-	b := newNoopBackend()
-
-	got, err := b.Status(context.Background(), 1, "ref-1")
-
-	require.NoError(t, err)
-	assert.Equal(t, fleet.StatusReady, got)
-}
-
 func TestNoopBackendWatchEmitsReadyThenCloses(t *testing.T) {
 	b := newNoopBackend()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -97,12 +74,4 @@ func TestNoopBackendWatchEmitsReadyThenCloses(t *testing.T) {
 			t.Fatalf("watch did not close in time; got %d updates", len(updates))
 		}
 	}
-}
-
-func TestNoopBackendHealthCheckIsNil(t *testing.T) {
-	b := newNoopBackend()
-
-	err := b.HealthCheck(context.Background())
-
-	assert.NoError(t, err)
 }

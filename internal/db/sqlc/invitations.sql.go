@@ -78,60 +78,6 @@ func (q *Queries) CreateControlPanelMembership(ctx context.Context, arg CreateCo
 	return id, err
 }
 
-const createPlayer = `-- name: CreatePlayer :one
-INSERT INTO project_players (
-    tenant_id, project_id, external_id, email, password_hash,
-    email_verification_code_hash, email_verification_salt,
-    email_verification_expires_at, email_verification_last_sent_at
-)
-SELECT
-    p.tenant_id,
-    p.id,
-    $1,
-    $2,
-    $3,
-    $4,
-    $5,
-    $6,
-    now()
-FROM projects p
-WHERE p.id = $7
-  AND p.deleted_at IS NULL
-RETURNING id, tenant_id
-`
-
-type CreatePlayerParams struct {
-	ExternalID   string
-	Email        *string
-	PasswordHash []byte
-	CodeHash     []byte
-	CodeSalt     []byte
-	ExpiresAt    pgtype.Timestamptz
-	ProjectID    int64
-}
-
-type CreatePlayerRow struct {
-	ID       int64
-	TenantID int64
-}
-
-// Used by the player UI signup flow; takes project_id explicitly because
-// the player site doesn't have an api_key bearer.
-func (q *Queries) CreatePlayer(ctx context.Context, arg CreatePlayerParams) (CreatePlayerRow, error) {
-	row := q.db.QueryRow(ctx, createPlayer,
-		arg.ExternalID,
-		arg.Email,
-		arg.PasswordHash,
-		arg.CodeHash,
-		arg.CodeSalt,
-		arg.ExpiresAt,
-		arg.ProjectID,
-	)
-	var i CreatePlayerRow
-	err := row.Scan(&i.ID, &i.TenantID)
-	return i, err
-}
-
 const createPlayerInvitation = `-- name: CreatePlayerInvitation :one
 
 INSERT INTO player_invitations (
@@ -185,43 +131,6 @@ func (q *Queries) CreatePlayerInvitation(ctx context.Context, arg CreatePlayerIn
 		&i.ExpiresAt,
 	)
 	return i, err
-}
-
-const createPlayerSession = `-- name: CreatePlayerSession :one
-INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at)
-SELECT u.tenant_id, u.project_id, $1, $2, $3
-FROM project_players u
-WHERE u.id = $1
-RETURNING id
-`
-
-type CreatePlayerSessionParams struct {
-	PlayerID    int64
-	RefreshHash []byte
-	ExpiresAt   pgtype.Timestamptz
-}
-
-func (q *Queries) CreatePlayerSession(ctx context.Context, arg CreatePlayerSessionParams) (int64, error) {
-	row := q.db.QueryRow(ctx, createPlayerSession, arg.PlayerID, arg.RefreshHash, arg.ExpiresAt)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
-const deleteControlPanelMembership = `-- name: DeleteControlPanelMembership :exec
-DELETE FROM control_panel_memberships
-WHERE id = $1
-  AND tenant_id = $2
-`
-
-type DeleteControlPanelMembershipParams struct {
-	ID       int64
-	TenantID int64
-}
-
-func (q *Queries) DeleteControlPanelMembership(ctx context.Context, arg DeleteControlPanelMembershipParams) error {
-	_, err := q.db.Exec(ctx, deleteControlPanelMembership, arg.ID, arg.TenantID)
-	return err
 }
 
 const deleteControlPanelMembershipUnlessSelf = `-- name: DeleteControlPanelMembershipUnlessSelf :execrows
@@ -342,194 +251,6 @@ func (q *Queries) GetControlPanelInvitationByID(ctx context.Context, id int64) (
 	return i, err
 }
 
-const getPlayerByEmailProject = `-- name: GetPlayerByEmailProject :one
-SELECT
-    id,
-    tenant_id,
-    project_id,
-    password_hash,
-    email_verified_at,
-    email_verification_code_hash,
-    email_verification_salt,
-    email_verification_expires_at,
-    email_verification_attempts,
-    email_verification_last_sent_at,
-    disabled_at
-FROM project_players
-WHERE project_id = $1
-  AND email = $2
-  AND deleted_at IS NULL
-`
-
-type GetPlayerByEmailProjectParams struct {
-	ProjectID int64
-	Email     *string
-}
-
-type GetPlayerByEmailProjectRow struct {
-	ID                          int64
-	TenantID                    int64
-	ProjectID                   int64
-	PasswordHash                []byte
-	EmailVerifiedAt             pgtype.Timestamptz
-	EmailVerificationCodeHash   []byte
-	EmailVerificationSalt       []byte
-	EmailVerificationExpiresAt  pgtype.Timestamptz
-	EmailVerificationAttempts   int32
-	EmailVerificationLastSentAt pgtype.Timestamptz
-	DisabledAt                  pgtype.Timestamptz
-}
-
-// Privileged variant of GetPlayerByEmail used by the player UI before
-// the tenant context is set; the caller already knows the project_id from
-// the URL and looks up tenant + verification state in one shot.
-func (q *Queries) GetPlayerByEmailProject(ctx context.Context, arg GetPlayerByEmailProjectParams) (GetPlayerByEmailProjectRow, error) {
-	row := q.db.QueryRow(ctx, getPlayerByEmailProject, arg.ProjectID, arg.Email)
-	var i GetPlayerByEmailProjectRow
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.ProjectID,
-		&i.PasswordHash,
-		&i.EmailVerifiedAt,
-		&i.EmailVerificationCodeHash,
-		&i.EmailVerificationSalt,
-		&i.EmailVerificationExpiresAt,
-		&i.EmailVerificationAttempts,
-		&i.EmailVerificationLastSentAt,
-		&i.DisabledAt,
-	)
-	return i, err
-}
-
-const getPlayerInvitationByCodeHash = `-- name: GetPlayerInvitationByCodeHash :one
-SELECT
-    i.id,
-    i.tenant_id,
-    i.project_id,
-    i.email::text AS email,
-    i.expires_at,
-    i.accepted_at,
-    i.revoked_at,
-    i.invited_by_user_id,
-    i.created_at,
-    i.project_player_id,
-    p.name AS project_name
-FROM player_invitations i
-JOIN projects p ON p.id = i.project_id
-WHERE i.code_hash = $1
-  AND i.accepted_at IS NULL
-  AND i.revoked_at IS NULL
-`
-
-type GetPlayerInvitationByCodeHashRow struct {
-	ID              int64
-	TenantID        int64
-	ProjectID       int64
-	Email           string
-	ExpiresAt       pgtype.Timestamptz
-	AcceptedAt      pgtype.Timestamptz
-	RevokedAt       pgtype.Timestamptz
-	InvitedByUserID int64
-	CreatedAt       pgtype.Timestamptz
-	ProjectPlayerID *int64
-	ProjectName     string
-}
-
-func (q *Queries) GetPlayerInvitationByCodeHash(ctx context.Context, codeHash []byte) (GetPlayerInvitationByCodeHashRow, error) {
-	row := q.db.QueryRow(ctx, getPlayerInvitationByCodeHash, codeHash)
-	var i GetPlayerInvitationByCodeHashRow
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.ProjectID,
-		&i.Email,
-		&i.ExpiresAt,
-		&i.AcceptedAt,
-		&i.RevokedAt,
-		&i.InvitedByUserID,
-		&i.CreatedAt,
-		&i.ProjectPlayerID,
-		&i.ProjectName,
-	)
-	return i, err
-}
-
-const getPlayerSession = `-- name: GetPlayerSession :one
-SELECT s.id, s.player_id, s.expires_at, s.revoked_at, u.email, u.project_id, u.tenant_id, u.disabled_at
-FROM sessions s
-JOIN project_players u ON u.id = s.player_id
-WHERE s.refresh_hash = $1
-`
-
-type GetPlayerSessionRow struct {
-	ID         int64
-	PlayerID   int64
-	ExpiresAt  pgtype.Timestamptz
-	RevokedAt  pgtype.Timestamptz
-	Email      *string
-	ProjectID  int64
-	TenantID   int64
-	DisabledAt pgtype.Timestamptz
-}
-
-func (q *Queries) GetPlayerSession(ctx context.Context, refreshHash []byte) (GetPlayerSessionRow, error) {
-	row := q.db.QueryRow(ctx, getPlayerSession, refreshHash)
-	var i GetPlayerSessionRow
-	err := row.Scan(
-		&i.ID,
-		&i.PlayerID,
-		&i.ExpiresAt,
-		&i.RevokedAt,
-		&i.Email,
-		&i.ProjectID,
-		&i.TenantID,
-		&i.DisabledAt,
-	)
-	return i, err
-}
-
-const getPlayerVerificationStateByID = `-- name: GetPlayerVerificationStateByID :one
-SELECT
-    email_verified_at,
-    email_verification_code_hash,
-    email_verification_salt,
-    email_verification_expires_at,
-    email_verification_attempts,
-    email_verification_lifetime_attempts,
-    email_verification_locked_until,
-    email_verification_last_sent_at
-FROM project_players
-WHERE id = $1
-`
-
-type GetPlayerVerificationStateByIDRow struct {
-	EmailVerifiedAt                   pgtype.Timestamptz
-	EmailVerificationCodeHash         []byte
-	EmailVerificationSalt             []byte
-	EmailVerificationExpiresAt        pgtype.Timestamptz
-	EmailVerificationAttempts         int32
-	EmailVerificationLifetimeAttempts int32
-	EmailVerificationLockedUntil      pgtype.Timestamptz
-	EmailVerificationLastSentAt       pgtype.Timestamptz
-}
-
-func (q *Queries) GetPlayerVerificationStateByID(ctx context.Context, id int64) (GetPlayerVerificationStateByIDRow, error) {
-	row := q.db.QueryRow(ctx, getPlayerVerificationStateByID, id)
-	var i GetPlayerVerificationStateByIDRow
-	err := row.Scan(
-		&i.EmailVerifiedAt,
-		&i.EmailVerificationCodeHash,
-		&i.EmailVerificationSalt,
-		&i.EmailVerificationExpiresAt,
-		&i.EmailVerificationAttempts,
-		&i.EmailVerificationLifetimeAttempts,
-		&i.EmailVerificationLockedUntil,
-		&i.EmailVerificationLastSentAt,
-	)
-	return i, err
-}
-
 const getProjectTenant = `-- name: GetProjectTenant :one
 
 SELECT id, tenant_id, name
@@ -551,20 +272,6 @@ func (q *Queries) GetProjectTenant(ctx context.Context, id int64) (GetProjectTen
 	var i GetProjectTenantRow
 	err := row.Scan(&i.ID, &i.TenantID, &i.Name)
 	return i, err
-}
-
-const incrementPlayerVerificationAttemptsByID = `-- name: IncrementPlayerVerificationAttemptsByID :one
-UPDATE project_players
-SET email_verification_attempts = email_verification_attempts + 1
-WHERE id = $1
-RETURNING email_verification_attempts
-`
-
-func (q *Queries) IncrementPlayerVerificationAttemptsByID(ctx context.Context, id int64) (int32, error) {
-	row := q.db.QueryRow(ctx, incrementPlayerVerificationAttemptsByID, id)
-	var email_verification_attempts int32
-	err := row.Scan(&email_verification_attempts)
-	return email_verification_attempts, err
 }
 
 const listControlPanelInvitationsForTenant = `-- name: ListControlPanelInvitationsForTenant :many
@@ -799,55 +506,6 @@ func (q *Queries) ListPlatformAdmins(ctx context.Context) ([]ListPlatformAdminsR
 	return items, nil
 }
 
-const listPlayerInvitationsForProject = `-- name: ListPlayerInvitationsForProject :many
-SELECT
-    id,
-    email::text AS email,
-    expires_at,
-    invited_by_user_id,
-    created_at
-FROM player_invitations
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $1
-  AND accepted_at IS NULL
-  AND revoked_at IS NULL
-ORDER BY created_at DESC
-`
-
-type ListPlayerInvitationsForProjectRow struct {
-	ID              int64
-	Email           string
-	ExpiresAt       pgtype.Timestamptz
-	InvitedByUserID int64
-	CreatedAt       pgtype.Timestamptz
-}
-
-func (q *Queries) ListPlayerInvitationsForProject(ctx context.Context, projectID int64) ([]ListPlayerInvitationsForProjectRow, error) {
-	rows, err := q.db.Query(ctx, listPlayerInvitationsForProject, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPlayerInvitationsForProjectRow
-	for rows.Next() {
-		var i ListPlayerInvitationsForProjectRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Email,
-			&i.ExpiresAt,
-			&i.InvitedByUserID,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const markControlPanelInvitationAccepted = `-- name: MarkControlPanelInvitationAccepted :execrows
 UPDATE control_panel_invitations
 SET accepted_at = now()
@@ -878,21 +536,6 @@ func (q *Queries) MarkPlayerInvitationAccepted(ctx context.Context, id int64) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const markPlayerVerifiedByID = `-- name: MarkPlayerVerifiedByID :exec
-UPDATE project_players
-SET email_verified_at               = now(),
-    email_verification_code_hash    = NULL,
-    email_verification_salt         = NULL,
-    email_verification_expires_at   = NULL,
-    email_verification_attempts     = 0
-WHERE id = $1
-`
-
-func (q *Queries) MarkPlayerVerifiedByID(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, markPlayerVerifiedByID, id)
-	return err
 }
 
 const playerInviteLookup = `-- name: PlayerInviteLookup :one
@@ -975,31 +618,6 @@ func (q *Queries) RevokeControlPanelInvitation(ctx context.Context, arg RevokeCo
 	return err
 }
 
-const revokePlayerInvitation = `-- name: RevokePlayerInvitation :exec
-UPDATE player_invitations
-SET revoked_at = now()
-WHERE id = $1
-  AND tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND accepted_at IS NULL
-  AND revoked_at IS NULL
-`
-
-func (q *Queries) RevokePlayerInvitation(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, revokePlayerInvitation, id)
-	return err
-}
-
-const revokePlayerSession = `-- name: RevokePlayerSession :exec
-UPDATE sessions
-SET revoked_at = now()
-WHERE refresh_hash = $1 AND revoked_at IS NULL
-`
-
-func (q *Queries) RevokePlayerSession(ctx context.Context, refreshHash []byte) error {
-	_, err := q.db.Exec(ctx, revokePlayerSession, refreshHash)
-	return err
-}
-
 const revokeSupersededPlayerInvitations = `-- name: RevokeSupersededPlayerInvitations :exec
 UPDATE player_invitations
 SET revoked_at = now()
@@ -1040,32 +658,5 @@ type SetPlayerDisabledParams struct {
 
 func (q *Queries) SetPlayerDisabled(ctx context.Context, arg SetPlayerDisabledParams) error {
 	_, err := q.db.Exec(ctx, setPlayerDisabled, arg.ID, arg.DisabledAt)
-	return err
-}
-
-const setPlayerVerificationCodeByID = `-- name: SetPlayerVerificationCodeByID :exec
-UPDATE project_players
-SET email_verification_code_hash    = $1,
-    email_verification_salt         = $2,
-    email_verification_expires_at   = $3,
-    email_verification_attempts     = 0,
-    email_verification_last_sent_at = now()
-WHERE id = $4
-`
-
-type SetPlayerVerificationCodeByIDParams struct {
-	CodeHash  []byte
-	CodeSalt  []byte
-	ExpiresAt pgtype.Timestamptz
-	ID        int64
-}
-
-func (q *Queries) SetPlayerVerificationCodeByID(ctx context.Context, arg SetPlayerVerificationCodeByIDParams) error {
-	_, err := q.db.Exec(ctx, setPlayerVerificationCodeByID,
-		arg.CodeHash,
-		arg.CodeSalt,
-		arg.ExpiresAt,
-		arg.ID,
-	)
 	return err
 }

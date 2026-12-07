@@ -15,52 +15,42 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/stun/v3"
+	"github.com/pion/stun/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/relay"
 )
 
-func TestServerCloseIgnoresListenerAlreadyClosedByTurn(t *testing.T) {
-	srv, err := relay.NewServer(relay.ServerConfig{
-		PublicIP: "127.0.0.1",
-		BindAddr: "127.0.0.1",
-		BindPort: unusedUDPPort(t),
-		Issuer:   relay.NewIssuer("shared-secret", "ggscale", time.Minute),
-	})
-	require.NoError(t, err)
-
-	require.NoError(t, srv.Close())
-}
-
-func TestServerBindsTCPListener(t *testing.T) {
-	srv, err := relay.NewServer(relay.ServerConfig{
-		PublicIP: "127.0.0.1",
-		BindAddr: "127.0.0.1",
-		BindPort: unusedUDPPort(t),
-		TCPPort:  unusedTCPPort(t),
-		Issuer:   relay.NewIssuer("shared-secret", "ggscale", time.Minute),
-	})
-	require.NoError(t, err)
-
-	require.NoError(t, srv.Close())
-}
-
-func TestServerBindsTLSListener(t *testing.T) {
+// The TURN server closes the listeners it owns, so Close must bind each
+// listener type and then ignore a listener that is already closed.
+func TestServerCloseIgnoresListenersAlreadyClosedByTurn(t *testing.T) {
 	certFile, keyFile := writeSelfSignedCert(t)
-	srv, err := relay.NewServer(relay.ServerConfig{
-		PublicIP:    "127.0.0.1",
-		BindAddr:    "127.0.0.1",
-		BindPort:    unusedUDPPort(t),
-		TLSPort:     unusedTCPPort(t),
-		TLSCertFile: certFile,
-		TLSKeyFile:  keyFile,
-		Issuer:      relay.NewIssuer("shared-secret", "ggscale", time.Minute),
-	})
-	require.NoError(t, err)
+	cases := map[string]func(*relay.ServerConfig){
+		"udp": func(*relay.ServerConfig) {},
+		"tcp": func(c *relay.ServerConfig) { c.TCPPort = unusedTCPPort(t) },
+		"tls": func(c *relay.ServerConfig) {
+			c.TLSPort = unusedTCPPort(t)
+			c.TLSCertFile = certFile
+			c.TLSKeyFile = keyFile
+		},
+	}
+	for name, configure := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := relay.ServerConfig{
+				PublicIP: "127.0.0.1",
+				BindAddr: "127.0.0.1",
+				BindPort: unusedUDPPort(t),
+				Issuer:   relay.NewIssuer("shared-secret", "ggscale", time.Minute),
+			}
+			configure(&cfg)
 
-	require.NoError(t, srv.Close())
+			srv, err := relay.NewServer(cfg)
+			require.NoError(t, err)
+
+			require.NoError(t, srv.Close())
+		})
+	}
 }
 
 func TestServerTLSRejectsMissingCert(t *testing.T) {

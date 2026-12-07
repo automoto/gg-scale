@@ -7,29 +7,7 @@ package sqlcgen
 
 import (
 	"context"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
-
-const getPresence = `-- name: GetPresence :one
-SELECT status, session_id, updated_at
-FROM presence
-WHERE tenant_id   = current_setting('app.tenant_id', true)::bigint
-  AND player_id = $1
-`
-
-type GetPresenceRow struct {
-	Status    string
-	SessionID *string
-	UpdatedAt pgtype.Timestamptz
-}
-
-func (q *Queries) GetPresence(ctx context.Context, playerID int64) (GetPresenceRow, error) {
-	row := q.db.QueryRow(ctx, getPresence, playerID)
-	var i GetPresenceRow
-	err := row.Scan(&i.Status, &i.SessionID, &i.UpdatedAt)
-	return i, err
-}
 
 const listPresenceForUsers = `-- name: ListPresenceForUsers :many
 SELECT player_id, status, session_id

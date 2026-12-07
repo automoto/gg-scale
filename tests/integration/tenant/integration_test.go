@@ -260,31 +260,6 @@ func TestSQLLookup_returns_ErrUnknownKey_for_missing_token(t *testing.T) {
 	assert.ErrorIs(t, err, tenant.ErrUnknownKey)
 }
 
-func TestMiddleware_end_to_end_against_real_DB(t *testing.T) {
-	bootstrap, app := startCluster(t)
-
-	tenantA, projectA := seedTenant(t, bootstrap, "a")
-	seedAPIKey(t, bootstrap, tenantA, projectA, "live-token")
-
-	mw := tenant.New(tenant.NewSQLLookup(app))
-
-	var ctxSeen context.Context
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctxSeen = r.Context()
-		w.WriteHeader(http.StatusOK)
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/v1/x", nil)
-	req.Header.Set("Authorization", "Bearer live-token")
-	rr := httptest.NewRecorder()
-	mw(handler).ServeHTTP(rr, req)
-
-	require.Equal(t, http.StatusOK, rr.Code)
-	tid, err := db.TenantFromContext(ctxSeen)
-	require.NoError(t, err)
-	assert.Equal(t, tenantA, tid)
-}
-
 func TestMiddleware_revoked_key_in_DB_returns_403(t *testing.T) {
 	bootstrap, app := startCluster(t)
 

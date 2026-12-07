@@ -21,29 +21,11 @@ func TestStoreSweep_removes_expired_live_slot_counters(t *testing.T) {
 	acquired, _, err := store.AcquireSlot(context.Background(), "player", 2, time.Second)
 	require.NoError(t, err)
 	require.True(t, acquired)
-	acquired, _, err = store.AcquireSlotBurst(context.Background(), "tenant", 1, 2, time.Minute, time.Second)
-	require.NoError(t, err)
-	require.True(t, acquired)
 	now = now.Add(2 * time.Second)
 
 	store.sweep()
 
-	_, plainExists := store.shardFor("player").slots["player"]
-	_, burstExists := store.shardFor("tenant").burstSlots["tenant"]
-	assert.False(t, plainExists)
-	assert.False(t, burstExists)
-}
-
-func TestStoreDelete_removes_burst_slot(t *testing.T) {
-	store := New()
-	t.Cleanup(func() { require.NoError(t, store.Close(context.Background())) })
-
-	acquired, _, err := store.AcquireSlotBurst(context.Background(), "tenant", 1, 2, time.Minute, time.Hour)
-	require.NoError(t, err)
-	require.True(t, acquired)
-	require.NoError(t, store.Delete(context.Background(), "tenant"))
-
-	_, exists := store.shardFor("tenant").burstSlots["tenant"]
+	_, exists := store.shardFor("player").slots["player"]
 	assert.False(t, exists)
 }
 

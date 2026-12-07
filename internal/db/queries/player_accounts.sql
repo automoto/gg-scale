@@ -2,9 +2,8 @@
 -- run through db.Pool.BootstrapQ.
 
 -- name: CreatePlayerAccount :one
--- Creates an unverified account with its first verification code inlined
--- (mirrors CreatePlayer). Fails on the UNIQUE email constraint if an
--- account already exists.
+-- Creates an unverified account with its first verification code inlined.
+-- Fails on the UNIQUE email constraint if an account already exists.
 INSERT INTO player_accounts (
     email, password_hash, display_name,
     email_verification_code_hash, email_verification_salt,

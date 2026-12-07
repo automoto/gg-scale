@@ -55,16 +55,3 @@ func TestSweepExpiredTenantSignups_should_delete_only_expired_approvals(t *testi
 		"accepted": "accepted",
 	}, signupStatuses(t, raw))
 }
-
-func TestSweepExpiredTenantSignups_should_release_the_name_and_the_email(t *testing.T) {
-	pool, raw := startJobsDB(t)
-	ctx := context.Background()
-	seedSignupRequest(t, raw, "wanted", "approved", "-1 hour")
-
-	require.NoError(t, jobs.SweepExpiredTenantSignups(ctx, pool))
-
-	_, err := raw.Exec(ctx,
-		`INSERT INTO tenant_signup_requests (email, requested_tenant_name, project_description)
-		 VALUES ('wanted@example.com', 'wanted', 'A game.')`)
-	assert.NoError(t, err)
-}

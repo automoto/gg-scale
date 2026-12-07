@@ -28,9 +28,3 @@ SET warned_100_at = now(), updated_at = now()
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND month = sqlc.arg(month)
   AND warned_100_at IS NULL;
-
--- name: GetRelaySessionUsage :one
-SELECT sessions
-FROM relay_session_usage
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND month = sqlc.arg(month);

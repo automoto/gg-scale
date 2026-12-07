@@ -4,14 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/automoto/gg-scale/internal/db"
-	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 )
 
 const (
@@ -30,9 +26,9 @@ func LoadSigningKey(ctx context.Context, pool *db.Pool, envHex string) ([]byte, 
 		return decodeSigningKey(envHex)
 	}
 
-	stored, err := getStoredSigningKey(ctx, pool)
+	stored, err := pool.ServerSecret(ctx, signingKeySecretName)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("email verify signing key: %w", err)
 	}
 	if stored != nil {
 		if len(stored) != SigningKeySize {
@@ -46,22 +42,9 @@ func LoadSigningKey(ctx context.Context, pool *db.Pool, envHex string) ([]byte, 
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("email verify signing key: generate: %w", err)
 	}
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, qerr := sqlcgen.New(tx).InsertServerSecret(ctx, sqlcgen.InsertServerSecretParams{
-			Name:  signingKeySecretName,
-			Value: fresh,
-		})
-		return qerr
-	}); err != nil {
-		return nil, fmt.Errorf("email verify signing key: persist: %w", err)
-	}
-
-	stored, err = getStoredSigningKey(ctx, pool)
+	stored, err = pool.EnsureServerSecret(ctx, signingKeySecretName, fresh)
 	if err != nil {
-		return nil, err
-	}
-	if stored == nil {
-		return nil, errors.New("email verify signing key: missing after insert")
+		return nil, fmt.Errorf("email verify signing key: %w", err)
 	}
 	if len(stored) != SigningKeySize {
 		return nil, fmt.Errorf("email verify signing key: stored key has %d bytes, want %d", len(stored), SigningKeySize)
@@ -79,20 +62,4 @@ func decodeSigningKey(raw string) ([]byte, error) {
 		return nil, fmt.Errorf("email verify signing key: got %d bytes, want %d", len(key), SigningKeySize)
 	}
 	return key, nil
-}
-
-func getStoredSigningKey(ctx context.Context, pool *db.Pool) ([]byte, error) {
-	var value []byte
-	err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var queryErr error
-		value, queryErr = sqlcgen.New(tx).GetServerSecret(ctx, signingKeySecretName)
-		return queryErr
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("email verify signing key: load: %w", err)
-	}
-	return value, nil
 }

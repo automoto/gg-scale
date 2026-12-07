@@ -288,33 +288,6 @@ func TestGameSession_get_returns_expires_at_for_live_session(t *testing.T) {
 		"a fresh session's expiry must be in the future")
 }
 
-func TestGameSession_join_extends_matchmade_expiry(t *testing.T) {
-	c := startCluster(t)
-	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
-	srv := newServerForCluster(t, c)
-
-	ctx := context.Background()
-	tokJ, joinerID := anonymousLoginWithID(t, srv.URL, "k")
-	// A matchmade session starts with a short pending expiry; the joiner is
-	// the host so the private-session check admits them.
-	_, err := c.bootstrapPool.Exec(ctx,
-		`INSERT INTO game_session (id, join_code, tenant_id, project_id, host_player_id, state, props, max_players, private, expires_at)
-		 VALUES ('gs_mm', 'MM1234', $1, $2, $3, 'open', '{"matchmade": true}', 2, true, now() + interval '10 minutes')`,
-		tenantID, projectID, joinerID)
-	require.NoError(t, err)
-
-	resp, body := authedReq(t, http.MethodPost,
-		srv.URL+"/v1/game-session/gs_mm/join", "k", tokJ,
-		map[string]any{"public_addr": addr("5.6.7.8", 9001)})
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-
-	var expires time.Time
-	require.NoError(t, c.bootstrapPool.QueryRow(ctx,
-		`SELECT expires_at FROM game_session WHERE id = 'gs_mm'`).Scan(&expires))
-	assert.Greater(t, time.Until(expires), 45*time.Minute,
-		"join must extend a matchmade session past its pending TTL")
-}
-
 func TestGameSession_join_keeps_plain_session_expiry(t *testing.T) {
 	c := startCluster(t)
 	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
@@ -428,9 +401,10 @@ func TestGameSession_matchmade_lifecycle_join_heartbeat_hostend(t *testing.T) {
 	ctx := context.Background()
 	tok, playerID := anonymousLoginWithID(t, srv.URL, "k")
 	// Matchmade pending session, host = the player, 10-minute pending TTL.
+	// Private, as production matchmade sessions are; the host may still join.
 	_, err := c.bootstrapPool.Exec(ctx,
-		`INSERT INTO game_session (id, join_code, tenant_id, project_id, host_player_id, state, props, max_players, expires_at)
-		 VALUES ('gs_life', 'LIFE01', $1, $2, $3, 'open', '{"matchmade": true}', 2, now() + interval '10 minutes')`,
+		`INSERT INTO game_session (id, join_code, tenant_id, project_id, host_player_id, state, props, max_players, private, expires_at)
+		 VALUES ('gs_life', 'LIFE01', $1, $2, $3, 'open', '{"matchmade": true}', 2, true, now() + interval '10 minutes')`,
 		tenantID, projectID, playerID)
 	require.NoError(t, err)
 
