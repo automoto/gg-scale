@@ -310,6 +310,25 @@ func TestManagementTokens_page_is_hidden_when_feature_is_off(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
+func TestManagementTokens_page_has_management_tokens_title(t *testing.T) {
+	p := newTokenPanel(t, true)
+	c, _, _ := p.member(t, "owner@example.com", "owner")
+
+	_, body := tfGet(t, c, p.tokensURL())
+
+	assert.Contains(t, body, "<title>Management tokens — GG Scale</title>")
+}
+
+func TestManagementTokens_old_mcp_tokens_url_returns_404(t *testing.T) {
+	p := newTokenPanel(t, true)
+	c, _, _ := p.member(t, "owner@example.com", "owner")
+	oldURL := strings.TrimSuffix(p.tokensURL(), "/management-tokens") + "/mcp-tokens"
+
+	resp, _ := tfGet(t, c, oldURL)
+
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
 func TestManagementTokens_create_writes_management_token_audit_action(t *testing.T) {
 	p := newTokenPanel(t, true)
 	c, csrf, ownerID := p.member(t, "owner@example.com", "owner")
