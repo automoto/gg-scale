@@ -128,44 +128,6 @@ func (q *Queries) CreateAnonymousPlayer(ctx context.Context, arg CreateAnonymous
 	return i, err
 }
 
-const createEmailPlayer = `-- name: CreateEmailPlayer :one
-INSERT INTO project_players (
-    tenant_id, project_id, external_id, email, password_hash,
-    email_verification_code_hash, email_verification_salt,
-    email_verification_expires_at, email_verification_last_sent_at
-)
-VALUES (
-    current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3, $4, $5, $6, $7, now()
-)
-RETURNING id
-`
-
-type CreateEmailPlayerParams struct {
-	ProjectID                  int64
-	ExternalID                 string
-	Email                      *string
-	PasswordHash               []byte
-	EmailVerificationCodeHash  []byte
-	EmailVerificationSalt      []byte
-	EmailVerificationExpiresAt pgtype.Timestamptz
-}
-
-func (q *Queries) CreateEmailPlayer(ctx context.Context, arg CreateEmailPlayerParams) (int64, error) {
-	row := q.db.QueryRow(ctx, createEmailPlayer,
-		arg.ProjectID,
-		arg.ExternalID,
-		arg.Email,
-		arg.PasswordHash,
-		arg.EmailVerificationCodeHash,
-		arg.EmailVerificationSalt,
-		arg.EmailVerificationExpiresAt,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at)
 VALUES (
@@ -941,6 +903,70 @@ type UpsertPlayerByExternalIDRow struct {
 func (q *Queries) UpsertPlayerByExternalID(ctx context.Context, arg UpsertPlayerByExternalIDParams) (UpsertPlayerByExternalIDRow, error) {
 	row := q.db.QueryRow(ctx, upsertPlayerByExternalID, arg.ProjectID, arg.ExternalID)
 	var i UpsertPlayerByExternalIDRow
+	err := row.Scan(&i.ID, &i.Inserted)
+	return i, err
+}
+
+const upsertUnverifiedEmailPlayer = `-- name: UpsertUnverifiedEmailPlayer :one
+INSERT INTO project_players (
+    tenant_id, project_id, external_id, email, password_hash,
+    email_verification_code_hash, email_verification_salt,
+    email_verification_expires_at, email_verification_last_sent_at
+)
+VALUES (
+    current_setting('app.tenant_id', true)::bigint,
+    $1, $2, $3, $4, $5, $6, $7, now()
+)
+ON CONFLICT (tenant_id, project_id, email) WHERE email IS NOT NULL AND deleted_at IS NULL
+DO UPDATE SET
+    password_hash                   = EXCLUDED.password_hash,
+    email_verification_code_hash    = EXCLUDED.email_verification_code_hash,
+    email_verification_salt         = EXCLUDED.email_verification_salt,
+    email_verification_expires_at   = EXCLUDED.email_verification_expires_at,
+    email_verification_attempts     = 0,
+    email_verification_last_sent_at = now()
+WHERE project_players.email_verified_at IS NULL
+RETURNING id, (xmax = 0) AS inserted
+`
+
+type UpsertUnverifiedEmailPlayerParams struct {
+	ProjectID                  int64
+	ExternalID                 string
+	Email                      *string
+	PasswordHash               []byte
+	EmailVerificationCodeHash  []byte
+	EmailVerificationSalt      []byte
+	EmailVerificationExpiresAt pgtype.Timestamptz
+}
+
+type UpsertUnverifiedEmailPlayerRow struct {
+	ID       int64
+	Inserted bool
+}
+
+// Create a new email player, or refresh an existing UNVERIFIED row for this
+// (tenant, project, email) with the new signup's password and verification
+// challenge. The most recent signup owns the pending credential, and because
+// verification still requires the emailed code (which only the address owner
+// receives), a party who pre-registers someone else's email cannot have their
+// password promoted when the real owner signs up and verifies.
+//
+// A VERIFIED row is a real account: the DO UPDATE's WHERE leaves it untouched
+// and returns no row, so a duplicate signup can never overwrite a verified
+// user's password. external_id is kept on refresh so the player id is stable.
+// The lifetime attempt count and lockout survive (as on resend), so a fresh
+// signup cannot reset the brute-force budget; only the per-code attempts reset.
+func (q *Queries) UpsertUnverifiedEmailPlayer(ctx context.Context, arg UpsertUnverifiedEmailPlayerParams) (UpsertUnverifiedEmailPlayerRow, error) {
+	row := q.db.QueryRow(ctx, upsertUnverifiedEmailPlayer,
+		arg.ProjectID,
+		arg.ExternalID,
+		arg.Email,
+		arg.PasswordHash,
+		arg.EmailVerificationCodeHash,
+		arg.EmailVerificationSalt,
+		arg.EmailVerificationExpiresAt,
+	)
+	var i UpsertUnverifiedEmailPlayerRow
 	err := row.Scan(&i.ID, &i.Inserted)
 	return i, err
 }

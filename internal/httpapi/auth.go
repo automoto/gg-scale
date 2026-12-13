@@ -352,19 +352,26 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 		}
 		now := apiNow(d)
 
-		var playerID int64
+		var (
+			playerID         int64
+			inserted         bool
+			existingVerified bool
+		)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			qc, err := playerQuotaContext(ctx, q)
 			if err != nil {
 				return err
 			}
-			if err := checkPlayerQuotaSnapshot(qc); err != nil {
-				return err
-			}
 			email := in.Body.Email
 			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
-			playerID, err = q.CreateEmailPlayer(ctx, sqlcgen.CreateEmailPlayerParams{
+			// Upsert: a new row, or a refreshed password + code on an existing
+			// UNVERIFIED row. A verified row is left untouched and returns no
+			// row, so a duplicate signup can never overwrite a real account's
+			// password (pre-registration account takeover, AUTH-1). Because
+			// verification still needs the emailed code, only the address
+			// owner can promote the password they set.
+			row, err := q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
 				ProjectID:                  projectID,
 				ExternalID:                 externalID,
 				Email:                      &email,
@@ -373,13 +380,30 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				EmailVerificationSalt:      salt,
 				EmailVerificationExpiresAt: expires,
 			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				// The email already has a VERIFIED account: nothing changed.
+				existingVerified = true
+				return nil
+			}
 			if err != nil {
-				return fmt.Errorf("insert player: %w", err)
+				return fmt.Errorf("upsert player: %w", err)
+			}
+			playerID, inserted = row.ID, row.Inserted
+			// A new player consumes a quota slot; refreshing an existing
+			// unverified row does not. Check and reserve only on insert, so
+			// the over-quota rejection rolls back the row we just created.
+			if inserted {
+				if err := checkPlayerQuotaSnapshot(qc); err != nil {
+					return err
+				}
 			}
 			if err := auditlog.Write(ctx, tx, playerID, "auth.signup", strconv.FormatInt(playerID, 10), nil); err != nil {
 				return err
 			}
-			return reservePlayerSlot(ctx, q, qc)
+			if inserted {
+				return reservePlayerSlot(ctx, q, qc)
+			}
+			return nil
 		})
 		if err != nil {
 			var qe *quota.ErrQuotaExceeded
@@ -387,31 +411,39 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				d.Metrics.QuotaRejection(qe.Axis)
 				return nil, huma.Error403Forbidden("player registration is disabled: the tenant has reached its registered-player limit")
 			}
-			if webutil.IsUniqueViolation(err) {
-				// Uniform 202 on both insert and conflict so the response
-				// status doesn't disclose whether the email already has an
-				// account (account-enumeration oracle). The "you already
-				// have an account" hint goes to the address itself, which
-				// only the legitimate owner can read. The per-recipient
-				// cooldown stops a hostile caller from turning repeated
-				// duplicate signups into an email flood against that address.
-				if d.Mailer != nil && noticeThrottleAllows(ctx, d, projectID, in.Body.Email) {
-					existing := mailer.Message{
-						From: d.MailFrom, To: []string{in.Body.Email},
-						Subject: "Your GG Scale account",
-						Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists.",
-					}
-					if err := d.Mailer.Send(ctx, existing); err != nil {
-						slog.Error("signup: existing-account mailer", "error", err)
-					}
-				}
-				return nil, nil
-			}
 			return nil, serverError(ctx, "signup: tx", err)
 		}
-		d.Metrics.Signup(observability.SignupPlayer)
 
-		if d.Mailer != nil {
+		if existingVerified {
+			// Uniform 202 whether the email is new or already a verified
+			// account, so the response status does not disclose which
+			// (account-enumeration oracle). The "you already have an account"
+			// hint goes to the address itself, which only the legitimate owner
+			// can read. The per-recipient cooldown stops a hostile caller from
+			// turning repeated duplicate signups into an email flood.
+			if d.Mailer != nil && noticeThrottleAllows(ctx, d, projectID, in.Body.Email) {
+				existing := mailer.Message{
+					From: d.MailFrom, To: []string{in.Body.Email},
+					Subject: "Your GG Scale account",
+					Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists.",
+				}
+				if err := d.Mailer.Send(ctx, existing); err != nil {
+					slog.Error("signup: existing-account mailer", "error", err)
+				}
+			}
+			return nil, nil
+		}
+		if inserted {
+			d.Metrics.Signup(observability.SignupPlayer)
+		}
+
+		// A brand-new signup always gets its verification code. A duplicate
+		// signup that refreshed an existing unverified row is throttled per
+		// recipient (the same cooldown the duplicate-account notice uses), so
+		// repeated duplicate POSTs can't flood an address with code emails.
+		// The row is overwritten either way; a throttled sender can resend.
+		sendCode := inserted || noticeThrottleAllows(ctx, d, projectID, in.Body.Email)
+		if d.Mailer != nil && sendCode {
 			msg := mailer.Message{
 				From: d.MailFrom, To: []string{in.Body.Email},
 				Subject: mailerVerifySubject,
@@ -419,8 +451,13 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			if err := d.Mailer.Send(ctx, msg); err != nil {
 				slog.Error("signup: mailer", "error", err)
-				if delErr := deleteUndeliveredEmailPlayer(context.WithoutCancel(ctx), d, playerID, codeHash); delErr != nil {
-					slog.Error("signup: delete undelivered player", "error", delErr)
+				// Only a brand-new row may be swept on undeliverable mail. A
+				// refreshed row pre-existed this request, so deleting it would
+				// drop another signup's pending account.
+				if inserted {
+					if delErr := deleteUndeliveredEmailPlayer(context.WithoutCancel(ctx), d, playerID, codeHash); delErr != nil {
+						slog.Error("signup: delete undelivered player", "error", delErr)
+					}
 				}
 				// Still the uniform 202: a duplicate signup answers 202 even when
 				// its notice is not sent, so a 503 here would show which emails

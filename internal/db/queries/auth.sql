@@ -7,7 +7,19 @@ VALUES (
 )
 RETURNING id, external_id, created_at;
 
--- name: CreateEmailPlayer :one
+-- name: UpsertUnverifiedEmailPlayer :one
+-- Create a new email player, or refresh an existing UNVERIFIED row for this
+-- (tenant, project, email) with the new signup's password and verification
+-- challenge. The most recent signup owns the pending credential, and because
+-- verification still requires the emailed code (which only the address owner
+-- receives), a party who pre-registers someone else's email cannot have their
+-- password promoted when the real owner signs up and verifies.
+--
+-- A VERIFIED row is a real account: the DO UPDATE's WHERE leaves it untouched
+-- and returns no row, so a duplicate signup can never overwrite a verified
+-- user's password. external_id is kept on refresh so the player id is stable.
+-- The lifetime attempt count and lockout survive (as on resend), so a fresh
+-- signup cannot reset the brute-force budget; only the per-code attempts reset.
 INSERT INTO project_players (
     tenant_id, project_id, external_id, email, password_hash,
     email_verification_code_hash, email_verification_salt,
@@ -17,7 +29,16 @@ VALUES (
     current_setting('app.tenant_id', true)::bigint,
     $1, $2, $3, $4, $5, $6, $7, now()
 )
-RETURNING id;
+ON CONFLICT (tenant_id, project_id, email) WHERE email IS NOT NULL AND deleted_at IS NULL
+DO UPDATE SET
+    password_hash                   = EXCLUDED.password_hash,
+    email_verification_code_hash    = EXCLUDED.email_verification_code_hash,
+    email_verification_salt         = EXCLUDED.email_verification_salt,
+    email_verification_expires_at   = EXCLUDED.email_verification_expires_at,
+    email_verification_attempts     = 0,
+    email_verification_last_sent_at = now()
+WHERE project_players.email_verified_at IS NULL
+RETURNING id, (xmax = 0) AS inserted;
 
 -- name: DeleteUndeliveredEmailPlayer :execrows
 -- Remove a new email player whose first verification email failed. The code
