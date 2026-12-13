@@ -328,7 +328,7 @@ func TestH13_LifetimeLockout_SurvivesResend(t *testing.T) {
 	require.NoError(t, err)
 
 	verifyResp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "h13-lockout",
-		map[string]string{"email": "h13@example.com", "code": "000000"})
+		map[string]string{"email": "h13@example.com", "code": "000000", "password": "ridingtheh13bus"})
 	require.Equal(t, http.StatusTooManyRequests, verifyResp.StatusCode, string(body))
 	assert.Contains(t, string(body), "account locked")
 

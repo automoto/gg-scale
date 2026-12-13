@@ -37,7 +37,7 @@ func TestLogin_rejects_disabled_player(t *testing.T) {
 	require.Len(t, rec.Sent, 1)
 	code := extractVerifyToken(t, rec.Sent[0].Body)
 	_, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "ghosted@example.com", "code": code})
+		map[string]string{"email": "ghosted@example.com", "code": code, "password": "supersecret"})
 
 	// Sanity: login works before disable.
 	resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
@@ -66,7 +66,7 @@ func TestRefresh_rejects_disabled_player(t *testing.T) {
 		map[string]string{"email": "rev@example.com", "password": "supersecret"})
 	code := extractVerifyToken(t, rec.Sent[0].Body)
 	_, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "rev@example.com", "code": code})
+		map[string]string{"email": "rev@example.com", "code": code, "password": "supersecret"})
 
 	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
 		map[string]string{"email": "rev@example.com", "password": "supersecret"})
@@ -104,11 +104,11 @@ func TestVerify_replay_for_verified_user_returns_uniform_400(t *testing.T) {
 	code := extractVerifyToken(t, rec.Sent[0].Body)
 
 	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "again@example.com", "code": code})
+		map[string]string{"email": "again@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "again@example.com", "code": code})
+		map[string]string{"email": "again@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(body))
 	assert.Contains(t, string(body), "invalid email or code")
 	assert.NotContains(t, string(body), "player_id")
@@ -134,11 +134,11 @@ func TestSignup_then_verify_with_wrong_code_then_correct_code(t *testing.T) {
 		wrong = "999999"
 	}
 	resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "uni@example.com", "code": wrong})
+		map[string]string{"email": "uni@example.com", "code": wrong, "password": "supersecret"})
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 
 	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "uni@example.com", "code": correct})
+		map[string]string{"email": "uni@example.com", "code": correct, "password": "supersecret"})
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
@@ -163,7 +163,7 @@ func TestVerify_wrong_codes_burn_attempts_and_exhaust(t *testing.T) {
 
 	for i := 0; i < verifycode.MaxAttempts; i++ {
 		resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-			map[string]string{"email": "burn@example.com", "code": wrong})
+			map[string]string{"email": "burn@example.com", "code": wrong, "password": "supersecret"})
 		require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(body))
 	}
 
@@ -177,7 +177,7 @@ func TestVerify_wrong_codes_burn_attempts_and_exhaust(t *testing.T) {
 		"lifetime attempts must survive the failed request")
 
 	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "burn@example.com", "code": wrong})
+		map[string]string{"email": "burn@example.com", "code": wrong, "password": "supersecret"})
 	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, string(body))
 	assert.Contains(t, string(body), "too many attempts")
 }
@@ -202,7 +202,7 @@ func TestVerify_correct_code_rejected_once_attempts_exhausted(t *testing.T) {
 	require.NoError(t, err)
 
 	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "capped@example.com", "code": correct})
+		map[string]string{"email": "capped@example.com", "code": correct, "password": "supersecret"})
 	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, string(body))
 }
 
@@ -248,7 +248,7 @@ func TestRefresh_reuse_of_rotated_token_revokes_all_sessions(t *testing.T) {
 	require.GreaterOrEqual(t, len(rec.Sent), 1)
 	code := extractVerifyToken(t, rec.Sent[0].Body)
 	_, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "reuse@example.com", "code": code})
+		map[string]string{"email": "reuse@example.com", "code": code, "password": "supersecret"})
 
 	_, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
 		map[string]string{"email": "reuse@example.com", "password": "supersecret"})
@@ -300,7 +300,7 @@ func TestRefresh_replay_after_logout_leaves_other_sessions(t *testing.T) {
 	require.GreaterOrEqual(t, len(rec.Sent), 1)
 	code := extractVerifyToken(t, rec.Sent[0].Body)
 	_, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "twodev@example.com", "code": code})
+		map[string]string{"email": "twodev@example.com", "code": code, "password": "supersecret"})
 
 	login := func() string {
 		_, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",

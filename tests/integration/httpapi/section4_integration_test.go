@@ -210,7 +210,7 @@ func TestSignup_then_verify_then_login_then_refresh_then_logout(t *testing.T) {
 	verifyToken := extractVerifyToken(t, rec.Sent[0].Body)
 
 	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "alice@example.com", "code": verifyToken})
+		map[string]string{"email": "alice@example.com", "code": verifyToken, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
@@ -283,7 +283,7 @@ func TestLogin_with_wrong_password_returns_401(t *testing.T) {
 		map[string]string{"email": "bob@example.com", "password": "rightpass1"})
 	verifyToken := extractVerifyToken(t, rec.Sent[0].Body)
 	_, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
-		map[string]string{"email": "bob@example.com", "code": verifyToken})
+		map[string]string{"email": "bob@example.com", "code": verifyToken, "password": "rightpass1"})
 
 	resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
 		map[string]string{"email": "bob@example.com", "password": "wrongpass"})

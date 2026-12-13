@@ -17,7 +17,12 @@ RETURNING id, external_id, created_at;
 --
 -- A VERIFIED row is a real account: the DO UPDATE's WHERE leaves it untouched
 -- and returns no row, so a duplicate signup can never overwrite a verified
--- user's password. external_id is kept on refresh so the player id is stable.
+-- user's password. Only a pending row that signup itself created (external_id
+-- 'user_…') is refreshed. A row that /v1/auth/link made pending belongs to an
+-- anonymous, Steam or custom-token player that already holds a session;
+-- refreshing it would let the victim's verify hand that session a verified
+-- account. Such a row is left untouched and returns no row too.
+-- external_id is kept on refresh so the player id is stable.
 -- The lifetime attempt count and lockout survive (as on resend), so a fresh
 -- signup cannot reset the brute-force budget; only the per-code attempts reset.
 INSERT INTO project_players (
@@ -38,6 +43,7 @@ DO UPDATE SET
     email_verification_attempts     = 0,
     email_verification_last_sent_at = now()
 WHERE project_players.email_verified_at IS NULL
+  AND starts_with(project_players.external_id, 'user_')
 RETURNING id, (xmax = 0) AS inserted;
 
 -- name: DeleteUndeliveredEmailPlayer :execrows
@@ -63,8 +69,12 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND unlinked_at IS NULL;
 
 -- name: GetPlayerVerificationState :one
+-- password_hash lets verify check that the caller knows the password the
+-- pending row holds, so an emailed code alone cannot promote a password
+-- someone else set (pre-registration takeover).
 SELECT
     id,
+    password_hash,
     email_verified_at,
     email_verification_code_hash,
     email_verification_salt,

@@ -82,6 +82,10 @@ type signupRequest struct {
 type verifyRequest struct {
 	Email string `json:"email" minLength:"1" example:"player@example.com"`
 	Code  string `json:"code" minLength:"1" example:"482913"`
+	// Password is the one set at signup or link. Verify checks it against the
+	// pending row, so the emailed code alone cannot promote a password that
+	// someone else set (pre-registration account takeover).
+	Password string `json:"password" minLength:"1" example:"correct-horse-battery-staple"`
 }
 
 type loginRequest struct {
@@ -201,8 +205,12 @@ func registerAuthTokenRoutes(api huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/v1/auth/verify",
 		Summary:     "Verify an email address with a code",
-		Tags:        []string{"Authentication"},
-		Security:    apiKeySecurity,
+		Description: "Completes email verification. Send the code from the verification " +
+			"email and the password that was set at signup or link. A wrong code " +
+			"and a wrong password get the same 400, and both count against the " +
+			"same attempt limit.",
+		Tags:     []string{"Authentication"},
+		Security: apiKeySecurity,
 	}, authVerify(d))
 
 	huma.Register(api, huma.Operation{
@@ -353,9 +361,9 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 		now := apiNow(d)
 
 		var (
-			playerID         int64
-			inserted         bool
-			existingVerified bool
+			playerID        int64
+			inserted        bool
+			existingAccount bool
 		)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
@@ -381,8 +389,10 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				EmailVerificationExpiresAt: expires,
 			})
 			if errors.Is(err, pgx.ErrNoRows) {
-				// The email already has a VERIFIED account: nothing changed.
-				existingVerified = true
+				// The email belongs to a verified account, or to a pending row
+				// that /v1/auth/link made for a player with a session. Nothing
+				// changed; the owner gets the "account exists" notice.
+				existingAccount = true
 				return nil
 			}
 			if err != nil {
@@ -414,10 +424,9 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			return nil, serverError(ctx, "signup: tx", err)
 		}
 
-		if existingVerified {
-			// Uniform 202 whether the email is new or already a verified
-			// account, so the response status does not disclose which
-			// (account-enumeration oracle). The "you already have an account"
+		if existingAccount {
+			// Uniform 202 whether the email is new or already in use, so the
+			// response status does not disclose which (account-enumeration oracle). The "you already have an account"
 			// hint goes to the address itself, which only the legitimate owner
 			// can read. The per-recipient cooldown stops a hostile caller from
 			// turning repeated duplicate signups into an email flood.
@@ -542,6 +551,12 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		if err != nil {
 			return nil, err
 		}
+		// The same uniform 400 as a wrong code: a format error says nothing
+		// about the account, and one message keeps the answers alike.
+		if !validPassword(in.Body.Password) {
+			d.Metrics.Verification(observability.VerifyInvalid)
+			return nil, huma.Error400BadRequest("invalid email or code")
+		}
 		now := apiNow(d)
 
 		var (
@@ -593,6 +608,16 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 				return cerr
 			}
 			if lockedAfterAttempt || badCode {
+				return nil
+			}
+			// The code proves control of the email; the password proves the
+			// caller set the credential this row holds. Without this check a
+			// victim who types an attacker's code would promote the attacker's
+			// password (AUTH-1). A mismatch is a bad code: it commits so the
+			// attempt reserved above stays spent and the lockout still applies.
+			// A NULL hash (anonymous row) never matches.
+			if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
+				badCode = true
 				return nil
 			}
 			if err := q.MarkPlayerVerified(ctx, row.ID); err != nil {

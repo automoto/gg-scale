@@ -7,6 +7,7 @@ package httpapi_test
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestAuthSignup_should_refuse_first_password_after_second_signup_and_verify(
 
 	// 3. The victim verifies with the newest code.
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "prehijack",
-		map[string]string{"email": email, "code": latestVerifyCode(t, rec)})
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": victimPW})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
 	// 4. The attacker's password must not work; the victim's must.
@@ -105,4 +106,114 @@ func TestAuthSignup_should_not_consume_a_second_slot_on_duplicate_unverified_sig
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT player_count FROM tenants WHERE id = $1`, tenantID).Scan(&slots))
 	assert.Equal(t, []int{1, 1}, []int{players, slots}, "duplicate unverified signup created a second row or slot")
+}
+
+// verifiedAt reports whether the project player with this email is verified.
+func verifiedAt(t *testing.T, c *cluster, email string) bool {
+	t.Helper()
+	var verified bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT email_verified_at IS NOT NULL FROM project_players WHERE email = $1`, email).Scan(&verified))
+	return verified
+}
+
+// AUTH-1 residual: a victim who never signs up, but types the code that an
+// attacker's signup mailed to them, must not verify the attacker's password.
+func TestAuthVerify_should_refuse_the_attackers_code_with_the_victims_password(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "residual")
+	srv, rec := newFullStackServer(t, c)
+	email := "victim@example.test"
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "residual",
+		map[string]string{"email": email, "password": "attacker-password-1"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "residual",
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+
+	assert.Equal(t, []any{http.StatusBadRequest, false}, []any{resp.StatusCode, verifiedAt(t, c, email)}, string(body))
+}
+
+// The password is required: a code alone no longer verifies.
+func TestAuthVerify_should_refuse_a_request_without_a_password(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "nopass")
+	srv, rec := newFullStackServer(t, c)
+	email := "nopass@example.test"
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "nopass",
+		map[string]string{"email": email, "password": "owner-password-1"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "nopass",
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec)})
+
+	assert.Equal(t, []any{http.StatusUnprocessableEntity, false}, []any{resp.StatusCode, verifiedAt(t, c, email)}, string(body))
+}
+
+// A wrong password after a correct code spends the code's attempt budget, so
+// a held code cannot be used to guess passwords: once the budget is gone, even
+// the right password is refused.
+func TestAuthVerify_should_lock_after_repeated_wrong_passwords(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "wrongpass")
+	srv, rec := newFullStackServer(t, c)
+	email := "guess@example.test"
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "wrongpass",
+		map[string]string{"email": email, "password": "owner-password-1"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	code := latestVerifyCode(t, rec)
+	for i := 0; i < 5; i++ {
+		resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "wrongpass",
+			map[string]string{"email": email, "code": code, "password": "guessed-password-" + strconv.Itoa(i)})
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(body))
+	}
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "wrongpass",
+		map[string]string{"email": email, "code": code, "password": "owner-password-1"})
+
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, string(body))
+}
+
+// A pending email row made by /v1/auth/link belongs to a player that already
+// holds a session. A later signup must not take that row over: if it did, the
+// victim's verify would hand the attacker's live session a verified account.
+func TestAuthSignup_should_not_take_over_a_linked_pending_row(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "linksquat")
+	srv, rec := newFullStackServer(t, c)
+	email := "victim@example.test"
+	tok, attackerID := anonymousLoginWithID(t, srv.URL, "linksquat")
+	resp, body := linkEmail(t, srv.URL, "linksquat", tok, email, "attacker-password-1")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "linksquat",
+		map[string]string{"email": email, "password": "victim-password-2"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "linksquat",
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+
+	var attackerRowVerified bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT email_verified_at IS NOT NULL FROM project_players WHERE id = $1`, attackerID).Scan(&attackerRowVerified))
+	assert.False(t, attackerRowVerified, "the attacker's session now owns a verified account for the victim's email")
+}
+
+// The "account already exists" notice for a verified account is throttled per
+// recipient, so duplicate signups cannot flood its owner.
+func TestSignup_duplicate_notice_for_verified_account_is_throttled(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "notice")
+	srv, rec := newFullStackServer(t, c)
+	email := "owner@example.test"
+	signupVerifiedPlayer(t, srv.URL, "notice", rec, email, "owner-password-1")
+	before := len(rec.Sent)
+
+	for i := 0; i < 2; i++ {
+		resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "notice",
+			map[string]string{"email": email, "password": "someone-else-1"})
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	}
+
+	assert.Equal(t, 1, len(rec.Sent)-before, "duplicate-signup notice must be throttled to one per cooldown")
 }
