@@ -164,6 +164,10 @@ type Config struct {
 	// cluster that only one Game Project uses may turn it off to skip the
 	// labels.
 	AgonesProjectIsolation bool `env:"AGONES_PROJECT_ISOLATION" envDefault:"true"`
+	// AgonesProjectIsolationSet is true when the environment gives
+	// AGONES_PROJECT_ISOLATION a value. An Agones backend needs it: the
+	// default changed from off to on, and on stops fleets with no label.
+	AgonesProjectIsolationSet bool
 
 	// k3s API auth via ServiceAccount + bearer token, for deployments where
 	// ggscale-server runs outside the cluster (e.g. as a Dokku app on a

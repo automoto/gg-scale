@@ -760,6 +760,19 @@ func TestLoad_should_read_agones_project_isolation(t *testing.T) {
 	assert.False(t, cfg.AgonesProjectIsolation)
 }
 
+func TestLoad_should_know_if_agones_project_isolation_has_a_value(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "false": true} {
+		devEnv(t)
+		t.Setenv("DATABASE_URL", "postgres://localhost/test")
+		t.Setenv("AGONES_PROJECT_ISOLATION", value)
+
+		cfg, err := config.Load()
+		require.NoError(t, err)
+
+		assert.Equal(t, want, cfg.AgonesProjectIsolationSet, "value %q", value)
+	}
+}
+
 func TestLoad_should_refuse_an_agones_project_isolation_that_is_not_a_bool(t *testing.T) {
 	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")

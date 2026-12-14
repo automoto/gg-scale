@@ -100,6 +100,7 @@ func parse() (*Config, error) {
 	if err := env.ParseWithOptions(cfg, env.Options{Environment: envMap}); err != nil {
 		return nil, renameParseErrors(err)
 	}
+	_, cfg.AgonesProjectIsolationSet = envMap["AGONES_PROJECT_ISOLATION"]
 	cfg.normalize()
 	if err := cfg.checkFields(); err != nil {
 		return nil, err

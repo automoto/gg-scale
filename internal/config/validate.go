@@ -120,6 +120,9 @@ func (c *Config) checkFeatureSwitches() error {
 	if !c.FeatureFleetEnabled && c.FleetBackend != "" {
 		return fmt.Errorf("FLEET_BACKEND=%q set while FEATURE_FLEET_ENABLED is false; enable the feature or unset FLEET_BACKEND", c.FleetBackend)
 	}
+	if c.FeatureFleetEnabled && c.FleetBackend == "agones" && !c.AgonesProjectIsolationSet {
+		return fmt.Errorf("AGONES_PROJECT_ISOLATION must be set when FLEET_BACKEND=agones: true needs the ggscale.dev/project label on each Fleet, false keeps the old shared behavior (see .env.example)")
+	}
 	if !c.EntitlementAPIEnabled && c.EntitlementAPIToken != "" {
 		return fmt.Errorf("ENTITLEMENT_API_TOKEN set while ENTITLEMENT_API_ENABLED is false; enable the API or clear the token")
 	}
