@@ -374,6 +374,11 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			if err != nil {
 				return err
 			}
+			// Before the upsert, so at the limit every address gets the
+			// same 403 and the status does not show which ones have a row.
+			if err := checkPlayerQuotaSnapshot(qc); err != nil {
+				return err
+			}
 			email := in.Body.Email
 			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
 			row, err := q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
@@ -406,15 +411,10 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				return fmt.Errorf("upsert player: %w", err)
 			}
 			playerID, inserted = row.ID, row.Inserted
-			// Only a new row takes a quota slot.
-			if inserted {
-				if err := checkPlayerQuotaSnapshot(qc); err != nil {
-					return err
-				}
-			}
 			if err := auditlog.Write(ctx, tx, playerID, "auth.signup", strconv.FormatInt(playerID, 10), nil); err != nil {
 				return err
 			}
+			// Only a new row takes a quota slot.
 			if inserted {
 				return reservePlayerSlot(ctx, q, qc)
 			}

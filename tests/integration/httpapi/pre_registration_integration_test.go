@@ -89,6 +89,26 @@ func TestAuthSignup_should_not_overwrite_a_verified_account_password(t *testing.
 		"owner can no longer log in after a duplicate signup")
 }
 
+// At the player limit the answer must not show which addresses have a row.
+func TestAuthSignup_should_answer_alike_at_the_player_limit(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "atcap")
+	srv, rec := newFullStackServer(t, c)
+	signupVerifiedPlayer(t, srv.URL, "atcap", rec, "known@example.test", "owner-password-1")
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE tenants SET enforce_quotas = true, player_count = 1000000000 WHERE id = $1`, tenantID)
+	require.NoError(t, err)
+
+	var got []int
+	for _, email := range []string{"known@example.test", "unknown@example.test"} {
+		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "atcap",
+			map[string]string{"email": email, "password": "some-password-1"})
+		got = append(got, resp.StatusCode)
+	}
+
+	assert.Equal(t, []int{http.StatusForbidden, http.StatusForbidden}, got)
+}
+
 // Refreshing an existing unverified row must not consume a second quota slot.
 func TestAuthSignup_should_not_consume_a_second_slot_on_duplicate_unverified_signup(t *testing.T) {
 	c := startCluster(t)
