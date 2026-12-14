@@ -517,6 +517,7 @@ func run() error {
 
 	mmQueue := matchmaker.NewPGQueue(appPool).WithFailureRecorder(metrics).
 		WithMaxUnclaimedFleetAllocations(cfg.MatchmakerMaxUnclaimedFleetAllocs).
+		WithMaxFleetAllocationsPerHour(cfg.MatchmakerMaxFleetAllocsPerPlayerHour).
 		WithPartyEvents(hub)
 	workerDone := make(chan struct{})
 	workerCtx, cancelWorker := context.WithCancel(appCtx)

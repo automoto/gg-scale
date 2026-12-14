@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -648,12 +649,67 @@ func (w *Worker) commitGameSession(ctx, tenantCtx context.Context, b Bucket, cla
 	return w.finalizeMatch(ctx, tenantCtx, claim, group, match)
 }
 
+// fleetCapChecker is implemented by queues that enforce per-player fleet caps.
+type fleetCapChecker interface {
+	FleetCappedPlayers(ctx context.Context, playerIDs []int64) (hourly, unclaimed []int64, err error)
+}
+
+// holdCappedPlayers checks the per-player fleet caps before a server is
+// started. A ticket can reach the worker without the enqueue-time check (the
+// party queue inserts tickets directly), and the commit-time check runs only
+// after the backend allocation, so without this a capped player would make
+// the worker start and discard a server on every pass. A player over the
+// hourly cap pays an attempt, so the ticket fails after MaxAttempts; every
+// other member, including a player at the unclaimed cap (it clears on claim),
+// goes back to the queue penalty-free. It reports whether it settled the group.
+func (w *Worker) holdCappedPlayers(ctx, tenantCtx context.Context, claim *Claim, group []*Ticket) (bool, error) {
+	checker, ok := w.queue.(fleetCapChecker)
+	if !ok {
+		return false, nil
+	}
+	ids := make([]int64, 0, len(group))
+	for _, t := range group {
+		ids = append(ids, t.PlayerID)
+	}
+	hourly, unclaimed, err := checker.FleetCappedPlayers(tenantCtx, ids)
+	if err != nil {
+		return true, w.releaseOnError(ctx, claim, group, fmt.Errorf("fleet cap check: %w", err))
+	}
+	if len(hourly) == 0 && len(unclaimed) == 0 {
+		return false, nil
+	}
+	var failing, waiting []*Ticket
+	for _, t := range group {
+		if slices.Contains(hourly, t.PlayerID) {
+			failing = append(failing, t)
+			continue
+		}
+		waiting = append(waiting, t)
+	}
+	w.log.Warn("matchmaker: per-player fleet cap reached, no server started",
+		"hourly_capped", len(hourly), "unclaimed_capped", len(unclaimed), "tickets", len(group))
+	if len(failing) > 0 {
+		if err := w.queue.ReleaseTickets(ctx, claim, ticketIDs(failing), w.cfg.MaxAttempts); err != nil {
+			return true, fmt.Errorf("release capped tickets: %w", err)
+		}
+	}
+	if len(waiting) > 0 {
+		if err := w.queue.ReturnTickets(ctx, claim, ticketIDs(waiting)); err != nil {
+			return true, fmt.Errorf("return tickets after cap: %w", err)
+		}
+	}
+	return true, nil
+}
+
 // commitFleetAllocation is the dedicated-server path: allocate first, then
 // commit; a failed allocate releases the group, and an unclaimable
 // allocation is returned to the fleet.
 func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket, claim *Claim, group []*Ticket) error {
 	if w.alloc == nil {
 		return w.releaseOnError(ctx, claim, group, errors.New("no fleet allocator configured"))
+	}
+	if held, err := w.holdCappedPlayers(ctx, tenantCtx, claim, group); held || err != nil {
+		return err
 	}
 	match, err := w.newMatch(b, group)
 	if err != nil {
@@ -682,6 +738,14 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 	if errors.Is(err, ErrTooManyUnclaimedAllocations) {
 		w.deallocateOrphan(tenantCtx, alloc, "allocation cap")
 		return w.returnOnCapacity(ctx, claim, group, err)
+	}
+	if errors.Is(err, ErrFleetAllocationRateLimit) {
+		// The hourly cap clears only as the window rolls, so a penalty-free
+		// requeue would create and destroy a server every pass. Count the
+		// attempt instead: a race past the cap fails the ticket after
+		// MaxAttempts.
+		w.deallocateOrphan(tenantCtx, alloc, "hourly allocation cap")
+		return w.releaseOnError(ctx, claim, group, err)
 	}
 
 	switch {

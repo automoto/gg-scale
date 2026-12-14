@@ -351,6 +351,19 @@ RETURNING id, tenant_id, project_id, mode, fleet_id, address, protocol,
           session_id, join_code, roster, created_at, expires_at, allocation_id,
           claimed_at, host_player_id;
 
+-- name: CountPlayerFleetAllocationsLastHour :one
+-- Fleet-allocation matches this player was part of in the last hour, claimed
+-- or not. Claiming a match does not end its server, so the unclaimed cap alone
+-- does not bound how many servers one player can start; this rolling count
+-- does. Matches are kept for MatchTTL (24h), longer than the window.
+SELECT count(*)::bigint AS recent
+FROM matchmaker_matches
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND mode = 'fleet_allocation'
+  AND allocation_id IS NOT NULL
+  AND created_at > now() - interval '1 hour'
+  AND roster @> jsonb_build_array(jsonb_build_object('player_id', sqlc.arg(player_id)::bigint));
+
 -- name: CountPlayerLiveFleetAllocations :one
 -- Unclaimed, unexpired fleet-allocation matches this player still holds. The
 -- per-player cap counts these at enqueue time so a player can't loop

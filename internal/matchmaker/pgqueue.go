@@ -38,6 +38,9 @@ type PGQueue struct {
 	notify                  *notifyLimiter
 	maxUnclaimedFleetAllocs int
 	partyEvents             party.Pusher
+	// maxFleetAllocsPerHour caps the fleet servers one player may start in a
+	// rolling hour, claimed or not. 0 disables it.
+	maxFleetAllocsPerHour int
 }
 
 // defaultMaxUnclaimedFleetAllocs caps the concurrent unclaimed fleet
@@ -46,12 +49,18 @@ type PGQueue struct {
 // generous, while the cap denies the abandon-loop hoarding vector.
 const defaultMaxUnclaimedFleetAllocs = 3
 
+// defaultMaxFleetAllocsPerHour caps the dedicated servers one player may start
+// in a rolling hour. One every three minutes covers real play; it stops a
+// player who claims each match from starting servers without limit.
+const defaultMaxFleetAllocsPerHour = 20
+
 // NewPGQueue returns a Queue backed by the given pool.
 func NewPGQueue(pool *db.Pool) *PGQueue {
 	return &PGQueue{
 		pool:                    pool,
 		notify:                  newNotifyLimiter(notifyDebounce),
 		maxUnclaimedFleetAllocs: defaultMaxUnclaimedFleetAllocs,
+		maxFleetAllocsPerHour:   defaultMaxFleetAllocsPerHour,
 	}
 }
 
@@ -61,6 +70,69 @@ func NewPGQueue(pool *db.Pool) *PGQueue {
 func (q *PGQueue) WithMaxUnclaimedFleetAllocations(n int) *PGQueue {
 	q.maxUnclaimedFleetAllocs = n
 	return q
+}
+
+// WithMaxFleetAllocationsPerHour overrides the per-player cap on fleet servers
+// started in a rolling hour. A value <= 0 disables the cap. Returns the queue
+// for chaining.
+func (q *PGQueue) WithMaxFleetAllocationsPerHour(n int) *PGQueue {
+	q.maxFleetAllocsPerHour = n
+	return q
+}
+
+// fleetCapsOn reports whether any per-player fleet cap is configured.
+func (q *PGQueue) fleetCapsOn() bool {
+	return q.maxUnclaimedFleetAllocs > 0 || q.maxFleetAllocsPerHour > 0
+}
+
+// FleetCappedPlayers reports which of playerIDs are at a per-player fleet cap
+// now: hourly holds players over the hourly cap, unclaimed those over the
+// unclaimed cap. It takes no lock. The worker calls it before allocating so a
+// capped group never starts a server; reserveFleetCap at commit stays the
+// authoritative check. ctx must carry the tenant.
+func (q *PGQueue) FleetCappedPlayers(ctx context.Context, playerIDs []int64) (hourly, unclaimed []int64, err error) {
+	if !q.fleetCapsOn() || len(playerIDs) == 0 {
+		return nil, nil, nil
+	}
+	err = q.pool.Q(ctx, func(tx pgx.Tx) error {
+		gen := sqlcgen.New(tx)
+		for _, id := range playerIDs {
+			switch cerr := q.checkPlayerFleetCaps(ctx, gen, id); {
+			case errors.Is(cerr, ErrFleetAllocationRateLimit):
+				hourly = append(hourly, id)
+			case errors.Is(cerr, ErrTooManyUnclaimedAllocations):
+				unclaimed = append(unclaimed, id)
+			case cerr != nil:
+				return cerr
+			}
+		}
+		return nil
+	})
+	return hourly, unclaimed, err
+}
+
+// checkPlayerFleetCaps applies both per-player fleet caps. The caller holds
+// the player's fleet-allocation advisory lock.
+func (q *PGQueue) checkPlayerFleetCaps(ctx context.Context, gen *sqlcgen.Queries, playerID int64) error {
+	if q.maxUnclaimedFleetAllocs > 0 {
+		live, err := gen.CountPlayerLiveFleetAllocations(ctx, playerID)
+		if err != nil {
+			return err
+		}
+		if live >= int64(q.maxUnclaimedFleetAllocs) {
+			return ErrTooManyUnclaimedAllocations
+		}
+	}
+	if q.maxFleetAllocsPerHour > 0 {
+		recent, err := gen.CountPlayerFleetAllocationsLastHour(ctx, playerID)
+		if err != nil {
+			return err
+		}
+		if recent >= int64(q.maxFleetAllocsPerHour) {
+			return ErrFleetAllocationRateLimit
+		}
+	}
+	return nil
 }
 
 // ticketNotifyPayload is the matchmaker_ticket NOTIFY body. Its shape mirrors
@@ -139,16 +211,12 @@ func (q *PGQueue) Enqueue(ctx context.Context, req EnqueueRequest) (*Ticket, err
 		// what serializes this check against that insert. Without it a ticket
 		// enqueued while an earlier one is still allocating reads a stale
 		// total and both commit.
-		if req.Mode == ModeFleetAllocation && q.maxUnclaimedFleetAllocs > 0 {
+		if req.Mode == ModeFleetAllocation && q.fleetCapsOn() {
 			if lerr := gen.LockPlayerForFleetAllocation(ctx, req.PlayerID); lerr != nil {
 				return lerr
 			}
-			live, cerr := gen.CountPlayerLiveFleetAllocations(ctx, req.PlayerID)
-			if cerr != nil {
+			if cerr := q.checkPlayerFleetCaps(ctx, gen, req.PlayerID); cerr != nil {
 				return cerr
-			}
-			if live >= int64(q.maxUnclaimedFleetAllocs) {
-				return ErrTooManyUnclaimedAllocations
 			}
 		}
 		// TTL-expire this player's stale queued ticket first: the one-active
@@ -756,7 +824,7 @@ func (q *PGQueue) createMatchTx(ctx context.Context, tx pgx.Tx, m *Match) error 
 // here serializes against that check. Players are locked in id order so two
 // workers sharing a roster cannot deadlock.
 func (q *PGQueue) reserveFleetCap(ctx context.Context, gen *sqlcgen.Queries, m *Match) error {
-	if m.Mode != ModeFleetAllocation || q.maxUnclaimedFleetAllocs <= 0 {
+	if m.Mode != ModeFleetAllocation || !q.fleetCapsOn() {
 		return nil
 	}
 	ids := make([]int64, 0, len(m.Roster))
@@ -768,12 +836,8 @@ func (q *PGQueue) reserveFleetCap(ctx context.Context, gen *sqlcgen.Queries, m *
 		if err := gen.LockPlayerForFleetAllocation(ctx, playerID); err != nil {
 			return err
 		}
-		live, err := gen.CountPlayerLiveFleetAllocations(ctx, playerID)
-		if err != nil {
+		if err := q.checkPlayerFleetCaps(ctx, gen, playerID); err != nil {
 			return err
-		}
-		if live >= int64(q.maxUnclaimedFleetAllocs) {
-			return ErrTooManyUnclaimedAllocations
 		}
 	}
 	return nil

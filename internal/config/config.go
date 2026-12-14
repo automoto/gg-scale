@@ -201,6 +201,11 @@ type Config struct {
 	// allocations one player may hold, bounding the enqueue -> matched ->
 	// abandon hoarding loop. 0 disables the cap. Default 3.
 	MatchmakerMaxUnclaimedFleetAllocs int `env:"MATCHMAKER_MAX_UNCLAIMED_FLEET_ALLOCS" envDefault:"3"`
+	// MatchmakerMaxFleetAllocsPerPlayerHour caps the dedicated servers one
+	// player may start through the matchmaker in a rolling hour, claimed or
+	// not. The unclaimed cap alone does not bound it: claiming a match does
+	// not end its server. 0 disables the cap. Default 20.
+	MatchmakerMaxFleetAllocsPerPlayerHour int `env:"MATCHMAKER_MAX_FLEET_ALLOCS_PER_PLAYER_HOUR" envDefault:"20"`
 	// MatchmakerWorkerCount is the size of the bucket-processing fan-out
 	// pool. Default 4. Higher lets slow backends run in parallel without
 	// back-pressuring the LISTEN reader.

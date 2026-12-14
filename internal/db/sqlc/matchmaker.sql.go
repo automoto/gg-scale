@@ -296,6 +296,27 @@ func (q *Queries) CountMatchmakerMatchesByMode(ctx context.Context, projectID in
 	return items, nil
 }
 
+const countPlayerFleetAllocationsLastHour = `-- name: CountPlayerFleetAllocationsLastHour :one
+SELECT count(*)::bigint AS recent
+FROM matchmaker_matches
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND mode = 'fleet_allocation'
+  AND allocation_id IS NOT NULL
+  AND created_at > now() - interval '1 hour'
+  AND roster @> jsonb_build_array(jsonb_build_object('player_id', $1::bigint))
+`
+
+// Fleet-allocation matches this player was part of in the last hour, claimed
+// or not. Claiming a match does not end its server, so the unclaimed cap alone
+// does not bound how many servers one player can start; this rolling count
+// does. Matches are kept for MatchTTL (24h), longer than the window.
+func (q *Queries) CountPlayerFleetAllocationsLastHour(ctx context.Context, playerID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countPlayerFleetAllocationsLastHour, playerID)
+	var recent int64
+	err := row.Scan(&recent)
+	return recent, err
+}
+
 const countPlayerLiveFleetAllocations = `-- name: CountPlayerLiveFleetAllocations :one
 SELECT count(*)::bigint AS live
 FROM matchmaker_matches
