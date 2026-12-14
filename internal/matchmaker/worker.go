@@ -661,7 +661,9 @@ type fleetCapChecker interface {
 // the worker start and discard a server on every pass. A player over the
 // hourly cap pays an attempt, so the ticket fails after MaxAttempts; every
 // other member, including a player at the unclaimed cap (it clears on claim),
-// goes back to the queue penalty-free. It reports whether it settled the group.
+// goes back to the queue penalty-free. A party entry settles whole, so the
+// party of an hourly-capped player pays the attempt with it. It reports
+// whether it settled the group.
 func (w *Worker) holdCappedPlayers(ctx, tenantCtx context.Context, claim *Claim, group []*Ticket) (bool, error) {
 	checker, ok := w.queue.(fleetCapChecker)
 	if !ok {
@@ -678,9 +680,16 @@ func (w *Worker) holdCappedPlayers(ctx, tenantCtx context.Context, claim *Claim,
 	if len(hourly) == 0 && len(unclaimed) == 0 {
 		return false, nil
 	}
+	// The queue refuses to release or return a part of an entry.
+	cappedEntries := make(map[int64]bool, len(hourly))
+	for _, t := range group {
+		if t.EntryID != 0 && slices.Contains(hourly, t.PlayerID) {
+			cappedEntries[t.EntryID] = true
+		}
+	}
 	var failing, waiting []*Ticket
 	for _, t := range group {
-		if slices.Contains(hourly, t.PlayerID) {
+		if cappedEntries[t.EntryID] || slices.Contains(hourly, t.PlayerID) {
 			failing = append(failing, t)
 			continue
 		}
