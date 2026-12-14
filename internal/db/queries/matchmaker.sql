@@ -353,9 +353,7 @@ RETURNING id, tenant_id, project_id, mode, fleet_id, address, protocol,
 
 -- name: CountPlayerFleetAllocationsLastHour :one
 -- Fleet-allocation matches this player was part of in the last hour, claimed
--- or not. Claiming a match does not end its server, so the unclaimed cap alone
--- does not bound how many servers one player can start; this rolling count
--- does. Matches are kept for MatchTTL (24h), longer than the window.
+-- or not. Matches are kept for MatchTTL (24h), longer than the window.
 SELECT count(*)::bigint AS recent
 FROM matchmaker_matches
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint

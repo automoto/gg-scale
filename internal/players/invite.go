@@ -212,8 +212,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 				return errInvitePlayerExists
 			}
 			if existing.EmailVerified || existing.PlayerAccountID.Valid {
-				// The email on this row was proven, or the row is already this
-				// account's player: it is the invitee's.
+				// A proven email, or already this account's player.
 				if lerr := q.LinkPlayerToAccount(r.Context(), sqlcgen.LinkPlayerToAccountParams{
 					ID: existing.ID, PlayerAccountID: accountID,
 				}); lerr != nil {
@@ -221,10 +220,9 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				break
 			}
-			// Nobody proved this email on this row: anyone with a session can
-			// type it in through /v1/auth/link. Linking the row would hand
-			// that session a player of the invitee's account, so take the
-			// email off it and give the invitee a fresh player.
+			// Nobody proved this email: any session can set it through
+			// /v1/auth/link. Linking the row would give that session a player
+			// of the invitee's account, so the invitee gets a fresh player.
 			n, derr := q.DetachUnverifiedPlayerEmail(r.Context(), existing.ID)
 			if derr != nil {
 				return derr

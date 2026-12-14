@@ -246,11 +246,9 @@ WHERE player_account_id = sqlc.arg(player_account_id)
 -- tx.Query in internal/players (same approach as project_player_tenant).
 
 -- name: DetachUnverifiedPlayerEmail :execrows
--- Tenant-scoped: takes a never-proven email (and the password and pending
--- verification code set with it) off a player, so an invite for that email
--- creates a fresh player for the invitee instead of linking a row that
--- someone else may have squatted through /v1/auth/link. The player keeps its
--- id and data. 0 rows = the row was verified or deleted meanwhile.
+-- Tenant-scoped: takes a never-proven email, and the password and code set
+-- with it, off a player, so an invite or a signup for that address gets a
+-- fresh player. 0 rows = the row was verified or deleted meanwhile.
 UPDATE project_players
 SET email                         = NULL,
     signup_pending                = false,

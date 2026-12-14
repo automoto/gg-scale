@@ -286,10 +286,9 @@ func (c *Config) checkProductionPostureHint() error {
 	return nil
 }
 
-// checkDevBind refuses a non-production server on a non-loopback address.
-// The dev posture skips the production hardening (CORS, cookie Secure flag,
-// /metrics token, keys from the environment), so it must not face a network
-// unless the operator opts in with ALLOW_INSECURE_DEV_BIND.
+// checkDevBind refuses a non-production server on a non-loopback address:
+// the dev posture skips the production hardening. ALLOW_INSECURE_DEV_BIND
+// opts in.
 func (c *Config) checkDevBind() error {
 	if c.IsProduction() || c.AllowInsecureDevBind || c.HTTPAddr == "" {
 		return nil

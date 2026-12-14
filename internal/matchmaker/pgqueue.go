@@ -50,8 +50,7 @@ type PGQueue struct {
 const defaultMaxUnclaimedFleetAllocs = 3
 
 // defaultMaxFleetAllocsPerHour caps the dedicated servers one player may start
-// in a rolling hour. One every three minutes covers real play; it stops a
-// player who claims each match from starting servers without limit.
+// in a rolling hour. One every three minutes covers real play.
 const defaultMaxFleetAllocsPerHour = 20
 
 // NewPGQueue returns a Queue backed by the given pool.
@@ -73,8 +72,7 @@ func (q *PGQueue) WithMaxUnclaimedFleetAllocations(n int) *PGQueue {
 }
 
 // WithMaxFleetAllocationsPerHour overrides the per-player cap on fleet servers
-// started in a rolling hour. A value <= 0 disables the cap. Returns the queue
-// for chaining.
+// started in a rolling hour. A value <= 0 disables the cap.
 func (q *PGQueue) WithMaxFleetAllocationsPerHour(n int) *PGQueue {
 	q.maxFleetAllocsPerHour = n
 	return q
@@ -85,11 +83,10 @@ func (q *PGQueue) fleetCapsOn() bool {
 	return q.maxUnclaimedFleetAllocs > 0 || q.maxFleetAllocsPerHour > 0
 }
 
-// FleetCappedPlayers reports which of playerIDs are at a per-player fleet cap
-// now: hourly holds players over the hourly cap, unclaimed those over the
-// unclaimed cap. It takes no lock. The worker calls it before allocating so a
-// capped group never starts a server; reserveFleetCap at commit stays the
-// authoritative check. ctx must carry the tenant.
+// FleetCappedPlayers reports which of playerIDs are at the hourly cap and
+// which at the unclaimed cap. It takes no lock: the worker calls it before
+// allocating, and reserveFleetCap at commit stays the authoritative check.
+// ctx must carry the tenant.
 func (q *PGQueue) FleetCappedPlayers(ctx context.Context, playerIDs []int64) (hourly, unclaimed []int64, err error) {
 	if !q.fleetCapsOn() || len(playerIDs) == 0 {
 		return nil, nil, nil

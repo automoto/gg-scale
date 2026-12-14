@@ -309,8 +309,7 @@ type GetPlayerPasswordResetStateRow struct {
 
 // Reset-request/confirm state read, keyed like login. Filters mirror
 // GetPlayerByEmail: disabled/unlinked players read as unknown. So does an
-// unverified email: a reset must not put a password on a row whose address
-// nobody proved.
+// unverified email: nobody proved the address.
 func (q *Queries) GetPlayerPasswordResetState(ctx context.Context, arg GetPlayerPasswordResetStateParams) (GetPlayerPasswordResetStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerPasswordResetState, arg.ProjectID, arg.Email)
 	var i GetPlayerPasswordResetStateRow

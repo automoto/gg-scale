@@ -304,11 +304,9 @@ WHERE id = $1
 // the SECURITY DEFINER player_account_linked_projects(uuid) table-function,
 // which sqlc's analyzer can't resolve column types for. It is called via raw
 // tx.Query in internal/players (same approach as project_player_tenant).
-// Tenant-scoped: takes a never-proven email (and the password and pending
-// verification code set with it) off a player, so an invite for that email
-// creates a fresh player for the invitee instead of linking a row that
-// someone else may have squatted through /v1/auth/link. The player keeps its
-// id and data. 0 rows = the row was verified or deleted meanwhile.
+// Tenant-scoped: takes a never-proven email, and the password and code set
+// with it, off a player, so an invite or a signup for that address gets a
+// fresh player. 0 rows = the row was verified or deleted meanwhile.
 func (q *Queries) DetachUnverifiedPlayerEmail(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.Exec(ctx, detachUnverifiedPlayerEmail, id)
 	if err != nil {

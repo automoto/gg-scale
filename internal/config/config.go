@@ -15,9 +15,7 @@ import "time"
 type Config struct {
 	HTTPAddr string `env:"HTTP_ADDR" envDefault:":8080"`
 	// AllowInsecureDevBind lets a non-production server listen on a
-	// non-loopback address. Container dev stacks need it because the server
-	// binds all interfaces inside the container; the host still publishes
-	// the port on 127.0.0.1 only.
+	// non-loopback address, as a container dev stack must.
 	AllowInsecureDevBind bool `env:"ALLOW_INSECURE_DEV_BIND" envDefault:"false"`
 	// AppRegion separates regional realtime connection-cap grants. All app
 	// instances in one load-balancer pool use the same value; different regions
@@ -214,8 +212,7 @@ type Config struct {
 	MatchmakerMaxUnclaimedFleetAllocs int `env:"MATCHMAKER_MAX_UNCLAIMED_FLEET_ALLOCS" envDefault:"3"`
 	// MatchmakerMaxFleetAllocsPerPlayerHour caps the dedicated servers one
 	// player may start through the matchmaker in a rolling hour, claimed or
-	// not. The unclaimed cap alone does not bound it: claiming a match does
-	// not end its server. 0 disables the cap. Default 20.
+	// not. 0 disables the cap. Default 20.
 	MatchmakerMaxFleetAllocsPerPlayerHour int `env:"MATCHMAKER_MAX_FLEET_ALLOCS_PER_PLAYER_HOUR" envDefault:"20"`
 	// MatchmakerWorkerCount is the size of the bucket-processing fan-out
 	// pool. Default 4. Higher lets slow backends run in parallel without
@@ -305,9 +302,8 @@ type Config struct {
 	// while migrations run as the owner. Supports the _FILE convention.
 	DBMigrateURL string `env:"DB_MIGRATE_URL" envFile:"true"`
 	LogLevel     string `env:"LOG_LEVEL" envDefault:"info"`
-	// Env selects the security posture. It defaults to production, so a
-	// deployment that forgets to set it gets the production checks, not an
-	// open dev server. Local and staging stacks set ENV=dev explicitly.
+	// Env selects the security posture. A deployment that does not set it
+	// gets the production checks; local and staging stacks set ENV=dev.
 	Env           string `env:"ENV" envDefault:"production"`
 	JWTSigningKey string `env:"JWT_SIGNING_KEY" envFile:"true"`
 	// EmailVerifySigningKey is the independent 32-byte HMAC key shared by

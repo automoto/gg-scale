@@ -259,8 +259,7 @@ RETURNING id, (xmax = 0) AS inserted;
 -- name: GetPlayerPasswordResetState :one
 -- Reset-request/confirm state read, keyed like login. Filters mirror
 -- GetPlayerByEmail: disabled/unlinked players read as unknown. So does an
--- unverified email: a reset must not put a password on a row whose address
--- nobody proved.
+-- unverified email: nobody proved the address.
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
        password_reset_expires_at, password_reset_attempts,
        password_reset_lifetime_attempts, password_reset_locked_until,

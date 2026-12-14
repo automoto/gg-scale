@@ -434,11 +434,9 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 		}
 
 		if existingAccount {
-			// Uniform 202 whether the email is new or already in use, so the
-			// response status does not disclose which (account-enumeration oracle). The "you already have an account"
-			// hint goes to the address itself, which only the legitimate owner
-			// can read. The per-recipient cooldown stops a hostile caller from
-			// turning repeated duplicate signups into an email flood.
+			// The same 202 as a new signup, so the status does not show that
+			// the address has an account. The notice goes to the address;
+			// the cooldown stops a flood.
 			if d.Mailer != nil && noticeThrottleAllows(ctx, d, projectID, in.Body.Email) {
 				existing := mailer.Message{
 					From: d.MailFrom, To: []string{in.Body.Email},
@@ -468,9 +466,7 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			if err := d.Mailer.Send(ctx, msg); err != nil {
 				slog.Error("signup: mailer", "error", err)
-				// Only a brand-new row may be swept on undeliverable mail. A
-				// refreshed row pre-existed this request, so deleting it would
-				// drop another signup's pending account.
+				// A row that was already there belongs to an earlier signup.
 				if inserted {
 					if delErr := deleteUndeliveredEmailPlayer(context.WithoutCancel(ctx), d, playerID, codeHash); delErr != nil {
 						slog.Error("signup: delete undelivered player", "error", delErr)
@@ -559,8 +555,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		if err != nil {
 			return nil, err
 		}
-		// The same uniform 400 as a wrong code: a format error says nothing
-		// about the account, and one message keeps the answers alike.
+		// The same 400 as a wrong code, so the answers stay alike.
 		if !validPassword(in.Body.Password) {
 			d.Metrics.Verification(observability.VerifyInvalid)
 			return nil, huma.Error400BadRequest("invalid email or code")
@@ -629,8 +624,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			} else if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
 				// The row has a session (link, profile change): only the
 				// player who set its password may verify it. The mismatch
-				// commits, so the attempt stays spent. A NULL hash never
-				// matches.
+				// commits, so the attempt stays spent.
 				badCode = true
 				return nil
 			}
@@ -1147,12 +1141,10 @@ func checkPlayerQuotaSnapshot(qc sqlcgen.GetTenantQuotaContextRow) error {
 	return limits.CheckPlayers(qc.PlayerCount)
 }
 
-// freeUnprovenEmail runs when signup found the address on a row it may not
-// refresh. An unproven address on a row that signup did not make (link,
-// profile change) is taken off that row, so signup can make its own player:
-// that row has a session, and a verify would give the session the account.
-// free is false for a verified account (existing) and for a pending signup
-// inside its cooldown.
+// freeUnprovenEmail takes an unproven address off a row that signup did not
+// make (link, profile change): that row has a session, and a verify would give
+// the session the account. free is false for a verified account (existing)
+// and for a pending signup inside its cooldown.
 func freeUnprovenEmail(ctx context.Context, tx pgx.Tx, projectID int64, email string) (free, existing bool, err error) {
 	q := sqlcgen.New(tx)
 	st, err := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{

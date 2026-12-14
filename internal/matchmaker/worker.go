@@ -655,15 +655,10 @@ type fleetCapChecker interface {
 }
 
 // holdCappedPlayers checks the per-player fleet caps before a server is
-// started. A ticket can reach the worker without the enqueue-time check (the
-// party queue inserts tickets directly), and the commit-time check runs only
-// after the backend allocation, so without this a capped player would make
-// the worker start and discard a server on every pass. A player over the
-// hourly cap pays an attempt, so the ticket fails after MaxAttempts; every
-// other member, including a player at the unclaimed cap (it clears on claim),
-// goes back to the queue penalty-free. A party entry settles whole, so the
-// party of an hourly-capped player pays the attempt with it. It reports
-// whether it settled the group.
+// started: the party queue skips the enqueue-time check, and the commit-time
+// check runs only after the backend allocation. A player over the hourly cap
+// pays an attempt, with its whole party entry; every other member goes back
+// to the queue penalty-free. It reports whether it settled the group.
 func (w *Worker) holdCappedPlayers(ctx, tenantCtx context.Context, claim *Claim, group []*Ticket) (bool, error) {
 	checker, ok := w.queue.(fleetCapChecker)
 	if !ok {
@@ -749,10 +744,8 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 		return w.returnOnCapacity(ctx, claim, group, err)
 	}
 	if errors.Is(err, ErrFleetAllocationRateLimit) {
-		// The hourly cap clears only as the window rolls, so a penalty-free
-		// requeue would create and destroy a server every pass. Count the
-		// attempt instead: a race past the cap fails the ticket after
-		// MaxAttempts.
+		// The hourly cap clears only as the window rolls: a penalty-free
+		// requeue would start and end a server every pass.
 		w.deallocateOrphan(tenantCtx, alloc, "hourly allocation cap")
 		return w.releaseOnError(ctx, claim, group, err)
 	}
