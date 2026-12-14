@@ -147,8 +147,8 @@ type customTokenInput struct {
 }
 
 // registerAuthPasswordRoutes registers the bcrypt-heavy /v1/auth/*
-// operations (signup, login); the router mounts them behind the fixed
-// per-IP limiter.
+// operations (signup, verify, login); the router mounts them behind the
+// fixed per-IP limiter.
 func registerAuthPasswordRoutes(api huma.API, d Deps) {
 	registerAuthResetRoutes(api, d)
 	huma.Register(api, huma.Operation{
@@ -161,6 +161,19 @@ func registerAuthPasswordRoutes(api huma.API, d Deps) {
 		DefaultStatus: http.StatusAccepted,
 		Middlewares:   huma.Middlewares{refuseSignupWhenDisabled(api, d)},
 	}, authSignup(d))
+
+	huma.Register(api, huma.Operation{
+		OperationID: "authVerify",
+		Method:      http.MethodPost,
+		Path:        "/v1/auth/verify",
+		Summary:     "Verify an email address with a code",
+		Description: "Completes email verification. Send the code from the verification " +
+			"email and the password that was set at signup or link. A wrong code " +
+			"and a wrong password get the same 400, and both count against the " +
+			"same attempt limit.",
+		Tags:     []string{"Authentication"},
+		Security: apiKeySecurity,
+	}, authVerify(d))
 
 	huma.Register(api, huma.Operation{
 		OperationID: "authLogin",
@@ -199,19 +212,6 @@ func registerAuthTokenRoutes(api huma.API, d Deps) {
 		Tags:        []string{"Authentication"},
 		Security:    apiKeySecurity,
 	}, authAnonymous(d))
-
-	huma.Register(api, huma.Operation{
-		OperationID: "authVerify",
-		Method:      http.MethodPost,
-		Path:        "/v1/auth/verify",
-		Summary:     "Verify an email address with a code",
-		Description: "Completes email verification. Send the code from the verification " +
-			"email and the password that was set at signup or link. A wrong code " +
-			"and a wrong password get the same 400, and both count against the " +
-			"same attempt limit.",
-		Tags:     []string{"Authentication"},
-		Security: apiKeySecurity,
-	}, authVerify(d))
 
 	huma.Register(api, huma.Operation{
 		OperationID: "authRefresh",
