@@ -253,6 +253,7 @@ WHERE player_account_id = sqlc.arg(player_account_id)
 UPDATE project_players
 SET email                         = NULL,
     signup_pending                = false,
+    password_reset_code_hash      = NULL,
     password_hash                 = CASE WHEN player_account_id IS NULL THEN NULL ELSE password_hash END,
     email_verification_code_hash  = NULL,
     email_verification_salt       = NULL,
@@ -305,6 +306,7 @@ WHERE id = sqlc.arg(id)
 UPDATE project_players
 SET email = sqlc.arg(email),
     signup_pending = false,
+    password_reset_code_hash = NULL,
     email_verified_at = now(),
     player_account_id = sqlc.arg(player_account_id),
     unlinked_at = NULL

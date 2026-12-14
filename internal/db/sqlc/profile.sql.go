@@ -79,6 +79,7 @@ const updateProfileEmail = `-- name: UpdateProfileEmail :exec
 UPDATE project_players
 SET email                           = $2,
     signup_pending                  = false,
+    password_reset_code_hash        = NULL,
     email_verified_at               = NULL,
     email_verification_code_hash    = $3,
     email_verification_salt         = $4,
@@ -100,7 +101,8 @@ type UpdateProfileEmailParams struct {
 
 // Profile updates are deliberately narrow — only fields explicitly
 // enumerated server-side may change. PATCHing email re-triggers the
-// verify flow (handler clears email_verified_at).
+// verify flow (handler clears email_verified_at). A reset code was mailed to
+// the old address, so it must not count for the new one.
 func (q *Queries) UpdateProfileEmail(ctx context.Context, arg UpdateProfileEmailParams) error {
 	_, err := q.db.Exec(ctx, updateProfileEmail,
 		arg.ID,

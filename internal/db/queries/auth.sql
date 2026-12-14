@@ -216,6 +216,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 UPDATE project_players
 SET email = sqlc.arg(email),
     signup_pending = false,
+    password_reset_code_hash = NULL,
     password_hash = sqlc.arg(password_hash),
     email_verification_code_hash = sqlc.arg(email_verification_code_hash),
     email_verification_salt = sqlc.arg(email_verification_salt),
@@ -260,18 +261,22 @@ RETURNING id, (xmax = 0) AS inserted;
 
 -- name: GetPlayerPasswordResetState :one
 -- Reset-request/confirm state read, keyed like login. Filters mirror
--- GetPlayerByEmail: disabled/unlinked players read as unknown. So does an
--- unverified email: nobody proved the address.
+-- GetPlayerByEmail: disabled/unlinked players read as unknown. An unverified
+-- row is included, also when disabled or unlinked: the reset code proves the
+-- address, and confirm then gives the address to its owner (claimProvenEmail)
+-- and never sets a password on a row that another player's session holds.
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
        password_reset_expires_at, password_reset_attempts,
        password_reset_lifetime_attempts, password_reset_locked_until,
-       password_reset_last_sent_at
+       password_reset_last_sent_at,
+       (email_verified_at IS NOT NULL)::boolean AS email_verified,
+       (signup_pending AND player_account_id IS NULL)::boolean AS signup_pending
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND email = sqlc.arg(email)
-  AND deleted_at IS NULL AND disabled_at IS NULL AND unlinked_at IS NULL
-  AND email_verified_at IS NOT NULL;
+  AND deleted_at IS NULL
+  AND (email_verified_at IS NULL OR (disabled_at IS NULL AND unlinked_at IS NULL));
 
 -- name: SetPlayerPasswordResetChallenge :exec
 -- Mints a fresh reset code: per-code attempts restart, lifetime attempts and

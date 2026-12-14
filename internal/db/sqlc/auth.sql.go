@@ -281,13 +281,15 @@ const getPlayerPasswordResetState = `-- name: GetPlayerPasswordResetState :one
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
        password_reset_expires_at, password_reset_attempts,
        password_reset_lifetime_attempts, password_reset_locked_until,
-       password_reset_last_sent_at
+       password_reset_last_sent_at,
+       (email_verified_at IS NOT NULL)::boolean AS email_verified,
+       (signup_pending AND player_account_id IS NULL)::boolean AS signup_pending
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
-  AND deleted_at IS NULL AND disabled_at IS NULL AND unlinked_at IS NULL
-  AND email_verified_at IS NOT NULL
+  AND deleted_at IS NULL
+  AND (email_verified_at IS NULL OR (disabled_at IS NULL AND unlinked_at IS NULL))
 `
 
 type GetPlayerPasswordResetStateParams struct {
@@ -305,11 +307,15 @@ type GetPlayerPasswordResetStateRow struct {
 	PasswordResetLifetimeAttempts int32
 	PasswordResetLockedUntil      pgtype.Timestamptz
 	PasswordResetLastSentAt       pgtype.Timestamptz
+	EmailVerified                 bool
+	SignupPending                 bool
 }
 
 // Reset-request/confirm state read, keyed like login. Filters mirror
-// GetPlayerByEmail: disabled/unlinked players read as unknown. So does an
-// unverified email: nobody proved the address.
+// GetPlayerByEmail: disabled/unlinked players read as unknown. An unverified
+// row is included, also when disabled or unlinked: the reset code proves the
+// address, and confirm then gives the address to its owner (claimProvenEmail)
+// and never sets a password on a row that another player's session holds.
 func (q *Queries) GetPlayerPasswordResetState(ctx context.Context, arg GetPlayerPasswordResetStateParams) (GetPlayerPasswordResetStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerPasswordResetState, arg.ProjectID, arg.Email)
 	var i GetPlayerPasswordResetStateRow
@@ -323,6 +329,8 @@ func (q *Queries) GetPlayerPasswordResetState(ctx context.Context, arg GetPlayer
 		&i.PasswordResetLifetimeAttempts,
 		&i.PasswordResetLockedUntil,
 		&i.PasswordResetLastSentAt,
+		&i.EmailVerified,
+		&i.SignupPending,
 	)
 	return i, err
 }
@@ -485,6 +493,7 @@ const linkPlayerEmailCredentials = `-- name: LinkPlayerEmailCredentials :execrow
 UPDATE project_players
 SET email = $1,
     signup_pending = false,
+    password_reset_code_hash = NULL,
     password_hash = $2,
     email_verification_code_hash = $3,
     email_verification_salt = $4,

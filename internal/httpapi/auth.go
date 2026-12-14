@@ -381,50 +381,31 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			email := in.Body.Email
 			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
-			upsert := func() (sqlcgen.UpsertUnverifiedEmailPlayerRow, error) {
-				return q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
-					ProjectID:                  projectID,
-					ExternalID:                 externalID,
-					Email:                      &email,
-					PasswordHash:               hash,
-					EmailVerificationCodeHash:  codeHash,
-					EmailVerificationSalt:      salt,
-					EmailVerificationExpiresAt: expires,
-					ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
-				})
-			}
-			row, err := upsert()
+			row, err := q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
+				ProjectID:                  projectID,
+				ExternalID:                 externalID,
+				Email:                      &email,
+				PasswordHash:               hash,
+				EmailVerificationCodeHash:  codeHash,
+				EmailVerificationSalt:      salt,
+				EmailVerificationExpiresAt: expires,
+				ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
+			})
 			if errors.Is(err, pgx.ErrNoRows) {
+				// Nothing changed: signup proves nothing about the address,
+				// so it never touches a row it did not make. A pending signup
+				// inside its cooldown stays silent. An account, or an address
+				// that a player with a session set, gets the notice; its
+				// owner takes it back with a password reset.
 				st, serr := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
 					ProjectID: projectID, Email: &email,
 				})
 				if serr != nil && !errors.Is(serr, pgx.ErrNoRows) {
 					return fmt.Errorf("signup: read existing row: %w", serr)
 				}
-				// A player with a session set this address (link, profile
-				// change) and did not prove it. While its code is live the
-				// row is left alone, so signup cannot end a link in progress.
-				// After that the address is free again, so it cannot be held
-				// from its owner without end.
-				abandoned := serr == nil && !st.EmailVerifiedAt.Valid && !st.SignupPending &&
-					verifycode.Expired(st.EmailVerificationExpiresAt.Time, now)
-				if !abandoned {
-					// A pending signup inside its cooldown stays silent.
-					existingAccount = serr == nil && !st.SignupPending
-					inCooldown = !existingAccount
-					return nil
-				}
-				if _, err := q.DetachUnverifiedPlayerEmail(ctx, st.ID); err != nil {
-					return fmt.Errorf("signup: free abandoned email: %w", err)
-				}
-				if err := auditlog.Write(ctx, tx, 0, "auth.email_detached", strconv.FormatInt(st.ID, 10), nil); err != nil {
-					return err
-				}
-				row, err = upsert()
-				if errors.Is(err, pgx.ErrNoRows) {
-					inCooldown = true
-					return nil
-				}
+				existingAccount = serr == nil && !st.SignupPending
+				inCooldown = !existingAccount
+				return nil
 			}
 			if err != nil {
 				return fmt.Errorf("upsert player: %w", err)
@@ -456,7 +437,7 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				existing := mailer.Message{
 					From: d.MailFrom, To: []string{in.Body.Email},
 					Subject: "Your GG Scale account",
-					Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists.",
+					Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists. If you do not know the password, reset it.",
 				}
 				if err := d.Mailer.Send(ctx, existing); err != nil {
 					slog.Error("signup: existing-account mailer", "error", err)

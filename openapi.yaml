@@ -3941,7 +3941,7 @@ paths:
         - Authentication
   /v1/auth/password-reset/confirm:
     post:
-      description: Sets the new password and revokes every existing session and refresh token for the player. Wrong codes are capped per code and per lifetime; a rejected new password does not consume the code.
+      description: "Sets the new password and revokes every existing session and refresh token for the player. Wrong codes are capped per code and per lifetime; a rejected new password does not consume the code. For an address that is not verified yet, the code proves the address: a pending signup becomes verified, and an address that another player set moves to a new player with this password."
       operationId: confirmPasswordReset
       requestBody:
         content:

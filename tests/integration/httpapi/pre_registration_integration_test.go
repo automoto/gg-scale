@@ -275,9 +275,23 @@ func TestAuthSignup_should_not_detach_a_pending_link(t *testing.T) {
 	assert.Equal(t, playerID, out.PlayerID)
 }
 
+// resetPassword runs password reset request and confirm for email with the
+// code from the newest mail, and returns the status of the confirm.
+func resetPassword(t *testing.T, srvURL, apiKey string, rec *mailer.Recorder, email, newPassword string) int {
+	t.Helper()
+	resp, body := doJSON(t, http.MethodPost, srvURL+"/v1/auth/password-reset", apiKey,
+		map[string]string{"email": email})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
+	resp, _ = doJSON(t, http.MethodPost, srvURL+"/v1/auth/password-reset/confirm", apiKey,
+		map[string]string{"email": email, "code": code, "new_password": newPassword})
+	return resp.StatusCode
+}
+
 // An address that a player typed in and did not prove must not stay blocked
-// for its owner: once its code has expired, a signup gets the address.
-func TestAuthSignup_should_free_an_address_after_the_link_code_expired(t *testing.T) {
+// for its owner. The reset code proves the address: the owner gets a player
+// of their own, and the other row loses the address.
+func TestPasswordReset_should_give_a_linked_unproven_address_to_its_owner(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "linkfree")
 	srv, rec := newFullStackServer(t, c)
@@ -285,30 +299,24 @@ func TestAuthSignup_should_free_an_address_after_the_link_code_expired(t *testin
 	tok, squatterID := anonymousLoginWithID(t, srv.URL, "linkfree")
 	resp, body := linkEmail(t, srv.URL, "linkfree", tok, email, "squatter-password-1")
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	// A disabled row must not keep the address either.
 	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET email_verification_expires_at = now() - interval '1 minute' WHERE id = $1`, squatterID)
+		`UPDATE project_players SET disabled_at = now() WHERE id = $1`, squatterID)
 	require.NoError(t, err)
-	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "linkfree",
-		map[string]string{"email": email, "password": "victim-password-2"})
-	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 
-	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "linkfree",
-		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+	status := resetPassword(t, srv.URL, "linkfree", rec, email, "victim-password-2")
 
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-	var out struct {
-		PlayerID int64 `json:"player_id"`
-	}
-	require.NoError(t, json.Unmarshal(body, &out))
+	require.Equal(t, http.StatusNoContent, status)
+	owner := loginPlayer(t, srv.URL, "linkfree", email, "victim-password-2")
 	var squatterHasEmail bool
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT email IS NOT NULL FROM project_players WHERE id = $1`, squatterID).Scan(&squatterHasEmail))
-	assert.Equal(t, []any{true, false}, []any{out.PlayerID != squatterID, squatterHasEmail})
+	assert.Equal(t, []any{true, false}, []any{owner.PlayerID != squatterID, squatterHasEmail})
 }
 
-// The same after a profile email change, and the player who made the change
-// keeps the password of the account.
-func TestAuthSignup_should_free_an_address_after_the_profile_code_expired(t *testing.T) {
+// The same after a profile email change. The player who made the change keeps
+// the password of the account.
+func TestPasswordReset_should_give_a_changed_unproven_address_to_its_owner(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "patchfree")
 	srv, rec := newFullStackServer(t, c)
@@ -321,23 +329,59 @@ func TestAuthSignup_should_free_an_address_after_the_profile_code_expired(t *tes
 	resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "patchfree", squatter.AccessToken,
 		map[string]string{"email": email})
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
-	_, err = c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET email_verification_expires_at = now() - interval '1 minute' WHERE id = $1`,
-		squatter.PlayerID)
-	require.NoError(t, err)
-	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "patchfree",
-		map[string]string{"email": email, "password": "victim-password-2"})
-	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 
-	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "patchfree",
-		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+	status := resetPassword(t, srv.URL, "patchfree", rec, email, "victim-password-2")
 
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.Equal(t, http.StatusNoContent, status)
+	owner := loginPlayer(t, srv.URL, "patchfree", email, "victim-password-2")
 	var hasEmail, hasPassword bool
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT email IS NOT NULL, password_hash IS NOT NULL FROM project_players WHERE id = $1`,
 		squatter.PlayerID).Scan(&hasEmail, &hasPassword))
-	assert.Equal(t, []bool{false, true}, []bool{hasEmail, hasPassword})
+	assert.Equal(t, []any{true, false, true}, []any{owner.PlayerID != squatter.PlayerID, hasEmail, hasPassword})
+}
+
+// A reset code was mailed to the address the row had then. It must not count
+// as proof of an address that the player sets afterwards.
+func TestPasswordReset_should_refuse_a_code_from_before_an_email_change(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "resetbind")
+	srv, rec := newFullStackServer(t, c)
+	victim := "victim@example.test"
+	attacker := signupVerifiedPlayer(t, srv.URL, "resetbind", rec, "attacker@example.test", "attacker-password-1")
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "resetbind",
+		map[string]string{"email": "attacker@example.test"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET email_verification_last_sent_at = now() - interval '2 minutes' WHERE id = $1`,
+		attacker.PlayerID)
+	require.NoError(t, err)
+	resp, body = authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "resetbind", attacker.AccessToken,
+		map[string]string{"email": victim})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "resetbind",
+		map[string]string{"email": victim, "code": code, "new_password": "attacker-password-2"})
+
+	assert.Equal(t, []any{http.StatusBadRequest, false}, []any{resp.StatusCode, verifiedAt(t, c, victim)}, string(body))
+}
+
+// A pending signup can finish through a reset: the code proves the address,
+// and the new password replaces the one an earlier signup stored.
+func TestPasswordReset_should_verify_a_pending_signup(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "resetsignup")
+	srv, rec := newFullStackServer(t, c)
+	email := "owner@example.test"
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "resetsignup",
+		map[string]string{"email": email, "password": "other-password-1"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	status := resetPassword(t, srv.URL, "resetsignup", rec, email, "owner-password-2")
+
+	assert.Equal(t, []int{http.StatusNoContent, http.StatusUnauthorized, http.StatusOK},
+		[]int{status, loginStatus(t, srv.URL, "resetsignup", email, "other-password-1"), loginStatus(t, srv.URL, "resetsignup", email, "owner-password-2")})
 }
 
 // Spaces around an address are the same inbox: one row and one mail.
