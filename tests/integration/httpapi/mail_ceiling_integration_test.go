@@ -62,8 +62,16 @@ func TestMailCeiling_should_keep_202_on_sdk_reset_and_resend_when_a_send_is_refu
 		SET email_verification_last_sent_at = now() - interval '2 minutes' WHERE email = 'capped@example.test'`)
 	require.NoError(t, err)
 	email := map[string]string{"email": "capped@example.test"}
+	// A reset mails only a verified address, a resend only an unverified one.
+	setVerified := func(at string) {
+		_, err := c.bootstrapPool.Exec(context.Background(),
+			`UPDATE project_players SET email_verified_at = `+at+` WHERE email = 'capped@example.test'`)
+		require.NoError(t, err)
+	}
 
+	setVerified("now()")
 	reset, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "mail-cap", email)
+	setVerified("NULL")
 	resend, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify/resend", "mail-cap", email)
 
 	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted, 1, 2},

@@ -4043,7 +4043,7 @@ paths:
         - Authentication
   /v1/auth/verify:
     post:
-      description: Completes email verification. Send the code from the verification email and the password that was set at signup or link. A wrong code and a wrong password get the same 400, and both count against the same attempt limit.
+      description: Completes email verification. Send the code from the verification email and the password. After a signup, this password becomes the password of the player. After a link or a profile email change, it must be the password that the player already has. A wrong code and a wrong password get the same 400, and both count against the same attempt limit.
       operationId: authVerify
       requestBody:
         content:

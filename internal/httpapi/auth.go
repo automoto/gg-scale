@@ -83,9 +83,8 @@ type signupRequest struct {
 type verifyRequest struct {
 	Email string `json:"email" minLength:"1" example:"player@example.com"`
 	Code  string `json:"code" minLength:"1" example:"482913"`
-	// Password is the one set at signup or link. Verify checks it against the
-	// pending row, so the emailed code alone cannot promote a password that
-	// someone else set (pre-registration account takeover).
+	// Password becomes the player's password after a signup. After a link or
+	// a profile email change it must match the password the player has.
 	Password string `json:"password" minLength:"1" example:"correct-horse-battery-staple"`
 }
 
@@ -169,7 +168,9 @@ func registerAuthPasswordRoutes(api huma.API, d Deps) {
 		Path:        "/v1/auth/verify",
 		Summary:     "Verify an email address with a code",
 		Description: "Completes email verification. Send the code from the verification " +
-			"email and the password that was set at signup or link. A wrong code " +
+			"email and the password. After a signup, this password becomes the " +
+			"password of the player. After a link or a profile email change, it " +
+			"must be the password that the player already has. A wrong code " +
 			"and a wrong password get the same 400, and both count against the " +
 			"same attempt limit.",
 		Tags:     []string{"Authentication"},
@@ -365,6 +366,7 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			playerID        int64
 			inserted        bool
 			existingAccount bool
+			inCooldown      bool
 		)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
@@ -374,35 +376,41 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			email := in.Body.Email
 			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
-			// Upsert: a new row, or a refreshed password + code on an existing
-			// UNVERIFIED row. A verified row is left untouched and returns no
-			// row, so a duplicate signup can never overwrite a real account's
-			// password (pre-registration account takeover, AUTH-1). Because
-			// verification still needs the emailed code, only the address
-			// owner can promote the password they set.
-			row, err := q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
-				ProjectID:                  projectID,
-				ExternalID:                 externalID,
-				Email:                      &email,
-				PasswordHash:               hash,
-				EmailVerificationCodeHash:  codeHash,
-				EmailVerificationSalt:      salt,
-				EmailVerificationExpiresAt: expires,
-			})
+			upsert := func() (sqlcgen.UpsertUnverifiedEmailPlayerRow, error) {
+				return q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
+					ProjectID:                  projectID,
+					ExternalID:                 externalID,
+					Email:                      &email,
+					PasswordHash:               hash,
+					EmailVerificationCodeHash:  codeHash,
+					EmailVerificationSalt:      salt,
+					EmailVerificationExpiresAt: expires,
+					ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
+				})
+			}
+			row, err := upsert()
 			if errors.Is(err, pgx.ErrNoRows) {
-				// The email belongs to a verified account, or to a pending row
-				// that /v1/auth/link made for a player with a session. Nothing
-				// changed; the owner gets the "account exists" notice.
-				existingAccount = true
-				return nil
+				var free bool
+				free, existingAccount, err = freeUnprovenEmail(ctx, tx, projectID, email)
+				if err != nil {
+					return err
+				}
+				if !free {
+					inCooldown = !existingAccount
+					return nil
+				}
+				row, err = upsert()
+				if errors.Is(err, pgx.ErrNoRows) {
+					// A parallel signup took the address first.
+					inCooldown = true
+					return nil
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("upsert player: %w", err)
 			}
 			playerID, inserted = row.ID, row.Inserted
-			// A new player consumes a quota slot; refreshing an existing
-			// unverified row does not. Check and reserve only on insert, so
-			// the over-quota rejection rolls back the row we just created.
+			// Only a new row takes a quota slot.
 			if inserted {
 				if err := checkPlayerQuotaSnapshot(qc); err != nil {
 					return err
@@ -443,17 +451,16 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			return nil, nil
 		}
+		if inCooldown {
+			// The pending signup keeps its code; /v1/auth/verify/resend
+			// mints a new one.
+			return nil, nil
+		}
 		if inserted {
 			d.Metrics.Signup(observability.SignupPlayer)
 		}
 
-		// A brand-new signup always gets its verification code. A duplicate
-		// signup that refreshed an existing unverified row is throttled per
-		// recipient (the same cooldown the duplicate-account notice uses), so
-		// repeated duplicate POSTs can't flood an address with code emails.
-		// The row is overwritten either way; a throttled sender can resend.
-		sendCode := inserted || noticeThrottleAllows(ctx, d, projectID, in.Body.Email)
-		if d.Mailer != nil && sendCode {
+		if d.Mailer != nil {
 			msg := mailer.Message{
 				From: d.MailFrom, To: []string{in.Body.Email},
 				Subject: mailerVerifySubject,
@@ -611,17 +618,23 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			if lockedAfterAttempt || badCode {
 				return nil
 			}
-			// The code proves control of the email; the password proves the
-			// caller set the credential this row holds. Without this check a
-			// victim who types an attacker's code would promote the attacker's
-			// password (AUTH-1). A mismatch is a bad code: it commits so the
-			// attempt reserved above stays spent and the lockout still applies.
-			// A NULL hash (anonymous row) never matches.
-			if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
+			var newHash []byte
+			if row.SignupPending {
+				// Any caller can sign up for an address, so the stored
+				// password proves nothing. The code is the proof: the
+				// password sent with it becomes the password (AUTH-1).
+				if newHash, err = bcrypt.GenerateFromPassword([]byte(in.Body.Password), bcryptCost); err != nil {
+					return fmt.Errorf("verify: bcrypt: %w", err)
+				}
+			} else if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
+				// The row has a session (link, profile change): only the
+				// player who set its password may verify it. The mismatch
+				// commits, so the attempt stays spent. A NULL hash never
+				// matches.
 				badCode = true
 				return nil
 			}
-			if err := q.MarkPlayerVerified(ctx, row.ID); err != nil {
+			if err := q.MarkPlayerVerified(ctx, sqlcgen.MarkPlayerVerifiedParams{ID: row.ID, PasswordHash: newHash}); err != nil {
 				return err
 			}
 			// A proven email also links the global account layer (display
@@ -1132,6 +1145,37 @@ func checkPlayerQuotaSnapshot(qc sqlcgen.GetTenantQuotaContextRow) error {
 		return err
 	}
 	return limits.CheckPlayers(qc.PlayerCount)
+}
+
+// freeUnprovenEmail runs when signup found the address on a row it may not
+// refresh. An unproven address on a row that signup did not make (link,
+// profile change) is taken off that row, so signup can make its own player:
+// that row has a session, and a verify would give the session the account.
+// free is false for a verified account (existing) and for a pending signup
+// inside its cooldown.
+func freeUnprovenEmail(ctx context.Context, tx pgx.Tx, projectID int64, email string) (free, existing bool, err error) {
+	q := sqlcgen.New(tx)
+	st, err := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
+		ProjectID: projectID, Email: &email,
+	})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, false, nil
+	case err != nil:
+		return false, false, fmt.Errorf("signup: read pending row: %w", err)
+	case st.EmailVerifiedAt.Valid:
+		return false, true, nil
+	case st.SignupPending:
+		return false, false, nil
+	}
+	n, err := q.DetachUnverifiedPlayerEmail(ctx, st.ID)
+	if err != nil {
+		return false, false, fmt.Errorf("signup: detach email: %w", err)
+	}
+	if n == 0 {
+		return false, true, nil
+	}
+	return true, false, auditlog.Write(ctx, tx, 0, "auth.email_detached", strconv.FormatInt(st.ID, 10), nil)
 }
 
 // deleteUndeliveredEmailPlayer removes a new player whose verification email

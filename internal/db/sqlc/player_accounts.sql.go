@@ -14,6 +14,7 @@ import (
 const bindPlayerLinkedEmail = `-- name: BindPlayerLinkedEmail :execrows
 UPDATE project_players
 SET email = $1,
+    signup_pending = false,
     email_verified_at = now(),
     player_account_id = $2,
     unlinked_at = NULL
@@ -288,6 +289,7 @@ const detachUnverifiedPlayerEmail = `-- name: DetachUnverifiedPlayerEmail :execr
 
 UPDATE project_players
 SET email                         = NULL,
+    signup_pending                = false,
     password_hash                 = NULL,
     email_verification_code_hash  = NULL,
     email_verification_salt       = NULL,

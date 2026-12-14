@@ -121,20 +121,48 @@ func verifiedAt(t *testing.T, c *cluster, email string) bool {
 
 // AUTH-1 residual: a victim who never signs up, but types the code that an
 // attacker's signup mailed to them, must not verify the attacker's password.
-func TestAuthVerify_should_refuse_the_attackers_code_with_the_victims_password(t *testing.T) {
+// The password sent with the code is the one that counts.
+func TestAuthVerify_should_set_the_password_sent_with_the_code_after_a_signup(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "residual")
 	srv, rec := newFullStackServer(t, c)
 	email := "victim@example.test"
-
+	attackerPW, victimPW := "attacker-password-1", "victim-password-2"
 	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "residual",
-		map[string]string{"email": email, "password": "attacker-password-1"})
+		map[string]string{"email": email, "password": attackerPW})
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "residual",
-		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": victimPW})
 
-	assert.Equal(t, []any{http.StatusBadRequest, false}, []any{resp.StatusCode, verifiedAt(t, c, email)}, string(body))
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	assert.Equal(t, []int{http.StatusUnauthorized, http.StatusOK},
+		[]int{loginStatus(t, srv.URL, "residual", email, attackerPW), loginStatus(t, srv.URL, "residual", email, victimPW)})
+}
+
+// A second signup by another caller must not stop the owner of the address:
+// the owner's code and password still verify, and the other password is gone.
+func TestAuthSignup_should_not_let_a_second_caller_block_a_pending_signup(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "rewrite")
+	srv, rec := newFullStackServer(t, c)
+	email := "owner@example.test"
+	ownerPW, otherPW := "owner-password-1", "other-password-2"
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "rewrite",
+		map[string]string{"email": email, "password": ownerPW})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	ownerCode, mails := latestVerifyCode(t, rec), len(rec.Sent)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "rewrite",
+		map[string]string{"email": email, "password": otherPW})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	require.Equal(t, mails, len(rec.Sent), "a signup inside the cooldown must not mail")
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "rewrite",
+		map[string]string{"email": email, "code": ownerCode, "password": ownerPW})
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	assert.Equal(t, []int{http.StatusOK, http.StatusUnauthorized},
+		[]int{loginStatus(t, srv.URL, "rewrite", email, ownerPW), loginStatus(t, srv.URL, "rewrite", email, otherPW)})
 }
 
 // The password is required: a code alone no longer verifies.
@@ -153,16 +181,16 @@ func TestAuthVerify_should_refuse_a_request_without_a_password(t *testing.T) {
 	assert.Equal(t, []any{http.StatusUnprocessableEntity, false}, []any{resp.StatusCode, verifiedAt(t, c, email)}, string(body))
 }
 
-// A wrong password after a correct code spends the code's attempt budget, so
-// a held code cannot be used to guess passwords: once the budget is gone, even
-// the right password is refused.
+// On a linked row, a wrong password after a correct code spends the code's
+// attempt budget, so a held code cannot be used to guess the password: once
+// the budget is gone, even the right password is refused.
 func TestAuthVerify_should_lock_after_repeated_wrong_passwords(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "wrongpass")
 	srv, rec := newFullStackServer(t, c)
 	email := "guess@example.test"
-	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "wrongpass",
-		map[string]string{"email": email, "password": "owner-password-1"})
+	tok, _ := anonymousLoginWithID(t, srv.URL, "wrongpass")
+	resp, body := linkEmail(t, srv.URL, "wrongpass", tok, email, "owner-password-1")
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 	code := latestVerifyCode(t, rec)
 	for i := 0; i < 5; i++ {
@@ -199,6 +227,39 @@ func TestAuthSignup_should_not_take_over_a_linked_pending_row(t *testing.T) {
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT email_verified_at IS NOT NULL FROM project_players WHERE id = $1`, attackerID).Scan(&attackerRowVerified))
 	assert.False(t, attackerRowVerified, "the attacker's session now owns a verified account for the victim's email")
+	assert.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "linksquat", email, "victim-password-2"),
+		"the squat must not keep the address from its owner")
+}
+
+// PATCH /v1/profile puts an unproven address on a row that signup made and
+// that now has a session. A later signup for that address must get its own
+// player.
+func TestAuthSignup_should_not_take_over_a_row_that_changed_its_email(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "patchsquat")
+	srv, rec := newFullStackServer(t, c)
+	email := "victim@example.test"
+	attacker := signupVerifiedPlayer(t, srv.URL, "patchsquat", rec, "attacker@example.test", "attacker-password-1")
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET email_verification_last_sent_at = now() - interval '2 minutes' WHERE id = $1`,
+		attacker.PlayerID)
+	require.NoError(t, err)
+	resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "patchsquat", attacker.AccessToken,
+		map[string]string{"email": email})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "patchsquat",
+		map[string]string{"email": email, "password": "victim-password-2"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "patchsquat",
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var out struct {
+		PlayerID int64 `json:"player_id"`
+	}
+	require.NoError(t, json.Unmarshal(body, &out))
+	assert.NotEqual(t, attacker.PlayerID, out.PlayerID, "the victim verified the attacker's player")
 }
 
 // The "account already exists" notice for a verified account is throttled per
@@ -258,9 +319,6 @@ func customTokenLogin(t *testing.T, baseURL, apiKey string, priv ed25519.Private
 // linked must not be refreshed by a later signup: the victim's verify would
 // then give that player's sign-in the victim's verified account.
 func TestAuthSignup_should_not_take_over_a_pending_row_linked_by_a_custom_token_player(t *testing.T) {
-	t.Skip("known gap: signup tells its own pending rows by the user_ prefix of external_id, " +
-		"which a custom-token id can also have. The fix must record how the pending row was made. " +
-		"Fails today; remove this skip with the fix.")
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "ctsquat")
 	priv := seedCustomTokenKey(t, c, tenantID)
@@ -286,8 +344,6 @@ func TestAuthSignup_should_not_take_over_a_pending_row_linked_by_a_custom_token_
 // linked must not become the victim's account when the victim follows the
 // "account exists" notice: reset the password, then verify.
 func TestAuthVerify_should_not_promote_a_linked_pending_row_after_a_password_reset(t *testing.T) {
-	t.Skip("known gap: password reset sets the victim's password on an unverified row that " +
-		"/v1/auth/link made, and verify then accepts it. Fails today; remove this skip with the fix.")
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "resetsquat")
 	priv := seedCustomTokenKey(t, c, tenantID)

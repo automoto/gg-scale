@@ -206,32 +206,34 @@ func TestVerify_correct_code_rejected_once_attempts_exhausted(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, string(body))
 }
 
-// TestSignup_duplicate_email_is_throttled covers finding #2: the email sent on
-// a duplicate signup must be rate-limited per recipient, so a hostile caller
-// can't weaponise repeated duplicate POSTs into an email flood against a known
-// address. For an unverified row a duplicate signup refreshes it and mails a
-// fresh verification code; that code email is throttled by the same cooldown.
+// TestSignup_duplicate_email_is_throttled covers finding #2: a hostile caller
+// must not turn repeated duplicate signups into an email flood against a known
+// address. The first signup's mail starts the cooldown; a duplicate mails a
+// new code only after it.
 func TestSignup_duplicate_email_is_throttled(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
 	srv, rec := newFullStackServer(t, c)
-
 	const email = "flood@example.com"
-	// Initial signup creates the account and sends the verify-code email.
-	resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "k",
-		map[string]string{"email": email, "password": "supersecret"})
-	require.Equal(t, http.StatusAccepted, resp.StatusCode)
-	initial := len(rec.Sent)
-
-	// Two duplicate signups inside the cooldown: the first sends a refreshed
-	// code, the second must be suppressed.
-	for i := 0; i < 2; i++ {
-		resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "k",
+	signup := func() {
+		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "k",
 			map[string]string{"email": email, "password": "supersecret"})
 		require.Equal(t, http.StatusAccepted, resp.StatusCode)
 	}
+	signup()
+	initial := len(rec.Sent)
 
-	assert.Equal(t, 1, len(rec.Sent)-initial, "duplicate-signup email must be throttled to one per cooldown")
+	signup()
+	signup()
+	inCooldown := len(rec.Sent) - initial
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET email_verification_last_sent_at = now() - interval '16 minutes' WHERE email = $1`, email)
+	require.NoError(t, err)
+	signup()
+	signup()
+
+	assert.Equal(t, []int{0, 1}, []int{inCooldown, len(rec.Sent) - initial - inCooldown},
+		"mails inside the cooldown, then after it")
 }
 
 // TestRefresh_reuse_of_rotated_token_revokes_all_sessions covers finding #3:

@@ -253,6 +253,7 @@ WHERE player_account_id = sqlc.arg(player_account_id)
 -- id and data. 0 rows = the row was verified or deleted meanwhile.
 UPDATE project_players
 SET email                         = NULL,
+    signup_pending                = false,
     password_hash                 = NULL,
     email_verification_code_hash  = NULL,
     email_verification_salt       = NULL,
@@ -304,6 +305,7 @@ WHERE id = sqlc.arg(id)
 --     replace (and re-mark verified) their real email.
 UPDATE project_players
 SET email = sqlc.arg(email),
+    signup_pending = false,
     email_verified_at = now(),
     player_account_id = sqlc.arg(player_account_id),
     unlinked_at = NULL

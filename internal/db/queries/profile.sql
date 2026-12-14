@@ -33,6 +33,7 @@ WHERE id = sqlc.arg('id')
 -- verify flow (handler clears email_verified_at).
 UPDATE project_players
 SET email                           = $2,
+    signup_pending                  = false,
     email_verified_at               = NULL,
     email_verification_code_hash    = $3,
     email_verification_salt         = $4,

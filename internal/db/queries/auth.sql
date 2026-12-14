@@ -8,42 +8,35 @@ VALUES (
 RETURNING id, external_id, created_at;
 
 -- name: UpsertUnverifiedEmailPlayer :one
--- Create a new email player, or refresh an existing UNVERIFIED row for this
--- (tenant, project, email) with the new signup's password and verification
--- challenge. The most recent signup owns the pending credential, and because
--- verification still requires the emailed code (which only the address owner
--- receives), a party who pre-registers someone else's email cannot have their
--- password promoted when the real owner signs up and verifies.
---
--- A VERIFIED row is a real account: the DO UPDATE's WHERE leaves it untouched
--- and returns no row, so a duplicate signup can never overwrite a verified
--- user's password. Only a pending row that signup itself created (external_id
--- 'user_…') is refreshed. A row that /v1/auth/link made pending belongs to an
--- anonymous, Steam or custom-token player that already holds a session;
--- refreshing it would let the victim's verify hand that session a verified
--- account. Such a row is left untouched and returns no row too.
--- external_id is kept on refresh so the player id is stable.
--- The lifetime attempt count and lockout survive (as on resend), so a fresh
--- signup cannot reset the brute-force budget; only the per-code attempts reset.
+-- Create a pending email player, or mint a new code for a pending row that
+-- signup itself made, once the cooldown has passed. No row: the address is
+-- verified, is pending on a row that has a session (link, profile change), or
+-- is inside the cooldown. The password of a pending row is not replaced here;
+-- verify sets it (MarkPlayerVerified).
 INSERT INTO project_players (
     tenant_id, project_id, external_id, email, password_hash,
     email_verification_code_hash, email_verification_salt,
-    email_verification_expires_at, email_verification_last_sent_at
+    email_verification_expires_at, email_verification_last_sent_at,
+    signup_pending
 )
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3, $4, $5, $6, $7, now()
+    sqlc.arg(project_id), sqlc.arg(external_id), sqlc.arg(email),
+    sqlc.arg(password_hash), sqlc.arg(email_verification_code_hash),
+    sqlc.arg(email_verification_salt),
+    sqlc.arg(email_verification_expires_at), now(), true
 )
 ON CONFLICT (tenant_id, project_id, email) WHERE email IS NOT NULL AND deleted_at IS NULL
 DO UPDATE SET
-    password_hash                   = EXCLUDED.password_hash,
     email_verification_code_hash    = EXCLUDED.email_verification_code_hash,
     email_verification_salt         = EXCLUDED.email_verification_salt,
     email_verification_expires_at   = EXCLUDED.email_verification_expires_at,
     email_verification_attempts     = 0,
     email_verification_last_sent_at = now()
-WHERE project_players.email_verified_at IS NULL
-  AND starts_with(project_players.external_id, 'user_')
+WHERE project_players.signup_pending
+  AND project_players.email_verified_at IS NULL
+  AND (project_players.email_verification_last_sent_at IS NULL
+       OR project_players.email_verification_last_sent_at <= sqlc.arg(resend_before)::timestamptz)
 RETURNING id, (xmax = 0) AS inserted;
 
 -- name: DeleteUndeliveredEmailPlayer :execrows
@@ -69,12 +62,11 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND unlinked_at IS NULL;
 
 -- name: GetPlayerVerificationState :one
--- password_hash lets verify check that the caller knows the password the
--- pending row holds, so an emailed code alone cannot promote a password
--- someone else set (pre-registration takeover).
+-- verify compares password_hash unless signup_pending is set.
 SELECT
     id,
     password_hash,
+    signup_pending,
     email_verified_at,
     email_verification_code_hash,
     email_verification_salt,
@@ -119,9 +111,13 @@ RETURNING email_verification_attempts, email_verification_lifetime_attempts;
 
 -- name: MarkPlayerVerified :exec
 -- A proven verification also restarts the lifetime budget and drops any
--- lockout, mirroring CompletePlayerPasswordReset.
+-- lockout, mirroring CompletePlayerPasswordReset. password_hash is set for a
+-- signup_pending row only: the code is the proof there, so the password sent
+-- with it replaces what any earlier signup stored.
 UPDATE project_players
 SET email_verified_at                    = now(),
+    signup_pending                       = false,
+    password_hash                        = COALESCE(sqlc.narg(password_hash)::bytea, password_hash),
     email_verification_code_hash         = NULL,
     email_verification_salt              = NULL,
     email_verification_expires_at        = NULL,
@@ -129,7 +125,7 @@ SET email_verified_at                    = now(),
     email_verification_lifetime_attempts = 0,
     email_verification_locked_until      = NULL
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1;
+  AND id = sqlc.arg(id);
 
 -- name: ClearPlayerVerificationLock :exec
 -- The ClearPlayerPasswordResetLock twin for email verification.
@@ -217,6 +213,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- email unique index rejects an address another player uses.
 UPDATE project_players
 SET email = sqlc.arg(email),
+    signup_pending = false,
     password_hash = sqlc.arg(password_hash),
     email_verification_code_hash = sqlc.arg(email_verification_code_hash),
     email_verification_salt = sqlc.arg(email_verification_salt),
@@ -261,7 +258,9 @@ RETURNING id, (xmax = 0) AS inserted;
 
 -- name: GetPlayerPasswordResetState :one
 -- Reset-request/confirm state read, keyed like login. Filters mirror
--- GetPlayerByEmail: disabled/unlinked players read as unknown.
+-- GetPlayerByEmail: disabled/unlinked players read as unknown. So does an
+-- unverified email: a reset must not put a password on a row whose address
+-- nobody proved.
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
        password_reset_expires_at, password_reset_attempts,
        password_reset_lifetime_attempts, password_reset_locked_until,
@@ -270,7 +269,8 @@ FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND email = sqlc.arg(email)
-  AND deleted_at IS NULL AND disabled_at IS NULL AND unlinked_at IS NULL;
+  AND deleted_at IS NULL AND disabled_at IS NULL AND unlinked_at IS NULL
+  AND email_verified_at IS NOT NULL;
 
 -- name: SetPlayerPasswordResetChallenge :exec
 -- Mints a fresh reset code: per-code attempts restart, lifetime attempts and
