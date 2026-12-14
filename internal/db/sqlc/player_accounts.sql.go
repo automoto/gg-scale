@@ -284,6 +284,37 @@ func (q *Queries) DeleteUndeliveredPlayerAccount(ctx context.Context, arg Delete
 	return result.RowsAffected(), nil
 }
 
+const detachUnverifiedPlayerEmail = `-- name: DetachUnverifiedPlayerEmail :execrows
+
+UPDATE project_players
+SET email                         = NULL,
+    password_hash                 = NULL,
+    email_verification_code_hash  = NULL,
+    email_verification_salt       = NULL,
+    email_verification_expires_at = NULL
+WHERE id = $1
+  AND tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND email_verified_at IS NULL
+  AND deleted_at IS NULL
+`
+
+// ListPlayerAccountLinkedProjects is intentionally NOT a sqlc query: it reads
+// the SECURITY DEFINER player_account_linked_projects(uuid) table-function,
+// which sqlc's analyzer can't resolve column types for. It is called via raw
+// tx.Query in internal/players (same approach as project_player_tenant).
+// Tenant-scoped: takes a never-proven email (and the password and pending
+// verification code set with it) off a player, so an invite for that email
+// creates a fresh player for the invitee instead of linking a row that
+// someone else may have squatted through /v1/auth/link. The player keeps its
+// id and data. 0 rows = the row was verified or deleted meanwhile.
+func (q *Queries) DetachUnverifiedPlayerEmail(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, detachUnverifiedPlayerEmail, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const findVerifiedAccountIDByEmail = `-- name: FindVerifiedAccountIDByEmail :one
 SELECT id FROM player_accounts WHERE email = $1 AND email_verified_at IS NOT NULL
 `
@@ -517,7 +548,7 @@ func (q *Queries) GetPlayerAccountVerificationState(ctx context.Context, id pgty
 }
 
 const getPlayerForAccountLink = `-- name: GetPlayerForAccountLink :one
-SELECT id, player_account_id
+SELECT id, player_account_id, (email_verified_at IS NOT NULL)::boolean AS email_verified
 FROM project_players
 WHERE project_id = $1
   AND email = $2
@@ -532,14 +563,16 @@ type GetPlayerForAccountLinkParams struct {
 type GetPlayerForAccountLinkRow struct {
 	ID              int64
 	PlayerAccountID pgtype.UUID
+	EmailVerified   bool
 }
 
 // Tenant-scoped: finds an existing (possibly unlinked) player by project +
 // email so a public-join / invite can link it instead of creating a duplicate.
+// email_verified tells a proven email apart from one a player only typed in.
 func (q *Queries) GetPlayerForAccountLink(ctx context.Context, arg GetPlayerForAccountLinkParams) (GetPlayerForAccountLinkRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerForAccountLink, arg.ProjectID, arg.Email)
 	var i GetPlayerForAccountLinkRow
-	err := row.Scan(&i.ID, &i.PlayerAccountID)
+	err := row.Scan(&i.ID, &i.PlayerAccountID, &i.EmailVerified)
 	return i, err
 }
 
@@ -559,7 +592,6 @@ func (q *Queries) InvalidatePlayerAccountPasswordResets(ctx context.Context, pla
 }
 
 const linkPlayerToAccount = `-- name: LinkPlayerToAccount :exec
-
 UPDATE project_players
 SET player_account_id = $1,
     unlinked_at = NULL
@@ -572,10 +604,6 @@ type LinkPlayerToAccountParams struct {
 	ID              int64
 }
 
-// ListPlayerAccountLinkedProjects is intentionally NOT a sqlc query: it reads
-// the SECURITY DEFINER player_account_linked_projects(uuid) table-function,
-// which sqlc's analyzer can't resolve column types for. It is called via raw
-// tx.Query in internal/players (same approach as project_player_tenant).
 // Tenant-scoped (run under Pool.Q with app.tenant_id set): attaches a
 // per-project player to a global account. Guarded by RLS on project_players.
 // Clears unlinked_at: a re-invite restores an unlinked player's access.
