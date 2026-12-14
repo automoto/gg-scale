@@ -147,6 +147,7 @@ func TestLoadRelay_should_default_abuse_limits(t *testing.T) {
 }
 
 func TestLoad_should_default_relay_abuse_limits_and_leave_tenant_cap_credentials_off(t *testing.T) {
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()

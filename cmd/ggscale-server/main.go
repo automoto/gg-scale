@@ -141,7 +141,7 @@ func runMigrateCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load()
+	cfg, err := config.LoadMigrate()
 	if err != nil {
 		return err
 	}

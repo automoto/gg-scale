@@ -55,7 +55,8 @@ func (c *Config) Validate() error {
 		c.checkBilling,
 		c.checkSSO,
 		c.checkTurnstile,
-		c.checkProductionPosture,
+		c.checkProductionPostureHint,
+		c.checkDevBind,
 		c.checkAgonesAuth,
 	}
 	for _, check := range checks {
@@ -270,6 +271,46 @@ func (c *Config) checkSSO() error {
 		}
 	}
 	return nil
+}
+
+// checkProductionPostureHint runs checkProductionPosture and, on failure,
+// says how to opt into the dev posture: ENV defaults to production, so a
+// first local run without ENV fails here.
+func (c *Config) checkProductionPostureHint() error {
+	if err := c.checkProductionPosture(); err != nil {
+		return fmt.Errorf("%w (ENV defaults to production; for local or staging testing set ENV=dev)", err)
+	}
+	return nil
+}
+
+// checkDevBind refuses a non-production server on a non-loopback address.
+// The dev posture skips the production hardening (CORS, cookie Secure flag,
+// /metrics token, keys from the environment), so it must not face a network
+// unless the operator opts in with ALLOW_INSECURE_DEV_BIND.
+func (c *Config) checkDevBind() error {
+	if c.IsProduction() || c.AllowInsecureDevBind || c.HTTPAddr == "" {
+		return nil
+	}
+	if isLoopbackAddr(c.HTTPAddr) {
+		return nil
+	}
+	return fmt.Errorf("ENV=%s is an insecure development posture and HTTP_ADDR %q is not a loopback address; "+
+		"bind to 127.0.0.1, set ENV=production, or set ALLOW_INSECURE_DEV_BIND=true for a local container stack",
+		c.Env, c.HTTPAddr)
+}
+
+// isLoopbackAddr reports whether a listen address binds only the loopback
+// interface. An empty host (":8080") binds every interface.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // checkProductionPosture enforces the hardening required when Env is prod.

@@ -64,10 +64,13 @@ services:
       DATABASE_URL: postgres://ggscale:ggscale@postgres:5432/ggscale?sslmode=disable
       HTTP_ADDR: ":8080"
       LOG_LEVEL: info
-      # ENV=dev so the production cross-validation (CORS, secure cookies,
-      # JWT key, digest pinning) doesn't refuse to start the local stack.
-      # Production deployments set ENV=production via their own manifest.
+      # ENV defaults to production. This dev stack opts out of the production
+      # checks (CORS, secure cookies, JWT key, digest pinning). The server binds
+      # every interface inside the container, so it also needs
+      # ALLOW_INSECURE_DEV_BIND; the port below is published on 127.0.0.1 only.
+      # Production deployments leave ENV unset or set ENV=production.
       ENV: dev
+      ALLOW_INSECURE_DEV_BIND: "true"
       MAIL_PROVIDER: smtp
       SMTP_ADDR: "mailpit:1025"
       # Mailpit speaks plain SMTP in the dev stack; turn TLS off locally.
@@ -80,7 +83,7 @@ services:
     volumes:
       - ./data:/run/ggscale
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     logging: *default-logging
 
   mailpit:

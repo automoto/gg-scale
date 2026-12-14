@@ -67,6 +67,28 @@ func fieldMetasOf(t reflect.Type) []fieldMeta {
 // Load reads the environment and returns a populated Config or an error if
 // any required variable is missing or any value is invalid.
 func Load() (*Config, error) {
+	cfg, err := parse()
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// LoadMigrate reads the configuration for the migrate subcommand. It parses
+// and checks field formats like Load, but skips Validate: a migrate version or
+// force run serves no traffic, so it must not need the production serving
+// settings (CORS, cookies, signing keys) that Load enforces now that ENV
+// defaults to production. It reads only the database URLs, the migrations
+// directory and the log level.
+func LoadMigrate() (*Config, error) {
+	return parse()
+}
+
+// parse builds a Config from the environment and checks each field's format.
+func parse() (*Config, error) {
 	envMap, err := buildEnvironment()
 	if err != nil {
 		return nil, err
@@ -80,9 +102,6 @@ func Load() (*Config, error) {
 	}
 	cfg.normalize()
 	if err := cfg.checkFields(); err != nil {
-		return nil, err
-	}
-	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return cfg, nil

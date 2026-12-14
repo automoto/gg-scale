@@ -14,7 +14,7 @@ import (
 )
 
 func TestLoad_returns_error_when_required_var_missing(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 
 	_, err := config.Load()
 
@@ -23,7 +23,7 @@ func TestLoad_returns_error_when_required_var_missing(t *testing.T) {
 }
 
 func TestLoad_uses_defaults_when_optional_vars_missing(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -31,7 +31,6 @@ func TestLoad_uses_defaults_when_optional_vars_missing(t *testing.T) {
 
 	assert.Equal(t, ":8080", cfg.HTTPAddr)
 	assert.Equal(t, "info", cfg.LogLevel)
-	assert.Equal(t, "dev", cfg.Env)
 	assert.Equal(t, "local", cfg.AppRegion)
 	assert.True(t, cfg.ControlPanelEnabled)
 	assert.Empty(t, cfg.ControlPanelBootstrapTokenFile)
@@ -45,7 +44,7 @@ func TestLoad_uses_defaults_when_optional_vars_missing(t *testing.T) {
 }
 
 func TestLoad_allows_session_epoch_cache_to_be_disabled(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("SESSION_EPOCH_CACHE_TTL", "0s")
 
@@ -56,7 +55,7 @@ func TestLoad_allows_session_epoch_cache_to_be_disabled(t *testing.T) {
 }
 
 func TestLoad_feature_switches_parse_true(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("FEATURE_FLEET_ENABLED", "true")
 	t.Setenv("FEATURE_P2P_RELAY_ENABLED", "true")
@@ -91,7 +90,7 @@ func TestLoad_overrides_defaults_when_vars_set(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.envVar, func(t *testing.T) {
-			clearEnv(t)
+			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")
 			t.Setenv(c.envVar, c.value)
 
@@ -104,7 +103,7 @@ func TestLoad_overrides_defaults_when_vars_set(t *testing.T) {
 }
 
 func TestLoad_parses_trusted_proxy_cidrs(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("TRUSTED_PROXY_CIDRS", "10.0.0.0/8, 192.0.2.0/24")
 
@@ -115,7 +114,7 @@ func TestLoad_parses_trusted_proxy_cidrs(t *testing.T) {
 }
 
 func TestLoad_rejects_invalid_trusted_proxy_cidr(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("TRUSTED_PROXY_CIDRS", "not-a-cidr")
 
@@ -126,7 +125,7 @@ func TestLoad_rejects_invalid_trusted_proxy_cidr(t *testing.T) {
 }
 
 func TestLoad_rejects_blank_app_region(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("APP_REGION", " ")
 
@@ -135,7 +134,7 @@ func TestLoad_rejects_blank_app_region(t *testing.T) {
 }
 
 func TestLoad_reads_DATABASE_URL_FILE_when_set(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "db_url")
 	require.NoError(t, os.WriteFile(path, []byte("postgres://localhost/from-file\n"), 0o600))
@@ -148,7 +147,7 @@ func TestLoad_reads_DATABASE_URL_FILE_when_set(t *testing.T) {
 }
 
 func TestLoad_FILE_wins_over_plain_env(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "db_url")
 	require.NoError(t, os.WriteFile(path, []byte("postgres://localhost/from-file"), 0o600))
@@ -162,7 +161,7 @@ func TestLoad_FILE_wins_over_plain_env(t *testing.T) {
 }
 
 func TestLoad_returns_error_when_FILE_path_is_unreadable(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL_FILE", "/nonexistent/path/to/secret")
 
 	_, err := config.Load()
@@ -172,7 +171,7 @@ func TestLoad_returns_error_when_FILE_path_is_unreadable(t *testing.T) {
 }
 
 func TestLoad_accepts_valid_two_factor_key(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	key := strings.Repeat("ab", 32)
 	t.Setenv("TWO_FACTOR_ENC_KEY", key)
@@ -184,7 +183,7 @@ func TestLoad_accepts_valid_two_factor_key(t *testing.T) {
 }
 
 func TestLoad_enables_party_queue_by_default(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -194,7 +193,7 @@ func TestLoad_enables_party_queue_by_default(t *testing.T) {
 }
 
 func TestLoad_party_queue_can_be_turned_off(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("PARTY_ENQUEUE_ENABLED", "false")
 
@@ -205,7 +204,7 @@ func TestLoad_party_queue_can_be_turned_off(t *testing.T) {
 }
 
 func TestLoad_party_code_limits_default(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -216,7 +215,7 @@ func TestLoad_party_code_limits_default(t *testing.T) {
 }
 
 func TestLoad_defaults_two_factor_key_to_empty(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -226,7 +225,7 @@ func TestLoad_defaults_two_factor_key_to_empty(t *testing.T) {
 }
 
 func TestLoad_accepts_valid_email_verify_signing_key(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	key := strings.Repeat("cd", 32)
 	t.Setenv("EMAIL_VERIFY_SIGNING_KEY", key)
@@ -249,7 +248,7 @@ func TestLoad_rejects_malformed_email_verify_signing_key(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			clearEnv(t)
+			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")
 			t.Setenv("EMAIL_VERIFY_SIGNING_KEY", tt.value)
 
@@ -271,7 +270,7 @@ func TestLoad_rejects_malformed_two_factor_key(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			clearEnv(t)
+			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")
 			t.Setenv("TWO_FACTOR_ENC_KEY", c.value)
 
@@ -284,7 +283,7 @@ func TestLoad_rejects_malformed_two_factor_key(t *testing.T) {
 }
 
 func TestLoad_defaults_db_max_conn_idle_time_to_10m(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -294,7 +293,7 @@ func TestLoad_defaults_db_max_conn_idle_time_to_10m(t *testing.T) {
 }
 
 func TestLoad_overrides_db_max_conn_idle_time(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("DB_MAX_CONN_IDLE_TIME", "30s")
 
@@ -305,7 +304,7 @@ func TestLoad_overrides_db_max_conn_idle_time(t *testing.T) {
 }
 
 func TestLoad_rejects_nonpositive_db_max_conn_idle_time(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("DB_MAX_CONN_IDLE_TIME", "0")
 
@@ -316,7 +315,7 @@ func TestLoad_rejects_nonpositive_db_max_conn_idle_time(t *testing.T) {
 }
 
 func TestLoad_defaults_player_delete_grace_period_to_30d(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -326,7 +325,7 @@ func TestLoad_defaults_player_delete_grace_period_to_30d(t *testing.T) {
 }
 
 func TestLoad_overrides_player_delete_grace_period(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("PLAYER_DELETE_GRACE_PERIOD", "24h")
 
@@ -337,7 +336,7 @@ func TestLoad_overrides_player_delete_grace_period(t *testing.T) {
 }
 
 func TestLoad_rejects_nonpositive_player_delete_grace_period(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("PLAYER_DELETE_GRACE_PERIOD", "0")
 
@@ -348,7 +347,7 @@ func TestLoad_rejects_nonpositive_player_delete_grace_period(t *testing.T) {
 }
 
 func TestLoad_read_pool_off_by_default(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -359,7 +358,7 @@ func TestLoad_read_pool_off_by_default(t *testing.T) {
 }
 
 func TestLoad_reads_db_read_url_when_set(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("DB_READ_URL", "postgres://replica/test")
 
@@ -370,7 +369,7 @@ func TestLoad_reads_db_read_url_when_set(t *testing.T) {
 }
 
 func TestLoad_rejects_small_read_pool_when_read_url_set(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("DB_READ_URL", "postgres://replica/test")
 	t.Setenv("DB_READ_MAX_CONNS", "2")
@@ -382,7 +381,7 @@ func TestLoad_rejects_small_read_pool_when_read_url_set(t *testing.T) {
 }
 
 func TestLoad_migrate_url_defaults_empty_and_parses_when_set(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://app@localhost/test")
 
 	cfg, err := config.Load()
@@ -412,7 +411,7 @@ func TestEnvExample_has_no_drift(t *testing.T) {
 }
 
 func TestLoad_should_turn_on_management_api_with_new_variable(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("FEATURE_MANAGEMENT_API_ENABLED", "true")
 
@@ -423,7 +422,7 @@ func TestLoad_should_turn_on_management_api_with_new_variable(t *testing.T) {
 }
 
 func TestLoad_should_ignore_old_mcp_feature_variable(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("FEATURE_MCP_ENABLED", "true")
 
@@ -452,7 +451,7 @@ func TestLoad_should_read_management_limits(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.envVar, func(t *testing.T) {
-			clearEnv(t)
+			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")
 			t.Setenv(c.envVar, "7")
 
@@ -465,7 +464,7 @@ func TestLoad_should_read_management_limits(t *testing.T) {
 }
 
 func TestLoad_should_keep_default_limit_when_only_old_name_is_set(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("MCP_MAX_PROJECT_TOKENS", "3")
 
@@ -476,7 +475,7 @@ func TestLoad_should_keep_default_limit_when_only_old_name_is_set(t *testing.T) 
 }
 
 func TestLoad_should_name_new_variable_when_limit_is_not_positive(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("MANAGEMENT_TOKEN_MAX_EXPIRY_DAYS", "0")
 
@@ -487,7 +486,7 @@ func TestLoad_should_name_new_variable_when_limit_is_not_positive(t *testing.T) 
 
 func TestLoad_should_default_the_management_token_cache_ttl_to_2s(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	// Act
@@ -500,7 +499,7 @@ func TestLoad_should_default_the_management_token_cache_ttl_to_2s(t *testing.T) 
 
 func TestLoad_should_accept_a_zero_management_token_cache_ttl(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("MANAGEMENT_TOKEN_CACHE_TTL", "0s")
 
@@ -514,7 +513,7 @@ func TestLoad_should_accept_a_zero_management_token_cache_ttl(t *testing.T) {
 
 func TestLoad_should_refuse_a_negative_management_token_cache_ttl(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("MANAGEMENT_TOKEN_CACHE_TTL", "-1s")
 
@@ -527,7 +526,7 @@ func TestLoad_should_refuse_a_negative_management_token_cache_ttl(t *testing.T) 
 
 func TestLoad_should_refuse_a_relay_max_session_shorter_than_the_credential_ttl(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("RELAY_MAX_SESSION", "1m")
 
@@ -540,7 +539,7 @@ func TestLoad_should_refuse_a_relay_max_session_shorter_than_the_credential_ttl(
 
 func TestLoad_should_default_the_management_token_cache_max_entries_to_10000(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	// Act
@@ -553,7 +552,7 @@ func TestLoad_should_default_the_management_token_cache_max_entries_to_10000(t *
 
 func TestLoad_should_refuse_a_zero_management_token_cache_max_entries(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("MANAGEMENT_TOKEN_CACHE_MAX_ENTRIES", "0")
 
@@ -566,7 +565,7 @@ func TestLoad_should_refuse_a_zero_management_token_cache_max_entries(t *testing
 
 func TestLoad_should_not_put_the_limit_value_in_the_error(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("MANAGEMENT_MAX_PROJECT_API_KEYS", "-7")
 
@@ -605,14 +604,82 @@ func clearEnv(t *testing.T) {
 		"CONTROL_PANEL_DISABLED", "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE", "CONTROL_PANEL_COOKIE_SECURE",
 		"RELAY_URLS", "RELAY_PROBE_TOKEN", "RELAY_PROBE_TOKEN_FILE", "PLATFORM_ADMIN_TOKEN", "PLATFORM_ADMIN_TOKEN_FILE",
 		"FEATURE_MANAGEMENT_API_ENABLED", "MANAGEMENT_TOKEN_MAX_EXPIRY_DAYS", "MANAGEMENT_MAX_PROJECT_TOKENS",
+		"ALLOW_INSECURE_DEV_BIND", "AGONES_PROJECT_ISOLATION",
 		"LEADERBOARD_MAX_PER_PROJECT", "FLEET_ALLOCATION_MAX_CAPACITY", "FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT",
 	} {
 		t.Setenv(k, "")
 	}
 }
 
-func TestLoad_should_default_leaderboard_max_per_project_to_1000(t *testing.T) {
+// devEnv clears the environment and selects the local development posture.
+// Most tests exercise one setting on top of it; production tests set
+// ENV=production themselves.
+func devEnv(t *testing.T) {
+	t.Helper()
 	clearEnv(t)
+	t.Setenv("ENV", "dev")
+	t.Setenv("ALLOW_INSECURE_DEV_BIND", "true")
+}
+
+// A forgotten ENV must not leave a public server in the insecure dev posture.
+func TestLoad_should_default_env_to_production(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+
+	_, err := config.Load()
+
+	assert.ErrorContains(t, err, "ENV=dev")
+}
+
+func TestLoad_should_refuse_dev_on_a_public_address(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("ENV", "dev")
+
+	_, err := config.Load()
+
+	assert.ErrorContains(t, err, "ALLOW_INSECURE_DEV_BIND")
+}
+
+func TestLoad_should_allow_dev_on_a_loopback_address(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:8080", "localhost:8080", "[::1]:8080"} {
+		t.Run(addr, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("DATABASE_URL", "postgres://localhost/test")
+			t.Setenv("ENV", "dev")
+			t.Setenv("HTTP_ADDR", addr)
+
+			_, err := config.Load()
+
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestLoad_should_allow_dev_on_a_public_address_with_the_override(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("ENV", "dev")
+	t.Setenv("ALLOW_INSECURE_DEV_BIND", "true")
+
+	_, err := config.Load()
+
+	assert.NoError(t, err)
+}
+
+// The migrate subcommand serves no traffic, so it must not need the production
+// serving settings that Load enforces now that ENV defaults to production.
+func TestLoadMigrate_should_not_need_the_serving_settings(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+
+	_, err := config.LoadMigrate()
+
+	assert.NoError(t, err)
+}
+
+func TestLoad_should_default_leaderboard_max_per_project_to_1000(t *testing.T) {
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -622,7 +689,7 @@ func TestLoad_should_default_leaderboard_max_per_project_to_1000(t *testing.T) {
 }
 
 func TestLoad_should_refuse_leaderboard_max_per_project_of_zero(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("LEADERBOARD_MAX_PER_PROJECT", "0")
 
@@ -632,7 +699,7 @@ func TestLoad_should_refuse_leaderboard_max_per_project_of_zero(t *testing.T) {
 }
 
 func TestLoad_should_default_fleet_allocation_max_capacity_to_100(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -642,7 +709,7 @@ func TestLoad_should_default_fleet_allocation_max_capacity_to_100(t *testing.T) 
 }
 
 func TestLoad_should_refuse_fleet_allocation_max_capacity_of_zero(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("FLEET_ALLOCATION_MAX_CAPACITY", "0")
 
@@ -652,7 +719,7 @@ func TestLoad_should_refuse_fleet_allocation_max_capacity_of_zero(t *testing.T) 
 }
 
 func TestLoad_should_default_fleet_max_live_allocations_per_project_to_100(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -662,7 +729,7 @@ func TestLoad_should_default_fleet_max_live_allocations_per_project_to_100(t *te
 }
 
 func TestLoad_should_refuse_fleet_max_live_allocations_per_project_of_zero(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT", "0")
 
@@ -671,21 +738,10 @@ func TestLoad_should_refuse_fleet_max_live_allocations_per_project_of_zero(t *te
 	assert.ErrorContains(t, err, "FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT")
 }
 
-func TestLoad_should_default_agones_project_isolation_to_off(t *testing.T) {
-	clearEnv(t)
+func TestLoad_should_default_agones_project_isolation_to_on(t *testing.T) {
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("AGONES_PROJECT_ISOLATION", "")
-
-	cfg, err := config.Load()
-	require.NoError(t, err)
-
-	assert.False(t, cfg.AgonesProjectIsolation)
-}
-
-func TestLoad_should_read_agones_project_isolation(t *testing.T) {
-	clearEnv(t)
-	t.Setenv("DATABASE_URL", "postgres://localhost/test")
-	t.Setenv("AGONES_PROJECT_ISOLATION", "true")
 
 	cfg, err := config.Load()
 	require.NoError(t, err)
@@ -693,8 +749,19 @@ func TestLoad_should_read_agones_project_isolation(t *testing.T) {
 	assert.True(t, cfg.AgonesProjectIsolation)
 }
 
+func TestLoad_should_read_agones_project_isolation(t *testing.T) {
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("AGONES_PROJECT_ISOLATION", "false")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	assert.False(t, cfg.AgonesProjectIsolation)
+}
+
 func TestLoad_should_refuse_an_agones_project_isolation_that_is_not_a_bool(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("AGONES_PROJECT_ISOLATION", "maybe")
 
@@ -705,7 +772,7 @@ func TestLoad_should_refuse_an_agones_project_isolation_that_is_not_a_bool(t *te
 
 func TestLoad_should_default_the_cache_times(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	// Act
@@ -736,7 +803,7 @@ func TestLoad_should_default_the_cache_times(t *testing.T) {
 
 func TestLoad_should_read_a_cache_time_from_the_env(t *testing.T) {
 	// Arrange
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("API_KEY_CACHE_TTL", "7s")
 
@@ -760,7 +827,7 @@ func TestLoad_should_refuse_a_cache_time_of_zero(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Arrange
-			clearEnv(t)
+			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")
 			t.Setenv(name, "0s")
 
@@ -785,7 +852,7 @@ func TestLoad_should_keep_a_malformed_cache_time_out_of_the_error(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Arrange
-			clearEnv(t)
+			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")
 			t.Setenv(name, "pasted-secret")
 
