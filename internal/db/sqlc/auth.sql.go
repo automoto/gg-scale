@@ -370,7 +370,8 @@ const getPlayerVerificationState = `-- name: GetPlayerVerificationState :one
 SELECT
     id,
     password_hash,
-    signup_pending,
+    (signup_pending AND player_account_id IS NULL)::boolean AS signup_pending,
+    (player_account_id IS NOT NULL)::boolean AS has_account,
     email_verified_at,
     email_verification_code_hash,
     email_verification_salt,
@@ -395,6 +396,7 @@ type GetPlayerVerificationStateRow struct {
 	ID                                int64
 	PasswordHash                      []byte
 	SignupPending                     bool
+	HasAccount                        bool
 	EmailVerifiedAt                   pgtype.Timestamptz
 	EmailVerificationCodeHash         []byte
 	EmailVerificationSalt             []byte
@@ -405,7 +407,8 @@ type GetPlayerVerificationStateRow struct {
 	EmailVerificationLastSentAt       pgtype.Timestamptz
 }
 
-// verify compares password_hash unless signup_pending is set.
+// verify compares password_hash unless signup_pending is set. has_account:
+// the row was verified before, so signup must leave it alone.
 func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerVerificationStateParams) (GetPlayerVerificationStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerVerificationState, arg.ProjectID, arg.Email)
 	var i GetPlayerVerificationStateRow
@@ -413,6 +416,7 @@ func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerV
 		&i.ID,
 		&i.PasswordHash,
 		&i.SignupPending,
+		&i.HasAccount,
 		&i.EmailVerifiedAt,
 		&i.EmailVerificationCodeHash,
 		&i.EmailVerificationSalt,
@@ -948,6 +952,7 @@ DO UPDATE SET
     email_verification_attempts     = 0,
     email_verification_last_sent_at = now()
 WHERE project_players.signup_pending
+  AND project_players.player_account_id IS NULL
   AND project_players.email_verified_at IS NULL
   AND (project_players.email_verification_last_sent_at IS NULL
        OR project_players.email_verification_last_sent_at <= $8::timestamptz)
@@ -974,7 +979,8 @@ type UpsertUnverifiedEmailPlayerRow struct {
 // signup itself made, once the cooldown has passed. No row: the address is
 // verified, is pending on a row that has a session (link, profile change), or
 // is inside the cooldown. The password of a pending row is not replaced here;
-// verify sets it (MarkPlayerVerified).
+// verify sets it (MarkPlayerVerified). player_account_id IS NULL also covers
+// rows from a release that did not keep signup_pending: a verify sets it.
 func (q *Queries) UpsertUnverifiedEmailPlayer(ctx context.Context, arg UpsertUnverifiedEmailPlayerParams) (UpsertUnverifiedEmailPlayerRow, error) {
 	row := q.db.QueryRow(ctx, upsertUnverifiedEmailPlayer,
 		arg.ProjectID,

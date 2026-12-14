@@ -12,7 +12,8 @@ RETURNING id, external_id, created_at;
 -- signup itself made, once the cooldown has passed. No row: the address is
 -- verified, is pending on a row that has a session (link, profile change), or
 -- is inside the cooldown. The password of a pending row is not replaced here;
--- verify sets it (MarkPlayerVerified).
+-- verify sets it (MarkPlayerVerified). player_account_id IS NULL also covers
+-- rows from a release that did not keep signup_pending: a verify sets it.
 INSERT INTO project_players (
     tenant_id, project_id, external_id, email, password_hash,
     email_verification_code_hash, email_verification_salt,
@@ -34,6 +35,7 @@ DO UPDATE SET
     email_verification_attempts     = 0,
     email_verification_last_sent_at = now()
 WHERE project_players.signup_pending
+  AND project_players.player_account_id IS NULL
   AND project_players.email_verified_at IS NULL
   AND (project_players.email_verification_last_sent_at IS NULL
        OR project_players.email_verification_last_sent_at <= sqlc.arg(resend_before)::timestamptz)
@@ -62,11 +64,13 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND unlinked_at IS NULL;
 
 -- name: GetPlayerVerificationState :one
--- verify compares password_hash unless signup_pending is set.
+-- verify compares password_hash unless signup_pending is set. has_account:
+-- the row was verified before, so signup must leave it alone.
 SELECT
     id,
     password_hash,
-    signup_pending,
+    (signup_pending AND player_account_id IS NULL)::boolean AS signup_pending,
+    (player_account_id IS NOT NULL)::boolean AS has_account,
     email_verified_at,
     email_verification_code_hash,
     email_verification_salt,

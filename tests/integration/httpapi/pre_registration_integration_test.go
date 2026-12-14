@@ -232,9 +232,9 @@ func TestAuthSignup_should_not_take_over_a_linked_pending_row(t *testing.T) {
 }
 
 // PATCH /v1/profile puts an unproven address on a row that signup made and
-// that now has a session. A later signup for that address must get its own
-// player.
-func TestAuthSignup_should_not_take_over_a_row_that_changed_its_email(t *testing.T) {
+// that now has a session. A later signup for that address must not refresh
+// the row, and must not remove the password of that real account.
+func TestAuthSignup_should_leave_a_row_that_changed_its_email(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "patchsquat")
 	srv, rec := newFullStackServer(t, c)
@@ -247,19 +247,23 @@ func TestAuthSignup_should_not_take_over_a_row_that_changed_its_email(t *testing
 	resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "patchsquat", attacker.AccessToken,
 		map[string]string{"email": email})
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	// A release from before signup_pending leaves the flag set on such a row.
+	_, err = c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET signup_pending = true WHERE id = $1`, attacker.PlayerID)
+	require.NoError(t, err)
+	code := latestVerifyCode(t, rec)
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "patchsquat",
 		map[string]string{"email": email, "password": "victim-password-2"})
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "patchsquat",
-		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+		map[string]string{"email": email, "code": code, "password": "victim-password-2"})
 
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-	var out struct {
-		PlayerID int64 `json:"player_id"`
-	}
-	require.NoError(t, json.Unmarshal(body, &out))
-	assert.NotEqual(t, attacker.PlayerID, out.PlayerID, "the victim verified the attacker's player")
+	var verified, hasPassword bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT email_verified_at IS NOT NULL, password_hash IS NOT NULL FROM project_players WHERE id = $1`,
+		attacker.PlayerID).Scan(&verified, &hasPassword))
+	assert.Equal(t, []any{http.StatusBadRequest, false, true}, []any{resp.StatusCode, verified, hasPassword}, string(body))
 }
 
 // The "account already exists" notice for a verified account is throttled per

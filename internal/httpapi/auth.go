@@ -482,14 +482,6 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 	}
 }
 
-// authVerify accepts {email, code} and flips the player to verified when the
-// code matches. Wrong guesses burn the per-code attempt budget (the bump is
-// committed even though the request fails); the lifetime budget survives
-// resends and trips a 24h lock. Already-verified accounts get the same uniform
-// 400 as unknown emails: once verified the code hash is cleared, so no code can
-// be checked, and a distinguishable 200 would confirm "this email is a verified
-// account here" (and leak its player_id) to any publishable-key holder —
-// undoing the anti-enumeration cost signup and login already pay.
 // challengeState is the column-family-agnostic view of an emailed-code
 // challenge (email verification, password reset).
 type challengeState struct {
@@ -549,6 +541,11 @@ func checkCodeChallenge(ctx context.Context, key []byte, s challengeState, code 
 	return false, false, nil
 }
 
+// authVerify accepts {email, code, password} and marks the player verified.
+// Wrong guesses spend the per-code attempt budget (the bump commits though the
+// request fails); the lifetime budget survives resends and trips a 24h lock.
+// A verified account gets the same 400 as an unknown email, so the answer does
+// not confirm that the address has an account.
 func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, error) {
 	return func(ctx context.Context, in *verifyInput) (*verifyOutput, error) {
 		projectID, _, err := pinnedProject(ctx)
@@ -1141,10 +1138,11 @@ func checkPlayerQuotaSnapshot(qc sqlcgen.GetTenantQuotaContextRow) error {
 	return limits.CheckPlayers(qc.PlayerCount)
 }
 
-// freeUnprovenEmail takes an unproven address off a row that signup did not
-// make (link, profile change): that row has a session, and a verify would give
-// the session the account. free is false for a verified account (existing)
-// and for a pending signup inside its cooldown.
+// freeUnprovenEmail takes an unproven address off a row that /v1/auth/link
+// made pending: that row has a session, and a verify would give the session
+// the account. free is false for an account (existing) and for a pending
+// signup inside its cooldown. A row that was verified before (profile email
+// change) counts as an account: a detach would remove its password.
 func freeUnprovenEmail(ctx context.Context, tx pgx.Tx, projectID int64, email string) (free, existing bool, err error) {
 	q := sqlcgen.New(tx)
 	st, err := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
@@ -1155,7 +1153,7 @@ func freeUnprovenEmail(ctx context.Context, tx pgx.Tx, projectID int64, email st
 		return false, false, nil
 	case err != nil:
 		return false, false, fmt.Errorf("signup: read pending row: %w", err)
-	case st.EmailVerifiedAt.Valid:
+	case st.EmailVerifiedAt.Valid, st.HasAccount:
 		return false, true, nil
 	case st.SignupPending:
 		return false, false, nil
