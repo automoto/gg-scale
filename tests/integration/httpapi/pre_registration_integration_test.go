@@ -6,6 +6,8 @@ package httpapi_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -234,4 +236,87 @@ func TestSignup_duplicate_notice_cooldown_should_ignore_email_case(t *testing.T)
 	}
 
 	assert.Equal(t, 1, len(rec.Sent)-before, "a new spelling of the address got a new cooldown")
+}
+
+// customTokenLogin signs a player in with a tenant-signed token and returns
+// its access token and player id.
+func customTokenLogin(t *testing.T, baseURL, apiKey string, priv ed25519.PrivateKey, externalID string) (string, int64) {
+	t.Helper()
+	resp, body := doJSON(t, http.MethodPost, baseURL+"/v1/auth/custom-token", apiKey,
+		map[string]string{"token": signCustomToken(t, priv, externalID)})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var out struct {
+		AccessToken string `json:"access_token"`
+		PlayerID    int64  `json:"player_id"`
+	}
+	require.NoError(t, json.Unmarshal(body, &out))
+	return out.AccessToken, out.PlayerID
+}
+
+// A custom-token external id is chosen by the developer and can start with
+// "user_", like the ids that signup makes. A pending email that such a player
+// linked must not be refreshed by a later signup: the victim's verify would
+// then give that player's sign-in the victim's verified account.
+func TestAuthSignup_should_not_take_over_a_pending_row_linked_by_a_custom_token_player(t *testing.T) {
+	t.Skip("known gap: signup tells its own pending rows by the user_ prefix of external_id, " +
+		"which a custom-token id can also have. The fix must record how the pending row was made. " +
+		"Fails today; remove this skip with the fix.")
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "ctsquat")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	srv, rec := newFullStackServer(t, c)
+	email := "victim@example.test"
+	tok, attackerID := customTokenLogin(t, srv.URL, "ctsquat", priv, "user_1001")
+	resp, body := linkEmail(t, srv.URL, "ctsquat", tok, email, "attacker-password-1")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "ctsquat",
+		map[string]string{"email": email, "password": "victim-password-2"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "ctsquat",
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+
+	var attackerRowVerified bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT email_verified_at IS NOT NULL FROM project_players WHERE id = $1`, attackerID).Scan(&attackerRowVerified))
+	assert.False(t, attackerRowVerified, "the custom-token player now owns a verified account for the victim's email")
+}
+
+// A pending email that a player with a lasting sign-in (custom token, Steam)
+// linked must not become the victim's account when the victim follows the
+// "account exists" notice: reset the password, then verify.
+func TestAuthVerify_should_not_promote_a_linked_pending_row_after_a_password_reset(t *testing.T) {
+	t.Skip("known gap: password reset sets the victim's password on an unverified row that " +
+		"/v1/auth/link made, and verify then accepts it. Fails today; remove this skip with the fix.")
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "resetsquat")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	srv, rec := newFullStackServer(t, c)
+	email, victimPW := "victim@example.test", "victim-password-2"
+	tok, attackerID := customTokenLogin(t, srv.URL, "resetsquat", priv, "dev-keyed-77")
+	resp, body := linkEmail(t, srv.URL, "resetsquat", tok, email, "attacker-password-1")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	// The link mailed this code to the victim's inbox.
+	verifyCode := latestVerifyCode(t, rec)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "resetsquat",
+		map[string]string{"email": email, "password": victimPW})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	mails := len(rec.Sent)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "resetsquat",
+		map[string]string{"email": email})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	// A fix can refuse the reset for an unverified row; then no code is mailed.
+	if len(rec.Sent) > mails {
+		resetCode := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
+		doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "resetsquat",
+			map[string]string{"email": email, "code": resetCode, "new_password": victimPW})
+	}
+
+	doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "resetsquat",
+		map[string]string{"email": email, "code": verifyCode, "password": victimPW})
+
+	var attackerRowVerified bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT email_verified_at IS NOT NULL FROM project_players WHERE id = $1`, attackerID).Scan(&attackerRowVerified))
+	assert.False(t, attackerRowVerified, "the custom-token player now owns a verified account for the victim's email")
 }
