@@ -290,7 +290,7 @@ const detachUnverifiedPlayerEmail = `-- name: DetachUnverifiedPlayerEmail :execr
 UPDATE project_players
 SET email                         = NULL,
     signup_pending                = false,
-    password_hash                 = NULL,
+    password_hash                 = CASE WHEN player_account_id IS NULL THEN NULL ELSE password_hash END,
     email_verification_code_hash  = NULL,
     email_verification_salt       = NULL,
     email_verification_expires_at = NULL
@@ -305,7 +305,8 @@ WHERE id = $1
 // which sqlc's analyzer can't resolve column types for. It is called via raw
 // tx.Query in internal/players (same approach as project_player_tenant).
 // Tenant-scoped: takes a never-proven email, and the password and code set
-// with it, off a player, so an invite for that address gets a fresh player.
+// with it, off a player, so the address is free for its owner. A row that
+// has an account keeps its password: that one is older than this email.
 // 0 rows = the row was verified or deleted meanwhile.
 func (q *Queries) DetachUnverifiedPlayerEmail(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.Exec(ctx, detachUnverifiedPlayerEmail, id)

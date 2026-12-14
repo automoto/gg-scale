@@ -205,7 +205,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		if err != nil {
 			return nil, err
 		}
-		if req.Email != nil && !validateEmail(*req.Email) {
+		if req.Email != nil && !normalizeEmail(req.Email) {
 			return nil, huma.Error400BadRequest("email invalid")
 		}
 		now := apiNow(d)

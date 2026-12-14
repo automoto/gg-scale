@@ -278,7 +278,7 @@ func requestPlayerDelete(d Deps) func(context.Context, *disableInput) (*deleteRe
 // confirms which emails have a pending deletion.
 func authDeleteCancel(d Deps) func(context.Context, *deleteCancelInput) (*struct{}, error) {
 	return func(ctx context.Context, in *deleteCancelInput) (*struct{}, error) {
-		if !validateEmail(in.Body.Email) {
+		if !normalizeEmail(&in.Body.Email) {
 			return nil, huma.Error422UnprocessableEntity("validation failed",
 				&huma.ErrorDetail{Message: "expected a valid email address", Location: "body.email"})
 		}

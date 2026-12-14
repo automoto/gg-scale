@@ -87,7 +87,7 @@ func authLinkEmail(d Deps) func(context.Context, *linkEmailInput) (*struct{}, er
 		if !ok {
 			return nil, huma.Error401Unauthorized("no player")
 		}
-		if !validateEmail(in.Body.Email) {
+		if !normalizeEmail(&in.Body.Email) {
 			return nil, huma.Error400BadRequest("email invalid")
 		}
 		if !validPassword(in.Body.Password) {

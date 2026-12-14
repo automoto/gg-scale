@@ -275,6 +275,88 @@ func TestAuthSignup_should_not_detach_a_pending_link(t *testing.T) {
 	assert.Equal(t, playerID, out.PlayerID)
 }
 
+// An address that a player typed in and did not prove must not stay blocked
+// for its owner: once its code has expired, a signup gets the address.
+func TestAuthSignup_should_free_an_address_after_the_link_code_expired(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "linkfree")
+	srv, rec := newFullStackServer(t, c)
+	email := "victim@example.test"
+	tok, squatterID := anonymousLoginWithID(t, srv.URL, "linkfree")
+	resp, body := linkEmail(t, srv.URL, "linkfree", tok, email, "squatter-password-1")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET email_verification_expires_at = now() - interval '1 minute' WHERE id = $1`, squatterID)
+	require.NoError(t, err)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "linkfree",
+		map[string]string{"email": email, "password": "victim-password-2"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "linkfree",
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var out struct {
+		PlayerID int64 `json:"player_id"`
+	}
+	require.NoError(t, json.Unmarshal(body, &out))
+	var squatterHasEmail bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT email IS NOT NULL FROM project_players WHERE id = $1`, squatterID).Scan(&squatterHasEmail))
+	assert.Equal(t, []any{true, false}, []any{out.PlayerID != squatterID, squatterHasEmail})
+}
+
+// The same after a profile email change, and the player who made the change
+// keeps the password of the account.
+func TestAuthSignup_should_free_an_address_after_the_profile_code_expired(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "patchfree")
+	srv, rec := newFullStackServer(t, c)
+	email := "victim@example.test"
+	squatter := signupVerifiedPlayer(t, srv.URL, "patchfree", rec, "squatter@example.test", "squatter-password-1")
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET email_verification_last_sent_at = now() - interval '2 minutes' WHERE id = $1`,
+		squatter.PlayerID)
+	require.NoError(t, err)
+	resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "patchfree", squatter.AccessToken,
+		map[string]string{"email": email})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	_, err = c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET email_verification_expires_at = now() - interval '1 minute' WHERE id = $1`,
+		squatter.PlayerID)
+	require.NoError(t, err)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "patchfree",
+		map[string]string{"email": email, "password": "victim-password-2"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "patchfree",
+		map[string]string{"email": email, "code": latestVerifyCode(t, rec), "password": "victim-password-2"})
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var hasEmail, hasPassword bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT email IS NOT NULL, password_hash IS NOT NULL FROM project_players WHERE id = $1`,
+		squatter.PlayerID).Scan(&hasEmail, &hasPassword))
+	assert.Equal(t, []bool{false, true}, []bool{hasEmail, hasPassword})
+}
+
+// Spaces around an address are the same inbox: one row and one mail.
+func TestAuthSignup_should_treat_a_padded_address_as_the_same_address(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "padded")
+	srv, rec := newFullStackServer(t, c)
+	for _, email := range []string{"victim@example.test", " victim@example.test ", "victim@EXAMPLE.test"} {
+		resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "padded",
+			map[string]string{"email": email, "password": "some-password-1"})
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	}
+
+	var rows int
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM project_players WHERE btrim(email::text) ILIKE 'victim@example.test'`).Scan(&rows))
+	assert.Equal(t, []int{1, 1}, []int{rows, len(rec.Sent)})
+}
+
 // PATCH /v1/profile puts an unproven address on a row that signup made and
 // that now has a session. A later signup for that address must not refresh
 // the row, and must not remove the password of that real account.

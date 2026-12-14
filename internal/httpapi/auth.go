@@ -334,7 +334,7 @@ func refuseSignupWhenDisabled(api huma.API, d Deps) func(huma.Context, func(huma
 
 func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 	return func(ctx context.Context, in *signupInput) (*struct{}, error) {
-		if !validateEmail(in.Body.Email) || !validPassword(in.Body.Password) {
+		if !normalizeEmail(&in.Body.Email) || !validPassword(in.Body.Password) {
 			return nil, huma.Error400BadRequest("email or password invalid")
 		}
 
@@ -381,31 +381,50 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			email := in.Body.Email
 			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
-			row, err := q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
-				ProjectID:                  projectID,
-				ExternalID:                 externalID,
-				Email:                      &email,
-				PasswordHash:               hash,
-				EmailVerificationCodeHash:  codeHash,
-				EmailVerificationSalt:      salt,
-				EmailVerificationExpiresAt: expires,
-				ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
-			})
+			upsert := func() (sqlcgen.UpsertUnverifiedEmailPlayerRow, error) {
+				return q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
+					ProjectID:                  projectID,
+					ExternalID:                 externalID,
+					Email:                      &email,
+					PasswordHash:               hash,
+					EmailVerificationCodeHash:  codeHash,
+					EmailVerificationSalt:      salt,
+					EmailVerificationExpiresAt: expires,
+					ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
+				})
+			}
+			row, err := upsert()
 			if errors.Is(err, pgx.ErrNoRows) {
-				// Nothing changed. A pending signup inside its cooldown stays
-				// silent; an account, or an address that a player with a
-				// session set and has not proven, gets the notice. Signup
-				// proves nothing about the address, so it never takes one
-				// off another row.
 				st, serr := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
 					ProjectID: projectID, Email: &email,
 				})
 				if serr != nil && !errors.Is(serr, pgx.ErrNoRows) {
 					return fmt.Errorf("signup: read existing row: %w", serr)
 				}
-				existingAccount = serr == nil && !st.SignupPending
-				inCooldown = !existingAccount
-				return nil
+				// A player with a session set this address (link, profile
+				// change) and did not prove it. While its code is live the
+				// row is left alone, so signup cannot end a link in progress.
+				// After that the address is free again, so it cannot be held
+				// from its owner without end.
+				abandoned := serr == nil && !st.EmailVerifiedAt.Valid && !st.SignupPending &&
+					verifycode.Expired(st.EmailVerificationExpiresAt.Time, now)
+				if !abandoned {
+					// A pending signup inside its cooldown stays silent.
+					existingAccount = serr == nil && !st.SignupPending
+					inCooldown = !existingAccount
+					return nil
+				}
+				if _, err := q.DetachUnverifiedPlayerEmail(ctx, st.ID); err != nil {
+					return fmt.Errorf("signup: free abandoned email: %w", err)
+				}
+				if err := auditlog.Write(ctx, tx, 0, "auth.email_detached", strconv.FormatInt(st.ID, 10), nil); err != nil {
+					return err
+				}
+				row, err = upsert()
+				if errors.Is(err, pgx.ErrNoRows) {
+					inCooldown = true
+					return nil
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("upsert player: %w", err)
@@ -560,6 +579,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			badCode            bool
 			lockedAfterAttempt bool
 		)
+		normalizeEmail(&in.Body.Email)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			email := in.Body.Email
@@ -677,6 +697,7 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 		}
 		now := apiNow(d)
 		var playerID, sessionEpoch int64
+		normalizeEmail(&in.Body.Email)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			email := in.Body.Email
@@ -1225,9 +1246,15 @@ func writeJSON(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func validateEmail(s string) bool {
-	_, err := webutil.ValidateEmail(s)
-	return err == nil
+// normalizeEmail checks the address and replaces it with the form that is
+// stored and mailed (trimmed, lower-case domain), so one inbox is one row.
+func normalizeEmail(s *string) bool {
+	n, err := webutil.ValidateEmail(*s)
+	if err != nil {
+		return false
+	}
+	*s = n
+	return true
 }
 
 func validPassword(s string) bool {

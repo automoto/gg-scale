@@ -133,7 +133,7 @@ func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, 
 			return nil, err
 		}
 		// Invalid addresses get the same opaque 202 as unknown ones.
-		if !validateEmail(in.Body.Email) {
+		if !normalizeEmail(&in.Body.Email) {
 			return nil, nil
 		}
 		now := apiNow(d)
@@ -193,6 +193,7 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 			return nil, serverError(ctx, "password reset: hash", err)
 		}
 		now := apiNow(d)
+		normalizeEmail(&in.Body.Email)
 		email := in.Body.Email
 
 		var badCode, lockedAfterAttempt bool
@@ -287,7 +288,7 @@ func resendVerify(d Deps) func(context.Context, *resendVerifyInput) (*struct{}, 
 		if err != nil {
 			return nil, err
 		}
-		if !validateEmail(in.Body.Email) {
+		if !normalizeEmail(&in.Body.Email) {
 			return nil, nil
 		}
 		now := apiNow(d)
