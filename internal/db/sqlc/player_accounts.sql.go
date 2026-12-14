@@ -305,8 +305,8 @@ WHERE id = $1
 // which sqlc's analyzer can't resolve column types for. It is called via raw
 // tx.Query in internal/players (same approach as project_player_tenant).
 // Tenant-scoped: takes a never-proven email, and the password and code set
-// with it, off a player, so an invite or a signup for that address gets a
-// fresh player. 0 rows = the row was verified or deleted meanwhile.
+// with it, off a player, so an invite for that address gets a fresh player.
+// 0 rows = the row was verified or deleted meanwhile.
 func (q *Queries) DetachUnverifiedPlayerEmail(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.Exec(ctx, detachUnverifiedPlayerEmail, id)
 	if err != nil {

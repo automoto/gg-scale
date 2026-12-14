@@ -64,13 +64,11 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND unlinked_at IS NULL;
 
 -- name: GetPlayerVerificationState :one
--- verify compares password_hash unless signup_pending is set. has_account:
--- the row was verified before, so signup must leave it alone.
+-- verify compares password_hash unless signup_pending is set.
 SELECT
     id,
     password_hash,
     (signup_pending AND player_account_id IS NULL)::boolean AS signup_pending,
-    (player_account_id IS NOT NULL)::boolean AS has_account,
     email_verified_at,
     email_verification_code_hash,
     email_verification_salt,

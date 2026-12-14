@@ -376,35 +376,31 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			email := in.Body.Email
 			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
-			upsert := func() (sqlcgen.UpsertUnverifiedEmailPlayerRow, error) {
-				return q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
-					ProjectID:                  projectID,
-					ExternalID:                 externalID,
-					Email:                      &email,
-					PasswordHash:               hash,
-					EmailVerificationCodeHash:  codeHash,
-					EmailVerificationSalt:      salt,
-					EmailVerificationExpiresAt: expires,
-					ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
-				})
-			}
-			row, err := upsert()
+			row, err := q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
+				ProjectID:                  projectID,
+				ExternalID:                 externalID,
+				Email:                      &email,
+				PasswordHash:               hash,
+				EmailVerificationCodeHash:  codeHash,
+				EmailVerificationSalt:      salt,
+				EmailVerificationExpiresAt: expires,
+				ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
+			})
 			if errors.Is(err, pgx.ErrNoRows) {
-				var free bool
-				free, existingAccount, err = freeUnprovenEmail(ctx, tx, projectID, email)
-				if err != nil {
-					return err
+				// Nothing changed. A pending signup inside its cooldown stays
+				// silent; an account, or an address that a player with a
+				// session set and has not proven, gets the notice. Signup
+				// proves nothing about the address, so it never takes one
+				// off another row.
+				st, serr := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
+					ProjectID: projectID, Email: &email,
+				})
+				if serr != nil && !errors.Is(serr, pgx.ErrNoRows) {
+					return fmt.Errorf("signup: read existing row: %w", serr)
 				}
-				if !free {
-					inCooldown = !existingAccount
-					return nil
-				}
-				row, err = upsert()
-				if errors.Is(err, pgx.ErrNoRows) {
-					// A parallel signup took the address first.
-					inCooldown = true
-					return nil
-				}
+				existingAccount = serr == nil && !st.SignupPending
+				inCooldown = !existingAccount
+				return nil
 			}
 			if err != nil {
 				return fmt.Errorf("upsert player: %w", err)
@@ -1136,36 +1132,6 @@ func checkPlayerQuotaSnapshot(qc sqlcgen.GetTenantQuotaContextRow) error {
 		return err
 	}
 	return limits.CheckPlayers(qc.PlayerCount)
-}
-
-// freeUnprovenEmail takes an unproven address off a row that /v1/auth/link
-// made pending: that row has a session, and a verify would give the session
-// the account. free is false for an account (existing) and for a pending
-// signup inside its cooldown. A row that was verified before (profile email
-// change) counts as an account: a detach would remove its password.
-func freeUnprovenEmail(ctx context.Context, tx pgx.Tx, projectID int64, email string) (free, existing bool, err error) {
-	q := sqlcgen.New(tx)
-	st, err := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
-		ProjectID: projectID, Email: &email,
-	})
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, false, nil
-	case err != nil:
-		return false, false, fmt.Errorf("signup: read pending row: %w", err)
-	case st.EmailVerifiedAt.Valid, st.HasAccount:
-		return false, true, nil
-	case st.SignupPending:
-		return false, false, nil
-	}
-	n, err := q.DetachUnverifiedPlayerEmail(ctx, st.ID)
-	if err != nil {
-		return false, false, fmt.Errorf("signup: detach email: %w", err)
-	}
-	if n == 0 {
-		return false, true, nil
-	}
-	return true, false, auditlog.Write(ctx, tx, 0, "auth.email_detached", strconv.FormatInt(st.ID, 10), nil)
 }
 
 // deleteUndeliveredEmailPlayer removes a new player whose verification email

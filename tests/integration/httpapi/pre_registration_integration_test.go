@@ -227,8 +227,32 @@ func TestAuthSignup_should_not_take_over_a_linked_pending_row(t *testing.T) {
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT email_verified_at IS NOT NULL FROM project_players WHERE id = $1`, attackerID).Scan(&attackerRowVerified))
 	assert.False(t, attackerRowVerified, "the attacker's session now owns a verified account for the victim's email")
-	assert.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "linksquat", email, "victim-password-2"),
-		"the squat must not keep the address from its owner")
+}
+
+// Signup proves nothing about the address, so it must not end the email link
+// that another player has in progress.
+func TestAuthSignup_should_not_detach_a_pending_link(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "linkkeep")
+	srv, rec := newFullStackServer(t, c)
+	email := "player@example.test"
+	tok, playerID := anonymousLoginWithID(t, srv.URL, "linkkeep")
+	resp, body := linkEmail(t, srv.URL, "linkkeep", tok, email, "player-password-1")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	code := latestVerifyCode(t, rec)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "linkkeep",
+		map[string]string{"email": email, "password": "stranger-password-2"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "linkkeep",
+		map[string]string{"email": email, "code": code, "password": "player-password-1"})
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var out struct {
+		PlayerID int64 `json:"player_id"`
+	}
+	require.NoError(t, json.Unmarshal(body, &out))
+	assert.Equal(t, playerID, out.PlayerID)
 }
 
 // PATCH /v1/profile puts an unproven address on a row that signup made and

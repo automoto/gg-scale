@@ -247,8 +247,8 @@ WHERE player_account_id = sqlc.arg(player_account_id)
 
 -- name: DetachUnverifiedPlayerEmail :execrows
 -- Tenant-scoped: takes a never-proven email, and the password and code set
--- with it, off a player, so an invite or a signup for that address gets a
--- fresh player. 0 rows = the row was verified or deleted meanwhile.
+-- with it, off a player, so an invite for that address gets a fresh player.
+-- 0 rows = the row was verified or deleted meanwhile.
 UPDATE project_players
 SET email                         = NULL,
     signup_pending                = false,

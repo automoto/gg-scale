@@ -371,7 +371,6 @@ SELECT
     id,
     password_hash,
     (signup_pending AND player_account_id IS NULL)::boolean AS signup_pending,
-    (player_account_id IS NOT NULL)::boolean AS has_account,
     email_verified_at,
     email_verification_code_hash,
     email_verification_salt,
@@ -396,7 +395,6 @@ type GetPlayerVerificationStateRow struct {
 	ID                                int64
 	PasswordHash                      []byte
 	SignupPending                     bool
-	HasAccount                        bool
 	EmailVerifiedAt                   pgtype.Timestamptz
 	EmailVerificationCodeHash         []byte
 	EmailVerificationSalt             []byte
@@ -407,8 +405,7 @@ type GetPlayerVerificationStateRow struct {
 	EmailVerificationLastSentAt       pgtype.Timestamptz
 }
 
-// verify compares password_hash unless signup_pending is set. has_account:
-// the row was verified before, so signup must leave it alone.
+// verify compares password_hash unless signup_pending is set.
 func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerVerificationStateParams) (GetPlayerVerificationStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerVerificationState, arg.ProjectID, arg.Email)
 	var i GetPlayerVerificationStateRow
@@ -416,7 +413,6 @@ func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerV
 		&i.ID,
 		&i.PasswordHash,
 		&i.SignupPending,
-		&i.HasAccount,
 		&i.EmailVerifiedAt,
 		&i.EmailVerificationCodeHash,
 		&i.EmailVerificationSalt,
