@@ -210,9 +210,12 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: LinkPlayerEmailCredentials :execrows
 -- POST /v1/auth/link: attach email + password sign-in to a player that has
--- none, minting the verification challenge in the same write. The email IS
--- NULL guard makes 0 rows mean "already has credentials"; the per-project
--- email unique index rejects an address another player uses.
+-- none, minting the verification challenge in the same write. The email and
+-- password guards make 0 rows mean "already has credentials"; the per-project
+-- email unique index rejects an address another player uses. A row can hold a
+-- password with no email (DetachUnverifiedPlayerEmail): a session alone must
+-- not replace that password, so such a player sets an email in the profile
+-- and verifies it with the password.
 UPDATE project_players
 SET email = sqlc.arg(email),
     signup_pending = false,
@@ -225,7 +228,8 @@ SET email = sqlc.arg(email),
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
-  AND email IS NULL;
+  AND email IS NULL
+  AND password_hash IS NULL;
 
 -- name: ReplacePlayerExternalID :execrows
 -- Steam linking: swap a generated identity for the platform identity.

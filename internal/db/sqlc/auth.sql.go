@@ -503,6 +503,7 @@ WHERE id = $6
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
   AND email IS NULL
+  AND password_hash IS NULL
 `
 
 type LinkPlayerEmailCredentialsParams struct {
@@ -515,9 +516,12 @@ type LinkPlayerEmailCredentialsParams struct {
 }
 
 // POST /v1/auth/link: attach email + password sign-in to a player that has
-// none, minting the verification challenge in the same write. The email IS
-// NULL guard makes 0 rows mean "already has credentials"; the per-project
-// email unique index rejects an address another player uses.
+// none, minting the verification challenge in the same write. The email and
+// password guards make 0 rows mean "already has credentials"; the per-project
+// email unique index rejects an address another player uses. A row can hold a
+// password with no email (DetachUnverifiedPlayerEmail): a session alone must
+// not replace that password, so such a player sets an email in the profile
+// and verifies it with the password.
 func (q *Queries) LinkPlayerEmailCredentials(ctx context.Context, arg LinkPlayerEmailCredentialsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, linkPlayerEmailCredentials,
 		arg.Email,

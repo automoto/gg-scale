@@ -101,7 +101,7 @@ func authLinkEmail(d Deps) func(context.Context, *linkEmailInput) (*struct{}, er
 		if err != nil {
 			return nil, serverError(ctx, "auth link: read", err)
 		}
-		if creds.Email != nil {
+		if creds.Email != nil || len(creds.PasswordHash) > 0 {
 			return nil, huma.Error409Conflict("player already has sign-in credentials")
 		}
 

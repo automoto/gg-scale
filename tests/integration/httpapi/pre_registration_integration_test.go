@@ -339,6 +339,10 @@ func TestPasswordReset_should_give_a_changed_unproven_address_to_its_owner(t *te
 		`SELECT email IS NOT NULL, password_hash IS NOT NULL FROM project_players WHERE id = $1`,
 		squatter.PlayerID).Scan(&hasEmail, &hasPassword))
 	assert.Equal(t, []any{true, false, true}, []any{owner.PlayerID != squatter.PlayerID, hasEmail, hasPassword})
+	// The row still has its password, so its session alone must not set new
+	// sign-in credentials through a link.
+	resp, body = linkEmail(t, srv.URL, "patchfree", squatter.AccessToken, "other@example.test", "another-password-3")
+	assert.Equal(t, http.StatusConflict, resp.StatusCode, string(body))
 }
 
 // A reset code was mailed to the address the row had then. It must not count
