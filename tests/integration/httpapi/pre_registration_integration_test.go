@@ -217,3 +217,21 @@ func TestSignup_duplicate_notice_for_verified_account_is_throttled(t *testing.T)
 
 	assert.Equal(t, 1, len(rec.Sent)-before, "duplicate-signup notice must be throttled to one per cooldown")
 }
+
+// The cooldown is per mailbox, not per spelling. The database matches the
+// address without case, so a new spelling must not get a new cooldown.
+func TestSignup_duplicate_notice_cooldown_should_ignore_email_case(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "notice-case")
+	srv, rec := newFullStackServer(t, c)
+	signupVerifiedPlayer(t, srv.URL, "notice-case", rec, "owner@example.test", "owner-password-1")
+	before := len(rec.Sent)
+
+	for _, email := range []string{"owner@example.test", "Owner@example.test", "OWNER@EXAMPLE.TEST"} {
+		resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "notice-case",
+			map[string]string{"email": email, "password": "someone-else-1"})
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	}
+
+	assert.Equal(t, 1, len(rec.Sent)-before, "a new spelling of the address got a new cooldown")
+}

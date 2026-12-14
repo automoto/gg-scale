@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -1071,7 +1072,8 @@ func noticeThrottleAllows(ctx context.Context, d Deps, projectID int64, email st
 	if d.Cache == nil {
 		return true
 	}
-	sum := sha256.Sum256([]byte(email))
+	// The player row is matched without case (citext), so the key is too.
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
 	key := fmt.Sprintf("signup-notice:%d:%x", projectID, sum[:])
 	if v, err := d.Cache.Get(ctx, key); err == nil && v != nil {
 		return false
