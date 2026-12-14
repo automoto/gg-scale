@@ -827,7 +827,7 @@ func TestPGQueueDriftedCommitDoesNotStrandCapSlot(t *testing.T) {
 		 VALUES ($1, $2, 'test-fleet', 'fake', '{}'::jsonb) RETURNING id`,
 		tenantID, projectID).Scan(&fleetID))
 
-	queue := matchmaker.NewPGQueue(appPool)
+	queue := matchmaker.NewPGQueue(appPool).WithMaxFleetAllocationsPerHour(1)
 	tenantCtx := db.WithTenant(ctx, tenantID)
 	alloc := &allocatorRecorder{pool: pool, address: "10.0.0.9:7777", protocol: "udp"}
 	allocateStarted := make(chan struct{})
@@ -866,6 +866,13 @@ func TestPGQueueDriftedCommitDoesNotStrandCapSlot(t *testing.T) {
 	assert.Eventually(t, func() bool { return countLiveUnclaimedAllocs(t, pool, tenantID, playerID) == 0 },
 		5*time.Second, 20*time.Millisecond,
 		"a drifted commit must not leave a row consuming a cap slot")
+	// The server did start, so the hourly cap (1 here) counts it: a player
+	// must not start servers without limit by cancelling during each start.
+	_, err = queue.Enqueue(tenantCtx, matchmaker.EnqueueRequest{
+		TenantID: tenantID, ProjectID: projectID, FleetID: fleetID,
+		PlayerID: playerID, Region: "us-east-1", GameMode: "1v1",
+	})
+	assert.ErrorIs(t, err, matchmaker.ErrFleetAllocationRateLimit)
 }
 
 // The enqueue-time cap check counts committed matches only, and the worker
@@ -1110,6 +1117,55 @@ func TestWorkerShouldSettleAWholePartyEntryWhenOneMemberIsHourlyCapped(t *testin
 		tenantID).Scan(&stillClaimed, &attempts))
 	assert.Equal(t, []any{int64(1), 0, []int32{1, 1, 0}}, []any{alloc.called.Load(), stillClaimed, attempts},
 		"no server; the party entry pays one attempt each, the solo player none, and no ticket stays claimed")
+}
+
+// In a group of two, only the player who cancels while the server starts pays
+// for the start. The other player goes back to the queue and is not charged.
+func TestWorkerShouldChargeOnlyThePlayerWhoLeftDuringAllocate(t *testing.T) {
+	pool := startMigratedDB(t)
+	ctx := context.Background()
+	tenantID, projectID, playerA := seedTenantProjectPlayer(t, pool, "mm-cap-short", "player-a")
+	_, _, playerB := seedTenantProjectPlayerInto(t, pool, tenantID, projectID, "player-b")
+	var fleetID int64
+	require.NoError(t, pool.QueryRow(ctx,
+		`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
+		 VALUES ($1, $2, 'test-fleet', 'fake', '{}'::jsonb) RETURNING id`,
+		tenantID, projectID).Scan(&fleetID))
+	queue := matchmaker.NewPGQueue(db.NewPool(pool)).WithMaxFleetAllocationsPerHour(1)
+	tenantCtx := db.WithTenant(ctx, tenantID)
+	tickets := map[int64]int64{}
+	for _, player := range []int64{playerA, playerB} {
+		ticket, err := queue.Enqueue(tenantCtx, matchmaker.EnqueueRequest{
+			TenantID: tenantID, ProjectID: projectID, FleetID: fleetID, PlayerID: player,
+			Region: "us-east-1", GameMode: "duo", MinCount: 2, MaxCount: 2,
+		})
+		require.NoError(t, err)
+		tickets[player] = ticket.ID
+	}
+	alloc := &allocatorRecorder{pool: pool, address: "10.0.0.14:7777", protocol: "udp"}
+	started, resume := make(chan struct{}), make(chan struct{})
+	w := matchmaker.NewWorker(queue, &blockingAllocator{inner: alloc, started: started, resume: resume},
+		nil, matchmaker.WorkerConfig{})
+	tickDone := make(chan error, 1)
+	go func() { tickDone <- w.Tick(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not enter Allocate")
+	}
+
+	require.NoError(t, queue.Cancel(tenantCtx, tickets[playerB], playerB))
+	close(resume)
+	select {
+	case err := <-tickDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker Tick did not return after allocation resumed")
+	}
+
+	hourly, _, err := queue.FleetCappedPlayers(tenantCtx, []int64{playerA, playerB})
+	require.NoError(t, err)
+	assert.Equal(t, []any{[]int64{playerB}, int64(1)}, []any{hourly, alloc.deallocated.Load()})
 }
 
 // blockingAllocator holds Allocate so a test can cancel deterministically in

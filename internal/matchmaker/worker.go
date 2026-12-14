@@ -705,6 +705,27 @@ func (w *Worker) holdCappedPlayers(ctx, tenantCtx context.Context, claim *Claim,
 	return true, nil
 }
 
+// abortedStartRecorder is implemented by queues that count, for the hourly
+// cap, a server start whose tickets never committed.
+type abortedStartRecorder interface {
+	RecordAbortedFleetStart(ctx context.Context, claim *Claim, ticketIDs []int64, m *Match) error
+}
+
+// recordAbortedStart charges the hourly cap of the players whose tickets left
+// the claim while the server started. Without it a player could cancel during
+// each allocation and start servers without limit.
+func (w *Worker) recordAbortedStart(tenantCtx context.Context, claim *Claim, group []*Ticket, m *Match) {
+	rec, ok := w.queue.(abortedStartRecorder)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(tenantCtx), 30*time.Second)
+	defer cancel()
+	if err := rec.RecordAbortedFleetStart(ctx, claim, ticketIDs(group), m); err != nil {
+		w.log.Warn("matchmaker: aborted server start not recorded", "match_id", m.ID, "err", err)
+	}
+}
+
 // commitFleetAllocation is the dedicated-server path: allocate first, then
 // commit; a failed allocate releases the group, and an unclaimable
 // allocation is returned to the fleet.
@@ -754,6 +775,7 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 	case errors.Is(err, ErrShortCommit):
 		// A member drifted after the claim. Reclaim the orphan server and
 		// return the survivors penalty-free so they rematch next pass.
+		w.recordAbortedStart(tenantCtx, claim, group, match)
 		w.discardOrphanMatch(tenantCtx, alloc, match.ID, "short commit")
 		return w.returnAfterShortCommit(ctx, claim, group)
 	case err != nil:
@@ -763,6 +785,7 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 		// re-allocates and re-fails forever, churning fleet servers.
 		return w.releaseOnError(ctx, claim, group, fmt.Errorf("commit tickets: %w", err))
 	case committed == 0:
+		w.recordAbortedStart(tenantCtx, claim, group, match)
 		w.discardOrphanMatch(tenantCtx, alloc, match.ID, "claim drifted")
 		return nil
 	}

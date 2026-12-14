@@ -769,6 +769,14 @@ func (q *PGQueue) CreateMatch(ctx context.Context, m *Match) error {
 }
 
 func (q *PGQueue) createMatchTx(ctx context.Context, tx pgx.Tx, m *Match) error {
+	gen := sqlcgen.New(tx)
+	if err := q.reserveFleetCap(ctx, gen, m); err != nil {
+		return err
+	}
+	return insertMatch(ctx, gen, m)
+}
+
+func insertMatch(ctx context.Context, gen *sqlcgen.Queries, m *Match) error {
 	roster, err := json.Marshal(m.Roster)
 	if err != nil {
 		return fmt.Errorf("matchmaker: marshal roster: %w", err)
@@ -793,10 +801,6 @@ func (q *PGQueue) createMatchTx(ctx context.Context, tx pgx.Tx, m *Match) error 
 		claimedAt = pgtype.Timestamptz{Time: m.ClaimedAt, Valid: true}
 	}
 
-	gen := sqlcgen.New(tx)
-	if err := q.reserveFleetCap(ctx, gen, m); err != nil {
-		return err
-	}
 	return gen.InsertMatchmakerMatch(ctx, sqlcgen.InsertMatchmakerMatchParams{
 		ID:           m.ID,
 		ProjectID:    m.ProjectID,
@@ -838,6 +842,41 @@ func (q *PGQueue) reserveFleetCap(ctx context.Context, gen *sqlcgen.Queries, m *
 		}
 	}
 	return nil
+}
+
+// RecordAbortedFleetStart keeps a server start whose tickets never committed
+// visible to the hourly cap. It stores the match as claimed, with only the
+// players whose tickets left the claim as its roster: a claimed row does not
+// count for the unclaimed cap, and the GC does not deallocate it.
+func (q *PGQueue) RecordAbortedFleetStart(ctx context.Context, claim *Claim, ids []int64, m *Match) error {
+	if q.maxFleetAllocsPerHour <= 0 {
+		return nil
+	}
+	claimID, err := parseClaimID(claim.ID)
+	if err != nil {
+		return err
+	}
+	return q.pool.Q(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT player_id FROM matchmaking_tickets
+			WHERE id = ANY($1) AND NOT (status = 'queued' AND claim_id IS NOT DISTINCT FROM $2
+				AND (expires_at IS NULL OR expires_at > now()))`, ids, claimID)
+		if err != nil {
+			return err
+		}
+		left, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(left) == 0 {
+			return err
+		}
+		aborted := *m
+		aborted.ClaimedAt = time.Now()
+		aborted.Roster = nil
+		for _, r := range m.Roster {
+			if slices.Contains(left, r.PlayerID) {
+				aborted.Roster = append(aborted.Roster, r)
+			}
+		}
+		return insertMatch(ctx, sqlcgen.New(tx), &aborted)
+	})
 }
 
 // DeleteUnclaimedMatch drops an unclaimed match whose tickets never committed.
