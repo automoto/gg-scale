@@ -42,6 +42,7 @@ func registerDocOperations(api huma.API, d Deps) {
 	registerAuthPasswordRoutes(api, d)
 	registerAuthTokenRoutes(api, d)
 	registerAuthLinkRoutes(api, d)
+	registerAuthLinkSteam(api, d)
 	registerAuthAccountRoutes(api, d)
 	registerRemoteConfig(api, d)
 	registerPlayerSessionVerify(api, d)

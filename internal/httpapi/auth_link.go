@@ -63,7 +63,11 @@ func registerAuthLinkRoutes(api huma.API, d Deps) {
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusAccepted,
 	}, authLinkEmail(d))
+}
 
+// registerAuthLinkSteam is apart from the email link: it hashes no password,
+// so it does not sit behind the fixed per-IP cap.
+func registerAuthLinkSteam(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{
 		OperationID: "linkSteam",
 		Method:      http.MethodPost,
