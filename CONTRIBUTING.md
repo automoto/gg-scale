@@ -10,7 +10,7 @@ is licensed under the same terms.
 All make targets use plain `docker` / `docker compose`; any Docker engine works
 (Docker Desktop, a Linux daemon, Colima).
 
-1. Install Go 1.26.10+, Docker and `golangci-lint`.
+1. Install Go 1.27.5+, Docker and `golangci-lint`.
 2. `cp .env.example .env`
 3. `make test-integration` runs the fast Testcontainers suite.
 4. `make up` brings the basic stack up.
