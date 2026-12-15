@@ -1168,6 +1168,110 @@ func TestWorkerShouldChargeOnlyThePlayerWhoLeftDuringAllocate(t *testing.T) {
 	assert.Equal(t, []any{[]int64{playerB}, int64(1)}, []any{hourly, alloc.deallocated.Load()})
 }
 
+// A party member who drops its connection while the server starts makes the
+// commit fail with every ticket still in the claim. That player pays for the
+// start; a solo player in the same group does not.
+func TestWorkerShouldChargeThePartyMemberWhoWentAbsentDuringAllocate(t *testing.T) {
+	pool := startMigratedDB(t)
+	ctx := context.Background()
+	tenantID, projectID, playerA := seedTenantProjectPlayer(t, pool, "mm-cap-absent", "player-a")
+	_, _, playerB := seedTenantProjectPlayerInto(t, pool, tenantID, projectID, "player-b")
+	var fleetID, partyID, entryID int64
+	require.NoError(t, pool.QueryRow(ctx,
+		`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
+		 VALUES ($1, $2, 'test-fleet', 'fake', '{}'::jsonb) RETURNING id`,
+		tenantID, projectID).Scan(&fleetID))
+	// One statement: a live party needs its leader as a member.
+	require.NoError(t, pool.QueryRow(ctx,
+		`WITH p AS (INSERT INTO parties (tenant_id, project_id, leader_id, state)
+		            VALUES ($1, $2, $3, 'queued') RETURNING id),
+		      m AS (INSERT INTO party_members (tenant_id, project_id, party_id, player_id, disconnect_deadline)
+		            SELECT $1, $2, p.id, $3, now() + interval '1 hour' FROM p)
+		 SELECT id FROM p`, tenantID, projectID, playerA).Scan(&partyID))
+	require.NoError(t, pool.QueryRow(ctx,
+		`INSERT INTO matchmaking_entries (tenant_id, project_id, party_id) VALUES ($1, $2, $3) RETURNING id`,
+		tenantID, projectID, partyID).Scan(&entryID))
+	_, err := pool.Exec(ctx,
+		`INSERT INTO matchmaking_tickets
+		     (tenant_id, project_id, fleet_id, player_id, entry_id, party_id, mode, region, game_mode, min_count, max_count)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'fleet_allocation', 'us-east-1', 'duo', 2, 2)`,
+		tenantID, projectID, fleetID, playerA, entryID, partyID)
+	require.NoError(t, err)
+	queue := matchmaker.NewPGQueue(db.NewPool(pool)).WithMaxFleetAllocationsPerHour(1)
+	tenantCtx := db.WithTenant(ctx, tenantID)
+	_, err = queue.Enqueue(tenantCtx, matchmaker.EnqueueRequest{
+		TenantID: tenantID, ProjectID: projectID, FleetID: fleetID, PlayerID: playerB,
+		Region: "us-east-1", GameMode: "duo", MinCount: 2, MaxCount: 2,
+	})
+	require.NoError(t, err)
+	alloc := &allocatorRecorder{pool: pool, address: "10.0.0.15:7777", protocol: "udp"}
+
+	runTickWithEventDuringAllocate(t, queue, alloc, func() {
+		_, err := pool.Exec(ctx,
+			`UPDATE party_members SET disconnect_deadline = now() - interval '1 second' WHERE player_id = $1`, playerA)
+		require.NoError(t, err)
+	})
+
+	hourly, _, err := queue.FleetCappedPlayers(tenantCtx, []int64{playerA, playerB})
+	require.NoError(t, err)
+	assert.Equal(t, []any{[]int64{playerA}, int64(1)}, []any{hourly, alloc.deallocated.Load()})
+}
+
+// When the claim lease runs out while the server starts, no ticket left the
+// claim and no player is at fault. The start still counts, for the group.
+func TestWorkerShouldChargeTheGroupWhenTheClaimRanOutDuringAllocate(t *testing.T) {
+	pool := startMigratedDB(t)
+	ctx := context.Background()
+	tenantID, projectID, playerA := seedTenantProjectPlayer(t, pool, "mm-cap-lease", "player-a")
+	var fleetID int64
+	require.NoError(t, pool.QueryRow(ctx,
+		`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
+		 VALUES ($1, $2, 'test-fleet', 'fake', '{}'::jsonb) RETURNING id`,
+		tenantID, projectID).Scan(&fleetID))
+	queue := matchmaker.NewPGQueue(db.NewPool(pool)).WithMaxFleetAllocationsPerHour(1)
+	tenantCtx := db.WithTenant(ctx, tenantID)
+	_, err := queue.Enqueue(tenantCtx, matchmaker.EnqueueRequest{
+		TenantID: tenantID, ProjectID: projectID, FleetID: fleetID, PlayerID: playerA,
+		Region: "us-east-1", GameMode: "solo",
+	})
+	require.NoError(t, err)
+	alloc := &allocatorRecorder{pool: pool, address: "10.0.0.16:7777", protocol: "udp"}
+
+	runTickWithEventDuringAllocate(t, queue, alloc, func() {
+		_, err := pool.Exec(ctx,
+			`UPDATE matchmaking_tickets SET claim_expires_at = now() - interval '1 second' WHERE player_id = $1`, playerA)
+		require.NoError(t, err)
+	})
+
+	hourly, _, err := queue.FleetCappedPlayers(tenantCtx, []int64{playerA})
+	require.NoError(t, err)
+	assert.Equal(t, []int64{playerA}, hourly)
+}
+
+// runTickWithEventDuringAllocate runs one worker tick and calls event while
+// the worker waits inside Allocate.
+func runTickWithEventDuringAllocate(t *testing.T, queue *matchmaker.PGQueue, alloc *allocatorRecorder, event func()) {
+	t.Helper()
+	started, resume := make(chan struct{}), make(chan struct{})
+	w := matchmaker.NewWorker(queue, &blockingAllocator{inner: alloc, started: started, resume: resume},
+		nil, matchmaker.WorkerConfig{})
+	tickDone := make(chan error, 1)
+	go func() { tickDone <- w.Tick(context.Background()) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not enter Allocate")
+	}
+	event()
+	close(resume)
+	select {
+	case err := <-tickDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker Tick did not return after allocation resumed")
+	}
+}
+
 // blockingAllocator holds Allocate so a test can cancel deterministically in
 // the window between the bucket claim and the ticket commit.
 type blockingAllocator struct {

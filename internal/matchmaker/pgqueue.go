@@ -844,10 +844,21 @@ func (q *PGQueue) reserveFleetCap(ctx context.Context, gen *sqlcgen.Queries, m *
 	return nil
 }
 
+// ticketsWithMembers joins each ticket to its party member row, and
+// partyMemberAbsent matches a party ticket whose player left the party or
+// passed the disconnect deadline. The commit refuses such a group.
+const (
+	ticketsWithMembers = `matchmaking_tickets t
+ LEFT JOIN party_members m ON m.party_id=t.party_id AND m.player_id=t.player_id`
+	partyMemberAbsent = `t.party_id IS NOT NULL AND (m.player_id IS NULL OR m.disconnect_deadline<=clock_timestamp())`
+)
+
 // RecordAbortedFleetStart keeps a server start whose tickets never committed
-// visible to the hourly cap. It stores the match as claimed, with only the
-// players whose tickets left the claim as its roster: a claimed row does not
-// count for the unclaimed cap, and the GC does not deallocate it.
+// visible to the hourly cap. It stores the match as claimed: a claimed row
+// does not count for the unclaimed cap, and the GC does not deallocate it.
+// The roster holds the players who made the commit fail (ticket left the
+// claim, or absent from the party), so the others are not charged. With no
+// such player (the claim lease ran out) the whole group is charged.
 func (q *PGQueue) RecordAbortedFleetStart(ctx context.Context, claim *Claim, ids []int64, m *Match) error {
 	if q.maxFleetAllocsPerHour <= 0 {
 		return nil
@@ -857,22 +868,25 @@ func (q *PGQueue) RecordAbortedFleetStart(ctx context.Context, claim *Claim, ids
 		return err
 	}
 	return q.pool.Q(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT player_id FROM matchmaking_tickets
-			WHERE id = ANY($1) AND NOT (status = 'queued' AND claim_id IS NOT DISTINCT FROM $2
-				AND (expires_at IS NULL OR expires_at > now()))`, ids, claimID)
+		rows, err := tx.Query(ctx, `SELECT t.player_id FROM `+ticketsWithMembers+`
+ WHERE t.id=ANY($1::bigint[]) AND (`+partyMemberAbsent+`
+  OR NOT (t.status='queued' AND t.claim_id IS NOT DISTINCT FROM $2
+   AND (t.expires_at IS NULL OR t.expires_at>now())))`, ids, claimID)
 		if err != nil {
 			return err
 		}
-		left, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-		if err != nil || len(left) == 0 {
+		cause, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
 			return err
 		}
 		aborted := *m
 		aborted.ClaimedAt = time.Now()
-		aborted.Roster = nil
-		for _, r := range m.Roster {
-			if slices.Contains(left, r.PlayerID) {
-				aborted.Roster = append(aborted.Roster, r)
+		if len(cause) > 0 {
+			aborted.Roster = nil
+			for _, r := range m.Roster {
+				if slices.Contains(cause, r.PlayerID) {
+					aborted.Roster = append(aborted.Roster, r)
+				}
 			}
 		}
 		return insertMatch(ctx, sqlcgen.New(tx), &aborted)
@@ -998,11 +1012,8 @@ func commitTicketsTx(ctx context.Context, tx pgx.Tx, claimID pgtype.UUID, ids []
 	// The presence sweep may not have run since the backend call began.
 	// Check deadlines under the party lock before committing its snapshot.
 	var disconnected bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (
- SELECT 1 FROM matchmaking_tickets t
- LEFT JOIN party_members m ON m.party_id=t.party_id AND m.player_id=t.player_id
- WHERE t.id=ANY($1::bigint[]) AND t.party_id IS NOT NULL AND t.status='queued'
- AND (m.player_id IS NULL OR m.disconnect_deadline<=clock_timestamp()))`, ids).Scan(&disconnected)
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+ticketsWithMembers+`
+ WHERE t.id=ANY($1::bigint[]) AND t.status='queued' AND `+partyMemberAbsent+`)`, ids).Scan(&disconnected)
 	if err != nil {
 		return 0, nil, err
 	}

@@ -711,9 +711,9 @@ type abortedStartRecorder interface {
 	RecordAbortedFleetStart(ctx context.Context, claim *Claim, ticketIDs []int64, m *Match) error
 }
 
-// recordAbortedStart charges the hourly cap of the players whose tickets left
-// the claim while the server started. Without it a player could cancel during
-// each allocation and start servers without limit.
+// recordAbortedStart charges the hourly cap for a server that started but
+// whose tickets did not commit. Without it a player could cancel, or drop
+// party presence, during each allocation and start servers without limit.
 func (w *Worker) recordAbortedStart(tenantCtx context.Context, claim *Claim, group []*Ticket, m *Match) {
 	rec, ok := w.queue.(abortedStartRecorder)
 	if !ok {
