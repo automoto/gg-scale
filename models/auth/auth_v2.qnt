@@ -219,7 +219,10 @@ module auth_v2 {
     val noPassword = q.row >= 0 and r.pw != Some(q.who)
     val flags = flag(q.code != q.addr or (noPassword and r.pw != None), "R1")
       .union(flag(q.code != q.addr, "R3"))
-      .union(flag(noPassword and (r.email != None or r.pw != None or r.account != None), "R4"))
+      // A code for the email that the row has is a proof of that mailbox, as
+      // in a reset. A code for a different address is not.
+      .union(flag(noPassword and r.email != Some(q.addr) and
+                  (r.email != None or r.pw != None or r.account != None), "R4"))
       .union(flag(c.used or (not(c.live) and c.gen == q.gen), "ONCE"))
     all {
       reqs.contains(q), q.kind == Verify,
@@ -364,7 +367,8 @@ module auth_v2 {
   // R3 A code counts only for the address it was mailed to.
   val R3 = not(broken.contains("R3"))
   // R4 A session alone never sets or replaces credentials on a row that has an
-  //    email, a password or an account.
+  //    email, a password or an account. (A code for the email of the row is a
+  //    proof of that mailbox; the flag does not count it.)
   val R4 = not(broken.contains("R4"))
   // R5 No live token for a disabled or unlinked row.
   val R5 = tokens.forall(t => t.epoch == rows[t.row].epoch implies not(blocked(rows[t.row])))
@@ -479,6 +483,13 @@ module auth_v2 {
   run gDisabledSessionTest = gDisabled.then(verifyRead(Ann, Ann, 0).fail())
   run gDisabledNewPlayerTest =                                // the old code makes no second player
     gDisabled.then(verifyRead(Ann, Ann, -1)).then(finishOne).expect(rows.length() == 1 and Safe)
+  // A disabled player with no proven email: its owner makes a new, enabled
+  // player with signup and verify. v2 cannot refuse this: the challenge has no
+  // owner (principle 3). The code of today refuses the same through a reset.
+  run gDisabledUnprovenTest =
+    init.then(anonymous(Ann)).then(link(Ann, 0, Ann)).then(disable(0))
+      .then(verifyRead(Ann, Ann, -1)).then(finishOne)
+      .expect(rows[0].disabled and rows[1].email == Some(Ann) and not(rows[1].disabled) and Safe)
   run gUnlinkedLoginTest = gUnlinked.then(login(Ann, Ann).fail())
   run gUnlinkedExtTest = gUnlinked.then(extRead(Ann).fail())
   run gUnlinkedConfirmTest = gUnlinked.then(resetConfirmRead(Ann, Ann).fail())
