@@ -6,6 +6,7 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"testing"
@@ -66,4 +67,49 @@ func TestControlPanelPlayer_disable_form_without_value_should_keep_state(t *test
 	resp.Body.Close()
 
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// A suspend ends the access tokens and blocks refresh while it lasts. It
+// revokes no session, so the refresh token must work again when the suspend
+// ends: an anonymous player has no other credential.
+func TestControlPanelPlayer_suspend_should_not_end_refresh_for_good(t *testing.T) {
+	cases := map[string]struct {
+		path, field, on, off string
+		linked               bool
+		during               int
+	}{
+		"disable_then_enable": {"/disable", "enable", "false", "true", false, http.StatusUnauthorized},
+		"ban_then_unban":      {"/ban", "ban", "true", "false", true, http.StatusForbidden},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "susp")
+			adminID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", false)
+			seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+			srv := newControlPanelIntegrationServer(t, c, controlpanel.DisabledBootstrap())
+			api, _ := newFullStackServer(t, c)
+			resp, body := doJSON(t, http.MethodPost, api.URL+"/v1/auth/anonymous", "susp", nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+			var sess authSession
+			require.NoError(t, json.Unmarshal(body, &sess))
+			if tc.linked {
+				linkPlayerAccount(t, c, sess.PlayerID)
+			}
+			cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+			base := srv.URL + "/v1/control-panel" + playerDeleteBase(tenantID, projectID, sess.PlayerID)
+			toggle := func(value string) {
+				resp := postForm(t, noRedirectClient(), base+tc.path, url.Values{"_csrf": {csrf}, tc.field: {value}}, cookie)
+				resp.Body.Close()
+				require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+			}
+
+			toggle(tc.on)
+			during := refreshStatus(t, api.URL, "susp", sess.RefreshToken)
+			toggle(tc.off)
+			after := refreshStatus(t, api.URL, "susp", sess.RefreshToken)
+
+			assert.Equal(t, []int{tc.during, http.StatusOK}, []int{during, after})
+		})
+	}
 }

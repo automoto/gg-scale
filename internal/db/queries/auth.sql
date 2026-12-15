@@ -5,7 +5,7 @@ VALUES (
     $1,
     $2
 )
-RETURNING id, external_id, created_at;
+RETURNING id, external_id, created_at, session_generation;
 
 -- name: UpsertUnverifiedEmailPlayer :one
 -- Create a pending email player, or mint a new code for a pending row that
@@ -56,7 +56,8 @@ WHERE id = sqlc.arg(id)
 -- themselves from the project (unlinked_at): blocked until re-invited.
 -- session_epoch comes from the same read as the lifecycle filter: a disable
 -- that commits later bumps the epoch, so the token minted here is then stale.
-SELECT id, project_id, password_hash, email_verified_at, session_epoch
+-- session_generation does the same for the session: see CreateSession.
+SELECT id, project_id, password_hash, email_verified_at, session_epoch, session_generation
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -146,7 +147,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- blocked: the player is disabled or unlinked. The caller refuses the
 -- sign-in. A filter here would read as "no player", and the upsert that
 -- follows would find the same row again.
-SELECT id, project_id, email_verified_at, session_epoch,
+SELECT id, project_id, email_verified_at, session_epoch, session_generation,
        (disabled_at IS NOT NULL OR unlinked_at IS NOT NULL)::boolean AS blocked
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
@@ -156,10 +157,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 
 -- name: CreateSession :one
-INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at)
+-- session_generation is the value that the sign-in read with the player, not
+-- the current one: a revoke of every session (RevokeActivePlayerSessions)
+-- that commits between that read and this insert makes the session dead.
+INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, session_generation)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3, $4
+    sqlc.arg(project_id), sqlc.arg(player_id), sqlc.arg(refresh_hash),
+    sqlc.arg(expires_at), sqlc.arg(session_generation)::int
 )
 RETURNING id, created_at;
 
@@ -167,13 +172,16 @@ RETURNING id, created_at;
 -- Joined to project_players so refresh fails for disabled / deleted accounts
 -- even if the refresh token is still otherwise valid. revoked_reason lets the
 -- refresh handler tell a replayed *rotated* token (theft) from a logged-out one.
+-- A session from an older generation reads as unknown. NULL is a session from
+-- a release that did not store the generation.
 SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
-       u.session_epoch
+       u.session_epoch, u.session_generation
 FROM sessions s
 JOIN project_players u ON u.id = s.player_id
 WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND s.project_id = sqlc.arg(project_id)
   AND s.refresh_hash = sqlc.arg(refresh_hash)
+  AND (s.session_generation IS NULL OR s.session_generation = u.session_generation)
   AND u.deleted_at IS NULL
   AND u.disabled_at IS NULL
   AND u.unlinked_at IS NULL;
@@ -201,12 +209,24 @@ RETURNING player_id;
 -- Reuse-detection response: nuke every live session for the player in this
 -- project. Paired with BumpPlayerSessionEpoch so outstanding access tokens die
 -- at the epoch gate immediately, not just at TTL.
-UPDATE sessions
+-- The generation bump ends a session that a parallel sign-in or refresh has
+-- not committed yet: this UPDATE cannot see that row. The join makes the
+-- player row the first lock, the order of the callers that write it first.
+WITH bumped AS (
+    UPDATE project_players p
+    SET session_generation = p.session_generation + 1
+    WHERE p.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND p.project_id = sqlc.arg(project_id)
+      AND p.id = sqlc.arg(player_id)
+    RETURNING p.id
+)
+UPDATE sessions s
 SET revoked_at = now(), revoked_reason = 'reuse_detected'
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = sqlc.arg(project_id)
-  AND player_id = sqlc.arg(player_id)
-  AND revoked_at IS NULL;
+FROM bumped
+WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND s.project_id = sqlc.arg(project_id)
+  AND s.player_id = bumped.id
+  AND s.revoked_at IS NULL;
 
 -- name: ListPlayerSessionEpochs :many
 -- Batched lifecycle sweep for live WebSockets: one query per tenant with
@@ -273,7 +293,7 @@ DO UPDATE SET external_id = EXCLUDED.external_id
 -- inserted is false when a parallel sign-in made the row first, so only one
 -- caller takes a player slot. That row can be disabled or unlinked by now, so
 -- the lifecycle state and the epoch come back from this same statement.
-RETURNING id, (xmax = 0) AS inserted, session_epoch,
+RETURNING id, (xmax = 0) AS inserted, session_epoch, session_generation,
           (disabled_at IS NOT NULL OR unlinked_at IS NOT NULL)::boolean AS blocked;
 
 -- name: GetPlayerPasswordResetState :one

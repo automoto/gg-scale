@@ -107,7 +107,7 @@ VALUES (
     $1,
     $2
 )
-RETURNING id, external_id, created_at
+RETURNING id, external_id, created_at, session_generation
 `
 
 type CreateAnonymousPlayerParams struct {
@@ -116,32 +116,40 @@ type CreateAnonymousPlayerParams struct {
 }
 
 type CreateAnonymousPlayerRow struct {
-	ID         int64
-	ExternalID string
-	CreatedAt  pgtype.Timestamptz
+	ID                int64
+	ExternalID        string
+	CreatedAt         pgtype.Timestamptz
+	SessionGeneration int32
 }
 
 func (q *Queries) CreateAnonymousPlayer(ctx context.Context, arg CreateAnonymousPlayerParams) (CreateAnonymousPlayerRow, error) {
 	row := q.db.QueryRow(ctx, createAnonymousPlayer, arg.ProjectID, arg.ExternalID)
 	var i CreateAnonymousPlayerRow
-	err := row.Scan(&i.ID, &i.ExternalID, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.ExternalID,
+		&i.CreatedAt,
+		&i.SessionGeneration,
+	)
 	return i, err
 }
 
 const createSession = `-- name: CreateSession :one
-INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at)
+INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, session_generation)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3, $4
+    $1, $2, $3,
+    $4, $5::int
 )
 RETURNING id, created_at
 `
 
 type CreateSessionParams struct {
-	ProjectID   int64
-	PlayerID    int64
-	RefreshHash []byte
-	ExpiresAt   pgtype.Timestamptz
+	ProjectID         int64
+	PlayerID          int64
+	RefreshHash       []byte
+	ExpiresAt         pgtype.Timestamptz
+	SessionGeneration int32
 }
 
 type CreateSessionRow struct {
@@ -149,12 +157,16 @@ type CreateSessionRow struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+// session_generation is the value that the sign-in read with the player, not
+// the current one: a revoke of every session (RevokeActivePlayerSessions)
+// that commits between that read and this insert makes the session dead.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (CreateSessionRow, error) {
 	row := q.db.QueryRow(ctx, createSession,
 		arg.ProjectID,
 		arg.PlayerID,
 		arg.RefreshHash,
 		arg.ExpiresAt,
+		arg.SessionGeneration,
 	)
 	var i CreateSessionRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
@@ -216,7 +228,7 @@ func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPl
 }
 
 const getPlayerByEmail = `-- name: GetPlayerByEmail :one
-SELECT id, project_id, password_hash, email_verified_at, session_epoch
+SELECT id, project_id, password_hash, email_verified_at, session_epoch, session_generation
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -232,11 +244,12 @@ type GetPlayerByEmailParams struct {
 }
 
 type GetPlayerByEmailRow struct {
-	ID              int64
-	ProjectID       int64
-	PasswordHash    []byte
-	EmailVerifiedAt pgtype.Timestamptz
-	SessionEpoch    int32
+	ID                int64
+	ProjectID         int64
+	PasswordHash      []byte
+	EmailVerifiedAt   pgtype.Timestamptz
+	SessionEpoch      int32
+	SessionGeneration int32
 }
 
 // Disabled accounts (disabled_at IS NOT NULL) are filtered out here so
@@ -245,6 +258,7 @@ type GetPlayerByEmailRow struct {
 // themselves from the project (unlinked_at): blocked until re-invited.
 // session_epoch comes from the same read as the lifecycle filter: a disable
 // that commits later bumps the epoch, so the token minted here is then stale.
+// session_generation does the same for the session: see CreateSession.
 func (q *Queries) GetPlayerByEmail(ctx context.Context, arg GetPlayerByEmailParams) (GetPlayerByEmailRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerByEmail, arg.ProjectID, arg.Email)
 	var i GetPlayerByEmailRow
@@ -254,12 +268,13 @@ func (q *Queries) GetPlayerByEmail(ctx context.Context, arg GetPlayerByEmailPara
 		&i.PasswordHash,
 		&i.EmailVerifiedAt,
 		&i.SessionEpoch,
+		&i.SessionGeneration,
 	)
 	return i, err
 }
 
 const getPlayerByExternalID = `-- name: GetPlayerByExternalID :one
-SELECT id, project_id, email_verified_at, session_epoch,
+SELECT id, project_id, email_verified_at, session_epoch, session_generation,
        (disabled_at IS NOT NULL OR unlinked_at IS NOT NULL)::boolean AS blocked
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
@@ -274,11 +289,12 @@ type GetPlayerByExternalIDParams struct {
 }
 
 type GetPlayerByExternalIDRow struct {
-	ID              int64
-	ProjectID       int64
-	EmailVerifiedAt pgtype.Timestamptz
-	SessionEpoch    int32
-	Blocked         bool
+	ID                int64
+	ProjectID         int64
+	EmailVerifiedAt   pgtype.Timestamptz
+	SessionEpoch      int32
+	SessionGeneration int32
+	Blocked           bool
 }
 
 // blocked: the player is disabled or unlinked. The caller refuses the
@@ -292,6 +308,7 @@ func (q *Queries) GetPlayerByExternalID(ctx context.Context, arg GetPlayerByExte
 		&i.ProjectID,
 		&i.EmailVerifiedAt,
 		&i.SessionEpoch,
+		&i.SessionGeneration,
 		&i.Blocked,
 	)
 	return i, err
@@ -461,12 +478,13 @@ func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerV
 
 const getSessionByRefreshHash = `-- name: GetSessionByRefreshHash :one
 SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
-       u.session_epoch
+       u.session_epoch, u.session_generation
 FROM sessions s
 JOIN project_players u ON u.id = s.player_id
 WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND s.project_id = $1
   AND s.refresh_hash = $2
+  AND (s.session_generation IS NULL OR s.session_generation = u.session_generation)
   AND u.deleted_at IS NULL
   AND u.disabled_at IS NULL
   AND u.unlinked_at IS NULL
@@ -478,18 +496,21 @@ type GetSessionByRefreshHashParams struct {
 }
 
 type GetSessionByRefreshHashRow struct {
-	ID            int64
-	PlayerID      int64
-	ProjectID     int64
-	ExpiresAt     pgtype.Timestamptz
-	RevokedAt     pgtype.Timestamptz
-	RevokedReason *string
-	SessionEpoch  int32
+	ID                int64
+	PlayerID          int64
+	ProjectID         int64
+	ExpiresAt         pgtype.Timestamptz
+	RevokedAt         pgtype.Timestamptz
+	RevokedReason     *string
+	SessionEpoch      int32
+	SessionGeneration int32
 }
 
 // Joined to project_players so refresh fails for disabled / deleted accounts
 // even if the refresh token is still otherwise valid. revoked_reason lets the
 // refresh handler tell a replayed *rotated* token (theft) from a logged-out one.
+// A session from an older generation reads as unknown. NULL is a session from
+// a release that did not store the generation.
 func (q *Queries) GetSessionByRefreshHash(ctx context.Context, arg GetSessionByRefreshHashParams) (GetSessionByRefreshHashRow, error) {
 	row := q.db.QueryRow(ctx, getSessionByRefreshHash, arg.ProjectID, arg.RefreshHash)
 	var i GetSessionByRefreshHashRow
@@ -501,6 +522,7 @@ func (q *Queries) GetSessionByRefreshHash(ctx context.Context, arg GetSessionByR
 		&i.RevokedAt,
 		&i.RevokedReason,
 		&i.SessionEpoch,
+		&i.SessionGeneration,
 	)
 	return i, err
 }
@@ -775,12 +797,21 @@ func (q *Queries) ReservePlayerVerifyAttempt(ctx context.Context, arg ReservePla
 }
 
 const revokeActivePlayerSessions = `-- name: RevokeActivePlayerSessions :execrows
-UPDATE sessions
+WITH bumped AS (
+    UPDATE project_players p
+    SET session_generation = p.session_generation + 1
+    WHERE p.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND p.project_id = $1
+      AND p.id = $2
+    RETURNING p.id
+)
+UPDATE sessions s
 SET revoked_at = now(), revoked_reason = 'reuse_detected'
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $1
-  AND player_id = $2
-  AND revoked_at IS NULL
+FROM bumped
+WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND s.project_id = $1
+  AND s.player_id = bumped.id
+  AND s.revoked_at IS NULL
 `
 
 type RevokeActivePlayerSessionsParams struct {
@@ -791,6 +822,9 @@ type RevokeActivePlayerSessionsParams struct {
 // Reuse-detection response: nuke every live session for the player in this
 // project. Paired with BumpPlayerSessionEpoch so outstanding access tokens die
 // at the epoch gate immediately, not just at TTL.
+// The generation bump ends a session that a parallel sign-in or refresh has
+// not committed yet: this UPDATE cannot see that row. The join makes the
+// player row the first lock, the order of the callers that write it first.
 func (q *Queries) RevokeActivePlayerSessions(ctx context.Context, arg RevokeActivePlayerSessionsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, revokeActivePlayerSessions, arg.ProjectID, arg.PlayerID)
 	if err != nil {
@@ -945,7 +979,7 @@ VALUES (
 ON CONFLICT (tenant_id, project_id, external_id)
     WHERE deleted_at IS NULL
 DO UPDATE SET external_id = EXCLUDED.external_id
-RETURNING id, (xmax = 0) AS inserted, session_epoch,
+RETURNING id, (xmax = 0) AS inserted, session_epoch, session_generation,
           (disabled_at IS NOT NULL OR unlinked_at IS NOT NULL)::boolean AS blocked
 `
 
@@ -955,10 +989,11 @@ type UpsertPlayerByExternalIDParams struct {
 }
 
 type UpsertPlayerByExternalIDRow struct {
-	ID           int64
-	Inserted     bool
-	SessionEpoch int32
-	Blocked      bool
+	ID                int64
+	Inserted          bool
+	SessionEpoch      int32
+	SessionGeneration int32
+	Blocked           bool
 }
 
 // Custom-token flow: find existing player with this external_id under
@@ -973,6 +1008,7 @@ func (q *Queries) UpsertPlayerByExternalID(ctx context.Context, arg UpsertPlayer
 		&i.ID,
 		&i.Inserted,
 		&i.SessionEpoch,
+		&i.SessionGeneration,
 		&i.Blocked,
 	)
 	return i, err
