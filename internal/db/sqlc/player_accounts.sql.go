@@ -550,7 +550,8 @@ func (q *Queries) GetPlayerAccountVerificationState(ctx context.Context, id pgty
 }
 
 const getPlayerForAccountLink = `-- name: GetPlayerForAccountLink :one
-SELECT id, player_account_id, (email_verified_at IS NOT NULL)::boolean AS email_verified
+SELECT id, player_account_id, (email_verified_at IS NOT NULL)::boolean AS email_verified,
+       (disabled_at IS NOT NULL)::boolean AS disabled
 FROM project_players
 WHERE project_id = $1
   AND email = $2
@@ -566,6 +567,7 @@ type GetPlayerForAccountLinkRow struct {
 	ID              int64
 	PlayerAccountID pgtype.UUID
 	EmailVerified   bool
+	Disabled        bool
 }
 
 // Tenant-scoped: finds an existing (possibly unlinked) player by project +
@@ -574,7 +576,12 @@ type GetPlayerForAccountLinkRow struct {
 func (q *Queries) GetPlayerForAccountLink(ctx context.Context, arg GetPlayerForAccountLinkParams) (GetPlayerForAccountLinkRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerForAccountLink, arg.ProjectID, arg.Email)
 	var i GetPlayerForAccountLinkRow
-	err := row.Scan(&i.ID, &i.PlayerAccountID, &i.EmailVerified)
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerAccountID,
+		&i.EmailVerified,
+		&i.Disabled,
+	)
 	return i, err
 }
 

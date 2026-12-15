@@ -328,7 +328,8 @@ SELECT EXISTS (
 -- Tenant-scoped: finds an existing (possibly unlinked) player by project +
 -- email so a public-join / invite can link it instead of creating a duplicate.
 -- email_verified tells a proven email apart from one a player only typed in.
-SELECT id, player_account_id, (email_verified_at IS NOT NULL)::boolean AS email_verified
+SELECT id, player_account_id, (email_verified_at IS NOT NULL)::boolean AS email_verified,
+       (disabled_at IS NOT NULL)::boolean AS disabled
 FROM project_players
 WHERE project_id = sqlc.arg(project_id)
   AND email = sqlc.arg(email)

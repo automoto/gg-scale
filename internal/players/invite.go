@@ -223,6 +223,10 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 			// Nobody proved this email: any session can set it through
 			// /v1/auth/link. Linking the row would give that session a player
 			// of the invitee's account, so the invitee gets a fresh player.
+			// A fresh player would lift the disable of that row.
+			if existing.Disabled {
+				return errInvitePlayerExists
+			}
 			n, derr := q.DetachUnverifiedPlayerEmail(r.Context(), existing.ID)
 			if derr != nil {
 				return derr
