@@ -639,3 +639,64 @@ func TestRefresh_should_accept_a_session_that_stores_no_generation(t *testing.T)
 
 	assert.Equal(t, http.StatusOK, refreshStatus(t, srv.URL, "race", "previous-release-token"))
 }
+
+// Reset confirm holds the player row and then revokes the sessions; a refresh
+// holds its session and then inserts one, which needs the foreign-key lock on
+// the player row.
+func TestPasswordResetConfirm_should_not_deadlock_with_a_refresh(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
+	srv, rec := newFullStackServer(t, c)
+	email := "deadlock@example.com"
+	sess := signupVerifiedPlayer(t, srv.URL, "race", rec, email, "oldpassword")
+	ctx := context.Background()
+
+	reset := tenantTx(t, c, tenantID)
+	sq := sqlcgen.New(reset)
+	_, err := sq.GetPlayerPasswordResetState(ctx, sqlcgen.GetPlayerPasswordResetStateParams{ProjectID: projectID, Email: &email})
+	require.NoError(t, err)
+	refresh := tenantTx(t, c, tenantID)
+	rq := sqlcgen.New(refresh)
+	oldHash := sha256.Sum256([]byte(sess.RefreshToken))
+	row, err := rq.GetSessionByRefreshHash(ctx, sqlcgen.GetSessionByRefreshHashParams{ProjectID: projectID, RefreshHash: oldHash[:]})
+	require.NoError(t, err)
+	_, err = rq.RevokeSession(ctx, row.ID)
+	require.NoError(t, err)
+
+	// With FOR UPDATE on the player row, each side needs what the other holds.
+	errs := make(chan error, 2)
+	go func() {
+		_, e := rq.CreateSession(ctx, sessionParams(projectID, sess.PlayerID, "rotated"))
+		if e == nil {
+			e = refresh.Commit(ctx)
+		}
+		errs <- e
+	}()
+	go func() {
+		_, e := sq.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{ProjectID: projectID, PlayerID: sess.PlayerID})
+		errs <- e
+	}()
+
+	assert.NoError(t, <-errs)
+	assert.NoError(t, <-errs)
+}
+
+func TestVerify_row_lock_should_not_block_a_session_insert(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
+	srv, rec := newFullStackServer(t, c)
+	email := "verify-lock@example.com"
+	sess := signupVerifiedPlayer(t, srv.URL, "race", rec, email, "oldpassword")
+	ctx := context.Background()
+
+	verify := tenantTx(t, c, tenantID)
+	_, err := sqlcgen.New(verify).GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{ProjectID: projectID, Email: &email})
+	require.NoError(t, err)
+	insert := tenantTx(t, c, tenantID)
+	_, err = insert.Exec(ctx, "SET LOCAL lock_timeout = '2s'")
+	require.NoError(t, err)
+
+	_, err = sqlcgen.New(insert).CreateSession(ctx, sessionParams(projectID, sess.PlayerID, "other-device"))
+
+	assert.NoError(t, err)
+}

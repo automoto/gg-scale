@@ -326,7 +326,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
   AND deleted_at IS NULL AND disabled_at IS NULL AND unlinked_at IS NULL
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type GetPlayerPasswordResetStateParams struct {
@@ -432,7 +432,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
   AND deleted_at IS NULL
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type GetPlayerVerificationStateParams struct {
@@ -457,6 +457,8 @@ type GetPlayerVerificationStateRow struct {
 // verify compares password_hash unless signup_pending is set. The row lock
 // keeps the email fixed until the caller commits: the writes that follow are
 // keyed by id, so a parallel email change must not land between them.
+// NO KEY: it blocks every UPDATE of the row but not the foreign-key lock of
+// a session insert, which would deadlock a refresh with reset confirm.
 func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerVerificationStateParams) (GetPlayerVerificationStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerVerificationState, arg.ProjectID, arg.Email)
 	var i GetPlayerVerificationStateRow

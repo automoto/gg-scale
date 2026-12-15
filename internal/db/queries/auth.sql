@@ -70,6 +70,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- verify compares password_hash unless signup_pending is set. The row lock
 -- keeps the email fixed until the caller commits: the writes that follow are
 -- keyed by id, so a parallel email change must not land between them.
+-- NO KEY: it blocks every UPDATE of the row but not the foreign-key lock of
+-- a session insert, which would deadlock a refresh with reset confirm.
 SELECT
     id,
     password_hash,
@@ -87,7 +89,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
   AND deleted_at IS NULL
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: LockPlayerVerification :exec
 UPDATE project_players
@@ -316,7 +318,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND email = sqlc.arg(email)
   AND deleted_at IS NULL AND disabled_at IS NULL AND unlinked_at IS NULL
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: SetPlayerPasswordResetChallenge :exec
 -- Mints a fresh reset code: per-code attempts restart, lifetime attempts and
