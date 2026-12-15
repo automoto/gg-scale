@@ -311,11 +311,14 @@ func TestProfile_email_conflict_is_labeled_email(t *testing.T) {
 	srv := newServerForCluster(t, c)
 
 	tokA, _ := anonymousLoginWithID(t, srv.URL, "dn")
-	resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "dn", tokA,
-		map[string]string{"email": "claimed@example.com"})
+	resp, body := linkEmail(t, srv.URL, "dn", tokA, "claimed@example.com", "first-password-1")
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 
-	tokB, _ := anonymousLoginWithID(t, srv.URL, "dn")
+	// A profile email change needs a player that has a password.
+	tokB, idB := anonymousLoginWithID(t, srv.URL, "dn")
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET password_hash = '\x01' WHERE id = $1`, idB)
+	require.NoError(t, err)
 	resp, body = authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "dn", tokB,
 		map[string]string{"email": "claimed@example.com"})
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, string(body))

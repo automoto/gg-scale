@@ -383,17 +383,22 @@ func TestAuthLink_should_refuse_a_player_that_has_an_owner(t *testing.T) {
 				return h
 			}
 			before := passwordHash()
-			changeEmail := func(to string) {
+			changeEmail := func(to string) int {
 				_, err := c.bootstrapPool.Exec(context.Background(),
 					`UPDATE project_players SET email_verification_last_sent_at = now() - interval '2 minutes' WHERE id = $1`, id)
 				require.NoError(t, err)
-				resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "owned", token,
+				resp, _ := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "owned", token,
 					map[string]string{"email": to})
-				require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+				return resp.StatusCode
 			}
-			changeEmail("thief@example.test")
-			require.Equal(t, http.StatusNoContent,
-				resetPassword(t, srv.URL, "owned", rec, "thief@example.test", "thief-password-2"))
+			if tc.ownPassword {
+				require.Equal(t, http.StatusAccepted, changeEmail("thief@example.test"))
+				require.Equal(t, http.StatusNoContent,
+					resetPassword(t, srv.URL, "owned", rec, "thief@example.test", "thief-password-2"))
+			} else {
+				// A player with no password cannot change its email at all.
+				require.Equal(t, http.StatusConflict, changeEmail("thief@example.test"))
+			}
 
 			resp, body := linkEmail(t, srv.URL, "owned", token, "thief2@example.test", "thief-password-3")
 
@@ -402,7 +407,7 @@ func TestAuthLink_should_refuse_a_player_that_has_an_owner(t *testing.T) {
 				return
 			}
 			// The player itself still can set an email, with its own password.
-			changeEmail("mine@example.test")
+			require.Equal(t, http.StatusAccepted, changeEmail("mine@example.test"))
 			code := latestVerifyCode(t, rec)
 			wrong, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "owned",
 				map[string]string{"email": "mine@example.test", "code": code, "password": "thief-password-3"})

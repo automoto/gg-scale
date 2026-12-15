@@ -150,6 +150,11 @@ func profileGet(d Deps) func(context.Context, *struct{}) (*profileGetOutput, err
 // unlinked player: there is no global account to carry the name.
 var errNoLinkedAccount = errors.New("profile: no linked account")
 
+// errEmailNeedsPassword rejects an email change for a player with no
+// password. Verify needs that password, so the change would drop the current
+// email and leave one that can never be verified.
+var errEmailNeedsPassword = errors.New("profile: email change needs a password")
+
 // normalizedDisplayName trims and validates a display_name patch value. Both
 // an absent field and an empty (post-trim) string return nil — the caller
 // distinguishes "skip" from "clear" by whether the field was present.
@@ -267,6 +272,9 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 				if unchanged && st.EmailVerifiedAt.Valid {
 					return nil
 				}
+				if !st.HasPassword {
+					return errEmailNeedsPassword
+				}
 				if st.EmailVerificationLastSentAt.Valid &&
 					!verifycode.CanResend(st.EmailVerificationLastSentAt.Time, now) {
 					return nil
@@ -285,6 +293,8 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 			return nil
 		})
 		switch {
+		case errors.Is(err, errEmailNeedsPassword):
+			return nil, huma.Error409Conflict("this player has no password, so it cannot verify a new email; a player with no email adds one with POST /v1/auth/link")
 		case errors.Is(err, errNoLinkedAccount):
 			return nil, huma.Error403Forbidden("link a GG Scale account to set a display name")
 		case webutil.UniqueViolationConstraint(err) == "project_players_email_uniq":
