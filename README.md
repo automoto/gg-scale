@@ -38,7 +38,7 @@ GG Scale provides a robust API that you can use from your preferred programming 
 
 ## Local development and quickstart
 
-You need Docker and make. The tests also need Go 1.26.10 or later, the version in `go.mod`.
+You need Docker and make. The tests also need Go 1.27.5 or later, the version in `go.mod`.
 
 ```bash
 git clone https://github.com/automoto/gg-scale.git
