@@ -967,6 +967,23 @@ components:
             - correct-horse-battery-staple
           type: string
       type: object
+    LinkSteamRequest:
+      additionalProperties: false
+      properties:
+        password:
+          description: The current password of the player. Necessary when the player has one.
+          maxLength: 72
+          type: string
+        ticket:
+          examples:
+            - 14000000048bcd42aabbccdd
+          maxLength: 8192
+          minLength: 20
+          pattern: ^[0-9a-fA-F]+$
+          type: string
+      required:
+        - ticket
+      type: object
     ListRelayNodesOutputBody:
       additionalProperties: false
       properties:
@@ -3817,13 +3834,13 @@ paths:
         - Authentication
   /v1/auth/link/steam:
     post:
-      description: Verifies a Steamworks session ticket (see POST /v1/auth/steam) and replaces the caller's generated identity with the Steam identity, so later native Steam sign-ins resolve to this player with all data intact. Only anonymous or email-signup identities can link; a Steam identity another player holds, or a developer-keyed custom-token identity, is a 409.
+      description: "Verifies a Steamworks session ticket (see POST /v1/auth/steam) and replaces the caller's generated identity with the Steam identity, so later native Steam sign-ins resolve to this player with all data intact. Only anonymous or email-signup identities can link; a Steam identity another player holds, or a developer-keyed custom-token identity, is a 409. A Steam identity is a way to sign in, so a session alone does not add one to a player that has an owner: a player that has a password sends it as password (400 when absent, 403 when wrong), and a player with an email or a linked account and no password gets 409."
       operationId: linkSteam
       requestBody:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SteamAuthRequest"
+              $ref: "#/components/schemas/LinkSteamRequest"
         required: true
       responses:
         "204":

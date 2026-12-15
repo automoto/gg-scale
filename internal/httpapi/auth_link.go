@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
@@ -35,8 +36,13 @@ type linkEmailInput struct {
 	Body linkEmailRequest
 }
 
+type linkSteamRequest struct {
+	Ticket   string `json:"ticket" minLength:"20" maxLength:"8192" pattern:"^[0-9a-fA-F]+$" example:"14000000048bcd42aabbccdd"`
+	Password string `json:"password,omitempty" maxLength:"72" doc:"The current password of the player. Necessary when the player has one."`
+}
+
 type linkSteamInput struct {
-	Body steamAuthRequest
+	Body linkSteamRequest
 }
 
 func registerAuthLinkRoutes(api huma.API, d Deps) {
@@ -57,11 +63,7 @@ func registerAuthLinkRoutes(api huma.API, d Deps) {
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusAccepted,
 	}, authLinkEmail(d))
-}
 
-// registerAuthLinkSteam is apart from the email link: it hashes no password,
-// so it does not sit behind the fixed per-IP cap.
-func registerAuthLinkSteam(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{
 		OperationID: "linkSteam",
 		Method:      http.MethodPost,
@@ -72,7 +74,11 @@ func registerAuthLinkSteam(api huma.API, d Deps) {
 			"so later native Steam sign-ins resolve to this player with all data " +
 			"intact. Only anonymous or email-signup identities can link; a Steam " +
 			"identity another player holds, or a developer-keyed custom-token " +
-			"identity, is a 409.",
+			"identity, is a 409. A Steam identity is a way to sign in, so a " +
+			"session alone does not add one to a player that has an owner: a " +
+			"player that has a password sends it as password (400 when absent, " +
+			"403 when wrong), and a player with an email or a linked account " +
+			"and no password gets 409.",
 		Tags:          []string{"Authentication"},
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusNoContent,
@@ -158,6 +164,23 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 			return nil, huma.Error409Conflict("player identity cannot be replaced")
 		}
 
+		// Re-auth, as disable has: a stolen session alone must not add a way
+		// to sign in to a player that has an owner.
+		creds, err := playerCredentials(ctx, d, me)
+		if err != nil {
+			return nil, serverError(ctx, "steam link: read", err)
+		}
+		switch {
+		case len(creds.PasswordHash) > 0 && in.Body.Password == "":
+			return nil, huma.Error400BadRequest("password required to link steam to this player")
+		case len(creds.PasswordHash) > 0:
+			if bcrypt.CompareHashAndPassword(creds.PasswordHash, []byte(in.Body.Password)) != nil {
+				return nil, huma.Error403Forbidden("password incorrect")
+			}
+		case creds.HasEmail || creds.HasAccount:
+			return nil, huma.Error409Conflict("player has no password, so it cannot confirm a steam link")
+		}
+
 		res, err := verifySteamTicketForProject(ctx, d, projectID, in.Body.Ticket)
 		if err != nil {
 			return nil, err
@@ -175,6 +198,7 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 				NewExternalID: target,
 				ID:            me,
 				OldExternalID: current,
+				PasswordHash:  creds.PasswordHash,
 			})
 			if qerr != nil {
 				return qerr

@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -301,4 +303,95 @@ func TestAuthLinkSteam_repeat_link_same_identity_is_idempotent(t *testing.T) {
 		`SELECT count(*) FROM project_players WHERE external_id = $1`,
 		"steam:"+steamTestID).Scan(&n))
 	assert.Equal(t, int64(1), n)
+}
+
+// A Steam identity is a way to sign in. A session alone must not add one to a
+// player that has an owner.
+
+func setPlayerPassword(t *testing.T, c *cluster, playerID int64, password string) {
+	t.Helper()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	require.NoError(t, err)
+	_, err = c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET password_hash = $2 WHERE id = $1`, playerID, hash)
+	require.NoError(t, err)
+}
+
+func playerExternalID(t *testing.T, c *cluster, playerID int64) string {
+	t.Helper()
+	var externalID string
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT external_id FROM project_players WHERE id = $1`, playerID).Scan(&externalID))
+	return externalID
+}
+
+func TestAuthLinkSteam_should_need_the_password_of_a_player_that_has_one(t *testing.T) {
+	c := startCluster(t)
+	_, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+	valve, calls := fakeValveServer(t, valveOK(steamTestID, false, false))
+	srv, cipher := newServerWithSteamVerifier(t, c, valve.URL)
+	seedSteamConfig(t, c, cipher, projectID, "480", steamTestKey)
+	tok, id := anonymousLoginWithID(t, srv.URL, "lk")
+	setPlayerPassword(t, c, id, "password1")
+
+	var got []int
+	for _, body := range []map[string]string{
+		{"ticket": steamTestTicket},
+		{"ticket": steamTestTicket, "password": "not-the-password"},
+	} {
+		resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/link/steam", "lk", tok, body)
+		got = append(got, resp.StatusCode)
+	}
+	refusedID, valveCalls := playerExternalID(t, c, id), calls.Load()
+	resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/link/steam", "lk", tok,
+		map[string]string{"ticket": steamTestTicket, "password": "password1"})
+	got = append(got, resp.StatusCode)
+
+	assert.Equal(t, []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNoContent}, got)
+	assert.Contains(t, refusedID, "anon_")
+	assert.Equal(t, int64(0), valveCalls, "the password is checked before the call to Valve")
+	assert.Equal(t, "steam:"+steamTestID, playerExternalID(t, c, id))
+}
+
+func TestAuthLinkSteam_should_refuse_a_player_with_an_account_and_no_password(t *testing.T) {
+	c := startCluster(t)
+	_, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+	valve, _ := fakeValveServer(t, valveOK(steamTestID, false, false))
+	srv, cipher := newServerWithSteamVerifier(t, c, valve.URL)
+	seedSteamConfig(t, c, cipher, projectID, "480", steamTestKey)
+	stolen, id := anonymousLoginWithID(t, srv.URL, "lk")
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`WITH a AS (INSERT INTO player_accounts (email, email_verified_at) VALUES ($2, now()) RETURNING id)
+		 UPDATE project_players SET player_account_id = a.id, email = $2, email_verified_at = now()
+		 FROM a WHERE project_players.id = $1`, id, "invited@example.com")
+	require.NoError(t, err)
+
+	resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/link/steam", "lk", stolen,
+		map[string]string{"ticket": steamTestTicket, "password": "password1"})
+
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Contains(t, playerExternalID(t, c, id), "anon_")
+}
+
+// The check and the write have the call to Valve between them. A password
+// that the owner sets in that time must stop the write.
+func TestAuthLinkSteam_should_not_link_a_player_that_got_a_password_during_the_call(t *testing.T) {
+	c := startCluster(t)
+	_, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+	var id int64
+	valve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		setPlayerPassword(t, c, id, "password1")
+		_, _ = w.Write([]byte(valveOK(steamTestID, false, false)))
+	}))
+	t.Cleanup(valve.Close)
+	srv, cipher := newServerWithSteamVerifier(t, c, valve.URL)
+	seedSteamConfig(t, c, cipher, projectID, "480", steamTestKey)
+	var tok string
+	tok, id = anonymousLoginWithID(t, srv.URL, "lk")
+
+	resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/link/steam", "lk", tok,
+		map[string]string{"ticket": steamTestTicket})
+
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Contains(t, playerExternalID(t, c, id), "anon_")
 }

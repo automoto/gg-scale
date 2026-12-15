@@ -573,8 +573,8 @@ func NewRouter(d Deps) http.Handler {
 					// tenant/session/rate-limit middleware still runs
 					// ahead of every handler.
 					papi := groupAPI(r, humaCfg)
-					// Email link, password change, disable and delete hash
-					// or compare a password, so they share the fixed per-IP
+					// Email and Steam link, password change, disable and delete
+					// hash or compare a password, so they share the fixed per-IP
 					// cap of signup and login. A session is free to get
 					// (anonymous sign-in), so the per-player cap alone does
 					// not bound that CPU.
@@ -584,7 +584,6 @@ func NewRouter(d Deps) http.Handler {
 						registerAuthLinkRoutes(bcryptAPI, d)
 						registerAuthAccountRoutes(bcryptAPI, d)
 					})
-					registerAuthLinkSteam(papi, d)
 					registerPresence(papi, d)
 					registerGameInvites(papi, d)
 					registerProfileRoutes(papi, d)

@@ -185,13 +185,19 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- Steam linking: swap a generated identity for the platform identity.
 -- Compare-and-swap on the old value so a concurrent change loses cleanly;
 -- the per-project external_id unique index rejects an identity another
--- player already holds.
+-- player already holds. The owner guard is in the write, because the call to
+-- Valve sits between the caller's check and this statement: the password is
+-- the one the caller compared, and a player with no password has no proven
+-- email and no account.
 UPDATE project_players
 SET external_id = sqlc.arg(new_external_id)
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
-  AND external_id = sqlc.arg(old_external_id);
+  AND external_id = sqlc.arg(old_external_id)
+  AND password_hash IS NOT DISTINCT FROM sqlc.narg(password_hash)
+  AND (password_hash IS NOT NULL
+       OR ((email IS NULL OR email_verified_at IS NULL) AND player_account_id IS NULL));
 
 -- name: GetTenantCustomTokenPublicKey :one
 SELECT custom_token_public_key

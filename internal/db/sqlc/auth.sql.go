@@ -622,20 +622,32 @@ WHERE id = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
   AND external_id = $3
+  AND password_hash IS NOT DISTINCT FROM $4
+  AND (password_hash IS NOT NULL
+       OR ((email IS NULL OR email_verified_at IS NULL) AND player_account_id IS NULL))
 `
 
 type ReplacePlayerExternalIDParams struct {
 	NewExternalID string
 	ID            int64
 	OldExternalID string
+	PasswordHash  []byte
 }
 
 // Steam linking: swap a generated identity for the platform identity.
 // Compare-and-swap on the old value so a concurrent change loses cleanly;
 // the per-project external_id unique index rejects an identity another
-// player already holds.
+// player already holds. The owner guard is in the write, because the call to
+// Valve sits between the caller's check and this statement: the password is
+// the one the caller compared, and a player with no password has no proven
+// email and no account.
 func (q *Queries) ReplacePlayerExternalID(ctx context.Context, arg ReplacePlayerExternalIDParams) (int64, error) {
-	result, err := q.db.Exec(ctx, replacePlayerExternalID, arg.NewExternalID, arg.ID, arg.OldExternalID)
+	result, err := q.db.Exec(ctx, replacePlayerExternalID,
+		arg.NewExternalID,
+		arg.ID,
+		arg.OldExternalID,
+		arg.PasswordHash,
+	)
 	if err != nil {
 		return 0, err
 	}
