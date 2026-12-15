@@ -269,7 +269,9 @@ func registerAuthTokenRoutes(api huma.API, d Deps) {
 			"aud \"" + customTokenAudience + "\", required exp, an external_id claim) " +
 			"with its private key; GG Scale verifies it against the public key " +
 			"configured in the control panel and signs the player in, creating " +
-			"the player on first sign-in.",
+			"the player on first sign-in. The external_id must not start with " +
+			"anon_, user_ or steam: (400): those prefixes are for the identities " +
+			"that GG Scale makes.",
 		Tags:     []string{"Authentication"},
 		Security: apiKeySecurity,
 	}, authCustomToken(d))
@@ -748,7 +750,7 @@ func proveSessionIdentity(ctx context.Context, d Deps, projectID, me int64, body
 	switch {
 	case errors.Is(err, errCustomTokenNotConfigured):
 		return "", huma.Error400BadRequest("custom-token not configured for this tenant")
-	case errors.Is(err, errCustomTokenInvalid):
+	case errors.Is(err, errCustomTokenInvalid), errors.Is(err, errCustomTokenReservedID):
 		return "", huma.Error403Forbidden("custom token invalid")
 	case err != nil:
 		return "", serverError(ctx, "verify: custom token", err)
@@ -1020,6 +1022,8 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 			return nil, huma.Error400BadRequest("custom-token not configured for this tenant")
 		case errors.Is(err, errCustomTokenInvalid):
 			return nil, huma.Error401Unauthorized("invalid custom token")
+		case errors.Is(err, errCustomTokenReservedID):
+			return nil, huma.Error400BadRequest("external_id must not start with anon_, user_ or steam:")
 		case errors.Is(err, errPlayerBanned):
 			return nil, huma.Error403Forbidden("account banned")
 		case errors.Is(err, errPlayerDisabled):
@@ -1153,6 +1157,14 @@ func parseCustomToken(tokenStr string, pub crypto.PublicKey, now time.Time) (*cu
 	if parsed.External == "" {
 		return nil, errCustomTokenInvalid
 	}
+	// The prefixes of generated and Steam identities are reserved. The kind
+	// of an identity is read from its prefix (link, verify), so a
+	// developer-chosen id must not look like one of them.
+	for _, prefix := range []string{anonExternalIDPrefix, emailExternalIDPrefix, steamExternalIDPrefix} {
+		if strings.HasPrefix(parsed.External, prefix) {
+			return nil, errCustomTokenReservedID
+		}
+	}
 	if parsed.IssuedAt != nil && parsed.IssuedAt.After(now.Add(5*time.Minute)) {
 		return nil, errCustomTokenInvalid
 	}
@@ -1177,6 +1189,7 @@ var (
 	errAdminDeleteRequest       = errors.New("auth: deletion requested by admin")
 	errCustomTokenNotConfigured = errors.New("auth: custom token public key not set")
 	errCustomTokenInvalid       = errors.New("auth: custom token invalid")
+	errCustomTokenReservedID    = errors.New("auth: custom token external_id has a reserved prefix")
 	errVerifyBadCode            = errors.New("auth: bad verification code")
 	errVerifyExpired            = errors.New("auth: verification code expired")
 	errVerifyExhausted          = errors.New("auth: verification attempts exhausted")

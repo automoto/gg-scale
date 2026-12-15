@@ -920,3 +920,22 @@ func TestEmailV2_verify_should_need_a_custom_token_for_a_custom_token_player(t *
 	assert.Empty(t, afterRefusals)
 	assert.Equal(t, []int64{id}, emailHolders(t, c, bobMail))
 }
+
+// The kind of an identity is read from its prefix. A custom token must not
+// name an id that looks like a generated or a Steam identity.
+func TestCustomToken_should_refuse_an_external_id_with_a_reserved_prefix(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	srv, _ := newEmailServer(t, c)
+
+	var got []int
+	for _, id := range []string{"user_1001", "anon_1001", "steam:76561197960265728", "studio-1001"} {
+		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/custom-token", "k",
+			map[string]string{"token": signCustomToken(t, priv, id)})
+		got = append(got, resp.StatusCode)
+	}
+
+	assert.Equal(t, []int{http.StatusBadRequest, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK}, got)
+	assert.Equal(t, 1, playerCount(t, c))
+}

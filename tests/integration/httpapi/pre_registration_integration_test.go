@@ -420,7 +420,7 @@ func TestAuthSignup_should_not_take_over_a_pending_row_linked_by_a_custom_token_
 	priv := seedCustomTokenKey(t, c, tenantID)
 	srv, rec := newFullStackServer(t, c)
 	email := "victim@example.test"
-	tok, attackerID := customTokenLogin(t, srv.URL, "ctsquat", priv, "user_1001")
+	tok, attackerID := customTokenLogin(t, srv.URL, "ctsquat", priv, "studio-1001")
 	resp, body := linkEmail(t, srv.URL, "ctsquat", tok, email, "attacker-password-1")
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "ctsquat",
