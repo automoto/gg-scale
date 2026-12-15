@@ -54,7 +54,9 @@ WHERE id = sqlc.arg(id)
 -- /v1/auth/login behaves identically to an unknown email — same dummy
 -- bcrypt + invalid_credentials response. Same for players who unlinked
 -- themselves from the project (unlinked_at): blocked until re-invited.
-SELECT id, project_id, password_hash, email_verified_at
+-- session_epoch comes from the same read as the lifecycle filter: a disable
+-- that commits later bumps the epoch, so the token minted here is then stale.
+SELECT id, project_id, password_hash, email_verified_at, session_epoch
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -141,7 +143,11 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1;
 
 -- name: GetPlayerByExternalID :one
-SELECT id, project_id, email_verified_at
+-- blocked: the player is disabled or unlinked. The caller refuses the
+-- sign-in. A filter here would read as "no player", and the upsert that
+-- follows would find the same row again.
+SELECT id, project_id, email_verified_at, session_epoch,
+       (disabled_at IS NOT NULL OR unlinked_at IS NOT NULL)::boolean AS blocked
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -161,7 +167,8 @@ RETURNING id, created_at;
 -- Joined to project_players so refresh fails for disabled / deleted accounts
 -- even if the refresh token is still otherwise valid. revoked_reason lets the
 -- refresh handler tell a replayed *rotated* token (theft) from a logged-out one.
-SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason
+SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
+       u.session_epoch
 FROM sessions s
 JOIN project_players u ON u.id = s.player_id
 WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint

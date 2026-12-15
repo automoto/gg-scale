@@ -216,7 +216,7 @@ func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPl
 }
 
 const getPlayerByEmail = `-- name: GetPlayerByEmail :one
-SELECT id, project_id, password_hash, email_verified_at
+SELECT id, project_id, password_hash, email_verified_at, session_epoch
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -236,12 +236,15 @@ type GetPlayerByEmailRow struct {
 	ProjectID       int64
 	PasswordHash    []byte
 	EmailVerifiedAt pgtype.Timestamptz
+	SessionEpoch    int32
 }
 
 // Disabled accounts (disabled_at IS NOT NULL) are filtered out here so
 // /v1/auth/login behaves identically to an unknown email — same dummy
 // bcrypt + invalid_credentials response. Same for players who unlinked
 // themselves from the project (unlinked_at): blocked until re-invited.
+// session_epoch comes from the same read as the lifecycle filter: a disable
+// that commits later bumps the epoch, so the token minted here is then stale.
 func (q *Queries) GetPlayerByEmail(ctx context.Context, arg GetPlayerByEmailParams) (GetPlayerByEmailRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerByEmail, arg.ProjectID, arg.Email)
 	var i GetPlayerByEmailRow
@@ -250,12 +253,14 @@ func (q *Queries) GetPlayerByEmail(ctx context.Context, arg GetPlayerByEmailPara
 		&i.ProjectID,
 		&i.PasswordHash,
 		&i.EmailVerifiedAt,
+		&i.SessionEpoch,
 	)
 	return i, err
 }
 
 const getPlayerByExternalID = `-- name: GetPlayerByExternalID :one
-SELECT id, project_id, email_verified_at
+SELECT id, project_id, email_verified_at, session_epoch,
+       (disabled_at IS NOT NULL OR unlinked_at IS NOT NULL)::boolean AS blocked
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -272,12 +277,23 @@ type GetPlayerByExternalIDRow struct {
 	ID              int64
 	ProjectID       int64
 	EmailVerifiedAt pgtype.Timestamptz
+	SessionEpoch    int32
+	Blocked         bool
 }
 
+// blocked: the player is disabled or unlinked. The caller refuses the
+// sign-in. A filter here would read as "no player", and the upsert that
+// follows would find the same row again.
 func (q *Queries) GetPlayerByExternalID(ctx context.Context, arg GetPlayerByExternalIDParams) (GetPlayerByExternalIDRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerByExternalID, arg.ProjectID, arg.ExternalID)
 	var i GetPlayerByExternalIDRow
-	err := row.Scan(&i.ID, &i.ProjectID, &i.EmailVerifiedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.EmailVerifiedAt,
+		&i.SessionEpoch,
+		&i.Blocked,
+	)
 	return i, err
 }
 
@@ -444,7 +460,8 @@ func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerV
 }
 
 const getSessionByRefreshHash = `-- name: GetSessionByRefreshHash :one
-SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason
+SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
+       u.session_epoch
 FROM sessions s
 JOIN project_players u ON u.id = s.player_id
 WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
@@ -467,6 +484,7 @@ type GetSessionByRefreshHashRow struct {
 	ExpiresAt     pgtype.Timestamptz
 	RevokedAt     pgtype.Timestamptz
 	RevokedReason *string
+	SessionEpoch  int32
 }
 
 // Joined to project_players so refresh fails for disabled / deleted accounts
@@ -482,6 +500,7 @@ func (q *Queries) GetSessionByRefreshHash(ctx context.Context, arg GetSessionByR
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.RevokedReason,
+		&i.SessionEpoch,
 	)
 	return i, err
 }
