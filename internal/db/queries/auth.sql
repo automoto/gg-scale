@@ -64,7 +64,9 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND unlinked_at IS NULL;
 
 -- name: GetPlayerVerificationState :one
--- verify compares password_hash unless signup_pending is set.
+-- verify compares password_hash unless signup_pending is set. The row lock
+-- keeps the email fixed until the caller commits: the writes that follow are
+-- keyed by id, so a parallel email change must not land between them.
 SELECT
     id,
     password_hash,
@@ -81,7 +83,8 @@ FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+FOR UPDATE;
 
 -- name: LockPlayerVerification :exec
 UPDATE project_players
@@ -210,12 +213,12 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: LinkPlayerEmailCredentials :execrows
 -- POST /v1/auth/link: attach email + password sign-in to a player that has
--- none, minting the verification challenge in the same write. The email and
--- password guards make 0 rows mean "already has credentials"; the per-project
--- email unique index rejects an address another player uses. A row can hold a
--- password with no email (DetachUnverifiedPlayerEmail): a session alone must
--- not replace that password, so such a player sets an email in the profile
--- and verifies it with the password.
+-- never had any, minting the verification challenge in the same write. 0 rows
+-- means the player has an owner already: an email, a password (a row keeps it
+-- when DetachUnverifiedPlayerEmail takes its email), or an account. A session
+-- alone must not set credentials there; that player sets an email in the
+-- profile and verifies it with the password. The per-project email unique
+-- index rejects an address another player uses.
 UPDATE project_players
 SET email = sqlc.arg(email),
     signup_pending = false,
@@ -229,7 +232,8 @@ WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
   AND email IS NULL
-  AND password_hash IS NULL;
+  AND password_hash IS NULL
+  AND player_account_id IS NULL;
 
 -- name: ReplacePlayerExternalID :execrows
 -- Steam linking: swap a generated identity for the platform identity.
@@ -269,6 +273,8 @@ RETURNING id, (xmax = 0) AS inserted;
 -- row is included, also when disabled or unlinked: the reset code proves the
 -- address, and confirm then gives the address to its owner (claimProvenEmail)
 -- and never sets a password on a row that another player's session holds.
+-- Row lock: as in GetPlayerVerificationState, so a code is never stored for
+-- an address it was not mailed to.
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
        password_reset_expires_at, password_reset_attempts,
        password_reset_lifetime_attempts, password_reset_locked_until,
@@ -280,7 +286,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND email = sqlc.arg(email)
   AND deleted_at IS NULL
-  AND (email_verified_at IS NULL OR (disabled_at IS NULL AND unlinked_at IS NULL));
+  AND (email_verified_at IS NULL OR (disabled_at IS NULL AND unlinked_at IS NULL))
+FOR UPDATE;
 
 -- name: SetPlayerPasswordResetChallenge :exec
 -- Mints a fresh reset code: per-code attempts restart, lifetime attempts and
@@ -343,8 +350,10 @@ WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint;
 
 -- name: GetPlayerAuthCredentials :one
--- Change-password / self-disable state read for the authenticated caller.
-SELECT id, password_hash, email, disabled_at
+-- Change-password / self-disable / link state read for the authenticated
+-- caller.
+SELECT id, password_hash, email, disabled_at,
+       (player_account_id IS NOT NULL)::boolean AS has_account
 FROM project_players
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint

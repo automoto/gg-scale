@@ -184,7 +184,8 @@ func (q *Queries) DeleteUndeliveredEmailPlayer(ctx context.Context, arg DeleteUn
 }
 
 const getPlayerAuthCredentials = `-- name: GetPlayerAuthCredentials :one
-SELECT id, password_hash, email, disabled_at
+SELECT id, password_hash, email, disabled_at,
+       (player_account_id IS NOT NULL)::boolean AS has_account
 FROM project_players
 WHERE id = $1
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
@@ -196,9 +197,11 @@ type GetPlayerAuthCredentialsRow struct {
 	PasswordHash []byte
 	Email        *string
 	DisabledAt   pgtype.Timestamptz
+	HasAccount   bool
 }
 
-// Change-password / self-disable state read for the authenticated caller.
+// Change-password / self-disable / link state read for the authenticated
+// caller.
 func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPlayerAuthCredentialsRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerAuthCredentials, id)
 	var i GetPlayerAuthCredentialsRow
@@ -207,6 +210,7 @@ func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPl
 		&i.PasswordHash,
 		&i.Email,
 		&i.DisabledAt,
+		&i.HasAccount,
 	)
 	return i, err
 }
@@ -290,6 +294,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND email = $2
   AND deleted_at IS NULL
   AND (email_verified_at IS NULL OR (disabled_at IS NULL AND unlinked_at IS NULL))
+FOR UPDATE
 `
 
 type GetPlayerPasswordResetStateParams struct {
@@ -316,6 +321,8 @@ type GetPlayerPasswordResetStateRow struct {
 // row is included, also when disabled or unlinked: the reset code proves the
 // address, and confirm then gives the address to its owner (claimProvenEmail)
 // and never sets a password on a row that another player's session holds.
+// Row lock: as in GetPlayerVerificationState, so a code is never stored for
+// an address it was not mailed to.
 func (q *Queries) GetPlayerPasswordResetState(ctx context.Context, arg GetPlayerPasswordResetStateParams) (GetPlayerPasswordResetStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerPasswordResetState, arg.ProjectID, arg.Email)
 	var i GetPlayerPasswordResetStateRow
@@ -392,6 +399,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
   AND deleted_at IS NULL
+FOR UPDATE
 `
 
 type GetPlayerVerificationStateParams struct {
@@ -413,7 +421,9 @@ type GetPlayerVerificationStateRow struct {
 	EmailVerificationLastSentAt       pgtype.Timestamptz
 }
 
-// verify compares password_hash unless signup_pending is set.
+// verify compares password_hash unless signup_pending is set. The row lock
+// keeps the email fixed until the caller commits: the writes that follow are
+// keyed by id, so a parallel email change must not land between them.
 func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerVerificationStateParams) (GetPlayerVerificationStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerVerificationState, arg.ProjectID, arg.Email)
 	var i GetPlayerVerificationStateRow
@@ -504,6 +514,7 @@ WHERE id = $6
   AND deleted_at IS NULL
   AND email IS NULL
   AND password_hash IS NULL
+  AND player_account_id IS NULL
 `
 
 type LinkPlayerEmailCredentialsParams struct {
@@ -516,12 +527,12 @@ type LinkPlayerEmailCredentialsParams struct {
 }
 
 // POST /v1/auth/link: attach email + password sign-in to a player that has
-// none, minting the verification challenge in the same write. The email and
-// password guards make 0 rows mean "already has credentials"; the per-project
-// email unique index rejects an address another player uses. A row can hold a
-// password with no email (DetachUnverifiedPlayerEmail): a session alone must
-// not replace that password, so such a player sets an email in the profile
-// and verifies it with the password.
+// never had any, minting the verification challenge in the same write. 0 rows
+// means the player has an owner already: an email, a password (a row keeps it
+// when DetachUnverifiedPlayerEmail takes its email), or an account. A session
+// alone must not set credentials there; that player sets an email in the
+// profile and verifies it with the password. The per-project email unique
+// index rejects an address another player uses.
 func (q *Queries) LinkPlayerEmailCredentials(ctx context.Context, arg LinkPlayerEmailCredentialsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, linkPlayerEmailCredentials,
 		arg.Email,

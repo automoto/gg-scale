@@ -339,10 +339,81 @@ func TestPasswordReset_should_give_a_changed_unproven_address_to_its_owner(t *te
 		`SELECT email IS NOT NULL, password_hash IS NOT NULL FROM project_players WHERE id = $1`,
 		squatter.PlayerID).Scan(&hasEmail, &hasPassword))
 	assert.Equal(t, []any{true, false, true}, []any{owner.PlayerID != squatter.PlayerID, hasEmail, hasPassword})
-	// The row still has its password, so its session alone must not set new
-	// sign-in credentials through a link.
-	resp, body = linkEmail(t, srv.URL, "patchfree", squatter.AccessToken, "other@example.test", "another-password-3")
-	assert.Equal(t, http.StatusConflict, resp.StatusCode, string(body))
+}
+
+// A session alone must never set sign-in credentials on a player that has an
+// owner. Each case starts from another kind of row. The session changes the
+// email to an address it controls, a reset from that mailbox takes the
+// address away again, and then the session tries a link.
+func TestAuthLink_should_refuse_a_player_that_has_an_owner(t *testing.T) {
+	const startPW = "start-password-1"
+	cases := []struct {
+		name  string
+		start func(t *testing.T, c *cluster, srvURL string, rec *mailer.Recorder) (token string, id int64)
+		// ownPassword is true when the player can finish an email change.
+		ownPassword bool
+	}{
+		{"an_anonymous_player_with_a_pending_link", func(t *testing.T, _ *cluster, srvURL string, _ *mailer.Recorder) (string, int64) {
+			tok, id := anonymousLoginWithID(t, srvURL, "owned")
+			resp, body := linkEmail(t, srvURL, "owned", tok, "first@example.test", startPW)
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+			return tok, id
+		}, true},
+		{"a_verified_signup_player", func(t *testing.T, _ *cluster, srvURL string, rec *mailer.Recorder) (string, int64) {
+			sess := signupVerifiedPlayer(t, srvURL, "owned", rec, "first@example.test", startPW)
+			return sess.AccessToken, sess.PlayerID
+		}, true},
+		{"an_invited_player_with_an_account_and_no_password", func(t *testing.T, c *cluster, srvURL string, _ *mailer.Recorder) (string, int64) {
+			tok, id := anonymousLoginWithID(t, srvURL, "owned")
+			_, err := c.bootstrapPool.Exec(context.Background(),
+				`WITH a AS (INSERT INTO player_accounts (email, email_verified_at)
+				            VALUES ('first@example.test', now()) RETURNING id)
+				 UPDATE project_players SET player_account_id = a.id, email = 'first@example.test',
+				        email_verified_at = now() FROM a WHERE project_players.id = $1`, id)
+			require.NoError(t, err)
+			return tok, id
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := startCluster(t)
+			seedTenantWithAPIKey(t, c.bootstrapPool, 0, "owned")
+			srv, rec := newFullStackServer(t, c)
+			token, id := tc.start(t, c, srv.URL, rec)
+			passwordHash := func() (h []byte) {
+				require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+					`SELECT password_hash FROM project_players WHERE id = $1`, id).Scan(&h))
+				return h
+			}
+			before := passwordHash()
+			changeEmail := func(to string) {
+				_, err := c.bootstrapPool.Exec(context.Background(),
+					`UPDATE project_players SET email_verification_last_sent_at = now() - interval '2 minutes' WHERE id = $1`, id)
+				require.NoError(t, err)
+				resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "owned", token,
+					map[string]string{"email": to})
+				require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+			}
+			changeEmail("thief@example.test")
+			require.Equal(t, http.StatusNoContent,
+				resetPassword(t, srv.URL, "owned", rec, "thief@example.test", "thief-password-2"))
+
+			resp, body := linkEmail(t, srv.URL, "owned", token, "thief2@example.test", "thief-password-3")
+
+			assert.Equal(t, []any{http.StatusConflict, before}, []any{resp.StatusCode, passwordHash()}, string(body))
+			if !tc.ownPassword {
+				return
+			}
+			// The player itself still can set an email, with its own password.
+			changeEmail("mine@example.test")
+			code := latestVerifyCode(t, rec)
+			wrong, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "owned",
+				map[string]string{"email": "mine@example.test", "code": code, "password": "thief-password-3"})
+			right, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "owned",
+				map[string]string{"email": "mine@example.test", "code": code, "password": startPW})
+			assert.Equal(t, []int{http.StatusBadRequest, http.StatusOK}, []int{wrong.StatusCode, right.StatusCode})
+		})
+	}
 }
 
 // A reset code was mailed to the address the row had then. It must not count
