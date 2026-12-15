@@ -81,6 +81,19 @@ func (q *Queries) ClaimVerifiedPlayerAccount(ctx context.Context, arg ClaimVerif
 	return err
 }
 
+const clearPlayerAccountVerificationLock = `-- name: ClearPlayerAccountVerificationLock :exec
+UPDATE player_accounts
+SET email_verification_lifetime_attempts = 0,
+    email_verification_locked_until      = NULL
+WHERE id = $1
+`
+
+// The ClearPlayerVerificationLock twin for player accounts.
+func (q *Queries) ClearPlayerAccountVerificationLock(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearPlayerAccountVerificationLock, id)
+	return err
+}
+
 const consumePlayerAccountPasswordReset = `-- name: ConsumePlayerAccountPasswordReset :one
 UPDATE player_account_password_resets
 SET used_at = now()

@@ -62,6 +62,13 @@ UPDATE control_panel_users
 SET email_verification_locked_until = sqlc.arg(locked_until)::timestamptz
 WHERE id = sqlc.arg(id);
 
+-- name: ClearControlPanelUserVerificationLock :exec
+-- The ClearPlayerVerificationLock twin for control panel users.
+UPDATE control_panel_users
+SET email_verification_lifetime_attempts = 0,
+    email_verification_locked_until      = NULL
+WHERE id = sqlc.arg(id);
+
 -- name: SetControlPanelUserVerificationCode :exec
 UPDATE control_panel_users
 SET email_verification_code_hash    = sqlc.arg(code_hash),

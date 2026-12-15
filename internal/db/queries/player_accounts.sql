@@ -129,6 +129,13 @@ UPDATE player_accounts
 SET email_verification_locked_until = sqlc.arg(locked_until)::timestamptz
 WHERE id = sqlc.arg(id);
 
+-- name: ClearPlayerAccountVerificationLock :exec
+-- The ClearPlayerVerificationLock twin for player accounts.
+UPDATE player_accounts
+SET email_verification_lifetime_attempts = 0,
+    email_verification_locked_until      = NULL
+WHERE id = sqlc.arg(id);
+
 -- name: MarkPlayerAccountVerified :exec
 UPDATE player_accounts
 SET email_verified_at            = now(),

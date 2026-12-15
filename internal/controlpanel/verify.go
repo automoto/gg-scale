@@ -235,6 +235,15 @@ func (h *Handler) confirmVerification(ctx context.Context, userID int64, code st
 	if len(state.EmailVerificationSalt) == 0 || len(state.EmailVerificationCodeHash) == 0 {
 		return errVerifyExpired
 	}
+	if state.EmailVerificationLockedUntil.Valid {
+		// The lock has ended: restart the lifetime budget, or the reserve
+		// below sets the lock again on the old count.
+		if cerr := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+			return sqlcgen.New(tx).ClearControlPanelUserVerificationLock(ctx, userID)
+		}); cerr != nil {
+			return cerr
+		}
+	}
 	// Reserve the attempt atomically. Two parallel wrong codes used to both
 	// read attempts < cap and both proceed; this query folds the check into
 	// the same UPDATE so only one passes when the cap would otherwise be

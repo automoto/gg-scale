@@ -55,6 +55,19 @@ func (q *Queries) BumpControlPanelLoginFailure(ctx context.Context, arg BumpCont
 	return i, err
 }
 
+const clearControlPanelUserVerificationLock = `-- name: ClearControlPanelUserVerificationLock :exec
+UPDATE control_panel_users
+SET email_verification_lifetime_attempts = 0,
+    email_verification_locked_until      = NULL
+WHERE id = $1
+`
+
+// The ClearPlayerVerificationLock twin for control panel users.
+func (q *Queries) ClearControlPanelUserVerificationLock(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, clearControlPanelUserVerificationLock, id)
+	return err
+}
+
 const consumeControlPanelPasswordReset = `-- name: ConsumeControlPanelPasswordReset :one
 UPDATE control_panel_password_resets
 SET used_at = now()
