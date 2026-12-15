@@ -269,10 +269,11 @@ RETURNING id, (xmax = 0) AS inserted;
 
 -- name: GetPlayerPasswordResetState :one
 -- Reset-request/confirm state read, keyed like login. Filters mirror
--- GetPlayerByEmail: disabled/unlinked players read as unknown. An unverified
--- row is included, also when disabled or unlinked: the reset code proves the
--- address, and confirm then gives the address to its owner (claimProvenEmail)
--- and never sets a password on a row that another player's session holds.
+-- GetPlayerByEmail: disabled/unlinked players read as unknown, verified or
+-- not, so a reset cannot give a disabled or unlinked person a new player. An
+-- unverified row is included: the reset code proves the address, and confirm
+-- then gives the address to its owner (claimProvenEmail) and never sets a
+-- password on a row that another player's session holds.
 -- Row lock: as in GetPlayerVerificationState, so a code is never stored for
 -- an address it was not mailed to.
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
@@ -285,8 +286,7 @@ FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND email = sqlc.arg(email)
-  AND deleted_at IS NULL
-  AND (email_verified_at IS NULL OR (disabled_at IS NULL AND unlinked_at IS NULL))
+  AND deleted_at IS NULL AND disabled_at IS NULL AND unlinked_at IS NULL
 FOR UPDATE;
 
 -- name: SetPlayerPasswordResetChallenge :exec

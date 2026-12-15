@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/mailer"
 )
 
@@ -299,10 +300,6 @@ func TestPasswordReset_should_give_a_linked_unproven_address_to_its_owner(t *tes
 	tok, squatterID := anonymousLoginWithID(t, srv.URL, "linkfree")
 	resp, body := linkEmail(t, srv.URL, "linkfree", tok, email, "squatter-password-1")
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
-	// A disabled row must not keep the address either.
-	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET disabled_at = now() WHERE id = $1`, squatterID)
-	require.NoError(t, err)
 
 	status := resetPassword(t, srv.URL, "linkfree", rec, email, "victim-password-2")
 
@@ -412,6 +409,46 @@ func TestAuthLink_should_refuse_a_player_that_has_an_owner(t *testing.T) {
 			right, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "owned",
 				map[string]string{"email": "mine@example.test", "code": code, "password": startPW})
 			assert.Equal(t, []int{http.StatusBadRequest, http.StatusOK}, []int{wrong.StatusCode, right.StatusCode})
+		})
+	}
+}
+
+// A disabled or unlinked player must not get a new, enabled player through a
+// reset for its own unverified address. The same holds while signup is off:
+// a reset that would create a player is a signup.
+func TestPasswordReset_should_not_create_a_player_past_a_lifecycle_control(t *testing.T) {
+	cases := []struct {
+		name      string
+		signupOff bool
+		block     string
+	}{
+		{"for_a_disabled_player", false, `UPDATE project_players SET disabled_at = now() WHERE id = $1`},
+		{"for_an_unlinked_player", false, `UPDATE project_players SET unlinked_at = now() WHERE id = $1`},
+		{"while_signup_is_off", true, `SELECT $1::bigint`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := startCluster(t)
+			seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lifecycle")
+			srv, rec := newFullStackServer(t, c)
+			if tc.signupOff {
+				srv, rec = newFullStackServerWith(t, c, func(d *httpapi.Deps) { d.PlayerSignupDisabled = true })
+			}
+			email := "own@example.test"
+			tok, id := anonymousLoginWithID(t, srv.URL, "lifecycle")
+			resp, body := linkEmail(t, srv.URL, "lifecycle", tok, email, "first-password-1")
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+			_, err := c.bootstrapPool.Exec(context.Background(), tc.block, id)
+			require.NoError(t, err)
+			mails := len(rec.Sent)
+
+			resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "lifecycle",
+				map[string]string{"email": email})
+
+			var players int
+			require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+				`SELECT count(*) FROM project_players`).Scan(&players))
+			assert.Equal(t, []int{http.StatusAccepted, 0, 1}, []int{resp.StatusCode, len(rec.Sent) - mails, players}, string(body))
 		})
 	}
 }

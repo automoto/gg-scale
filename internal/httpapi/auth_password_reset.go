@@ -157,9 +157,12 @@ func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, 
 					return false, qerr
 				}
 				// No credentials, locked, and inside-cooldown all stay silent.
-				// An unverified address always gets a code: the reset is how
-				// its owner takes it.
+				// An unverified address gets a code with no password on its
+				// row: the reset is how its owner takes it.
 				if row.EmailVerified && len(row.PasswordHash) == 0 {
+					return false, nil
+				}
+				if resetCreatesPlayer(row) && d.PlayerSignupDisabled {
 					return false, nil
 				}
 				if row.PasswordResetLockedUntil.Valid && verifycode.AccountLocked(row.PasswordResetLockedUntil.Time, now) {
@@ -244,6 +247,9 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 				return nil
 			}
 			if !row.EmailVerified {
+				if resetCreatesPlayer(row) && d.PlayerSignupDisabled {
+					return pgx.ErrNoRows
+				}
 				return claimProvenEmail(ctx, tx, projectID, row, email, hash)
 			}
 			rows, qerr := q.CompletePlayerPasswordReset(ctx, sqlcgen.CompletePlayerPasswordResetParams{
@@ -295,6 +301,12 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 		dropCachedEpochs(d, resetPlayerID)
 		return nil, nil
 	}
+}
+
+// resetCreatesPlayer reports a reset that ends in a new player (see
+// claimProvenEmail). That is a signup, so the signup switch applies to it.
+func resetCreatesPlayer(row sqlcgen.GetPlayerPasswordResetStateRow) bool {
+	return !row.EmailVerified && !row.SignupPending
 }
 
 // claimProvenEmail finishes a reset for an address that no row has verified.

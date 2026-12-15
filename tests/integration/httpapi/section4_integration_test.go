@@ -40,6 +40,11 @@ func newFullStackServer(t *testing.T, c *cluster) (*httptest.Server, *mailer.Rec
 }
 
 func newFullStackServerWithStorageMax(t *testing.T, c *cluster, storageMaxValueBytes int64) (*httptest.Server, *mailer.Recorder) {
+	return newFullStackServerWith(t, c, func(d *httpapi.Deps) { d.StorageMaxValueBytes = storageMaxValueBytes })
+}
+
+// newFullStackServerWith starts the full server after set changed its Deps.
+func newFullStackServerWith(t *testing.T, c *cluster, set func(*httpapi.Deps)) (*httptest.Server, *mailer.Recorder) {
 	t.Helper()
 	// Surface server-side errors in test output.
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
@@ -52,19 +57,19 @@ func newFullStackServerWithStorageMax(t *testing.T, c *cluster, storageMaxValueB
 	require.NoError(t, err)
 	t.Cleanup(authorizer.Close)
 
-	router := httpapi.NewRouter(httpapi.Deps{
+	deps := httpapi.Deps{
 		Version: "v1", Commit: "test",
-		Pool:                 pool,
-		Lookup:               tenant.NewSQLLookup(c.appPool),
-		Limiter:              ratelimit.NewCacheLimiter(c.cache),
-		Signer:               signer,
-		Mailer:               rec,
-		Cache:                c.cache,
-		RBAC:                 authorizer,
-		StorageMaxValueBytes: storageMaxValueBytes,
-		StorageLimits:        storagelimit.NewStore(pool),
-	})
-	srv := httptest.NewServer(router)
+		Pool:          pool,
+		Lookup:        tenant.NewSQLLookup(c.appPool),
+		Limiter:       ratelimit.NewCacheLimiter(c.cache),
+		Signer:        signer,
+		Mailer:        rec,
+		Cache:         c.cache,
+		RBAC:          authorizer,
+		StorageLimits: storagelimit.NewStore(pool),
+	}
+	set(&deps)
+	srv := httptest.NewServer(httpapi.NewRouter(deps))
 	t.Cleanup(srv.Close)
 	return srv, rec
 }
