@@ -42,6 +42,22 @@ Three points that the model showed to be necessary:
 - A correct code deletes the challenge with a compare: the delete names the code hash that was checked, and 0 rows means the code is no longer the live one.
 - A cleanup of old challenges keeps a challenge until its 24 h budget window has ended.
 
+## Points the model does not cover
+
+**The signup switch and the quota.** Verify with no session creates a player, so it is a signup. With `PLAYER_SIGNUP_DISABLED` on it answers the same 403 as signup, and it checks and takes the player quota. Without this, a signed-in anonymous player could link an address and then verify with no session to make an email player while signup is off.
+
+**The session on verify is optional, not lenient.** No session header: the call is a signup verify. A session header that is expired, stale or malformed: 401. It never falls through to "no session", or a link would end as a new player.
+
+**Reset codes stay apart.** A reset code lives on the proven player row, as today. A verification code lives in `email_challenges`. Neither is accepted in place of the other.
+
+**Rollout with the previous release.** v0.11.1 runs next to the new release during a deploy and is the rollback. It still writes an unverified email on the player row (signup, link, profile change). The new code treats such a row as a row with no email:
+
+- every lookup by email needs `email_verified_at IS NOT NULL`;
+- before verify writes a proven email, it clears the same address from rows where it is not verified, in the same transaction, so the unique index does not refuse the write;
+- the migration clears unverified emails one time.
+
+A signup that starts on one release and verifies on the other fails with the bad-code answer; the player signs up again. The clear in verify is removed in a later release, when no supported release writes unverified emails.
+
 ## Rules to check in the model
 
 - R1 A row has email E only if a live code that was mailed to E was presented, and the row was created in that request or the request held the row's session (and the row's password, if it had one). Invite accept is the other way: the magic link proves the address.
