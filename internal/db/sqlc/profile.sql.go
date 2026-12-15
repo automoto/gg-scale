@@ -52,6 +52,33 @@ func (q *Queries) GetProfile(ctx context.Context, id int64) (GetProfileRow, erro
 	return i, err
 }
 
+const stampPlayerEmailMint = `-- name: StampPlayerEmailMint :execrows
+UPDATE project_players
+SET email_verification_last_sent_at = $1::timestamptz
+WHERE id = $2
+  AND tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND deleted_at IS NULL
+  AND (email_verification_last_sent_at IS NULL
+       OR email_verification_last_sent_at <= $3::timestamptz)
+`
+
+type StampPlayerEmailMintParams struct {
+	Now        pgtype.Timestamptz
+	ID         int64
+	SentBefore pgtype.Timestamptz
+}
+
+// One code mail for each player in a minute, for any address (link and
+// profile email change). Without it one session could mail codes to many
+// addresses. 0 rows: inside the cooldown.
+func (q *Queries) StampPlayerEmailMint(ctx context.Context, arg StampPlayerEmailMintParams) (int64, error) {
+	result, err := q.db.Exec(ctx, stampPlayerEmailMint, arg.Now, arg.ID, arg.SentBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateProfileXuid = `-- name: UpdateProfileXuid :exec
 UPDATE project_players
 SET xuid = $1

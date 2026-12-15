@@ -108,7 +108,7 @@ func authLinkEmail(d Deps) func(context.Context, *linkEmailInput) (*struct{}, er
 			return nil, huma.Error409Conflict("player already has sign-in credentials")
 		}
 
-		holder, err := mintUnlessProven(ctx, d, projectID, in.Body.Email)
+		holder, err := mintUnlessProven(ctx, d, projectID, me, in.Body.Email)
 		if err != nil {
 			return nil, serverError(ctx, "auth link: tx", err)
 		}

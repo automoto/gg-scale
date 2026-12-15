@@ -17,3 +17,15 @@ SET xuid = sqlc.narg('xuid')
 WHERE id = sqlc.arg('id')
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL;
+
+-- name: StampPlayerEmailMint :execrows
+-- One code mail for each player in a minute, for any address (link and
+-- profile email change). Without it one session could mail codes to many
+-- addresses. 0 rows: inside the cooldown.
+UPDATE project_players
+SET email_verification_last_sent_at = sqlc.arg(now)::timestamptz
+WHERE id = sqlc.arg(id)
+  AND tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND deleted_at IS NULL
+  AND (email_verification_last_sent_at IS NULL
+       OR email_verification_last_sent_at <= sqlc.arg(sent_before)::timestamptz);

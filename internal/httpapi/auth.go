@@ -362,7 +362,7 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 		if err != nil {
 			return nil, err
 		}
-		holder, err := mintUnlessProven(ctx, d, projectID, in.Body.Email)
+		holder, err := mintUnlessProven(ctx, d, projectID, 0, in.Body.Email)
 		if err != nil {
 			return nil, serverError(ctx, "signup: tx", err)
 		}
@@ -383,10 +383,16 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 	}
 }
 
+// errPlayerMailCooldown rolls a mint back when the player that asked for it
+// is inside its mail cooldown.
+var errPlayerMailCooldown = errors.New("auth: player mail cooldown")
+
 // mintUnlessProven mails a verification code to email. It does nothing when a
 // player has the address as a proven email (it returns that player), when a
-// code is live, or when the address is locked.
-func mintUnlessProven(ctx context.Context, d Deps, projectID int64, email string) (holder int64, err error) {
+// code is live, or when the address is locked. forPlayer is the signed-in
+// player that asks (link), or 0 (signup); a player gets one code mail in a
+// minute.
+func mintUnlessProven(ctx context.Context, d Deps, projectID, forPlayer int64, email string) (holder int64, err error) {
 	now := apiNow(d)
 	err = mintAndSendCode(ctx, d, email, mailerVerifySubject, mailerVerifyBodyTmpl,
 		func(q *sqlcgen.Queries, codeHash, salt []byte) (bool, error) {
@@ -394,9 +400,33 @@ func mintUnlessProven(ctx context.Context, d Deps, projectID int64, email string
 			if holder, qerr = provenEmailPlayer(ctx, q, projectID, email); qerr != nil || holder != 0 {
 				return false, qerr
 			}
-			return mintEmailChallenge(ctx, q, projectID, email, codeHash, salt, now)
+			minted, qerr := mintEmailChallenge(ctx, q, projectID, email, codeHash, salt, now)
+			if qerr != nil || !minted || forPlayer == 0 {
+				return minted, qerr
+			}
+			// The challenge first, then the player row: the order of verify.
+			if ok, qerr := stampPlayerEmailMint(ctx, q, forPlayer, now); qerr != nil {
+				return false, qerr
+			} else if !ok {
+				return false, errPlayerMailCooldown
+			}
+			return true, nil
 		})
+	if errors.Is(err, errPlayerMailCooldown) {
+		err = nil
+	}
 	return holder, err
+}
+
+// stampPlayerEmailMint takes the one-minute mail slot of a player. false: the
+// player is inside its cooldown.
+func stampPlayerEmailMint(ctx context.Context, q *sqlcgen.Queries, playerID int64, now time.Time) (bool, error) {
+	n, err := q.StampPlayerEmailMint(ctx, sqlcgen.StampPlayerEmailMintParams{
+		ID:         playerID,
+		Now:        pgtype.Timestamptz{Time: now, Valid: true},
+		SentBefore: pgtype.Timestamptz{Time: now.Add(-verifycode.ResendCooldown), Valid: true},
+	})
+	return n > 0, err
 }
 
 // provenEmailPlayer returns the player that has email as a proven address,

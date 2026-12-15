@@ -220,9 +220,30 @@ func TestPasswordReset_request_cooldown_sends_one_mail(t *testing.T) {
 
 // ── profile email change (verification-mail throttle) ───────────────────────
 
-// The mail throttle of an email change is for the address: one address gets
-// one code while that code is live. There is no limit for each player any
-// more, because a pending address has no owner.
+// One signed-in player gets one code mail in a minute, for any address. Without
+// this limit a session could mail codes to many addresses.
+func TestPlayerEmailMint_should_mail_one_code_per_player_per_minute(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, rec := newFullStackServer(t, c)
+	withPassword := signupVerifiedPlayer(t, srv.URL, "pw", rec, "changer@example.com", "password1")
+	anonymous, _ := anonymousLoginWithID(t, srv.URL, "pw")
+	before := len(rec.Sent)
+
+	for _, victim := range []string{"v1@example.com", "v2@example.com", "v3@example.com"} {
+		authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "pw", withPassword.AccessToken,
+			map[string]string{"email": victim})
+	}
+	afterProfile := len(rec.Sent) - before
+	for _, victim := range []string{"v4@example.com", "v5@example.com", "v6@example.com"} {
+		linkEmail(t, srv.URL, "pw", anonymous, victim, "password2")
+	}
+
+	assert.Equal(t, []int{1, 1}, []int{afterProfile, len(rec.Sent) - before - afterProfile})
+}
+
+// The mail throttle of an email change is also for the address: one address
+// gets one code while that code is live.
 func TestProfileEmailChange_should_mail_one_code_to_an_address_while_the_code_is_live(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")

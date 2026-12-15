@@ -162,9 +162,10 @@ var errEmailTaken = errors.New("profile: another player has the email")
 
 // mintProfileEmail starts an email change: it mints a challenge for the new
 // address. The row keeps its email until verify proves the new one. false:
-// nothing to mail (the address is the player's own proven email, or a code is
-// live for it).
-func mintProfileEmail(ctx context.Context, q *sqlcgen.Queries, projectID, me int64, email string, codeHash, salt []byte, now time.Time) (bool, error) {
+// nothing to mail (the address is the player's own proven email, a code is
+// live for it, or the player is inside its one-minute mail cooldown).
+func mintProfileEmail(ctx context.Context, tx pgx.Tx, projectID, me int64, email string, codeHash, salt []byte, now time.Time) (bool, error) {
+	q := sqlcgen.New(tx)
 	holder, err := provenEmailPlayer(ctx, q, projectID, email)
 	if err != nil || holder == me {
 		return false, err
@@ -179,7 +180,22 @@ func mintProfileEmail(ctx context.Context, q *sqlcgen.Queries, projectID, me int
 	if holder != 0 {
 		return false, errEmailTaken
 	}
-	return mintEmailChallenge(ctx, q, projectID, email, codeHash, salt, now)
+	// A savepoint: the challenge is taken before the player row, the order
+	// that verify uses, and a mint inside the player's cooldown is undone.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = sp.Rollback(ctx) }()
+	spq := sqlcgen.New(sp)
+	minted, err := mintEmailChallenge(ctx, spq, projectID, email, codeHash, salt, now)
+	if err != nil || !minted {
+		return false, err
+	}
+	if ok, err := stampPlayerEmailMint(ctx, spq, me, now); err != nil || !ok {
+		return false, err
+	}
+	return true, sp.Commit(ctx)
 }
 
 // normalizedDisplayName trims and validates a display_name patch value. Both
@@ -266,7 +282,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 			// the player row, and the two must take them in the same order.
 			if req.Email != nil {
 				var qerr error
-				if emailSent, qerr = mintProfileEmail(ctx, q, projectID, me, *req.Email, codeHash, salt, now); qerr != nil {
+				if emailSent, qerr = mintProfileEmail(ctx, tx, projectID, me, *req.Email, codeHash, salt, now); qerr != nil {
 					return qerr
 				}
 			}
