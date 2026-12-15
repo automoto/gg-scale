@@ -763,6 +763,7 @@ type ProjectPlayer struct {
 	PasswordResetLastSentAt           pgtype.Timestamptz
 	DeleteRequestedAt                 pgtype.Timestamptz
 	DeleteRequestedByAdmin            bool
+	SignupPending                     bool
 }
 
 type RateLimitOverride struct {

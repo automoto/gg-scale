@@ -483,7 +483,7 @@ func NewRouter(d Deps) http.Handler {
 				registerRemoteConfig(groupAPI(r, humaCfg), d)
 
 				// /v1/auth/* — tenant-scoped, player-anonymous (api_key
-				// suffices). signup/login keep the fixed per-IP cap:
+				// suffices). signup/verify/login keep the fixed per-IP cap:
 				// bcrypt (~250ms CPU per attempt) is an absolute cost no
 				// tier should scale. The token routes swap that cap
 				// (which bound them ~6000× below advertised tier rates)

@@ -14,7 +14,7 @@ import (
 )
 
 func TestLoad_should_default_drain_timeout_to_30s(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
@@ -33,7 +33,7 @@ func TestLoadRelay_should_default_drain_timeout_to_zero(t *testing.T) {
 }
 
 func TestLoad_should_refuse_removed_relay_urls(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("RELAY_URLS", "turn:relay.example.com:3478?transport=udp")
 
@@ -43,7 +43,7 @@ func TestLoad_should_refuse_removed_relay_urls(t *testing.T) {
 }
 
 func TestLoad_should_read_relay_probe_token_from_file(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	path := filepath.Join(t.TempDir(), "probe-token")
 	require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("p", 32)+"\n"), 0o600))
@@ -56,7 +56,7 @@ func TestLoad_should_read_relay_probe_token_from_file(t *testing.T) {
 }
 
 func TestLoad_should_read_platform_admin_token_from_file(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	path := filepath.Join(t.TempDir(), "admin-token")
 	require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("a", 32)+"\n"), 0o600))
@@ -69,7 +69,7 @@ func TestLoad_should_read_platform_admin_token_from_file(t *testing.T) {
 }
 
 func TestLoad_should_parse_drain_timeout_as_go_duration(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("DRAIN_TIMEOUT", "1m30s")
 
@@ -90,7 +90,7 @@ func TestLoadRelay_should_parse_drain_timeout_as_go_duration(t *testing.T) {
 }
 
 func TestLoad_should_reject_invalid_drain_timeout(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("DRAIN_TIMEOUT", "soon")
 
@@ -109,7 +109,7 @@ func TestLoadRelay_should_reject_negative_drain_timeout(t *testing.T) {
 }
 
 func TestLoad_should_reject_short_lifecycle_token(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("LIFECYCLE_TOKEN", "short")
 
@@ -140,7 +140,7 @@ func TestLoadRelay_should_read_lifecycle_token_from_file(t *testing.T) {
 }
 
 func TestLoad_should_read_lifecycle_token(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("LIFECYCLE_TOKEN", strings.Repeat("t", 32))
 
@@ -163,7 +163,7 @@ func TestLoadRelay_should_read_lifecycle_read_token_from_file(t *testing.T) {
 }
 
 func TestLoad_should_read_lifecycle_read_token(t *testing.T) {
-	clearEnv(t)
+	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("LIFECYCLE_READ_TOKEN", strings.Repeat("r", 32))
 

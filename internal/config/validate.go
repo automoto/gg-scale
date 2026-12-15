@@ -55,7 +55,8 @@ func (c *Config) Validate() error {
 		c.checkBilling,
 		c.checkSSO,
 		c.checkTurnstile,
-		c.checkProductionPosture,
+		c.checkProductionPostureHint,
+		c.checkDevBind,
 		c.checkAgonesAuth,
 	}
 	for _, check := range checks {
@@ -118,6 +119,9 @@ func (c *Config) checkFeatureSwitches() error {
 	}
 	if !c.FeatureFleetEnabled && c.FleetBackend != "" {
 		return fmt.Errorf("FLEET_BACKEND=%q set while FEATURE_FLEET_ENABLED is false; enable the feature or unset FLEET_BACKEND", c.FleetBackend)
+	}
+	if c.FeatureFleetEnabled && c.FleetBackend == "agones" && !c.AgonesProjectIsolationSet {
+		return fmt.Errorf("AGONES_PROJECT_ISOLATION must be set when FLEET_BACKEND=agones: true needs the ggscale.dev/project label on each Fleet, false keeps the old shared behavior (see .env.example)")
 	}
 	if !c.EntitlementAPIEnabled && c.EntitlementAPIToken != "" {
 		return fmt.Errorf("ENTITLEMENT_API_TOKEN set while ENTITLEMENT_API_ENABLED is false; enable the API or clear the token")
@@ -270,6 +274,45 @@ func (c *Config) checkSSO() error {
 		}
 	}
 	return nil
+}
+
+// checkProductionPostureHint runs checkProductionPosture and, on failure,
+// says how to opt into the dev posture: ENV defaults to production, so a
+// first local run without ENV fails here.
+func (c *Config) checkProductionPostureHint() error {
+	if err := c.checkProductionPosture(); err != nil {
+		return fmt.Errorf("%w (ENV defaults to production; for local or staging testing set ENV=dev)", err)
+	}
+	return nil
+}
+
+// checkDevBind refuses a non-production server on a non-loopback address:
+// the dev posture skips the production hardening. ALLOW_INSECURE_DEV_BIND
+// opts in.
+func (c *Config) checkDevBind() error {
+	if c.IsProduction() || c.AllowInsecureDevBind || c.HTTPAddr == "" {
+		return nil
+	}
+	if isLoopbackAddr(c.HTTPAddr) {
+		return nil
+	}
+	return fmt.Errorf("ENV=%s is an insecure development posture and HTTP_ADDR %q is not a loopback address; "+
+		"bind to 127.0.0.1, set ENV=production, or set ALLOW_INSECURE_DEV_BIND=true for a local container stack",
+		c.Env, c.HTTPAddr)
+}
+
+// isLoopbackAddr reports whether a listen address binds only the loopback
+// interface. An empty host (":8080") binds every interface.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // checkProductionPosture enforces the hardening required when Env is prod.

@@ -3438,9 +3438,15 @@ components:
             - player@example.com
           minLength: 1
           type: string
+        password:
+          examples:
+            - correct-horse-battery-staple
+          minLength: 1
+          type: string
       required:
         - email
         - code
+        - password
       type: object
     VerifyResult:
       additionalProperties: false
@@ -3935,7 +3941,7 @@ paths:
         - Authentication
   /v1/auth/password-reset/confirm:
     post:
-      description: Sets the new password and revokes every existing session and refresh token for the player. Wrong codes are capped per code and per lifetime; a rejected new password does not consume the code.
+      description: "Sets the new password and revokes every existing session and refresh token for the player. Wrong codes are capped per code and per lifetime; a rejected new password does not consume the code. For an address that is not verified yet, the code proves the address: a pending signup becomes verified, and an address that another player set moves to a new player with this password."
       operationId: confirmPasswordReset
       requestBody:
         content:
@@ -4037,6 +4043,7 @@ paths:
         - Authentication
   /v1/auth/verify:
     post:
+      description: Completes email verification. Send the code from the verification email and the password. After a signup, this password becomes the password of the player. After a link or a profile email change, it must be the password that the player already has. A wrong code and a wrong password get the same 400, and both count against the same attempt limit.
       operationId: authVerify
       requestBody:
         content:

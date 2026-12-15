@@ -14,6 +14,9 @@ import "time"
 // Config holds runtime configuration loaded from the environment.
 type Config struct {
 	HTTPAddr string `env:"HTTP_ADDR" envDefault:":8080"`
+	// AllowInsecureDevBind lets a non-production server listen on a
+	// non-loopback address, as a container dev stack must.
+	AllowInsecureDevBind bool `env:"ALLOW_INSECURE_DEV_BIND" envDefault:"false"`
 	// AppRegion separates regional realtime connection-cap grants. All app
 	// instances in one load-balancer pool use the same value; different regions
 	// must use different values.
@@ -154,9 +157,15 @@ type Config struct {
 	AgonesKubeconfig string `env:"AGONES_KUBECONFIG"`
 	// AgonesProjectIsolation pins every Agones allocation to
 	// AGONES_NAMESPACE and to GameServers labeled
-	// ggscale.dev/project=<project id>. Off by default, so a single-tenant
-	// cluster works with no labels.
-	AgonesProjectIsolation bool `env:"AGONES_PROJECT_ISOLATION" envDefault:"false"`
+	// ggscale.dev/project=<project id>. On by default: without it one Game
+	// Project can allocate and delete another project's GameServers. A
+	// cluster that only one Game Project uses may turn it off to skip the
+	// labels.
+	AgonesProjectIsolation bool `env:"AGONES_PROJECT_ISOLATION" envDefault:"true"`
+	// AgonesProjectIsolationSet is true when the environment gives
+	// AGONES_PROJECT_ISOLATION a value. An Agones backend needs it: the
+	// default changed from off to on, and on stops fleets with no label.
+	AgonesProjectIsolationSet bool
 
 	// k3s API auth via ServiceAccount + bearer token, for deployments where
 	// ggscale-server runs outside the cluster (e.g. as a Dokku app on a
@@ -201,6 +210,10 @@ type Config struct {
 	// allocations one player may hold, bounding the enqueue -> matched ->
 	// abandon hoarding loop. 0 disables the cap. Default 3.
 	MatchmakerMaxUnclaimedFleetAllocs int `env:"MATCHMAKER_MAX_UNCLAIMED_FLEET_ALLOCS" envDefault:"3"`
+	// MatchmakerMaxFleetAllocsPerPlayerHour caps the dedicated servers one
+	// player may start through the matchmaker in a rolling hour, claimed or
+	// not. 0 disables the cap. Default 20.
+	MatchmakerMaxFleetAllocsPerPlayerHour int `env:"MATCHMAKER_MAX_FLEET_ALLOCS_PER_PLAYER_HOUR" envDefault:"20"`
 	// MatchmakerWorkerCount is the size of the bucket-processing fan-out
 	// pool. Default 4. Higher lets slow backends run in parallel without
 	// back-pressuring the LISTEN reader.
@@ -287,9 +300,11 @@ type Config struct {
 	// DATABASE_URL for zero-config self-hosting. Setting it lets DATABASE_URL
 	// be a least-privilege login role (member of ggscale_app, no superuser/DDL)
 	// while migrations run as the owner. Supports the _FILE convention.
-	DBMigrateURL  string `env:"DB_MIGRATE_URL" envFile:"true"`
-	LogLevel      string `env:"LOG_LEVEL" envDefault:"info"`
-	Env           string `env:"ENV" envDefault:"dev"`
+	DBMigrateURL string `env:"DB_MIGRATE_URL" envFile:"true"`
+	LogLevel     string `env:"LOG_LEVEL" envDefault:"info"`
+	// Env selects the security posture. A deployment that does not set it
+	// gets the production checks; local and staging stacks set ENV=dev.
+	Env           string `env:"ENV" envDefault:"production"`
 	JWTSigningKey string `env:"JWT_SIGNING_KEY" envFile:"true"`
 	// EmailVerifySigningKey is the independent 32-byte HMAC key shared by
 	// player and control-panel verification cookies. It is required in

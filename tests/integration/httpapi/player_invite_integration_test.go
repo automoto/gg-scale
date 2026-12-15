@@ -213,9 +213,114 @@ func TestPlayerInvite_accept_should_take_over_unverified_squatter_account(t *tes
 		"the invitee's password must replace the squatter's")
 }
 
+// A pending email that /v1/auth/link put on an anonymous player was never
+// proven. Accepting an invite for that email must not link the squatter's
+// player into the invitee's account: the squatter's live session would then
+// act as a player of that account (AUTH-1 family).
+func TestPlayerInvite_should_not_link_a_squatted_pending_player(t *testing.T) {
+	c := startCluster(t)
+	tenantA, projectA := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-a")
+	adminID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantA, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	tok, squatterID := anonymousLoginWithID(t, srv.URL, "key-a")
+	resp, body := linkEmail(t, srv.URL, "key-a", tok, "victim@example.com", "attacker-password-1")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+
+	invitePlayerAndAccept(t, srv.URL, rec, cookie, csrf, tenantA, projectA, "victim@example.com", "victim-password-1")
+
+	var squatterAccount *string
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT player_account_id::text FROM project_players WHERE id = $1`, squatterID).Scan(&squatterAccount))
+	assert.Nil(t, squatterAccount, "the squatter's player was linked into the invitee's account")
+}
+
+// The squatter loses the email, but the invitee still gets a verified player
+// linked to their account, so the fix does not turn into a denial of service.
+func TestPlayerInvite_should_give_the_invitee_a_fresh_player_when_the_email_was_squatted(t *testing.T) {
+	c := startCluster(t)
+	tenantA, projectA := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-a")
+	adminID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantA, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	tok, squatterID := anonymousLoginWithID(t, srv.URL, "key-a")
+	resp, body := linkEmail(t, srv.URL, "key-a", tok, "victim@example.com", "attacker-password-1")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+
+	invitePlayerAndAccept(t, srv.URL, rec, cookie, csrf, tenantA, projectA, "victim@example.com", "victim-password-1")
+
+	var holderID int64
+	var verified, linked bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT id, email_verified_at IS NOT NULL, player_account_id IS NOT NULL
+		 FROM project_players WHERE project_id = $1 AND email = 'victim@example.com' AND deleted_at IS NULL`,
+		projectA).Scan(&holderID, &verified, &linked))
+	assert.Equal(t, []any{true, true, true}, []any{holderID != squatterID, verified, linked})
+}
+
+// A disabled player keeps its unverified address: an invite for it must not
+// end in a fresh, enabled player, or the disable would no longer keep that
+// person out.
+func TestPlayerInvite_should_not_replace_a_disabled_player(t *testing.T) {
+	c := startCluster(t)
+	tenantA, projectA := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-a")
+	adminID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantA, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	tok, disabledID := anonymousLoginWithID(t, srv.URL, "key-a")
+	resp, body := linkEmail(t, srv.URL, "key-a", tok, "banned@example.com", "first-password-1")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET disabled_at = now() WHERE id = $1`, disabledID)
+	require.NoError(t, err)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+
+	resp = invitePlayerAndTryAccept(t, srv.URL, rec, cookie, csrf, tenantA, projectA, "banned@example.com", "second-password-2")
+
+	var players, enabledWithEmail int
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT count(*), count(*) FILTER (WHERE email = 'banned@example.com' AND disabled_at IS NULL)
+		 FROM project_players WHERE project_id = $1`, projectA).Scan(&players, &enabledWithEmail))
+	assert.Equal(t, []int{http.StatusConflict, 1, 0}, []int{resp.StatusCode, players, enabledWithEmail})
+}
+
+// The common case: a player who verified their email in the game and then
+// accepts an invite keeps the same player row (and its data). Only a
+// never-proven email is detached.
+func TestPlayerInvite_should_link_a_verified_player_in_place(t *testing.T) {
+	c := startCluster(t)
+	tenantA, projectA := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-a")
+	adminID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantA, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	session := signupVerifiedPlayer(t, srv.URL, "key-a", rec, "owner@example.com", "owner-password-1")
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+
+	invitePlayerAndAccept(t, srv.URL, rec, cookie, csrf, tenantA, projectA, "owner@example.com", "owner-password-1")
+
+	var holderID int64
+	var linked bool
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT id, player_account_id IS NOT NULL FROM project_players
+		 WHERE project_id = $1 AND email = 'owner@example.com' AND deleted_at IS NULL`,
+		projectA).Scan(&holderID, &linked))
+	assert.Equal(t, []any{session.PlayerID, true}, []any{holderID, linked})
+}
+
 // invitePlayerAndAccept sends a control-panel player invite for email and
 // accepts it through the magic link with password.
 func invitePlayerAndAccept(t *testing.T, baseURL string, rec *mailer.Recorder, cookie *http.Cookie, csrf string, tenantID, projectID int64, email, password string) *http.Response {
+	t.Helper()
+	resp := invitePlayerAndTryAccept(t, baseURL, rec, cookie, csrf, tenantID, projectID, email, password)
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	return resp
+}
+
+// invitePlayerAndTryAccept sends the invite and posts the accept form. It
+// returns the accept response, whatever its status is.
+func invitePlayerAndTryAccept(t *testing.T, baseURL string, rec *mailer.Recorder, cookie *http.Cookie, csrf string, tenantID, projectID int64, email, password string) *http.Response {
 	t.Helper()
 	// 1) Admin sends the invite.
 	form := url.Values{"_csrf": {csrf}, "email": {email}}
@@ -281,9 +386,7 @@ func invitePlayerAndAccept(t *testing.T, baseURL string, rec *mailer.Recorder, c
 	acceptResp, err := acceptClient.Do(acceptReq)
 	require.NoError(t, err)
 	acceptResp.Body.Close()
-	require.Equal(t, http.StatusSeeOther, acceptResp.StatusCode)
 	return acceptResp
-
 }
 
 // csrfHiddenFieldRE matches the rendered `<input ... name="_csrf" value="…">`

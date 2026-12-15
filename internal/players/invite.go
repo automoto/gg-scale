@@ -182,17 +182,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		existing, eerr := q.GetPlayerForAccountLink(r.Context(), sqlcgen.GetPlayerForAccountLinkParams{
 			ProjectID: projectID, Email: emailPtr,
 		})
-		switch {
-		case eerr == nil:
-			if existing.PlayerAccountID.Valid && existing.PlayerAccountID != accountID {
-				return errInvitePlayerExists
-			}
-			if lerr := q.LinkPlayerToAccount(r.Context(), sqlcgen.LinkPlayerToAccountParams{
-				ID: existing.ID, PlayerAccountID: accountID,
-			}); lerr != nil {
-				return lerr
-			}
-		case errors.Is(eerr, pgx.ErrNoRows):
+		createPlayer := func() error {
 			if qc.EnforceQuotas {
 				if cerr := limits.CheckPlayers(qc.PlayerCount); cerr != nil {
 					return cerr
@@ -214,6 +204,43 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 				return cerr
 			}
 			created = true
+			return nil
+		}
+		switch {
+		case eerr == nil:
+			if existing.PlayerAccountID.Valid && existing.PlayerAccountID != accountID {
+				return errInvitePlayerExists
+			}
+			if existing.EmailVerified || existing.PlayerAccountID.Valid {
+				// A proven email, or already this account's player.
+				if lerr := q.LinkPlayerToAccount(r.Context(), sqlcgen.LinkPlayerToAccountParams{
+					ID: existing.ID, PlayerAccountID: accountID,
+				}); lerr != nil {
+					return lerr
+				}
+				break
+			}
+			// Nobody proved this email: any session can set it through
+			// /v1/auth/link. Linking the row would give that session a player
+			// of the invitee's account, so the invitee gets a fresh player.
+			// A fresh player would lift the disable of that row.
+			if existing.Disabled {
+				return errInvitePlayerExists
+			}
+			n, derr := q.DetachUnverifiedPlayerEmail(r.Context(), existing.ID)
+			if derr != nil {
+				return derr
+			}
+			if n == 0 {
+				return errInvitePlayerExists
+			}
+			if cerr := createPlayer(); cerr != nil {
+				return cerr
+			}
+		case errors.Is(eerr, pgx.ErrNoRows):
+			if cerr := createPlayer(); cerr != nil {
+				return cerr
+			}
 		default:
 			return eerr
 		}

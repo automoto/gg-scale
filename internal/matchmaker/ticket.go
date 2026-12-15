@@ -302,6 +302,11 @@ var ErrTicketActive = errors.New("matchmaker: player already has an active ticke
 // that would otherwise hoard fleet servers until the match TTL GC.
 var ErrTooManyUnclaimedAllocations = errors.New("matchmaker: too many unclaimed fleet allocations")
 
+// ErrFleetAllocationRateLimit is returned by Enqueue, and by the commit-time
+// re-check, when a fleet_allocation ticket would take the player past the
+// number of dedicated servers one player may start in a rolling hour.
+var ErrFleetAllocationRateLimit = errors.New("matchmaker: too many dedicated servers started in the last hour")
+
 // TicketActiveError wraps ErrTicketActive with the id of the ticket already
 // queued so the API can point the player at the ticket to cancel. errors.Is
 // against ErrTicketActive matches; errors.As recovers ActiveTicketID.

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -82,6 +83,9 @@ type signupRequest struct {
 type verifyRequest struct {
 	Email string `json:"email" minLength:"1" example:"player@example.com"`
 	Code  string `json:"code" minLength:"1" example:"482913"`
+	// Password becomes the player's password after a signup. After a link or
+	// a profile email change it must match the password the player has.
+	Password string `json:"password" minLength:"1" example:"correct-horse-battery-staple"`
 }
 
 type loginRequest struct {
@@ -143,8 +147,8 @@ type customTokenInput struct {
 }
 
 // registerAuthPasswordRoutes registers the bcrypt-heavy /v1/auth/*
-// operations (signup, login); the router mounts them behind the fixed
-// per-IP limiter.
+// operations (signup, verify, login); the router mounts them behind the
+// fixed per-IP limiter.
 func registerAuthPasswordRoutes(api huma.API, d Deps) {
 	registerAuthResetRoutes(api, d)
 	huma.Register(api, huma.Operation{
@@ -157,6 +161,21 @@ func registerAuthPasswordRoutes(api huma.API, d Deps) {
 		DefaultStatus: http.StatusAccepted,
 		Middlewares:   huma.Middlewares{refuseSignupWhenDisabled(api, d)},
 	}, authSignup(d))
+
+	huma.Register(api, huma.Operation{
+		OperationID: "authVerify",
+		Method:      http.MethodPost,
+		Path:        "/v1/auth/verify",
+		Summary:     "Verify an email address with a code",
+		Description: "Completes email verification. Send the code from the verification " +
+			"email and the password. After a signup, this password becomes the " +
+			"password of the player. After a link or a profile email change, it " +
+			"must be the password that the player already has. A wrong code " +
+			"and a wrong password get the same 400, and both count against the " +
+			"same attempt limit.",
+		Tags:     []string{"Authentication"},
+		Security: apiKeySecurity,
+	}, authVerify(d))
 
 	huma.Register(api, huma.Operation{
 		OperationID: "authLogin",
@@ -195,15 +214,6 @@ func registerAuthTokenRoutes(api huma.API, d Deps) {
 		Tags:        []string{"Authentication"},
 		Security:    apiKeySecurity,
 	}, authAnonymous(d))
-
-	huma.Register(api, huma.Operation{
-		OperationID: "authVerify",
-		Method:      http.MethodPost,
-		Path:        "/v1/auth/verify",
-		Summary:     "Verify an email address with a code",
-		Tags:        []string{"Authentication"},
-		Security:    apiKeySecurity,
-	}, authVerify(d))
 
 	huma.Register(api, huma.Operation{
 		OperationID: "authRefresh",
@@ -324,7 +334,7 @@ func refuseSignupWhenDisabled(api huma.API, d Deps) func(huma.Context, func(huma
 
 func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 	return func(ctx context.Context, in *signupInput) (*struct{}, error) {
-		if !validateEmail(in.Body.Email) || !validPassword(in.Body.Password) {
+		if !normalizeEmail(&in.Body.Email) || !validPassword(in.Body.Password) {
 			return nil, huma.Error400BadRequest("email or password invalid")
 		}
 
@@ -352,19 +362,26 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 		}
 		now := apiNow(d)
 
-		var playerID int64
+		var (
+			playerID        int64
+			inserted        bool
+			existingAccount bool
+			inCooldown      bool
+		)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			qc, err := playerQuotaContext(ctx, q)
 			if err != nil {
 				return err
 			}
+			// Before the upsert, so at the limit every address gets the
+			// same 403 and the status does not show which ones have a row.
 			if err := checkPlayerQuotaSnapshot(qc); err != nil {
 				return err
 			}
 			email := in.Body.Email
 			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
-			playerID, err = q.CreateEmailPlayer(ctx, sqlcgen.CreateEmailPlayerParams{
+			row, err := q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
 				ProjectID:                  projectID,
 				ExternalID:                 externalID,
 				Email:                      &email,
@@ -372,14 +389,36 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				EmailVerificationCodeHash:  codeHash,
 				EmailVerificationSalt:      salt,
 				EmailVerificationExpiresAt: expires,
+				ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
 			})
-			if err != nil {
-				return fmt.Errorf("insert player: %w", err)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Nothing changed: signup proves nothing about the address,
+				// so it never touches a row it did not make. A pending signup
+				// inside its cooldown stays silent. An account, or an address
+				// that a player with a session set, gets the notice; its
+				// owner takes it back with a password reset.
+				st, serr := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
+					ProjectID: projectID, Email: &email,
+				})
+				if serr != nil && !errors.Is(serr, pgx.ErrNoRows) {
+					return fmt.Errorf("signup: read existing row: %w", serr)
+				}
+				existingAccount = serr == nil && !st.SignupPending
+				inCooldown = !existingAccount
+				return nil
 			}
+			if err != nil {
+				return fmt.Errorf("upsert player: %w", err)
+			}
+			playerID, inserted = row.ID, row.Inserted
 			if err := auditlog.Write(ctx, tx, playerID, "auth.signup", strconv.FormatInt(playerID, 10), nil); err != nil {
 				return err
 			}
-			return reservePlayerSlot(ctx, q, qc)
+			// Only a new row takes a quota slot.
+			if inserted {
+				return reservePlayerSlot(ctx, q, qc)
+			}
+			return nil
 		})
 		if err != nil {
 			var qe *quota.ErrQuotaExceeded
@@ -387,29 +426,33 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 				d.Metrics.QuotaRejection(qe.Axis)
 				return nil, huma.Error403Forbidden("player registration is disabled: the tenant has reached its registered-player limit")
 			}
-			if webutil.IsUniqueViolation(err) {
-				// Uniform 202 on both insert and conflict so the response
-				// status doesn't disclose whether the email already has an
-				// account (account-enumeration oracle). The "you already
-				// have an account" hint goes to the address itself, which
-				// only the legitimate owner can read. The per-recipient
-				// cooldown stops a hostile caller from turning repeated
-				// duplicate signups into an email flood against that address.
-				if d.Mailer != nil && noticeThrottleAllows(ctx, d, projectID, in.Body.Email) {
-					existing := mailer.Message{
-						From: d.MailFrom, To: []string{in.Body.Email},
-						Subject: "Your GG Scale account",
-						Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists.",
-					}
-					if err := d.Mailer.Send(ctx, existing); err != nil {
-						slog.Error("signup: existing-account mailer", "error", err)
-					}
-				}
-				return nil, nil
-			}
 			return nil, serverError(ctx, "signup: tx", err)
 		}
-		d.Metrics.Signup(observability.SignupPlayer)
+
+		if existingAccount {
+			// The same 202 as a new signup, so the status does not show that
+			// the address has an account. The notice goes to the address;
+			// the cooldown stops a flood.
+			if d.Mailer != nil && noticeThrottleAllows(ctx, d, projectID, in.Body.Email) {
+				existing := mailer.Message{
+					From: d.MailFrom, To: []string{in.Body.Email},
+					Subject: "Your GG Scale account",
+					Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists. If you do not know the password, reset it.",
+				}
+				if err := d.Mailer.Send(ctx, existing); err != nil {
+					slog.Error("signup: existing-account mailer", "error", err)
+				}
+			}
+			return nil, nil
+		}
+		if inCooldown {
+			// The pending signup keeps its code; /v1/auth/verify/resend
+			// mints a new one.
+			return nil, nil
+		}
+		if inserted {
+			d.Metrics.Signup(observability.SignupPlayer)
+		}
 
 		if d.Mailer != nil {
 			msg := mailer.Message{
@@ -419,8 +462,11 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 			}
 			if err := d.Mailer.Send(ctx, msg); err != nil {
 				slog.Error("signup: mailer", "error", err)
-				if delErr := deleteUndeliveredEmailPlayer(context.WithoutCancel(ctx), d, playerID, codeHash); delErr != nil {
-					slog.Error("signup: delete undelivered player", "error", delErr)
+				// A row that was already there belongs to an earlier signup.
+				if inserted {
+					if delErr := deleteUndeliveredEmailPlayer(context.WithoutCancel(ctx), d, playerID, codeHash); delErr != nil {
+						slog.Error("signup: delete undelivered player", "error", delErr)
+					}
 				}
 				// Still the uniform 202: a duplicate signup answers 202 even when
 				// its notice is not sent, so a 503 here would show which emails
@@ -432,14 +478,6 @@ func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 	}
 }
 
-// authVerify accepts {email, code} and flips the player to verified when the
-// code matches. Wrong guesses burn the per-code attempt budget (the bump is
-// committed even though the request fails); the lifetime budget survives
-// resends and trips a 24h lock. Already-verified accounts get the same uniform
-// 400 as unknown emails: once verified the code hash is cleared, so no code can
-// be checked, and a distinguishable 200 would confirm "this email is a verified
-// account here" (and leak its player_id) to any publishable-key holder —
-// undoing the anti-enumeration cost signup and login already pay.
 // challengeState is the column-family-agnostic view of an emailed-code
 // challenge (email verification, password reset).
 type challengeState struct {
@@ -499,11 +537,21 @@ func checkCodeChallenge(ctx context.Context, key []byte, s challengeState, code 
 	return false, false, nil
 }
 
+// authVerify accepts {email, code, password} and marks the player verified.
+// Wrong guesses spend the per-code attempt budget (the bump commits though the
+// request fails); the lifetime budget survives resends and trips a 24h lock.
+// A verified account gets the same 400 as an unknown email, so the answer does
+// not confirm that the address has an account.
 func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, error) {
 	return func(ctx context.Context, in *verifyInput) (*verifyOutput, error) {
 		projectID, _, err := pinnedProject(ctx)
 		if err != nil {
 			return nil, err
+		}
+		// The same 400 as a wrong code, so the answers stay alike.
+		if !validPassword(in.Body.Password) {
+			d.Metrics.Verification(observability.VerifyInvalid)
+			return nil, huma.Error400BadRequest("invalid email or code")
 		}
 		now := apiNow(d)
 
@@ -512,6 +560,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			badCode            bool
 			lockedAfterAttempt bool
 		)
+		normalizeEmail(&in.Body.Email)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			email := in.Body.Email
@@ -558,7 +607,22 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			if lockedAfterAttempt || badCode {
 				return nil
 			}
-			if err := q.MarkPlayerVerified(ctx, row.ID); err != nil {
+			var newHash []byte
+			if row.SignupPending {
+				// Any caller can sign up for an address, so the stored
+				// password proves nothing. The code is the proof: the
+				// password sent with it becomes the password (AUTH-1).
+				if newHash, err = bcrypt.GenerateFromPassword([]byte(in.Body.Password), bcryptCost); err != nil {
+					return fmt.Errorf("verify: bcrypt: %w", err)
+				}
+			} else if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
+				// The row has a session (link, profile change): only the
+				// player who set its password may verify it. The mismatch
+				// commits, so the attempt stays spent.
+				badCode = true
+				return nil
+			}
+			if err := q.MarkPlayerVerified(ctx, sqlcgen.MarkPlayerVerifiedParams{ID: row.ID, PasswordHash: newHash}); err != nil {
 				return err
 			}
 			// A proven email also links the global account layer (display
@@ -614,6 +678,7 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 		}
 		now := apiNow(d)
 		var playerID, sessionEpoch int64
+		normalizeEmail(&in.Body.Email)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			email := in.Body.Email
@@ -1009,7 +1074,8 @@ func noticeThrottleAllows(ctx context.Context, d Deps, projectID int64, email st
 	if d.Cache == nil {
 		return true
 	}
-	sum := sha256.Sum256([]byte(email))
+	// The player row is matched without case (citext), so the key is too.
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
 	key := fmt.Sprintf("signup-notice:%d:%x", projectID, sum[:])
 	if v, err := d.Cache.Get(ctx, key); err == nil && v != nil {
 		return false
@@ -1161,9 +1227,15 @@ func writeJSON(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func validateEmail(s string) bool {
-	_, err := webutil.ValidateEmail(s)
-	return err == nil
+// normalizeEmail checks the address and replaces it with the form that is
+// stored and mailed (trimmed, lower-case domain), so one inbox is one row.
+func normalizeEmail(s *string) bool {
+	n, err := webutil.ValidateEmail(*s)
+	if err != nil {
+		return false
+	}
+	*s = n
+	return true
 }
 
 func validPassword(s string) bool {

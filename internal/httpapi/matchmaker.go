@@ -407,6 +407,10 @@ func matchmakerCreateTicket(d Deps) func(context.Context, *matchmakerCreateInput
 			return nil, huma.Error429TooManyRequests(
 				"too many unclaimed dedicated-server allocations; claim or let existing matches expire before requesting more")
 		}
+		if errors.Is(err, matchmaker.ErrFleetAllocationRateLimit) {
+			return nil, huma.Error429TooManyRequests(
+				"too many dedicated servers started in the last hour; try again later")
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("internal error")
 		}

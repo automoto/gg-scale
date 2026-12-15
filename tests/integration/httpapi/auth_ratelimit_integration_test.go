@@ -64,7 +64,6 @@ func TestAuthAnonymous_should_not_throttle_above_ip_burst(t *testing.T) {
 func TestAuthTokenRoutes_should_not_throttle_above_ip_burst(t *testing.T) {
 	routes := []string{
 		"/v1/auth/refresh",
-		"/v1/auth/verify",
 		"/v1/auth/logout",
 		"/v1/auth/custom-token",
 	}
@@ -125,5 +124,9 @@ func TestAuthPasswordRoutes_should_throttle_above_ip_burst(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 
 	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "password-burst", map[string]string{})
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+
+	// Verify does bcrypt work, so it spends from the same bucket.
+	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "password-burst", map[string]string{})
 	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 }

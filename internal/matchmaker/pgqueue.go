@@ -38,6 +38,9 @@ type PGQueue struct {
 	notify                  *notifyLimiter
 	maxUnclaimedFleetAllocs int
 	partyEvents             party.Pusher
+	// maxFleetAllocsPerHour caps the fleet servers one player may start in a
+	// rolling hour, claimed or not. 0 disables it.
+	maxFleetAllocsPerHour int
 }
 
 // defaultMaxUnclaimedFleetAllocs caps the concurrent unclaimed fleet
@@ -46,12 +49,17 @@ type PGQueue struct {
 // generous, while the cap denies the abandon-loop hoarding vector.
 const defaultMaxUnclaimedFleetAllocs = 3
 
+// defaultMaxFleetAllocsPerHour caps the dedicated servers one player may start
+// in a rolling hour. One every three minutes covers real play.
+const defaultMaxFleetAllocsPerHour = 20
+
 // NewPGQueue returns a Queue backed by the given pool.
 func NewPGQueue(pool *db.Pool) *PGQueue {
 	return &PGQueue{
 		pool:                    pool,
 		notify:                  newNotifyLimiter(notifyDebounce),
 		maxUnclaimedFleetAllocs: defaultMaxUnclaimedFleetAllocs,
+		maxFleetAllocsPerHour:   defaultMaxFleetAllocsPerHour,
 	}
 }
 
@@ -61,6 +69,67 @@ func NewPGQueue(pool *db.Pool) *PGQueue {
 func (q *PGQueue) WithMaxUnclaimedFleetAllocations(n int) *PGQueue {
 	q.maxUnclaimedFleetAllocs = n
 	return q
+}
+
+// WithMaxFleetAllocationsPerHour overrides the per-player cap on fleet servers
+// started in a rolling hour. A value <= 0 disables the cap.
+func (q *PGQueue) WithMaxFleetAllocationsPerHour(n int) *PGQueue {
+	q.maxFleetAllocsPerHour = n
+	return q
+}
+
+// fleetCapsOn reports whether any per-player fleet cap is configured.
+func (q *PGQueue) fleetCapsOn() bool {
+	return q.maxUnclaimedFleetAllocs > 0 || q.maxFleetAllocsPerHour > 0
+}
+
+// FleetCappedPlayers reports which of playerIDs are at the hourly cap and
+// which at the unclaimed cap. It takes no lock: the worker calls it before
+// allocating, and reserveFleetCap at commit stays the authoritative check.
+// ctx must carry the tenant.
+func (q *PGQueue) FleetCappedPlayers(ctx context.Context, playerIDs []int64) (hourly, unclaimed []int64, err error) {
+	if !q.fleetCapsOn() || len(playerIDs) == 0 {
+		return nil, nil, nil
+	}
+	err = q.pool.Q(ctx, func(tx pgx.Tx) error {
+		gen := sqlcgen.New(tx)
+		for _, id := range playerIDs {
+			switch cerr := q.checkPlayerFleetCaps(ctx, gen, id); {
+			case errors.Is(cerr, ErrFleetAllocationRateLimit):
+				hourly = append(hourly, id)
+			case errors.Is(cerr, ErrTooManyUnclaimedAllocations):
+				unclaimed = append(unclaimed, id)
+			case cerr != nil:
+				return cerr
+			}
+		}
+		return nil
+	})
+	return hourly, unclaimed, err
+}
+
+// checkPlayerFleetCaps applies both per-player fleet caps. The caller holds
+// the player's fleet-allocation advisory lock.
+func (q *PGQueue) checkPlayerFleetCaps(ctx context.Context, gen *sqlcgen.Queries, playerID int64) error {
+	if q.maxUnclaimedFleetAllocs > 0 {
+		live, err := gen.CountPlayerLiveFleetAllocations(ctx, playerID)
+		if err != nil {
+			return err
+		}
+		if live >= int64(q.maxUnclaimedFleetAllocs) {
+			return ErrTooManyUnclaimedAllocations
+		}
+	}
+	if q.maxFleetAllocsPerHour > 0 {
+		recent, err := gen.CountPlayerFleetAllocationsLastHour(ctx, playerID)
+		if err != nil {
+			return err
+		}
+		if recent >= int64(q.maxFleetAllocsPerHour) {
+			return ErrFleetAllocationRateLimit
+		}
+	}
+	return nil
 }
 
 // ticketNotifyPayload is the matchmaker_ticket NOTIFY body. Its shape mirrors
@@ -139,16 +208,12 @@ func (q *PGQueue) Enqueue(ctx context.Context, req EnqueueRequest) (*Ticket, err
 		// what serializes this check against that insert. Without it a ticket
 		// enqueued while an earlier one is still allocating reads a stale
 		// total and both commit.
-		if req.Mode == ModeFleetAllocation && q.maxUnclaimedFleetAllocs > 0 {
+		if req.Mode == ModeFleetAllocation && q.fleetCapsOn() {
 			if lerr := gen.LockPlayerForFleetAllocation(ctx, req.PlayerID); lerr != nil {
 				return lerr
 			}
-			live, cerr := gen.CountPlayerLiveFleetAllocations(ctx, req.PlayerID)
-			if cerr != nil {
+			if cerr := q.checkPlayerFleetCaps(ctx, gen, req.PlayerID); cerr != nil {
 				return cerr
-			}
-			if live >= int64(q.maxUnclaimedFleetAllocs) {
-				return ErrTooManyUnclaimedAllocations
 			}
 		}
 		// TTL-expire this player's stale queued ticket first: the one-active
@@ -704,6 +769,14 @@ func (q *PGQueue) CreateMatch(ctx context.Context, m *Match) error {
 }
 
 func (q *PGQueue) createMatchTx(ctx context.Context, tx pgx.Tx, m *Match) error {
+	gen := sqlcgen.New(tx)
+	if err := q.reserveFleetCap(ctx, gen, m); err != nil {
+		return err
+	}
+	return insertMatch(ctx, gen, m)
+}
+
+func insertMatch(ctx context.Context, gen *sqlcgen.Queries, m *Match) error {
 	roster, err := json.Marshal(m.Roster)
 	if err != nil {
 		return fmt.Errorf("matchmaker: marshal roster: %w", err)
@@ -728,10 +801,6 @@ func (q *PGQueue) createMatchTx(ctx context.Context, tx pgx.Tx, m *Match) error 
 		claimedAt = pgtype.Timestamptz{Time: m.ClaimedAt, Valid: true}
 	}
 
-	gen := sqlcgen.New(tx)
-	if err := q.reserveFleetCap(ctx, gen, m); err != nil {
-		return err
-	}
 	return gen.InsertMatchmakerMatch(ctx, sqlcgen.InsertMatchmakerMatchParams{
 		ID:           m.ID,
 		ProjectID:    m.ProjectID,
@@ -756,7 +825,7 @@ func (q *PGQueue) createMatchTx(ctx context.Context, tx pgx.Tx, m *Match) error 
 // here serializes against that check. Players are locked in id order so two
 // workers sharing a roster cannot deadlock.
 func (q *PGQueue) reserveFleetCap(ctx context.Context, gen *sqlcgen.Queries, m *Match) error {
-	if m.Mode != ModeFleetAllocation || q.maxUnclaimedFleetAllocs <= 0 {
+	if m.Mode != ModeFleetAllocation || !q.fleetCapsOn() {
 		return nil
 	}
 	ids := make([]int64, 0, len(m.Roster))
@@ -768,15 +837,60 @@ func (q *PGQueue) reserveFleetCap(ctx context.Context, gen *sqlcgen.Queries, m *
 		if err := gen.LockPlayerForFleetAllocation(ctx, playerID); err != nil {
 			return err
 		}
-		live, err := gen.CountPlayerLiveFleetAllocations(ctx, playerID)
-		if err != nil {
+		if err := q.checkPlayerFleetCaps(ctx, gen, playerID); err != nil {
 			return err
-		}
-		if live >= int64(q.maxUnclaimedFleetAllocs) {
-			return ErrTooManyUnclaimedAllocations
 		}
 	}
 	return nil
+}
+
+// ticketsWithMembers joins each ticket to its party member row, and
+// partyMemberAbsent matches a party ticket whose player left the party or
+// passed the disconnect deadline. The commit refuses such a group.
+const (
+	ticketsWithMembers = `matchmaking_tickets t
+ LEFT JOIN party_members m ON m.party_id=t.party_id AND m.player_id=t.player_id`
+	partyMemberAbsent = `t.party_id IS NOT NULL AND (m.player_id IS NULL OR m.disconnect_deadline<=clock_timestamp())`
+)
+
+// RecordAbortedFleetStart keeps a server start whose tickets never committed
+// visible to the hourly cap. It stores the match as claimed: a claimed row
+// does not count for the unclaimed cap, and the GC does not deallocate it.
+// The roster holds the players who made the commit fail (ticket left the
+// claim, or absent from the party), so the others are not charged. With no
+// such player (the claim lease ran out) the whole group is charged.
+func (q *PGQueue) RecordAbortedFleetStart(ctx context.Context, claim *Claim, ids []int64, m *Match) error {
+	if q.maxFleetAllocsPerHour <= 0 {
+		return nil
+	}
+	claimID, err := parseClaimID(claim.ID)
+	if err != nil {
+		return err
+	}
+	return q.pool.Q(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT t.player_id FROM `+ticketsWithMembers+`
+ WHERE t.id=ANY($1::bigint[]) AND (`+partyMemberAbsent+`
+  OR NOT (t.status='queued' AND t.claim_id IS NOT DISTINCT FROM $2
+   AND (t.expires_at IS NULL OR t.expires_at>now())))`, ids, claimID)
+		if err != nil {
+			return err
+		}
+		cause, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		aborted := *m
+		aborted.ClaimedAt = time.Now()
+		if len(cause) > 0 {
+			aborted.Roster = nil
+			for _, r := range m.Roster {
+				if slices.Contains(cause, r.PlayerID) {
+					aborted.Roster = append(aborted.Roster, r)
+				}
+			}
+		}
+		return insertMatch(ctx, sqlcgen.New(tx), &aborted)
+	})
 }
 
 // DeleteUnclaimedMatch drops an unclaimed match whose tickets never committed.
@@ -898,11 +1012,8 @@ func commitTicketsTx(ctx context.Context, tx pgx.Tx, claimID pgtype.UUID, ids []
 	// The presence sweep may not have run since the backend call began.
 	// Check deadlines under the party lock before committing its snapshot.
 	var disconnected bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (
- SELECT 1 FROM matchmaking_tickets t
- LEFT JOIN party_members m ON m.party_id=t.party_id AND m.player_id=t.player_id
- WHERE t.id=ANY($1::bigint[]) AND t.party_id IS NOT NULL AND t.status='queued'
- AND (m.player_id IS NULL OR m.disconnect_deadline<=clock_timestamp()))`, ids).Scan(&disconnected)
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+ticketsWithMembers+`
+ WHERE t.id=ANY($1::bigint[]) AND t.status='queued' AND `+partyMemberAbsent+`)`, ids).Scan(&disconnected)
 	if err != nil {
 		return 0, nil, err
 	}

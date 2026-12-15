@@ -32,6 +32,7 @@ func baseProd() *config.Config {
 		MetricsAuthToken:               "1234567890abcdef1234567890abcdef",
 		FleetBackend:                   "agones",
 		FeatureFleetEnabled:            true,
+		AgonesProjectIsolationSet:      true,
 	}
 }
 
@@ -334,6 +335,15 @@ func TestValidateRejectsFleetBackendWhileFeatureOff(t *testing.T) {
 	c.FleetBackend = "agones"
 	err := c.Validate()
 	assert.ErrorContains(t, err, "FEATURE_FLEET_ENABLED")
+}
+
+func TestValidate_should_refuse_agones_when_project_isolation_is_not_set(t *testing.T) {
+	c := baseProd()
+	c.AgonesProjectIsolationSet = false
+
+	err := c.Validate()
+
+	assert.ErrorContains(t, err, "AGONES_PROJECT_ISOLATION must be set")
 }
 
 func TestValidateAllowsDevWithoutCORS(t *testing.T) {

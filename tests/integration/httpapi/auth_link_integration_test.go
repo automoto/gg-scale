@@ -59,7 +59,7 @@ func TestAuthLink_email_full_upgrade_flow(t *testing.T) {
 	code := extractVerifyToken(t, rec.Sent[0].Body)
 
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk",
-		map[string]string{"email": "upgrade@example.com", "code": code})
+		map[string]string{"email": "upgrade@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
 	// Second device: log in with the linked credentials.
@@ -151,7 +151,7 @@ func TestAuthVerify_attaches_existing_global_account(t *testing.T) {
 	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
 
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk",
-		map[string]string{"email": "shared@example.com", "code": code})
+		map[string]string{"email": "shared@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
 	acc := playerAccountID(t, c, anonID)
@@ -177,7 +177,7 @@ func TestAuthVerify_proven_email_should_take_over_unverified_squatter_account(t 
 	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
 
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk",
-		map[string]string{"email": "victim@example.com", "code": code})
+		map[string]string{"email": "victim@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
 	var sameHash bool

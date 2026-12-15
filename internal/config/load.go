@@ -67,6 +67,24 @@ func fieldMetasOf(t reflect.Type) []fieldMeta {
 // Load reads the environment and returns a populated Config or an error if
 // any required variable is missing or any value is invalid.
 func Load() (*Config, error) {
+	cfg, err := parse()
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// LoadMigrate is Load without Validate, for the migrate subcommand: it serves
+// no traffic, so it must not need the production serving settings.
+func LoadMigrate() (*Config, error) {
+	return parse()
+}
+
+// parse builds a Config from the environment and checks each field's format.
+func parse() (*Config, error) {
 	envMap, err := buildEnvironment()
 	if err != nil {
 		return nil, err
@@ -78,11 +96,9 @@ func Load() (*Config, error) {
 	if err := env.ParseWithOptions(cfg, env.Options{Environment: envMap}); err != nil {
 		return nil, renameParseErrors(err)
 	}
+	_, cfg.AgonesProjectIsolationSet = envMap["AGONES_PROJECT_ISOLATION"]
 	cfg.normalize()
 	if err := cfg.checkFields(); err != nil {
-		return nil, err
-	}
-	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return cfg, nil

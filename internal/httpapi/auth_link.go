@@ -87,7 +87,7 @@ func authLinkEmail(d Deps) func(context.Context, *linkEmailInput) (*struct{}, er
 		if !ok {
 			return nil, huma.Error401Unauthorized("no player")
 		}
-		if !validateEmail(in.Body.Email) {
+		if !normalizeEmail(&in.Body.Email) {
 			return nil, huma.Error400BadRequest("email invalid")
 		}
 		if !validPassword(in.Body.Password) {
@@ -101,7 +101,7 @@ func authLinkEmail(d Deps) func(context.Context, *linkEmailInput) (*struct{}, er
 		if err != nil {
 			return nil, serverError(ctx, "auth link: read", err)
 		}
-		if creds.Email != nil {
+		if creds.Email != nil || len(creds.PasswordHash) > 0 || creds.HasAccount {
 			return nil, huma.Error409Conflict("player already has sign-in credentials")
 		}
 

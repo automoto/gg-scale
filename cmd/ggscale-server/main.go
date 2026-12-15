@@ -141,7 +141,7 @@ func runMigrateCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load()
+	cfg, err := config.LoadMigrate()
 	if err != nil {
 		return err
 	}
@@ -517,6 +517,7 @@ func run() error {
 
 	mmQueue := matchmaker.NewPGQueue(appPool).WithFailureRecorder(metrics).
 		WithMaxUnclaimedFleetAllocations(cfg.MatchmakerMaxUnclaimedFleetAllocs).
+		WithMaxFleetAllocationsPerHour(cfg.MatchmakerMaxFleetAllocsPerPlayerHour).
 		WithPartyEvents(hub)
 	workerDone := make(chan struct{})
 	workerCtx, cancelWorker := context.WithCancel(appCtx)

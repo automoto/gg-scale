@@ -34,7 +34,7 @@ func signupVerifiedPlayer(t *testing.T, srvURL, apiKey string, rec *mailer.Recor
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
 	resp, body = doJSON(t, http.MethodPost, srvURL+"/v1/auth/verify", apiKey,
-		map[string]string{"email": email, "code": code})
+		map[string]string{"email": email, "code": code, "password": password})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 	return loginPlayer(t, srvURL, apiKey, email, password)
 }
@@ -288,10 +288,10 @@ func TestVerifyResend_fresh_code_replaces_the_old_one(t *testing.T) {
 	newCode := extractVerifyToken(t, rec.Sent[1].Body)
 
 	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "pw",
-		map[string]string{"email": "resend@example.com", "code": oldCode})
+		map[string]string{"email": "resend@example.com", "code": oldCode, "password": "supersecret"})
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "the old code must be replaced")
 	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "pw",
-		map[string]string{"email": "resend@example.com", "code": newCode})
+		map[string]string{"email": "resend@example.com", "code": newCode, "password": "supersecret"})
 	assert.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 }
 
