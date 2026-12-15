@@ -191,6 +191,16 @@ SET password_hash = sqlc.arg(password_hash),
     locked_until = NULL
 WHERE id = sqlc.arg(id);
 
+-- name: ChangeControlPanelPassword :execrows
+-- The change-password twin of UpdateControlPanelPassword. 0 rows: the password
+-- is not the one the caller compared (a reset committed after it).
+UPDATE control_panel_users
+SET password_hash = sqlc.arg(password_hash),
+    login_failures = 0,
+    locked_until = NULL
+WHERE id = sqlc.arg(id)
+  AND password_hash = sqlc.arg(compared_hash)::bytea;
+
 -- name: RevokeAllControlPanelSessionsForUser :exec
 UPDATE control_panel_sessions
 SET revoked_at = now()

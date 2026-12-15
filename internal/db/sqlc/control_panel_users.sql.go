@@ -55,6 +55,31 @@ func (q *Queries) BumpControlPanelLoginFailure(ctx context.Context, arg BumpCont
 	return i, err
 }
 
+const changeControlPanelPassword = `-- name: ChangeControlPanelPassword :execrows
+UPDATE control_panel_users
+SET password_hash = $1,
+    login_failures = 0,
+    locked_until = NULL
+WHERE id = $2
+  AND password_hash = $3::bytea
+`
+
+type ChangeControlPanelPasswordParams struct {
+	PasswordHash []byte
+	ID           int64
+	ComparedHash []byte
+}
+
+// The change-password twin of UpdateControlPanelPassword. 0 rows: the password
+// is not the one the caller compared (a reset committed after it).
+func (q *Queries) ChangeControlPanelPassword(ctx context.Context, arg ChangeControlPanelPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, changeControlPanelPassword, arg.PasswordHash, arg.ID, arg.ComparedHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearControlPanelUserVerificationLock = `-- name: ClearControlPanelUserVerificationLock :exec
 UPDATE control_panel_users
 SET email_verification_lifetime_attempts = 0,
