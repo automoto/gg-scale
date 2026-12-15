@@ -12,11 +12,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/auth"
 	"github.com/automoto/gg-scale/internal/db"
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/rbac"
@@ -301,6 +303,19 @@ func TestAuthExternal_should_refuse_a_disabled_or_unlinked_player(t *testing.T) 
 				gotSessions, gotPlayers := counts()
 				assert.Equal(t, []int{http.StatusForbidden, sessions, players},
 					[]int{resp.StatusCode, gotSessions, gotPlayers}, string(body))
+				// A sign-in that loses a create race takes the upsert path. It
+				// must see the same state.
+				var externalID string
+				require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+					`SELECT external_id FROM project_players WHERE id = $1`, first.PlayerID).Scan(&externalID))
+				var raced sqlcgen.UpsertPlayerByExternalIDRow
+				require.NoError(t, db.NewPool(c.appPool).Q(db.WithTenant(context.Background(), tenantID), func(tx pgx.Tx) error {
+					var qerr error
+					raced, qerr = sqlcgen.New(tx).UpsertPlayerByExternalID(context.Background(),
+						sqlcgen.UpsertPlayerByExternalIDParams{ProjectID: projectID, ExternalID: externalID})
+					return qerr
+				}))
+				assert.Equal(t, []any{first.PlayerID, false, true}, []any{raced.ID, raced.Inserted, raced.Blocked})
 			})
 		}
 	}

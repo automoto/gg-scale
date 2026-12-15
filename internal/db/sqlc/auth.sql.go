@@ -945,7 +945,8 @@ VALUES (
 ON CONFLICT (tenant_id, project_id, external_id)
     WHERE deleted_at IS NULL
 DO UPDATE SET external_id = EXCLUDED.external_id
-RETURNING id, (xmax = 0) AS inserted
+RETURNING id, (xmax = 0) AS inserted, session_epoch,
+          (disabled_at IS NOT NULL OR unlinked_at IS NOT NULL)::boolean AS blocked
 `
 
 type UpsertPlayerByExternalIDParams struct {
@@ -954,18 +955,26 @@ type UpsertPlayerByExternalIDParams struct {
 }
 
 type UpsertPlayerByExternalIDRow struct {
-	ID       int64
-	Inserted bool
+	ID           int64
+	Inserted     bool
+	SessionEpoch int32
+	Blocked      bool
 }
 
 // Custom-token flow: find existing player with this external_id under
 // (tenant, project) or create one. Idempotent across repeated calls.
 // inserted is false when a parallel sign-in made the row first, so only one
-// caller takes a player slot.
+// caller takes a player slot. That row can be disabled or unlinked by now, so
+// the lifecycle state and the epoch come back from this same statement.
 func (q *Queries) UpsertPlayerByExternalID(ctx context.Context, arg UpsertPlayerByExternalIDParams) (UpsertPlayerByExternalIDRow, error) {
 	row := q.db.QueryRow(ctx, upsertPlayerByExternalID, arg.ProjectID, arg.ExternalID)
 	var i UpsertPlayerByExternalIDRow
-	err := row.Scan(&i.ID, &i.Inserted)
+	err := row.Scan(
+		&i.ID,
+		&i.Inserted,
+		&i.SessionEpoch,
+		&i.Blocked,
+	)
 	return i, err
 }
 

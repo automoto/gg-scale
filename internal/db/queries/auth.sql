@@ -271,8 +271,10 @@ ON CONFLICT (tenant_id, project_id, external_id)
     WHERE deleted_at IS NULL
 DO UPDATE SET external_id = EXCLUDED.external_id
 -- inserted is false when a parallel sign-in made the row first, so only one
--- caller takes a player slot.
-RETURNING id, (xmax = 0) AS inserted;
+-- caller takes a player slot. That row can be disabled or unlinked by now, so
+-- the lifecycle state and the epoch come back from this same statement.
+RETURNING id, (xmax = 0) AS inserted, session_epoch,
+          (disabled_at IS NOT NULL OR unlinked_at IS NOT NULL)::boolean AS blocked;
 
 -- name: GetPlayerPasswordResetState :one
 -- Reset-request/confirm state read, keyed like login. Filters mirror

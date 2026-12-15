@@ -955,11 +955,11 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 		if err != nil {
 			return 0, 0, fmt.Errorf("upsert player: %w", err)
 		}
-		playerID = row.ID
-		created = row.Inserted
-		if sessionEpoch, err = playerEpoch(ctx, q, playerID); err != nil {
-			return 0, 0, err
+		if row.Blocked {
+			return 0, 0, errPlayerDisabled
 		}
+		playerID, sessionEpoch = row.ID, int64(row.SessionEpoch)
+		created = row.Inserted
 	default:
 		return 0, 0, fmt.Errorf("find player: %w", err)
 	}
@@ -1182,13 +1182,6 @@ func playerLimits(qc sqlcgen.GetTenantQuotaContextRow) (quota.Limits, error) {
 func isPlayerQuotaError(err error) bool {
 	var qe *quota.ErrQuotaExceeded
 	return errors.As(err, &qe) && qe.Axis == quota.AxisPlayers
-}
-
-// playerEpoch reads the player's session epoch, widening the generated int32
-// column to the int64 the JWT claim carries.
-func playerEpoch(ctx context.Context, q *sqlcgen.Queries, playerID int64) (int64, error) {
-	ep, err := q.GetPlayerSessionEpoch(ctx, playerID)
-	return int64(ep), err
 }
 
 // mintSession signs an access token for claims and packages it with
