@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
@@ -342,6 +344,31 @@ func TestChangePassword_full_flow(t *testing.T) {
 	resp, _ = authedReq(t, http.MethodGet, srv.URL+"/v1/profile", "pw", sess.AccessToken, nil)
 	assert.Equal(t, http.StatusOK, resp.StatusCode,
 		"change-password must not kill the caller's live access token")
+}
+
+// A reset that commits between the compare and the write of change-password
+// (the row lock holds the write back until then) must keep its password.
+func TestChangePassword_should_not_overwrite_a_password_that_a_reset_set(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, rec := newFullStackServer(t, c)
+	email := "overwrite@example.com"
+	sess := signupVerifiedPlayer(t, srv.URL, "pw", rec, email, "oldpassword")
+	resetHash, err := bcrypt.GenerateFromPassword([]byte("resetpassword"), bcrypt.MinCost)
+	require.NoError(t, err)
+
+	status := raceAgainstCommit(t, c, "project_players",
+		fmt.Sprintf(`UPDATE project_players SET password_hash = decode('%x', 'hex'), session_epoch = session_epoch + 1
+			WHERE id = %d`, resetHash, sess.PlayerID),
+		func() int {
+			resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/password", "pw", sess.AccessToken,
+				map[string]string{"current_password": "oldpassword", "new_password": "stalepassword"})
+			return resp.StatusCode
+		})
+
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "pw", email, "resetpassword"))
+	assert.Equal(t, http.StatusUnauthorized, loginStatus(t, srv.URL, "pw", email, "stalepassword"))
 }
 
 func TestChangePassword_anonymous_player_has_no_credentials(t *testing.T) {

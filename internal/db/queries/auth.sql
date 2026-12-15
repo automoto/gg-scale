@@ -390,12 +390,15 @@ WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL;
 
--- name: UpdatePlayerPassword :exec
+-- name: UpdatePlayerPassword :execrows
+-- 0 rows: the password is not the one the caller compared (a reset committed
+-- after it).
 UPDATE project_players
 SET password_hash = sqlc.arg(password_hash)
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+  AND password_hash = sqlc.arg(compared_hash)::bytea;
 
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: SetPlayerDisabledSelf :execrows

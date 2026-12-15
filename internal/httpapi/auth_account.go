@@ -146,10 +146,14 @@ func changePassword(d Deps) func(context.Context, *changePasswordInput) (*struct
 
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			if qerr := q.UpdatePlayerPassword(ctx, sqlcgen.UpdatePlayerPasswordParams{
-				PasswordHash: hash, ID: me,
-			}); qerr != nil {
+			n, qerr := q.UpdatePlayerPassword(ctx, sqlcgen.UpdatePlayerPasswordParams{
+				PasswordHash: hash, ID: me, ComparedHash: row.PasswordHash,
+			})
+			if qerr != nil {
 				return qerr
+			}
+			if n == 0 {
+				return errBadCredentials
 			}
 			if _, qerr := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 				ProjectID: projectID, PlayerID: me,
@@ -158,6 +162,9 @@ func changePassword(d Deps) func(context.Context, *changePasswordInput) (*struct
 			}
 			return auditlog.Write(ctx, tx, me, "auth.password_change", "", nil)
 		})
+		if errors.Is(err, errBadCredentials) {
+			return nil, huma.Error403Forbidden("current password incorrect")
+		}
 		if err != nil {
 			return nil, serverError(ctx, "change password: tx", err)
 		}

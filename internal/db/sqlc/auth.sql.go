@@ -954,22 +954,29 @@ func (q *Queries) SetPlayerVerificationCode(ctx context.Context, arg SetPlayerVe
 	return err
 }
 
-const updatePlayerPassword = `-- name: UpdatePlayerPassword :exec
+const updatePlayerPassword = `-- name: UpdatePlayerPassword :execrows
 UPDATE project_players
 SET password_hash = $1
 WHERE id = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
+  AND password_hash = $3::bytea
 `
 
 type UpdatePlayerPasswordParams struct {
 	PasswordHash []byte
 	ID           int64
+	ComparedHash []byte
 }
 
-func (q *Queries) UpdatePlayerPassword(ctx context.Context, arg UpdatePlayerPasswordParams) error {
-	_, err := q.db.Exec(ctx, updatePlayerPassword, arg.PasswordHash, arg.ID)
-	return err
+// 0 rows: the password is not the one the caller compared (a reset committed
+// after it).
+func (q *Queries) UpdatePlayerPassword(ctx context.Context, arg UpdatePlayerPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updatePlayerPassword, arg.PasswordHash, arg.ID, arg.ComparedHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertPlayerByExternalID = `-- name: UpsertPlayerByExternalID :one
