@@ -216,3 +216,177 @@ With all switches off, the same rules hold in the run of "Install and run".
   change in `auth.qnt`.
 - `quint verify` (Apalache, needs Java) can check the same invariants for all
   runs up to a bound. This was not done.
+
+# v2 model
+
+`auth_v2.qnt` is a model of the design draft "Player email model v2: an email
+belongs to a player only when it is proven". The draft is not approved, and no
+Go code exists for it. The aim of the model is to break the draft.
+
+The world is the same as in `auth.qnt`: Ann and Bob, one mailbox each, at most
+5 player rows, tokens with epochs. New in v2:
+
+- `chs`: one `email_challenges` row for each address. It has the code (`live`,
+  `gen`), the wrong guesses for this code (`tries`, at most 2 in the model, 5
+  in the draft), the wrong guesses for the address (`life`, at most 3 in the
+  model, 20 in the draft), the lock, and the cooldown. It has no owner, no
+  password and no kind.
+- A row has an email only after proof. There is no `signup_pending` and no
+  code on a row.
+- Signup, link and profile email change only mint a challenge. Verify with no
+  session makes a new player. Verify with a session puts the email on the
+  player of the session.
+- `verifyRead` / `verifyWrite` and `resetConfirmRead` / `resetConfirmWrite`
+  are two steps. Up to 2 requests can be in flight, also 2 of one person.
+- `guess` is a wrong code. `tick` ends the cooldowns. `steal` gives a person a
+  copy of a live token (a stolen session). `inviteLink` is the invite for one
+  given player row; the model takes an honest admin, who gives a row only to
+  the person who owns it.
+
+## v2 commands and results
+
+```sh
+"$QUINT" typecheck auth_v2.qnt
+"$QUINT" test auth_v2.qnt --main auth_v2 --backend typescript --max-samples 5000 --seed 7
+"$QUINT" run auth_v2.qnt --main auth_v2 --backend typescript --invariant Safe \
+  --max-samples 20000 --max-steps 30 --seed 7
+```
+
+- `test`: 27 tests pass. A test with random choices runs 5000 times.
+- `run`: `[ok] No violation found` in 20000 runs of 30 steps (seed 7,
+  approximately 4 minutes). This is the draft plus the three fixes below. It
+  is evidence, not proof.
+
+A switch at the top of the file is a mutant (`M…`, default `false`) or a fix
+to the draft (`F…`, default `true`). This shell function flips the switches
+that it gets, and runs the copy:
+
+```sh
+v2() {  # v2 "SWITCH ..." RULE MAX_STEPS
+  f="${TMPDIR:-/tmp}/auth_v2-flip.qnt"; cp auth_v2.qnt "$f"
+  for s in $1; do
+    sed -i.bak -e "s/pure val $s = false/pure val $s = ON/" \
+      -e "s/pure val $s = true/pure val $s = false/" \
+      -e "s/pure val $s = ON/pure val $s = true/" "$f"
+  done
+  "$QUINT" run "$f" --main auth_v2 --backend typescript \
+    --invariant "$2" --max-samples 40000 --max-steps "$3" --seed 7 --mbt
+}
+```
+
+## v2 rules
+
+| Rule | In the model |
+|---|---|
+| R1 an email goes on a row only with a code that was mailed to that address, in a request that made the row or held its session (and its password, if it had one) | history flag in `verifyWrite`, and a state invariant: the password of a row with email E is a password of the owner of E. An invite is a second proof (magic link). |
+| R2 a request with no session never changes an existing row | history flag. Reset confirm changes the password and the epoch of its own row: the draft must name this exception. |
+| R3 a code counts only for the address it was mailed to | history flag in `verifyWrite` |
+| R4 a session alone never sets or replaces credentials on a row that has an email, a password or an account | history flag in `verifyWrite`: the row had one of the three, and the request did not show the password of the row |
+| R5 no live token for a disabled or unlinked row | state invariant |
+| R6 the guess budget of an address cannot be restarted | the history field `wrong` counts all wrong guesses for the address; state invariant `wrong <= MAX_LIFE`. Only a correct code starts again. |
+| R7 no address is held | tests `r7AnnTest`, `r7BobTest`: 16 random steps, then the owner alone waits for the cooldown, signs up if it has no usable code, and verifies. The test fails if the owner does not get a row with the address. Not necessary when the address is locked, when a row has the address, or when the quota is full. The simulator cannot check "there is a continuation" as an invariant, so this is a test on sampled states. |
+| Once (not in the draft) a code is redeemed one time | history flag |
+
+## Findings with all mutants off
+
+The draft as written is the model with F1, F2 and F3 off.
+
+1. **R4 breaks: verify with a session ignores the guard of link.** A player
+   can have an email and an account and no password: an admin linked the
+   player by invite (the state of the integration test
+   `an_invited_player_with_an_account_and_no_password`). Link and profile
+   change refuse this player. But signup mints a challenge with no session
+   and no guard, and the draft says for verify with a session: "P has no
+   password: sets P's email and this password". So a session alone sets a
+   password, and a stolen session also replaces the email with an address of
+   the thief. Command: `v2 "F1_VERIFY_HAS_LINK_GUARD" R4 30` (found at once;
+   the last steps are `inviteLink(Bob, row 2)`, `verifyRead(Bob, address Bob,
+   session of row 2)`, `verifyWrite`: Bob sets a password on his invited
+   player with his session and a signup code). Test `eInvitedTest` is the
+   stolen session; it fails with F1 off.
+   Smallest change (F1): verify with a session, for a player with no
+   password, has the same guard as link: no email and no account.
+2. **R4 breaks: the checks on the player row are in the READ only.** The
+   player row can change between the read and the write. Command:
+   `v2 "F3_GUARDED_WRITE" R4 6`. Trace: `anonymous(Ann)`, `signup(Ann)`,
+   `verifyRead(Ann, address Ann, session of row 1)`, `inviteLink(Ann, row 1)`,
+   `verifyWrite`: the write sets a password on a row that has an email and an
+   account now. Test `thiefRaceTest` is the form with a thief: the owner and
+   the thief verify on one player with no credentials, and the second write
+   replaces the email. It fails with F3 off. The simulator did not find this
+   form in 20000 runs. Smallest change (F3): the UPDATE has the guard in
+   its WHERE clause, as `LinkPlayerEmailCredentials` has today, or the read
+   locks the player row.
+3. **Not a rule of the draft: a code can be used after it is not live.** The
+   draft says "Deletes the challenge" and no more. Without a compare, a
+   request that read an old code finishes after a new code replaced it or
+   after another request used it. Command: `v2 "F2_COMPARE_AND_DELETE" Once 30`
+   (found; trace of 28 steps: two reset confirms with a new mint between
+   them). R1 to R7 stayed green in this world, because only the owner of the
+   mailbox can present a code. Smallest change (F2): the write deletes the
+   challenge only if it still has the code from the read.
+
+With the three fixes off, `v2 "F1_VERIFY_HAS_LINK_GUARD F2_COMPARE_AND_DELETE
+F3_GUARDED_WRITE" Safe 30` finds a violation at once.
+
+The draft must also say:
+
+- Link and profile change for an address that a row has: 409, no mint. If
+  they mint, the "verify" mail has a code that reset confirm accepts, because
+  a challenge has no kind.
+- One code works for verify and for reset (no kind). The model found no harm:
+  for a proven address only reset can succeed, for a free address only verify.
+  This must be a decision, not an accident.
+- The lock and the guess counters are in the challenge row. A cleanup job
+  must not delete a row before its 24 h window ends, or R6 breaks. (Expiry is
+  not in the model.)
+- R1 must name the invite as a second proof of an address. R2 must name
+  reset confirm.
+- A player with an email or an account and no password has no way to get a
+  password (also today).
+
+## Replay of the old findings
+
+| | Old finding | Result in v2 | Test or reason |
+|---|---|---|---|
+| a | The attacker links or sets the address of the victim; the victim signs up and verifies. | Refused. The victim gets a new player. The row of the attacker gets nothing: it cannot read the code. | `aTest`, `aSquatterTest` |
+| b | The attacker signs up first with the address of the victim and its own password. | Cannot be expressed: signup stores no password (principle 3). Only the password in verify counts. | `bTest` |
+| c | A stranger sends more signups during the signup of the owner. | Inside the cooldown: no change. After it: a new code, which the owner gets too. A verify that read the old code fails (F2); the newest code works. | `cCooldownTest`, `cTest` |
+| d | Reset code for the own address, email change to the address of the victim, reset confirm for that address. | Refused: the row keeps its email until the proof (principle 1), so no row has the address of the victim. | `dTest` |
+| e | A stolen session, player with a password. | Refused: link answers 409, profile change only mints, verify needs the current password. | `eLinkTest`, `eTest` |
+| e | A stolen session, player with an email or an account and no password. | Refused only with fix F1. The draft as written accepts it (finding 1). | `eInvitedTest` |
+| f | Use up the budget through one player, continue through a second player or request kind. | Refused: the counters are on the challenge of the address. | `fCodeUsedUpTest`, `fTest`, R6 |
+| g | A disabled or unlinked player tries each path. | Refused: login, external sign-in, reset request, reset confirm, signup (notice only), verify with the old session. Verify with no session makes no second player (unique index). | `gDisabled…Test` (7), `gUnlinked…Test` (4) |
+| h | Two verifies, verify against resend, verify against signup, at READ and WRITE level. | Two verifies: one gets the address. A new mint between READ and WRITE: the write fails (F2), the newest code works. | `hTest`, `thiefRaceTest`, `cTest`, the simulator |
+| i | A player with a session and a caller with no session have the same live code. | The first WRITE gets the address. The second fails (unique index, F2). Never the two. If the code leaks, the attacker can be first; a leaked code is a lost mailbox, as today. | `iTest` |
+| j | An attacker keeps one address busy. | No address is held without the lock: from each sampled state the owner finishes alone in at most 4 steps (wait, signup, verify READ, verify WRITE). An attacker can make one new code for each cooldown; the owner uses the newest. The bound is the lock: `MAX_LIFE` wrong guesses (20 in the draft) lock the address for 24 h, with no mailbox and no session, and this can repeat each day. The draft accepts this. | `r7AnnTest`, `r7BobTest` |
+
+## v2 mutants
+
+Each row is one switch, with F1, F2 and F3 on.
+
+| Mutant | Guard that it removes | Command | Rule | Result |
+|---|---|---|---|---|
+| M1 | Verify with a session asks for the current password. | `v2 "M1_NO_CURRENT_PASSWORD" R4 30` | R4 (and R1) | Found, trace of 18 steps. Not found with 8 to 11 steps. |
+| M2 | A correct code deletes the challenge. | `v2 "M2_CHALLENGE_STAYS" Once 6` | Once | Found, 5 steps: `signup(Ann)`, `verifyRead(Ann)`, `verifyWrite`, `resetConfirmRead(Ann)`, `resetConfirmWrite`. R1 to R7 stay green: only the owner can present the code, and the unique index refuses a second player. |
+| M3 | The guess budget is for each address. | `v2 "M3_BUDGET_PER_PLAYER" R6 12` | R6 | Found, trace of 9 steps: one wrong guess with no session, then 3 through a signed-in player; 4 wrong guesses with a budget of 3. Not found with 6 to 9 steps. |
+| M4 | The code must be the code of the address in the request. | `v2 "M4_CODE_NOT_BOUND" R3 3` | R3, R1 | Found, 3 steps: `signup(Ann)`, `verifyRead(Ann, address Bob, no session)`, `verifyWrite`. Ann has a player with the address of Bob. |
+| M5 | Reset is for a proven address only. | `v2 "M5_RESET_UNPROVEN" R2 7` | R2 | Found, 7 steps. The reset moves the address off a row that it cannot see (here a row with no password; the same for a disabled row) to a new player. |
+
+M1 needs a stolen session and a player with a password, 8 steps at the
+minimum. The trace: Ann steals a session of the player of Bob (email and
+password of Bob), and verifies her own address on it with no password. The
+player has the email of Ann and the password of Bob.
+
+## v2: not modelled
+
+- Code expiry, the end of the 24 h lock, and a correct guess by an attacker.
+- A completed email change. It needs a second mailbox of the same person, and
+  each person has one. The model has this path only as refused (tests d, e)
+  and with mutant M1.
+- Lifecycle state at the WRITE of verify: a player that is disabled between
+  READ and WRITE gets the email.
+- Bans, the signup switch, delete requests, refresh tokens, change password,
+  Steam link, the global account password, more than one project.
+- A dishonest admin (an invite link for the player of another person).
+- The migration.

@@ -491,6 +491,15 @@ module auth_v2 {
       .then(finishOne).then(finishOne)
       .expect(reqs == Set() and rows.indices().filter(i => rows[i].email == Some(Bob)).size() == 1 and Safe)
 
+  // h. The owner and a thief verify on one player with no credentials, each
+  //    with its own address. The first WRITE gets the player; F3 refuses the
+  //    second (with F3 off it replaces the email).
+  run thiefRaceTest =
+    init.then(anonymous(Ann)).then(steal(Bob, 0)).then(signup(Ann)).then(signup(Bob))
+      .then(verifyRead(Ann, Ann, 0)).then(verifyRead(Bob, Bob, 0))
+      .then(finishOne).then(finishOne)
+      .expect(reqs == Set() and rows[0].email == rows[0].pw and Safe)
+
   // i. A player with a session and a caller with no session hold the same code
   //    (it leaked to Ann). The first WRITE gets the address; never the two.
   run iTest =
