@@ -24,18 +24,28 @@ WHERE email_challenges.expires_at <= sqlc.arg(now)
 
 -- name: ResendEmailChallenge :execrows
 -- POST /v1/auth/verify/resend: a new code for a pending address. 0 rows: no
--- challenge, inside the resend cooldown, or locked.
-UPDATE email_challenges
+-- challenge, inside the resend cooldown, locked, or a player has proven the
+-- address (a challenge can outlive the proof: an invite proves it, or a mint
+-- lands after a parallel verify).
+UPDATE email_challenges c
 SET code_hash    = sqlc.arg(code_hash),
     salt         = sqlc.arg(salt),
     expires_at   = sqlc.arg(expires_at),
     attempts     = 0,
     last_sent_at = sqlc.arg(now)
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = sqlc.arg(project_id)
-  AND email = sqlc.arg(email)
-  AND last_sent_at <= sqlc.arg(sent_before)
-  AND (locked_until IS NULL OR locked_until <= sqlc.arg(now));
+WHERE c.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND c.project_id = sqlc.arg(project_id)
+  AND c.email = sqlc.arg(email)
+  AND c.last_sent_at <= sqlc.arg(sent_before)
+  AND (c.locked_until IS NULL OR c.locked_until <= sqlc.arg(now))
+  AND NOT EXISTS (
+      SELECT 1 FROM project_players p
+      WHERE p.tenant_id = c.tenant_id
+        AND p.project_id = c.project_id
+        AND p.email = c.email
+        AND p.email_verified_at IS NOT NULL
+        AND p.deleted_at IS NULL
+  );
 
 -- name: GetEmailChallenge :one
 SELECT code_hash, salt, expires_at, locked_until

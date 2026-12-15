@@ -158,17 +158,25 @@ func (q *Queries) MintEmailChallenge(ctx context.Context, arg MintEmailChallenge
 }
 
 const resendEmailChallenge = `-- name: ResendEmailChallenge :execrows
-UPDATE email_challenges
+UPDATE email_challenges c
 SET code_hash    = $1,
     salt         = $2,
     expires_at   = $3,
     attempts     = 0,
     last_sent_at = $4
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $5
-  AND email = $6
-  AND last_sent_at <= $7
-  AND (locked_until IS NULL OR locked_until <= $4)
+WHERE c.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND c.project_id = $5
+  AND c.email = $6
+  AND c.last_sent_at <= $7
+  AND (c.locked_until IS NULL OR c.locked_until <= $4)
+  AND NOT EXISTS (
+      SELECT 1 FROM project_players p
+      WHERE p.tenant_id = c.tenant_id
+        AND p.project_id = c.project_id
+        AND p.email = c.email
+        AND p.email_verified_at IS NOT NULL
+        AND p.deleted_at IS NULL
+  )
 `
 
 type ResendEmailChallengeParams struct {
@@ -182,7 +190,9 @@ type ResendEmailChallengeParams struct {
 }
 
 // POST /v1/auth/verify/resend: a new code for a pending address. 0 rows: no
-// challenge, inside the resend cooldown, or locked.
+// challenge, inside the resend cooldown, locked, or a player has proven the
+// address (a challenge can outlive the proof: an invite proves it, or a mint
+// lands after a parallel verify).
 func (q *Queries) ResendEmailChallenge(ctx context.Context, arg ResendEmailChallengeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, resendEmailChallenge,
 		arg.CodeHash,

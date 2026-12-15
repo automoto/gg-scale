@@ -832,3 +832,19 @@ func TestEmailV2_the_resend_cooldown_should_be_shorter_than_the_code_lifetime(t 
 	assert.Equal(t, []int{1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3}, got)
 	assert.Equal(t, 0, challengeCount(t, c, bobMail))
 }
+
+// A challenge can outlive the proof of its address (an invite proves it, or a
+// mint lands after a parallel verify). Resend must not mail that address.
+func TestEmailV2_resend_should_not_mail_a_proven_address(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, rec := newEmailServer(t, c)
+	signupVerifiedPlayer(t, srv.URL, "k", rec, bobMail, bobPW)
+	putChallenge(t, c, bobMail, "123456")
+	setChallenge(t, c, bobMail, afterCooldown)
+	base := codeMails(rec)
+
+	resendCode(t, srv.URL, "k", bobMail)
+
+	assert.Equal(t, 0, codeMails(rec)-base)
+}
