@@ -287,7 +287,7 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 				return fmt.Errorf("insert player: %w", err)
 			}
 			playerID = user.ID
-			if err := insertSession(ctx, tx, projectID, user.ID, refreshToken, now); err != nil {
+			if err := insertSession(ctx, tx, projectID, user.ID, user.SessionGeneration, refreshToken, now); err != nil {
 				return err
 			}
 			if err := auditlog.Write(ctx, tx, user.ID, "auth.anonymous", "", map[string]any{"external_id": externalID}); err != nil {
@@ -702,7 +702,7 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 			}
 			playerID = row.ID
 			sessionEpoch = int64(row.SessionEpoch)
-			if err := insertSession(ctx, tx, projectID, row.ID, refreshToken, now); err != nil {
+			if err := insertSession(ctx, tx, projectID, row.ID, row.SessionGeneration, refreshToken, now); err != nil {
 				return err
 			}
 			return auditlog.Write(ctx, tx, row.ID, "auth.login", strconv.FormatInt(row.ID, 10), nil)
@@ -810,7 +810,7 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 			if revokedRows == 0 {
 				return errSessionRevoked
 			}
-			if err := insertSession(ctx, tx, row.ProjectID, row.PlayerID, newRefresh, now); err != nil {
+			if err := insertSession(ctx, tx, row.ProjectID, row.PlayerID, row.SessionGeneration, newRefresh, now); err != nil {
 				return err
 			}
 			return auditlog.Write(ctx, tx, row.PlayerID, "auth.refresh", "", nil)
@@ -937,6 +937,7 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 		ProjectID: projectID, ExternalID: externalID,
 	})
 	created := false
+	var generation int32
 	switch {
 	case err == nil:
 		if existing.Blocked {
@@ -945,6 +946,7 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 		// The epoch from the same read as the lifecycle state: a disable
 		// that commits after it makes this token stale.
 		playerID, sessionEpoch = existing.ID, int64(existing.SessionEpoch)
+		generation = existing.SessionGeneration
 	case errors.Is(err, pgx.ErrNoRows):
 		if err := checkPlayerQuotaSnapshot(qc); err != nil {
 			return 0, 0, err
@@ -959,6 +961,7 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 			return 0, 0, errPlayerDisabled
 		}
 		playerID, sessionEpoch = row.ID, int64(row.SessionEpoch)
+		generation = row.SessionGeneration
 		created = row.Inserted
 	default:
 		return 0, 0, fmt.Errorf("find player: %w", err)
@@ -971,7 +974,7 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 	if err := auditlog.Write(ctx, tx, playerID, auditAction, strconv.FormatInt(playerID, 10), nil); err != nil {
 		return 0, 0, err
 	}
-	if err := insertSession(ctx, tx, projectID, playerID, refreshTok, now); err != nil {
+	if err := insertSession(ctx, tx, projectID, playerID, generation, refreshTok, now); err != nil {
 		return 0, 0, err
 	}
 	if created {
@@ -1201,14 +1204,17 @@ func mintSession(ctx context.Context, d Deps, op string, claims auth.Claims, ref
 	}}, nil
 }
 
-func insertSession(ctx context.Context, tx pgx.Tx, projectID, playerID int64, refreshToken string, now time.Time) error {
+// insertSession stores the generation that the caller read with the player:
+// see CreateSession.
+func insertSession(ctx context.Context, tx pgx.Tx, projectID, playerID int64, generation int32, refreshToken string, now time.Time) error {
 	q := sqlcgen.New(tx)
 	sum := sha256.Sum256([]byte(refreshToken))
 	_, err := q.CreateSession(ctx, sqlcgen.CreateSessionParams{
-		ProjectID:   projectID,
-		PlayerID:    playerID,
-		RefreshHash: sum[:],
-		ExpiresAt:   pgtype.Timestamptz{Time: now.Add(refreshTokenTTL), Valid: true},
+		ProjectID:         projectID,
+		PlayerID:          playerID,
+		RefreshHash:       sum[:],
+		ExpiresAt:         pgtype.Timestamptz{Time: now.Add(refreshTokenTTL), Valid: true},
+		SessionGeneration: generation,
 	})
 	if err != nil {
 		return fmt.Errorf("insert session: %w", err)

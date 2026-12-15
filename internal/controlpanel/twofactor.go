@@ -563,6 +563,13 @@ func (h *Handler) replaceBackupCodes(ctx context.Context, q *sqlcgen.Queries, us
 // checkAccountPassword verifies the acting user's current password for the
 // destructive 2FA management actions.
 func (h *Handler) checkAccountPassword(ctx context.Context, email, password string) (bool, error) {
+	_, ok, err := h.comparedAccountPassword(ctx, email, password)
+	return ok, err
+}
+
+// comparedAccountPassword is checkAccountPassword plus the hash that it
+// compared, for a write that must not land over a newer password.
+func (h *Handler) comparedAccountPassword(ctx context.Context, email, password string) ([]byte, bool, error) {
 	var row sqlcgen.GetControlPanelUserByEmailRow
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		var qerr error
@@ -572,9 +579,9 @@ func (h *Handler) checkAccountPassword(ctx context.Context, email, password stri
 	if err != nil {
 		// The acting user is logged in, so a missing row is an internal fault,
 		// not a wrong password — surface it as such rather than a 401.
-		return false, err
+		return nil, false, err
 	}
-	return webutil.PasswordMatches(row.PasswordHash, dummyControlPanelBcryptHash, password), nil
+	return row.PasswordHash, webutil.PasswordMatches(row.PasswordHash, dummyControlPanelBcryptHash, password), nil
 }
 
 // passwordConfirmed checks the current password for the two-factor

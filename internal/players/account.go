@@ -901,8 +901,15 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 		if state.EmailVerifiedAt.Valid {
 			return errAlreadyVerified
 		}
-		if state.EmailVerificationLockedUntil.Valid && verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
-			return errVerifyAccountLocked
+		if state.EmailVerificationLockedUntil.Valid {
+			if verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
+				return errVerifyAccountLocked
+			}
+			// The lock has ended: restart the lifetime budget, or the
+			// reserve below sets the lock again on the old count.
+			if cerr := q.ClearPlayerAccountVerificationLock(ctx, accountID); cerr != nil {
+				return cerr
+			}
 		}
 		if verifycode.Expired(state.EmailVerificationExpiresAt.Time, h.now()) {
 			return errVerifyExpired

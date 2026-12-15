@@ -6,15 +6,21 @@ package httpapi_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 )
 
@@ -340,6 +346,31 @@ func TestChangePassword_full_flow(t *testing.T) {
 		"change-password must not kill the caller's live access token")
 }
 
+// A reset that commits between the compare and the write of change-password
+// (the row lock holds the write back until then) must keep its password.
+func TestChangePassword_should_not_overwrite_a_password_that_a_reset_set(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, rec := newFullStackServer(t, c)
+	email := "overwrite@example.com"
+	sess := signupVerifiedPlayer(t, srv.URL, "pw", rec, email, "oldpassword")
+	resetHash, err := bcrypt.GenerateFromPassword([]byte("resetpassword"), bcrypt.MinCost)
+	require.NoError(t, err)
+
+	status := raceAgainstCommit(t, c, "project_players",
+		fmt.Sprintf(`UPDATE project_players SET password_hash = decode('%x', 'hex'), session_epoch = session_epoch + 1
+			WHERE id = %d`, resetHash, sess.PlayerID),
+		func() int {
+			resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/password", "pw", sess.AccessToken,
+				map[string]string{"current_password": "oldpassword", "new_password": "stalepassword"})
+			return resp.StatusCode
+		})
+
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "pw", email, "resetpassword"))
+	assert.Equal(t, http.StatusUnauthorized, loginStatus(t, srv.URL, "pw", email, "stalepassword"))
+}
+
 func TestChangePassword_anonymous_player_has_no_credentials(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
@@ -485,4 +516,214 @@ func TestProfile_should_refuse_an_email_change_for_a_player_with_no_password(t *
 				[]any{resp.StatusCode, emailAfter, verifiedAfter, len(rec.Sent)}, string(body))
 		})
 	}
+}
+
+// ── session races ───────────────────────────────────────────────────────────
+
+// tenantTx opens a transaction as the app role with the tenant set, to run the
+// statements of one handler by hand.
+func tenantTx(t *testing.T, c *cluster, tenantID int64) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := c.appPool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	_, err = tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(tenantID, 10))
+	require.NoError(t, err)
+	return tx
+}
+
+func sessionParams(projectID, playerID int64, refreshToken string) sqlcgen.CreateSessionParams {
+	sum := sha256.Sum256([]byte(refreshToken))
+	return sqlcgen.CreateSessionParams{
+		ProjectID: projectID, PlayerID: playerID, RefreshHash: sum[:],
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true},
+	}
+}
+
+func refreshStatus(t *testing.T, srvURL, apiKey, refreshToken string) int {
+	t.Helper()
+	resp, _ := doJSON(t, http.MethodPost, srvURL+"/v1/auth/refresh", apiKey,
+		map[string]string{"refresh_token": refreshToken})
+	return resp.StatusCode
+}
+
+// The statements of a login, with a reset confirm that commits where the login
+// compares the password.
+func TestLogin_should_not_leave_a_session_that_refreshes_after_a_password_reset(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
+	srv, rec := newFullStackServer(t, c)
+	email := "login-race@example.com"
+	signupVerifiedPlayer(t, srv.URL, "race", rec, email, "oldpassword")
+	ctx := context.Background()
+
+	login := tenantTx(t, c, tenantID)
+	lq := sqlcgen.New(login)
+	row, err := lq.GetPlayerByEmail(ctx, sqlcgen.GetPlayerByEmailParams{ProjectID: projectID, Email: &email})
+	require.NoError(t, err)
+
+	resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "race", map[string]string{"email": email})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
+	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "race",
+		map[string]string{"email": email, "code": code, "new_password": "newpassword"})
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(body))
+
+	params := sessionParams(projectID, row.ID, "login-in-flight")
+	params.SessionGeneration = row.SessionGeneration
+	_, err = lq.CreateSession(ctx, params)
+	require.NoError(t, err)
+	require.NoError(t, login.Commit(ctx))
+
+	assert.Equal(t, http.StatusUnauthorized, refreshStatus(t, srv.URL, "race", "login-in-flight"))
+}
+
+// The statements of a refresh, not committed, while change-password revokes
+// "every" session: the revoke does not see the rotated row.
+func TestRefresh_should_not_leave_a_session_that_refreshes_after_a_password_change(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
+	srv, rec := newFullStackServer(t, c)
+	sess := signupVerifiedPlayer(t, srv.URL, "race", rec, "refresh-race@example.com", "oldpassword")
+	ctx := context.Background()
+
+	refresh := tenantTx(t, c, tenantID)
+	rq := sqlcgen.New(refresh)
+	oldHash := sha256.Sum256([]byte(sess.RefreshToken))
+	row, err := rq.GetSessionByRefreshHash(ctx, sqlcgen.GetSessionByRefreshHashParams{ProjectID: projectID, RefreshHash: oldHash[:]})
+	require.NoError(t, err)
+	n, err := rq.RevokeSession(ctx, row.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	params := sessionParams(projectID, row.PlayerID, "rotated-in-flight")
+	params.SessionGeneration = row.SessionGeneration
+	_, err = rq.CreateSession(ctx, params)
+	require.NoError(t, err)
+
+	changed := make(chan int, 1)
+	go func() {
+		resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/password", "race", sess.AccessToken,
+			map[string]string{"current_password": "oldpassword", "new_password": "newpassword"})
+		changed <- resp.StatusCode
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := c.bootstrapPool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%UPDATE sessions%'`).Scan(&waiting)
+		return err == nil && waiting > 0
+	}, 30*time.Second, 20*time.Millisecond, "revoke-all never waited for the refresh")
+	require.NoError(t, refresh.Commit(ctx))
+	require.Equal(t, http.StatusNoContent, <-changed)
+
+	assert.Equal(t, http.StatusUnauthorized, refreshStatus(t, srv.URL, "race", "rotated-in-flight"))
+}
+
+// Each sign-in stores the generation that it read, so its session still
+// refreshes for a player whose generation is above 0.
+func TestSignIn_should_give_a_session_that_refreshes_when_the_generation_has_moved(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	srv, rec := newFullStackServer(t, c)
+	customToken := func() authSession {
+		resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/custom-token", "race",
+			map[string]string{"token": signCustomToken(t, priv, "epoch-sub")})
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+		var s authSession
+		require.NoError(t, json.Unmarshal(body, &s))
+		return s
+	}
+	signupVerifiedPlayer(t, srv.URL, "race", rec, "epoch@example.com", "password1")
+	customToken()
+	_, err := c.bootstrapPool.Exec(context.Background(), `UPDATE project_players SET session_generation = 3`)
+	require.NoError(t, err)
+
+	login := loginPlayer(t, srv.URL, "race", "epoch@example.com", "password1")
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/refresh", "race",
+		map[string]string{"refresh_token": login.RefreshToken})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var rotated authSession
+	require.NoError(t, json.Unmarshal(body, &rotated))
+
+	assert.Equal(t, http.StatusOK, refreshStatus(t, srv.URL, "race", rotated.RefreshToken), "refresh of a refreshed session")
+	assert.Equal(t, http.StatusOK, refreshStatus(t, srv.URL, "race", customToken().RefreshToken), "custom-token session")
+}
+
+// The release before migration 0065 inserts sessions with no generation. They
+// must refresh while both releases run.
+func TestRefresh_should_accept_a_session_that_stores_no_generation(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
+	srv, _ := newFullStackServer(t, c)
+	_, id := anonymousLoginWithID(t, srv.URL, "race")
+	sum := sha256.Sum256([]byte("previous-release-token"))
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`WITH p AS (UPDATE project_players SET session_generation = 3 WHERE id = $3)
+		 INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at)
+		 VALUES ($1, $2, $3, $4, now() + interval '1 hour')`, tenantID, projectID, id, sum[:])
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, refreshStatus(t, srv.URL, "race", "previous-release-token"))
+}
+
+// Reset confirm holds the player row and then revokes the sessions; a refresh
+// holds its session and then inserts one, which needs the foreign-key lock on
+// the player row.
+func TestPasswordResetConfirm_should_not_deadlock_with_a_refresh(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
+	srv, rec := newFullStackServer(t, c)
+	email := "deadlock@example.com"
+	sess := signupVerifiedPlayer(t, srv.URL, "race", rec, email, "oldpassword")
+	ctx := context.Background()
+
+	reset := tenantTx(t, c, tenantID)
+	sq := sqlcgen.New(reset)
+	_, err := sq.GetPlayerPasswordResetState(ctx, sqlcgen.GetPlayerPasswordResetStateParams{ProjectID: projectID, Email: &email})
+	require.NoError(t, err)
+	refresh := tenantTx(t, c, tenantID)
+	rq := sqlcgen.New(refresh)
+	oldHash := sha256.Sum256([]byte(sess.RefreshToken))
+	row, err := rq.GetSessionByRefreshHash(ctx, sqlcgen.GetSessionByRefreshHashParams{ProjectID: projectID, RefreshHash: oldHash[:]})
+	require.NoError(t, err)
+	_, err = rq.RevokeSession(ctx, row.ID)
+	require.NoError(t, err)
+
+	// With FOR UPDATE on the player row, each side needs what the other holds.
+	errs := make(chan error, 2)
+	go func() {
+		_, e := rq.CreateSession(ctx, sessionParams(projectID, sess.PlayerID, "rotated"))
+		if e == nil {
+			e = refresh.Commit(ctx)
+		}
+		errs <- e
+	}()
+	go func() {
+		_, e := sq.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{ProjectID: projectID, PlayerID: sess.PlayerID})
+		errs <- e
+	}()
+
+	assert.NoError(t, <-errs)
+	assert.NoError(t, <-errs)
+}
+
+func TestVerify_row_lock_should_not_block_a_session_insert(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
+	srv, rec := newFullStackServer(t, c)
+	email := "verify-lock@example.com"
+	sess := signupVerifiedPlayer(t, srv.URL, "race", rec, email, "oldpassword")
+	ctx := context.Background()
+
+	verify := tenantTx(t, c, tenantID)
+	_, err := sqlcgen.New(verify).GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{ProjectID: projectID, Email: &email})
+	require.NoError(t, err)
+	insert := tenantTx(t, c, tenantID)
+	_, err = insert.Exec(ctx, "SET LOCAL lock_timeout = '2s'")
+	require.NoError(t, err)
+
+	_, err = sqlcgen.New(insert).CreateSession(ctx, sessionParams(projectID, sess.PlayerID, "other-device"))
+
+	assert.NoError(t, err)
 }

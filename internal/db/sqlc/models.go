@@ -764,6 +764,7 @@ type ProjectPlayer struct {
 	DeleteRequestedAt                 pgtype.Timestamptz
 	DeleteRequestedByAdmin            bool
 	SignupPending                     bool
+	SessionGeneration                 int32
 }
 
 type RateLimitOverride struct {
@@ -900,15 +901,16 @@ type ServerSecret struct {
 }
 
 type Session struct {
-	ID            int64
-	TenantID      int64
-	PlayerID      int64
-	RefreshHash   []byte
-	ExpiresAt     pgtype.Timestamptz
-	RevokedAt     pgtype.Timestamptz
-	CreatedAt     pgtype.Timestamptz
-	ProjectID     int64
-	RevokedReason *string
+	ID                int64
+	TenantID          int64
+	PlayerID          int64
+	RefreshHash       []byte
+	ExpiresAt         pgtype.Timestamptz
+	RevokedAt         pgtype.Timestamptz
+	CreatedAt         pgtype.Timestamptz
+	ProjectID         int64
+	RevokedReason     *string
+	SessionGeneration *int32
 }
 
 type SettingsRevision struct {

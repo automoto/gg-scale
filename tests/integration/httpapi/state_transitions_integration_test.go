@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/verifycode"
 )
@@ -232,4 +234,40 @@ func TestControlPanelInvite_accept_should_fail_when_revoke_commits_during_accept
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT count(*) FROM control_panel_memberships WHERE tenant_id = $1`, tenantID).Scan(&memberships))
 	assert.Zero(t, memberships)
+}
+
+// A control panel password change must not land over a password that a reset
+// set after the change compared the old one.
+func TestControlPanelChangePassword_should_not_overwrite_a_password_that_a_reset_set(t *testing.T) {
+	c := startCluster(t)
+	userID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
+	srv, _ := newControlPanelAndPlayerServer(t, c)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
+	resetHash, err := bcrypt.GenerateFromPassword([]byte("reset-password-12345"), bcrypt.MinCost)
+	require.NoError(t, err)
+
+	status := raceAgainstCommit(t, c, "control_panel_users",
+		fmt.Sprintf(`UPDATE control_panel_users SET password_hash = decode('%x', 'hex') WHERE id = %d`, resetHash, userID),
+		func() int {
+			form := url.Values{"_csrf": {csrf}, "current_password": {"correct-horse-battery-staple"},
+				"new_password": {"stale-password-12345"}}
+			req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/control-panel/account/password",
+				strings.NewReader(form.Encode()))
+			if err != nil {
+				return 0
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.AddCookie(cookie)
+			resp, err := noRedirectClient().Do(req)
+			if err != nil {
+				return 0
+			}
+			resp.Body.Close()
+			return resp.StatusCode
+		})
+
+	var stored []byte
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT password_hash FROM control_panel_users WHERE id = $1`, userID).Scan(&stored))
+	assert.Equal(t, []any{http.StatusUnauthorized, string(resetHash)}, []any{status, string(stored)})
 }
