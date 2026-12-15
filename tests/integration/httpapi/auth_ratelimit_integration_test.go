@@ -130,3 +130,21 @@ func TestAuthPasswordRoutes_should_throttle_above_ip_burst(t *testing.T) {
 	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "password-burst", map[string]string{})
 	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 }
+
+// Link hashes a password, and an anonymous session is free to get. The
+// route shares the fixed per-IP bucket of signup and login.
+func TestAuthLink_should_throttle_above_ip_burst(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "link-burst")
+	srv := newServerForCluster(t, c)
+	tok, _ := anonymousLoginWithID(t, srv.URL, "link-burst")
+	link := func() int {
+		resp, _ := linkEmail(t, srv.URL, "link-burst", tok, "not-an-email", "some-password-1")
+		return resp.StatusCode
+	}
+	for i := range authIPBurst {
+		require.NotEqualf(t, http.StatusTooManyRequests, link(), "request %d", i+1)
+	}
+
+	assert.Equal(t, http.StatusTooManyRequests, link())
+}

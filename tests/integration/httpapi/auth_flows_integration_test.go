@@ -450,3 +450,39 @@ func TestAuthAudit_custom_token_should_name_the_player_by_id_not_by_external_id(
 
 	assert.Equal(t, []any{strconv.FormatInt(sess.PlayerID, 10), int64(0)}, []any{target, holding})
 }
+
+// Verify needs the password of the player. A player with no password could
+// never verify a new profile email, and the change would drop a verified one.
+// The change is refused and nothing is written.
+func TestProfile_should_refuse_an_email_change_for_a_player_with_no_password(t *testing.T) {
+	cases := map[string]string{
+		"an_anonymous_player": `SELECT $1::bigint`,
+		"an_invited_player_with_a_verified_email": `WITH a AS (INSERT INTO player_accounts (email, email_verified_at)
+			VALUES ('invited@example.test', now()) RETURNING id)
+			UPDATE project_players SET player_account_id = a.id, email = 'invited@example.test',
+			       email_verified_at = now() FROM a WHERE project_players.id = $1`,
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			seedTenantWithAPIKey(t, c.bootstrapPool, 0, "nopw")
+			srv, rec := newFullStackServer(t, c)
+			tok, id := anonymousLoginWithID(t, srv.URL, "nopw")
+			_, err := c.bootstrapPool.Exec(context.Background(), setup, id)
+			require.NoError(t, err)
+			state := func() (email *string, verified bool) {
+				require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+					`SELECT email::text, email_verified_at IS NOT NULL FROM project_players WHERE id = $1`, id).Scan(&email, &verified))
+				return email, verified
+			}
+			emailBefore, verifiedBefore := state()
+
+			resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "nopw", tok,
+				map[string]string{"email": "new@example.test"})
+
+			emailAfter, verifiedAfter := state()
+			assert.Equal(t, []any{http.StatusConflict, emailBefore, verifiedBefore, 0},
+				[]any{resp.StatusCode, emailAfter, verifiedAfter, len(rec.Sent)}, string(body))
+		})
+	}
+}

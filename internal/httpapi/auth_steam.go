@@ -119,6 +119,8 @@ func authSteam(d Deps) func(context.Context, *steamAuthInput) (*sessionOutput, e
 		switch {
 		case errors.Is(err, errPlayerBanned):
 			return nil, huma.Error403Forbidden("account banned")
+		case errors.Is(err, errPlayerDisabled):
+			return nil, huma.Error403Forbidden("account disabled")
 		case isPlayerQuotaError(err):
 			d.Metrics.QuotaRejection(quota.AxisPlayers)
 			return nil, huma.Error403Forbidden("player creation is disabled: the tenant has reached its registered-player limit")

@@ -701,9 +701,7 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 				return err
 			}
 			playerID = row.ID
-			if sessionEpoch, err = playerEpoch(ctx, q, row.ID); err != nil {
-				return err
-			}
+			sessionEpoch = int64(row.SessionEpoch)
 			if err := insertSession(ctx, tx, projectID, row.ID, refreshToken, now); err != nil {
 				return err
 			}
@@ -804,9 +802,7 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 				return err
 			}
 			playerID = row.PlayerID
-			if sessionEpoch, err = playerEpoch(ctx, q, row.PlayerID); err != nil {
-				return err
-			}
+			sessionEpoch = int64(row.SessionEpoch)
 			revokedRows, err := q.RevokeSession(ctx, row.ID)
 			if err != nil {
 				return err
@@ -909,6 +905,8 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 			return nil, huma.Error401Unauthorized("invalid custom token")
 		case errors.Is(err, errPlayerBanned):
 			return nil, huma.Error403Forbidden("account banned")
+		case errors.Is(err, errPlayerDisabled):
+			return nil, huma.Error403Forbidden("account disabled")
 		case isPlayerQuotaError(err):
 			d.Metrics.QuotaRejection(quota.AxisPlayers)
 			return nil, huma.Error403Forbidden("player creation is disabled: the tenant has reached its registered-player limit")
@@ -941,7 +939,12 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 	created := false
 	switch {
 	case err == nil:
-		playerID = existing.ID
+		if existing.Blocked {
+			return 0, 0, errPlayerDisabled
+		}
+		// The epoch from the same read as the lifecycle state: a disable
+		// that commits after it makes this token stale.
+		playerID, sessionEpoch = existing.ID, int64(existing.SessionEpoch)
 	case errors.Is(err, pgx.ErrNoRows):
 		if err := checkPlayerQuotaSnapshot(qc); err != nil {
 			return 0, 0, err
@@ -952,15 +955,15 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 		if err != nil {
 			return 0, 0, fmt.Errorf("upsert player: %w", err)
 		}
-		playerID = row.ID
+		if row.Blocked {
+			return 0, 0, errPlayerDisabled
+		}
+		playerID, sessionEpoch = row.ID, int64(row.SessionEpoch)
 		created = row.Inserted
 	default:
 		return 0, 0, fmt.Errorf("find player: %w", err)
 	}
 	if err := playerBanCheck(ctx, q, playerID); err != nil {
-		return 0, 0, err
-	}
-	if sessionEpoch, err = playerEpoch(ctx, q, playerID); err != nil {
 		return 0, 0, err
 	}
 	// The external id is chosen by the developer and can be an address, so
@@ -1032,6 +1035,7 @@ var (
 	errBadCredentials           = errors.New("auth: bad credentials")
 	errSessionRevoked           = errors.New("auth: session revoked or expired")
 	errPlayerBanned             = errors.New("auth: player banned in tenant")
+	errPlayerDisabled           = errors.New("auth: player disabled or unlinked")
 	errEmailUnverified          = errors.New("auth: email not verified")
 	errAdminDeleteRequest       = errors.New("auth: deletion requested by admin")
 	errCustomTokenNotConfigured = errors.New("auth: custom token public key not set")
@@ -1178,13 +1182,6 @@ func playerLimits(qc sqlcgen.GetTenantQuotaContextRow) (quota.Limits, error) {
 func isPlayerQuotaError(err error) bool {
 	var qe *quota.ErrQuotaExceeded
 	return errors.As(err, &qe) && qe.Axis == quota.AxisPlayers
-}
-
-// playerEpoch reads the player's session epoch, widening the generated int32
-// column to the int64 the JWT claim carries.
-func playerEpoch(ctx context.Context, q *sqlcgen.Queries, playerID int64) (int64, error) {
-	ep, err := q.GetPlayerSessionEpoch(ctx, playerID)
-	return int64(ep), err
 }
 
 // mintSession signs an access token for claims and packages it with
