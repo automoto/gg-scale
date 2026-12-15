@@ -141,6 +141,9 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- player has an owner already: an email, a password or an account. A session
 -- alone must not set credentials there. The guard is in the write, because
 -- the caller's read took no lock. An unverified email counts as no email.
+-- external_id is the identity that the caller checked (and, for Steam or a
+-- custom token, saw proven again): a Steam link after that check stops the
+-- write.
 UPDATE project_players
 SET email = sqlc.arg(email),
     email_verified_at = now(),
@@ -149,6 +152,7 @@ SET email = sqlc.arg(email),
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
+  AND external_id = sqlc.arg(external_id)
   AND (email IS NULL OR email_verified_at IS NULL)
   AND password_hash IS NULL
   AND player_account_id IS NULL;
@@ -304,7 +308,7 @@ WHERE id = sqlc.arg(id)
 -- name: GetPlayerAuthCredentials :one
 -- Change-password / self-disable / link / verify state read for the
 -- authenticated caller. has_email: a proven email.
-SELECT id, password_hash, disabled_at,
+SELECT id, external_id, password_hash, disabled_at,
        (email IS NOT NULL AND email_verified_at IS NOT NULL)::boolean AS has_email,
        (player_account_id IS NOT NULL)::boolean AS has_account
 FROM project_players

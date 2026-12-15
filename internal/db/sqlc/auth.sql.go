@@ -249,7 +249,7 @@ func (q *Queries) CreateVerifiedEmailPlayer(ctx context.Context, arg CreateVerif
 }
 
 const getPlayerAuthCredentials = `-- name: GetPlayerAuthCredentials :one
-SELECT id, password_hash, disabled_at,
+SELECT id, external_id, password_hash, disabled_at,
        (email IS NOT NULL AND email_verified_at IS NOT NULL)::boolean AS has_email,
        (player_account_id IS NOT NULL)::boolean AS has_account
 FROM project_players
@@ -260,6 +260,7 @@ WHERE id = $1
 
 type GetPlayerAuthCredentialsRow struct {
 	ID           int64
+	ExternalID   string
 	PasswordHash []byte
 	DisabledAt   pgtype.Timestamptz
 	HasEmail     bool
@@ -273,6 +274,7 @@ func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPl
 	var i GetPlayerAuthCredentialsRow
 	err := row.Scan(
 		&i.ID,
+		&i.ExternalID,
 		&i.PasswordHash,
 		&i.DisabledAt,
 		&i.HasEmail,
@@ -538,6 +540,7 @@ SET email = $1,
 WHERE id = $3
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
+  AND external_id = $4
   AND (email IS NULL OR email_verified_at IS NULL)
   AND password_hash IS NULL
   AND player_account_id IS NULL
@@ -547,6 +550,7 @@ type LinkPlayerProvenEmailParams struct {
 	Email        *string
 	PasswordHash []byte
 	ID           int64
+	ExternalID   string
 }
 
 // POST /v1/auth/verify with the session of a player that has no password:
@@ -554,8 +558,16 @@ type LinkPlayerProvenEmailParams struct {
 // player has an owner already: an email, a password or an account. A session
 // alone must not set credentials there. The guard is in the write, because
 // the caller's read took no lock. An unverified email counts as no email.
+// external_id is the identity that the caller checked (and, for Steam or a
+// custom token, saw proven again): a Steam link after that check stops the
+// write.
 func (q *Queries) LinkPlayerProvenEmail(ctx context.Context, arg LinkPlayerProvenEmailParams) (int64, error) {
-	result, err := q.db.Exec(ctx, linkPlayerProvenEmail, arg.Email, arg.PasswordHash, arg.ID)
+	result, err := q.db.Exec(ctx, linkPlayerProvenEmail,
+		arg.Email,
+		arg.PasswordHash,
+		arg.ID,
+		arg.ExternalID,
+	)
 	if err != nil {
 		return 0, err
 	}

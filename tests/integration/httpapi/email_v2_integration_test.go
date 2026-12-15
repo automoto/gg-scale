@@ -20,6 +20,8 @@ import (
 
 	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/mailer"
+	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/internal/steamauth"
 	"github.com/automoto/gg-scale/internal/verifycode"
 )
 
@@ -847,4 +849,74 @@ func TestEmailV2_resend_should_not_mail_a_proven_address(t *testing.T) {
 	resendCode(t, srv.URL, "k", bobMail)
 
 	assert.Equal(t, 0, codeMails(rec)-base)
+}
+
+// A Steam or custom-token identity is an owner. A session alone must not add
+// an email and a password to such a player: verify asks for a fresh proof of
+// the identity.
+
+// verifyWithProof posts verify with the session and one more body field.
+func verifyWithProof(t *testing.T, srvURL, token, email, code, password, field, value string) int {
+	t.Helper()
+	body := map[string]string{"email": email, "code": code, "password": password}
+	if field != "" {
+		body[field] = value
+	}
+	resp, _ := authedReq(t, http.MethodPost, srvURL+"/v1/auth/verify", "k", token, body)
+	return resp.StatusCode
+}
+
+func TestEmailV2_verify_should_need_a_steam_ticket_for_a_steam_player(t *testing.T) {
+	c := startCluster(t)
+	_, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	ticketOwner := steamTestID
+	valve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(valveOK(ticketOwner, false, false)))
+	}))
+	t.Cleanup(valve.Close)
+	var cipher *secretseal.Cipher
+	srv, rec := newEmailServer(t, c, func(d *httpapi.Deps) {
+		var err error
+		cipher, err = secretseal.Load(context.Background(), d.Pool, "")
+		require.NoError(t, err)
+		d.CredentialCipher = cipher
+		d.SteamAuth = &steamauth.Client{BaseURL: valve.URL}
+	})
+	seedSteamConfig(t, c, cipher, projectID, "480", steamTestKey)
+	resp, body := postSteamAuth(t, srv.URL, "k", steamTestTicket)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var stolen steamSessionBody
+	require.NoError(t, json.Unmarshal(body, &stolen))
+	signupEmail(t, srv.URL, "k", bobMail, bobPW)
+	code := latestVerifyCode(t, rec)
+
+	noTicket := verifyWithProof(t, srv.URL, stolen.AccessToken, bobMail, code, bobPW, "", "")
+	ticketOwner = "76561198000000001"
+	otherAccount := verifyWithProof(t, srv.URL, stolen.AccessToken, bobMail, code, bobPW, "steam_ticket", steamTestTicket)
+	afterRefusals := emailHolders(t, c, bobMail)
+	ticketOwner = steamTestID
+	owner := verifyWithProof(t, srv.URL, stolen.AccessToken, bobMail, code, bobPW, "steam_ticket", steamTestTicket)
+
+	assert.Equal(t, []int{http.StatusBadRequest, http.StatusForbidden, http.StatusOK}, []int{noTicket, otherAccount, owner})
+	assert.Empty(t, afterRefusals)
+	assert.Equal(t, []int64{stolen.PlayerID}, emailHolders(t, c, bobMail))
+}
+
+func TestEmailV2_verify_should_need_a_custom_token_for_a_custom_token_player(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	srv, rec := newEmailServer(t, c)
+	stolen, id := customTokenLogin(t, srv.URL, "k", priv, "studio-user-1")
+	signupEmail(t, srv.URL, "k", bobMail, bobPW)
+	code := latestVerifyCode(t, rec)
+
+	noToken := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "", "")
+	otherPlayer := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "custom_token", signCustomToken(t, priv, "studio-user-2"))
+	afterRefusals := emailHolders(t, c, bobMail)
+	owner := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "custom_token", signCustomToken(t, priv, "studio-user-1"))
+
+	assert.Equal(t, []int{http.StatusBadRequest, http.StatusForbidden, http.StatusOK}, []int{noToken, otherPlayer, owner})
+	assert.Empty(t, afterRefusals)
+	assert.Equal(t, []int64{id}, emailHolders(t, c, bobMail))
 }

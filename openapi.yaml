@@ -3450,6 +3450,10 @@ components:
             - "482913"
           minLength: 1
           type: string
+        custom_token:
+          description: A fresh custom token for the signed-in player. Necessary when that player signs in with a custom token and has no password.
+          maxLength: 8192
+          type: string
         email:
           examples:
             - player@example.com
@@ -3459,6 +3463,11 @@ components:
           examples:
             - correct-horse-battery-staple
           minLength: 1
+          type: string
+        steam_ticket:
+          description: A fresh Steamworks session ticket. Necessary when the signed-in player signs in with Steam and has no password.
+          maxLength: 8192
+          pattern: ^[0-9a-fA-F]+$
           type: string
       required:
         - email
@@ -4061,7 +4070,7 @@ paths:
         - Authentication
   /v1/auth/verify:
     post:
-      description: "Redeems the code from the verification email. The code proves the address; the request says who gets it. With no X-Session-Token it creates a new player with this email and password (a signup: 403 while player signup is disabled or at the registered-player limit). With X-Session-Token the email goes on the signed-in player: a player with no email, no password and no account also gets this password; a player that has a password must send its current password. A session token that is not valid gets 401. A wrong code and a wrong password get the same 400, and both count against the attempt limit of the address."
+      description: "Redeems the code from the verification email. The code proves the address; the request says who gets it. With no X-Session-Token it creates a new player with this email and password (a signup: 403 while player signup is disabled or at the registered-player limit). With X-Session-Token the email goes on the signed-in player: a player with no email, no password and no account also gets this password; a player that has a password must send its current password. A signed-in player that signs in with Steam or a custom token and has no password proves that identity again: it sends a fresh steam_ticket or custom_token (400 when absent, 403 when it is for a different player). A session token that is not valid gets 401. A wrong code and a wrong password get the same 400, and both count against the attempt limit of the address."
       operationId: authVerify
       requestBody:
         content:
