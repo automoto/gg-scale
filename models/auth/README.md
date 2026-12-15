@@ -62,8 +62,8 @@ Run the commands from this directory.
 - `typecheck` prints nothing when the model is correct.
 - `test` replays 8 scenarios from the integration tests. All 8 pass.
 - `run` makes 20000 random runs of 30 steps and checks `Safe` (all rules) after
-  each step. Result: `[ok] No violation found`. The run took 7 minutes on a
-  laptop that did other work at the same time.
+  each step. Result: `[ok] No violation found`. The run took approximately 5
+  minutes on a laptop.
 
 ## Actions
 
