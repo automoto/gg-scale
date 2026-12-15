@@ -22,14 +22,10 @@ import (
 	"github.com/automoto/gg-scale/internal/tenant"
 )
 
-// failingMailer fails every send. A non-nil during runs first, to change the
-// new row between the insert and the cleanup.
-type failingMailer struct{ during func() }
+// failingMailer fails every send.
+type failingMailer struct{}
 
-func (m failingMailer) Send(context.Context, mailer.Message) error {
-	if m.during != nil {
-		m.during()
-	}
+func (failingMailer) Send(context.Context, mailer.Message) error {
 	return errors.New("smtp: 451")
 }
 
@@ -72,29 +68,4 @@ func TestAuthSignup_should_answer_202_without_keeping_the_player_when_the_send_f
 
 	players, slots := playersAndSlots(t, c, tenantID)
 	assert.Equal(t, []int{http.StatusAccepted, 0, 0}, []int{resp.StatusCode, players, slots}, string(body))
-}
-
-// A row that changed after the insert is no longer the undelivered one: the
-// cleanup must keep it and its slot.
-func TestAuthSignup_should_keep_a_row_changed_before_the_cleanup(t *testing.T) {
-	cases := map[string]string{
-		"verified": `UPDATE project_players SET email_verified_at = now() WHERE email = 'new@example.test'`,
-		"new_code": `UPDATE project_players SET email_verification_code_hash = '\x00' WHERE email = 'new@example.test'`,
-	}
-	for name, change := range cases {
-		t.Run(name, func(t *testing.T) {
-			c := startCluster(t)
-			tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "mail-fail")
-			srv := newMailFailureServer(t, c, failingMailer{during: func() {
-				_, err := c.bootstrapPool.Exec(context.Background(), change)
-				require.NoError(t, err)
-			}})
-
-			resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "mail-fail",
-				map[string]string{"email": "new@example.test", "password": "playerpass1"})
-
-			players, slots := playersAndSlots(t, c, tenantID)
-			assert.Equal(t, []int{http.StatusAccepted, 1, 1}, []int{resp.StatusCode, players, slots}, string(body))
-		})
-	}
 }

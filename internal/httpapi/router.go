@@ -494,6 +494,12 @@ func NewRouter(d Deps) http.Handler {
 				r.Group(func(r chi.Router) {
 					r.Use(authIPLimit)
 					registerAuthPasswordRoutes(groupAPI(r, humaCfg), d)
+					// Verify works with or without a session. A session
+					// header that is not valid is refused, never ignored.
+					r.Group(func(r chi.Router) {
+						r.Use(playerauth.Optional(d.Signer, sessionEpochValidator(d)))
+						registerAuthVerifyRoute(groupAPI(r, humaCfg), d)
+					})
 				})
 				r.Group(func(r chi.Router) {
 					r.Use(ratelimit.NewTokenIPLimiter(d.Limiter, d.TokenIPLimits, d.ProxyTrust, reg))

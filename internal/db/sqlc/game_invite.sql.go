@@ -112,6 +112,7 @@ SELECT id FROM project_players
 WHERE tenant_id  = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email      = $2
+  AND email_verified_at IS NOT NULL
   AND deleted_at IS NULL
 `
 
@@ -120,7 +121,8 @@ type GetPlayerIDByEmailParams struct {
 	Email     *string
 }
 
-// Resolves an invite recipient by email within the caller's project.
+// The player that has this proven email in the project: a game invite
+// recipient, and the "address is taken" check of signup, link and profile.
 func (q *Queries) GetPlayerIDByEmail(ctx context.Context, arg GetPlayerIDByEmailParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getPlayerIDByEmail, arg.ProjectID, arg.Email)
 	var id int64

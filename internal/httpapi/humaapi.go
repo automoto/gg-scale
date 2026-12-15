@@ -32,6 +32,13 @@ var playerSecurity = []map[string][]string{{"PublishableKey": {}, "PlayerSession
 // publishable key alone (player-anonymous), e.g. the /v1/auth/* routes.
 var apiKeySecurity = []map[string][]string{{"PublishableKey": {}}}
 
+// optionalPlayerSecurity is for POST /v1/auth/verify: the publishable key,
+// with or without a player session token.
+var optionalPlayerSecurity = []map[string][]string{
+	{"PublishableKey": {}},
+	{"PublishableKey": {}, "PlayerSession": {}},
+}
+
 // secretKeySecurity is the requirement for operations that refuse a
 // publishable key: the router group behind tenant.RequireKeyType(secret). TestAPIKeyType_spec_matches_router
 // (integration) checks the spec against the real router.

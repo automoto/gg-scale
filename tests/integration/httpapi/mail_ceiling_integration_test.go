@@ -34,8 +34,9 @@ func (c *resultCounter) MailSend(result string) {
 	c.n[result]++
 }
 
-// The ceiling allows one mail: the signup uses it, so the reset and the
-// resend are refused by the ceiling and must keep their uniform 202.
+// The ceiling allows one mail: the first signup uses it, so the second
+// signup, the reset and the resend are refused by the ceiling and must keep
+// their uniform 202.
 func TestMailCeiling_should_keep_202_on_sdk_reset_and_resend_when_a_send_is_refused(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "mail-cap")
@@ -54,18 +55,22 @@ func TestMailCeiling_should_keep_202_on_sdk_reset_and_resend_when_a_send_is_refu
 		Mailer: mailer.Metered(mailer.Capped(rec, 1), results), MailFrom: "noreply@example.test",
 	}))
 	t.Cleanup(srv.Close)
+	// A player with a proven email for the reset, and a pending address for
+	// the resend.
+	signupVerifiedPlayer(t, srv.URL, "mail-cap", rec, "proven@example.test", "playerpass1")
 	body := map[string]string{"email": "capped@example.test", "password": "playerpass1"}
 	resp, raw := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "mail-cap", body)
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(raw))
 	// Move the last send out of the one-minute resend cooldown.
-	_, err = c.bootstrapPool.Exec(context.Background(), `UPDATE project_players
-		SET email_verification_last_sent_at = now() - interval '2 minutes' WHERE email = 'capped@example.test'`)
+	_, err = c.bootstrapPool.Exec(context.Background(), `UPDATE email_challenges
+		SET last_sent_at = now() - interval '2 minutes' WHERE email = 'capped@example.test'`)
 	require.NoError(t, err)
-	email := map[string]string{"email": "capped@example.test"}
 
-	reset, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "mail-cap", email)
-	resend, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify/resend", "mail-cap", email)
+	reset, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "mail-cap",
+		map[string]string{"email": "proven@example.test"})
+	resend, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify/resend", "mail-cap",
+		map[string]string{"email": "capped@example.test"})
 
-	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted, 1, 2},
+	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted, 1, 3},
 		[]int{reset.StatusCode, resend.StatusCode, len(rec.Snapshot()), results.n["limited"]})
 }

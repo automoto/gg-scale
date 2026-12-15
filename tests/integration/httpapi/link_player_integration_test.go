@@ -112,8 +112,8 @@ func TestLinkPlayer_rejects_email_owned_by_another_player(t *testing.T) {
 
 	// A different player already owns taken@example.com.
 	_, err := c.bootstrapPool.Exec(context.Background(),
-		`INSERT INTO project_players (tenant_id, project_id, external_id, email)
-		 VALUES ($1, $2, 'player-owner', 'taken@example.com')`, tenantA, projectA)
+		`INSERT INTO project_players (tenant_id, project_id, external_id, email, email_verified_at)
+		 VALUES ($1, $2, 'player-owner', 'taken@example.com', now())`, tenantA, projectA)
 	require.NoError(t, err)
 
 	srv, rec := newControlPanelAndPlayerServer(t, c)

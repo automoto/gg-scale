@@ -146,6 +146,24 @@ func Admit(ctx context.Context, tenantID int64, claims auth.Claims, validator Ep
 	return ctx, Refusal{}
 }
 
+// authenticate checks the session header of r and installs the player on the
+// request context.
+func authenticate(r *http.Request, signer *auth.Signer, validator EpochValidator) (context.Context, Refusal) {
+	tenantID, err := db.TenantFromContext(r.Context())
+	if err != nil {
+		return nil, Refusal{Status: http.StatusInternalServerError}
+	}
+	claims, err := signer.Verify(r.Header.Get(headerName))
+	if errors.Is(err, auth.ErrTokenExpired) {
+		return nil, Refusal{Status: http.StatusUnauthorized,
+			Challenge: `Bearer error="invalid_token", error_description="token expired"`}
+	}
+	if err != nil {
+		return nil, Refusal{Status: http.StatusUnauthorized}
+	}
+	return Admit(r.Context(), tenantID, claims, validator)
+}
+
 // New builds the middleware. The tenant middleware must run first so the
 // request context already carries a tenant_id. When validator is non-nil the
 // middleware also re-checks the player's session_epoch on every request so a
@@ -154,30 +172,31 @@ func Admit(ctx context.Context, tenantID int64, claims auth.Claims, validator Ep
 func New(signer *auth.Signer, validator EpochValidator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			tenantID, err := db.TenantFromContext(r.Context())
-			if err != nil {
-				http.Error(w, "internal error", http.StatusInternalServerError)
+			ctx, refusal := authenticate(r, signer, validator)
+			if refusal.Status != 0 {
+				refusal.Write(w)
 				return
 			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
 
-			tok := r.Header.Get(headerName)
-			if tok == "" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+// Optional is New for a route that also works with no session. A request with
+// no session header passes with no player. A header that is present must be
+// valid: a session that is refused never continues as "no session". Every
+// such refusal is 401, also where New answers 403.
+func Optional(signer *auth.Signer, validator EpochValidator) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if len(r.Header.Values(headerName)) == 0 {
+				next.ServeHTTP(w, r)
 				return
 			}
-
-			claims, err := signer.Verify(tok)
-			if errors.Is(err, auth.ErrTokenExpired) {
-				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="token expired"`)
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
+			ctx, refusal := authenticate(r, signer, validator)
+			if refusal.Status == http.StatusForbidden {
+				refusal.Status = http.StatusUnauthorized
 			}
-			if err != nil {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-
-			ctx, refusal := Admit(r.Context(), tenantID, claims, validator)
 			if refusal.Status != 0 {
 				refusal.Write(w)
 				return

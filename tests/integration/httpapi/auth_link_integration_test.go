@@ -58,7 +58,8 @@ func TestAuthLink_email_full_upgrade_flow(t *testing.T) {
 	require.Len(t, rec.Sent, 1)
 	code := extractVerifyToken(t, rec.Sent[0].Body)
 
-	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk",
+	// The session says which player gets the address.
+	resp, body = authedReq(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk", tok,
 		map[string]string{"email": "upgrade@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
@@ -88,27 +89,29 @@ func TestAuthLink_email_full_upgrade_flow(t *testing.T) {
 func TestAuthLink_email_taken_in_project_is_409_and_changes_nothing(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
-	srv, _ := newFullStackServer(t, c)
-
-	resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "lk",
-		map[string]string{"email": "taken@example.com", "password": "supersecret"})
-	require.Equal(t, http.StatusAccepted, resp.StatusCode)
+	srv, rec := newFullStackServer(t, c)
+	signupVerifiedPlayer(t, srv.URL, "lk", rec, "taken@example.com", "supersecret")
+	mails := len(rec.Sent)
 
 	tok, anonID := anonymousLoginWithID(t, srv.URL, "lk")
 	resp, body := linkEmail(t, srv.URL, "lk", tok, "taken@example.com", "anotherpass")
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, string(body))
 	assert.Contains(t, string(body), "already in use")
 	assert.Nil(t, playerEmail(t, c, anonID), "a rejected link must change nothing")
+	assert.Equal(t, mails, len(rec.Sent), "a rejected link must mail nothing")
 }
 
 func TestAuthLink_player_with_credentials_is_409(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
-	srv, _ := newFullStackServer(t, c)
+	srv, rec := newFullStackServer(t, c)
 
 	tok, _ := anonymousLoginWithID(t, srv.URL, "lk")
 	resp, body := linkEmail(t, srv.URL, "lk", tok, "first@example.com", "supersecret")
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	resp, body = authedReq(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk", tok,
+		map[string]string{"email": "first@example.com", "code": latestVerifyCode(t, rec), "password": "supersecret"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
 	resp, body = linkEmail(t, srv.URL, "lk", tok, "second@example.com", "supersecret")
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, string(body))
@@ -150,7 +153,7 @@ func TestAuthVerify_attaches_existing_global_account(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
 
-	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk",
+	resp, body = authedReq(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk", tok,
 		map[string]string{"email": "shared@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
@@ -176,7 +179,7 @@ func TestAuthVerify_proven_email_should_take_over_unverified_squatter_account(t 
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
 	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
 
-	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk",
+	resp, body = authedReq(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk", tok,
 		map[string]string{"email": "victim@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 

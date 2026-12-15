@@ -52,75 +52,31 @@ func (q *Queries) GetProfile(ctx context.Context, id int64) (GetProfileRow, erro
 	return i, err
 }
 
-const getProfileEmailState = `-- name: GetProfileEmailState :one
-SELECT email, email_verified_at, email_verification_last_sent_at,
-       (password_hash IS NOT NULL)::boolean AS has_password
-FROM project_players
-WHERE id = $1
-  AND tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL
-`
-
-type GetProfileEmailStateRow struct {
-	Email                       *string
-	EmailVerifiedAt             pgtype.Timestamptz
-	EmailVerificationLastSentAt pgtype.Timestamptz
-	HasPassword                 bool
-}
-
-// Feeds the PATCH /v1/profile email guard: is the address changing, is it
-// already verified, and when did the last code go out (resend cooldown).
-// has_password: verify needs the password of the player, so a player with
-// none could never verify a new email.
-func (q *Queries) GetProfileEmailState(ctx context.Context, id int64) (GetProfileEmailStateRow, error) {
-	row := q.db.QueryRow(ctx, getProfileEmailState, id)
-	var i GetProfileEmailStateRow
-	err := row.Scan(
-		&i.Email,
-		&i.EmailVerifiedAt,
-		&i.EmailVerificationLastSentAt,
-		&i.HasPassword,
-	)
-	return i, err
-}
-
-const updateProfileEmail = `-- name: UpdateProfileEmail :exec
+const stampPlayerEmailMint = `-- name: StampPlayerEmailMint :execrows
 UPDATE project_players
-SET email                           = $2,
-    signup_pending                  = false,
-    password_reset_code_hash        = NULL,
-    email_verified_at               = NULL,
-    email_verification_code_hash    = $3,
-    email_verification_salt         = $4,
-    email_verification_expires_at   = $5,
-    email_verification_attempts     = 0,
-    email_verification_last_sent_at = now()
-WHERE id = $1
+SET email_verification_last_sent_at = $1::timestamptz
+WHERE id = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
+  AND (email_verification_last_sent_at IS NULL
+       OR email_verification_last_sent_at <= $3::timestamptz)
 `
 
-type UpdateProfileEmailParams struct {
-	ID                         int64
-	Email                      *string
-	EmailVerificationCodeHash  []byte
-	EmailVerificationSalt      []byte
-	EmailVerificationExpiresAt pgtype.Timestamptz
+type StampPlayerEmailMintParams struct {
+	Now        pgtype.Timestamptz
+	ID         int64
+	SentBefore pgtype.Timestamptz
 }
 
-// Profile updates are deliberately narrow — only fields explicitly
-// enumerated server-side may change. PATCHing email re-triggers the
-// verify flow (handler clears email_verified_at). A reset code was mailed to
-// the old address, so it must not count for the new one.
-func (q *Queries) UpdateProfileEmail(ctx context.Context, arg UpdateProfileEmailParams) error {
-	_, err := q.db.Exec(ctx, updateProfileEmail,
-		arg.ID,
-		arg.Email,
-		arg.EmailVerificationCodeHash,
-		arg.EmailVerificationSalt,
-		arg.EmailVerificationExpiresAt,
-	)
-	return err
+// One code mail for each player in a minute, for any address (link and
+// profile email change). Without it one session could mail codes to many
+// addresses. 0 rows: inside the cooldown.
+func (q *Queries) StampPlayerEmailMint(ctx context.Context, arg StampPlayerEmailMintParams) (int64, error) {
+	result, err := q.db.Exec(ctx, stampPlayerEmailMint, arg.Now, arg.ID, arg.SentBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateProfileXuid = `-- name: UpdateProfileXuid :exec

@@ -292,6 +292,19 @@ type ControlPanelUserTotpBackupCode struct {
 	CreatedAt          pgtype.Timestamptz
 }
 
+type EmailChallenge struct {
+	TenantID         int64
+	ProjectID        int64
+	Email            string
+	CodeHash         []byte
+	Salt             []byte
+	ExpiresAt        pgtype.Timestamptz
+	Attempts         int32
+	LifetimeAttempts int32
+	LockedUntil      pgtype.Timestamptz
+	LastSentAt       pgtype.Timestamptz
+}
+
 type EmailSuppression struct {
 	Email     string
 	CreatedAt pgtype.Timestamptz
@@ -763,7 +776,6 @@ type ProjectPlayer struct {
 	PasswordResetLastSentAt           pgtype.Timestamptz
 	DeleteRequestedAt                 pgtype.Timestamptz
 	DeleteRequestedByAdmin            bool
-	SignupPending                     bool
 	SessionGeneration                 int32
 }
 

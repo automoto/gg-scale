@@ -30,6 +30,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/observability"
+	"github.com/automoto/gg-scale/internal/playerauth"
 	"github.com/automoto/gg-scale/internal/quota"
 	"github.com/automoto/gg-scale/internal/verifycode"
 	"github.com/automoto/gg-scale/internal/webutil"
@@ -83,8 +84,8 @@ type signupRequest struct {
 type verifyRequest struct {
 	Email string `json:"email" minLength:"1" example:"player@example.com"`
 	Code  string `json:"code" minLength:"1" example:"482913"`
-	// Password becomes the player's password after a signup. After a link or
-	// a profile email change it must match the password the player has.
+	// Password becomes the password of a new player, or of a signed-in player
+	// that has none. A signed-in player that has a password sends that one.
 	Password string `json:"password" minLength:"1" example:"correct-horse-battery-staple"`
 }
 
@@ -147,35 +148,26 @@ type customTokenInput struct {
 }
 
 // registerAuthPasswordRoutes registers the bcrypt-heavy /v1/auth/*
-// operations (signup, verify, login); the router mounts them behind the
-// fixed per-IP limiter.
+// operations (signup, login; verify is in registerAuthVerifyRoute); the
+// router mounts them behind the fixed per-IP limiter.
 func registerAuthPasswordRoutes(api huma.API, d Deps) {
 	registerAuthResetRoutes(api, d)
 	huma.Register(api, huma.Operation{
-		OperationID:   "authSignup",
-		Method:        http.MethodPost,
-		Path:          "/v1/auth/signup",
-		Summary:       "Sign up with email and password",
+		OperationID: "authSignup",
+		Method:      http.MethodPost,
+		Path:        "/v1/auth/signup",
+		Summary:     "Sign up with email and password",
+		Description: "Mails a verification code to the address. It creates no player " +
+			"and stores no password: POST /v1/auth/verify with the code creates " +
+			"the player, with the password sent there. Always answers 202 for a " +
+			"valid body. An address that a player has gets a sign-in notice. " +
+			"While a code is live for the address, nothing is sent; POST " +
+			"/v1/auth/verify/resend mails a new code.",
 		Tags:          []string{"Authentication"},
 		Security:      apiKeySecurity,
 		DefaultStatus: http.StatusAccepted,
 		Middlewares:   huma.Middlewares{refuseSignupWhenDisabled(api, d)},
 	}, authSignup(d))
-
-	huma.Register(api, huma.Operation{
-		OperationID: "authVerify",
-		Method:      http.MethodPost,
-		Path:        "/v1/auth/verify",
-		Summary:     "Verify an email address with a code",
-		Description: "Completes email verification. Send the code from the verification " +
-			"email and the password. After a signup, this password becomes the " +
-			"password of the player. After a link or a profile email change, it " +
-			"must be the password that the player already has. A wrong code " +
-			"and a wrong password get the same 400, and both count against the " +
-			"same attempt limit.",
-		Tags:     []string{"Authentication"},
-		Security: apiKeySecurity,
-	}, authVerify(d))
 
 	huma.Register(api, huma.Operation{
 		OperationID: "authLogin",
@@ -200,6 +192,30 @@ func registerAuthPasswordRoutes(api huma.API, d Deps) {
 		Security:      apiKeySecurity,
 		DefaultStatus: http.StatusNoContent,
 	}, authDeleteCancel(d))
+}
+
+// registerAuthVerifyRoute is apart from the other password routes: the router
+// mounts it behind the optional session middleware.
+func registerAuthVerifyRoute(api huma.API, d Deps) {
+	huma.Register(api, huma.Operation{
+		OperationID: "authVerify",
+		Method:      http.MethodPost,
+		Path:        "/v1/auth/verify",
+		Summary:     "Verify an email address with a code",
+		Description: "Redeems the code from the verification email. The code proves the " +
+			"address; the request says who gets it. With no X-Session-Token it " +
+			"creates a new player with this email and password (a signup: 403 " +
+			"while player signup is disabled or at the registered-player " +
+			"limit). With X-Session-Token the email goes on the signed-in " +
+			"player: a player with no email, no password and no account also " +
+			"gets this password; a player that has a password must send its " +
+			"current password. A session token that is not valid gets 401. A " +
+			"wrong code and a wrong password get the same 400, and both count " +
+			"against the attempt limit of the address.",
+		Tags:        []string{"Authentication"},
+		Security:    optionalPlayerSecurity,
+		Middlewares: huma.Middlewares{refuseSignupWhenDisabled(api, d)},
+	}, authVerify(d))
 }
 
 // registerAuthTokenRoutes registers the non-bcrypt /v1/auth/*
@@ -321,10 +337,13 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 }
 
 // refuseSignupWhenDisabled answers 403 before the body is parsed, so a
-// malformed body cannot get a different status while signup is off.
+// malformed body cannot get a different status while signup is off. A request
+// that the session middleware admitted is not a signup: verify with a session
+// changes that player and creates none. Signup has no session middleware, so
+// it is always refused.
 func refuseSignupWhenDisabled(api huma.API, d Deps) func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
-		if !d.PlayerSignupDisabled {
+		if _, signedIn := playerauth.IDFromContext(ctx.Context()); !d.PlayerSignupDisabled || signedIn {
 			next(ctx)
 			return
 		}
@@ -332,150 +351,104 @@ func refuseSignupWhenDisabled(api huma.API, d Deps) func(huma.Context, func(huma
 	}
 }
 
+// authSignup only mints a challenge for the address. The password is checked
+// for format: the one sent with the code in verify is the one that counts.
 func authSignup(d Deps) func(context.Context, *signupInput) (*struct{}, error) {
 	return func(ctx context.Context, in *signupInput) (*struct{}, error) {
 		if !normalizeEmail(&in.Body.Email) || !validPassword(in.Body.Password) {
 			return nil, huma.Error400BadRequest("email or password invalid")
 		}
-
 		projectID, _, err := pinnedProject(ctx)
 		if err != nil {
 			return nil, err
 		}
-
-		hash, err := bcrypt.GenerateFromPassword([]byte(in.Body.Password), bcryptCost)
+		holder, err := mintUnlessProven(ctx, d, projectID, 0, in.Body.Email)
 		if err != nil {
-			return nil, serverError(ctx, "signup: bcrypt", err)
-		}
-		code, err := verifycode.GenerateCode()
-		if err != nil {
-			return nil, serverError(ctx, "signup: code", err)
-		}
-		salt, err := verifycode.NewSalt()
-		if err != nil {
-			return nil, serverError(ctx, "signup: salt", err)
-		}
-		codeHash := verifycode.HashCode(d.EmailVerifySigningKey, salt, code)
-		externalID, err := webutil.RandomHex("user_", 16)
-		if err != nil {
-			return nil, serverError(ctx, "signup: ext_id rand", err)
-		}
-		now := apiNow(d)
-
-		var (
-			playerID        int64
-			inserted        bool
-			existingAccount bool
-			inCooldown      bool
-		)
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			q := sqlcgen.New(tx)
-			qc, err := playerQuotaContext(ctx, q)
-			if err != nil {
-				return err
-			}
-			// Before the upsert, so at the limit every address gets the
-			// same 403 and the status does not show which ones have a row.
-			if err := checkPlayerQuotaSnapshot(qc); err != nil {
-				return err
-			}
-			email := in.Body.Email
-			expires := pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true}
-			row, err := q.UpsertUnverifiedEmailPlayer(ctx, sqlcgen.UpsertUnverifiedEmailPlayerParams{
-				ProjectID:                  projectID,
-				ExternalID:                 externalID,
-				Email:                      &email,
-				PasswordHash:               hash,
-				EmailVerificationCodeHash:  codeHash,
-				EmailVerificationSalt:      salt,
-				EmailVerificationExpiresAt: expires,
-				ResendBefore:               pgtype.Timestamptz{Time: now.Add(-signupNoticeCooldown), Valid: true},
-			})
-			if errors.Is(err, pgx.ErrNoRows) {
-				// Nothing changed: signup proves nothing about the address,
-				// so it never touches a row it did not make. A pending signup
-				// inside its cooldown stays silent. An account, or an address
-				// that a player with a session set, gets the notice; its
-				// owner takes it back with a password reset.
-				st, serr := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
-					ProjectID: projectID, Email: &email,
-				})
-				if serr != nil && !errors.Is(serr, pgx.ErrNoRows) {
-					return fmt.Errorf("signup: read existing row: %w", serr)
-				}
-				existingAccount = serr == nil && !st.SignupPending
-				inCooldown = !existingAccount
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("upsert player: %w", err)
-			}
-			playerID, inserted = row.ID, row.Inserted
-			if err := auditlog.Write(ctx, tx, playerID, "auth.signup", strconv.FormatInt(playerID, 10), nil); err != nil {
-				return err
-			}
-			// Only a new row takes a quota slot.
-			if inserted {
-				return reservePlayerSlot(ctx, q, qc)
-			}
-			return nil
-		})
-		if err != nil {
-			var qe *quota.ErrQuotaExceeded
-			if errors.As(err, &qe) {
-				d.Metrics.QuotaRejection(qe.Axis)
-				return nil, huma.Error403Forbidden("player registration is disabled: the tenant has reached its registered-player limit")
-			}
 			return nil, serverError(ctx, "signup: tx", err)
 		}
-
-		if existingAccount {
-			// The same 202 as a new signup, so the status does not show that
-			// the address has an account. The notice goes to the address;
-			// the cooldown stops a flood.
-			if d.Mailer != nil && noticeThrottleAllows(ctx, d, projectID, in.Body.Email) {
-				existing := mailer.Message{
-					From: d.MailFrom, To: []string{in.Body.Email},
-					Subject: "Your GG Scale account",
-					Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists. If you do not know the password, reset it.",
-				}
-				if err := d.Mailer.Send(ctx, existing); err != nil {
-					slog.Error("signup: existing-account mailer", "error", err)
-				}
-			}
-			return nil, nil
-		}
-		if inCooldown {
-			// The pending signup keeps its code; /v1/auth/verify/resend
-			// mints a new one.
-			return nil, nil
-		}
-		if inserted {
-			d.Metrics.Signup(observability.SignupPlayer)
-		}
-
-		if d.Mailer != nil {
-			msg := mailer.Message{
+		// The same 202 as a new signup, so the status does not show that the
+		// address has an account. The notice goes to the address; the
+		// cooldown stops a flood.
+		if holder != 0 && d.Mailer != nil && noticeThrottleAllows(ctx, d, projectID, in.Body.Email) {
+			existing := mailer.Message{
 				From: d.MailFrom, To: []string{in.Body.Email},
-				Subject: mailerVerifySubject,
-				Body:    fmt.Sprintf(mailerVerifyBodyTmpl, code),
+				Subject: "Your GG Scale account",
+				Body:    "Someone tried to sign up using this email. If that was you, sign in directly — your account already exists. If you do not know the password, reset it.",
 			}
-			if err := d.Mailer.Send(ctx, msg); err != nil {
-				slog.Error("signup: mailer", "error", err)
-				// A row that was already there belongs to an earlier signup.
-				if inserted {
-					if delErr := deleteUndeliveredEmailPlayer(context.WithoutCancel(ctx), d, playerID, codeHash); delErr != nil {
-						slog.Error("signup: delete undelivered player", "error", delErr)
-					}
-				}
-				// Still the uniform 202: a duplicate signup answers 202 even when
-				// its notice is not sent, so a 503 here would show which emails
-				// are new. The player gets no code and signs up again.
+			if err := d.Mailer.Send(ctx, existing); err != nil {
+				slog.Error("signup: existing-account mailer", "error", err)
 			}
 		}
-
 		return nil, nil
 	}
+}
+
+// errPlayerMailCooldown rolls a mint back when the player that asked for it
+// is inside its mail cooldown.
+var errPlayerMailCooldown = errors.New("auth: player mail cooldown")
+
+// mintUnlessProven mails a verification code to email. It does nothing when a
+// player has the address as a proven email (it returns that player), when a
+// code is live, or when the address is locked. forPlayer is the signed-in
+// player that asks (link), or 0 (signup); a player gets one code mail in a
+// minute.
+func mintUnlessProven(ctx context.Context, d Deps, projectID, forPlayer int64, email string) (holder int64, err error) {
+	now := apiNow(d)
+	err = mintAndSendCode(ctx, d, email, mailerVerifySubject, mailerVerifyBodyTmpl,
+		func(q *sqlcgen.Queries, codeHash, salt []byte) (bool, error) {
+			var qerr error
+			if holder, qerr = provenEmailPlayer(ctx, q, projectID, email); qerr != nil || holder != 0 {
+				return false, qerr
+			}
+			minted, qerr := mintEmailChallenge(ctx, q, projectID, email, codeHash, salt, now)
+			if qerr != nil || !minted || forPlayer == 0 {
+				return minted, qerr
+			}
+			// The challenge first, then the player row: the order of verify.
+			if ok, qerr := stampPlayerEmailMint(ctx, q, forPlayer, now); qerr != nil {
+				return false, qerr
+			} else if !ok {
+				return false, errPlayerMailCooldown
+			}
+			return true, nil
+		})
+	if errors.Is(err, errPlayerMailCooldown) {
+		err = nil
+	}
+	return holder, err
+}
+
+// stampPlayerEmailMint takes the one-minute mail slot of a player. false: the
+// player is inside its cooldown.
+func stampPlayerEmailMint(ctx context.Context, q *sqlcgen.Queries, playerID int64, now time.Time) (bool, error) {
+	n, err := q.StampPlayerEmailMint(ctx, sqlcgen.StampPlayerEmailMintParams{
+		ID:         playerID,
+		Now:        pgtype.Timestamptz{Time: now, Valid: true},
+		SentBefore: pgtype.Timestamptz{Time: now.Add(-verifycode.ResendCooldown), Valid: true},
+	})
+	return n > 0, err
+}
+
+// provenEmailPlayer returns the player that has email as a proven address,
+// or 0.
+func provenEmailPlayer(ctx context.Context, q *sqlcgen.Queries, projectID int64, email string) (int64, error) {
+	id, err := q.GetPlayerIDByEmail(ctx, sqlcgen.GetPlayerIDByEmailParams{ProjectID: projectID, Email: &email})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
+// mintEmailChallenge stores a new code for email in one guarded statement, so
+// parallel requests mail one code. false: a code is live or the address is
+// locked, and the caller sends nothing.
+func mintEmailChallenge(ctx context.Context, q *sqlcgen.Queries, projectID int64, email string, codeHash, salt []byte, now time.Time) (bool, error) {
+	n, err := q.MintEmailChallenge(ctx, sqlcgen.MintEmailChallengeParams{
+		ProjectID: projectID, Email: email, CodeHash: codeHash, Salt: salt,
+		ExpiresAt: pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true},
+		Now:       pgtype.Timestamptz{Time: now, Valid: true},
+	})
+	return n == 1, err
 }
 
 // challengeState is the column-family-agnostic view of an emailed-code
@@ -537,11 +510,11 @@ func checkCodeChallenge(ctx context.Context, key []byte, s challengeState, code 
 	return false, false, nil
 }
 
-// authVerify accepts {email, code, password} and marks the player verified.
-// Wrong guesses spend the per-code attempt budget (the bump commits though the
-// request fails); the lifetime budget survives resends and trips a 24h lock.
-// A verified account gets the same 400 as an unknown email, so the answer does
-// not confirm that the address has an account.
+// authVerify redeems an emailed code. The code proves the address; the
+// request says who gets it: a new player (no session), or the player of the
+// session. Wrong guesses spend the budget of the address (the bump commits
+// though the request fails); the lifetime budget survives resends and trips a
+// 24h lock. Every refusal that is not a lock is the same 400.
 func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, error) {
 	return func(ctx context.Context, in *verifyInput) (*verifyOutput, error) {
 		projectID, _, err := pinnedProject(ctx)
@@ -553,89 +526,126 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			d.Metrics.Verification(observability.VerifyInvalid)
 			return nil, huma.Error400BadRequest("invalid email or code")
 		}
+		me, signedIn := playerauth.IDFromContext(ctx)
 		now := apiNow(d)
+		normalizeEmail(&in.Body.Email)
+		email := in.Body.Email
 
 		var (
 			playerID           int64
 			badCode            bool
 			lockedAfterAttempt bool
 		)
-		normalizeEmail(&in.Body.Email)
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			email := in.Body.Email
-			row, err := q.GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{
-				ProjectID: projectID,
-				Email:     &email,
-			})
+			var qc sqlcgen.GetTenantQuotaContextRow
+			if !signedIn {
+				// Before the code check, so at the limit every code gets the
+				// same 403.
+				var err error
+				if qc, err = playerQuotaContext(ctx, q); err != nil {
+					return err
+				}
+				if err := checkPlayerQuotaSnapshot(qc); err != nil {
+					return err
+				}
+			}
+			ch, err := q.GetEmailChallenge(ctx, sqlcgen.GetEmailChallengeParams{ProjectID: projectID, Email: email})
 			if err != nil {
 				return err
-			}
-			if row.EmailVerifiedAt.Valid {
-				return errVerifyBadCode
 			}
 			// A wrong code / lockout trip must COMMIT, not error out: an
 			// error would roll the attempt bump back with the rest of the
 			// tx, handing an attacker unlimited guesses at the 10^6 code
 			// space. The 400/429 is raised from the flags after commit.
+			// The challenge has no id: its key is the address.
 			var cerr error
 			lockedAfterAttempt, badCode, cerr = checkCodeChallenge(ctx, d.EmailVerifySigningKey, challengeState{
-				ID:          row.ID,
-				CodeHash:    row.EmailVerificationCodeHash,
-				Salt:        row.EmailVerificationSalt,
-				ExpiresAt:   row.EmailVerificationExpiresAt,
-				LockedUntil: row.EmailVerificationLockedUntil,
+				CodeHash:    ch.CodeHash,
+				Salt:        ch.Salt,
+				ExpiresAt:   ch.ExpiresAt,
+				LockedUntil: ch.LockedUntil,
 			}, in.Body.Code, now,
-				func(ctx context.Context, id int64, max int32) (int32, error) {
-					r, rerr := q.ReservePlayerVerifyAttempt(ctx, sqlcgen.ReservePlayerVerifyAttemptParams{
-						ID: id, MaxAttempts: max,
-					})
-					if rerr != nil {
-						return 0, rerr
-					}
-					return r.EmailVerificationLifetimeAttempts, nil
-				},
-				func(ctx context.Context, id int64, until pgtype.Timestamptz) error {
-					return q.LockPlayerVerification(ctx, sqlcgen.LockPlayerVerificationParams{
-						ID: id, LockedUntil: until,
+				func(ctx context.Context, _ int64, max int32) (int32, error) {
+					return q.ReserveEmailChallengeAttempt(ctx, sqlcgen.ReserveEmailChallengeAttemptParams{
+						ProjectID: projectID, Email: email, MaxAttempts: max,
 					})
 				},
-				q.ClearPlayerVerificationLock)
+				func(ctx context.Context, _ int64, until pgtype.Timestamptz) error {
+					return q.LockEmailChallenge(ctx, sqlcgen.LockEmailChallengeParams{
+						ProjectID: projectID, Email: email, LockedUntil: until,
+					})
+				},
+				func(ctx context.Context, _ int64) error {
+					return q.ClearEmailChallengeLock(ctx, sqlcgen.ClearEmailChallengeLockParams{
+						ProjectID: projectID, Email: email, Now: pgtype.Timestamptz{Time: now, Valid: true},
+					})
+				})
 			if cerr != nil {
 				return cerr
 			}
 			if lockedAfterAttempt || badCode {
 				return nil
 			}
-			var newHash []byte
-			if row.SignupPending {
-				// Any caller can sign up for an address, so the stored
-				// password proves nothing. The code is the proof: the
-				// password sent with it becomes the password (AUTH-1).
-				if newHash, err = bcrypt.GenerateFromPassword([]byte(in.Body.Password), bcryptCost); err != nil {
-					return fmt.Errorf("verify: bcrypt: %w", err)
+			var creds sqlcgen.GetPlayerAuthCredentialsRow
+			if signedIn {
+				if creds, err = q.GetPlayerAuthCredentials(ctx, me); err != nil {
+					return err
 				}
-			} else if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
-				// The row has a session (link, profile change): only the
-				// player who set its password may verify it. The mismatch
-				// commits, so the attempt stays spent.
+				// Before the challenge ends: the refusal commits, so the
+				// attempt stays spent and a held code cannot be used to guess
+				// the password.
+				if !sessionMayTakeEmail(creds, in.Body.Password) {
+					badCode = true
+					return nil
+				}
+			}
+			// 0 rows: a new code replaced the one that was compared, or
+			// another request used it.
+			n, err := q.DeleteEmailChallenge(ctx, sqlcgen.DeleteEmailChallengeParams{
+				ProjectID: projectID, Email: email, CodeHash: ch.CodeHash,
+			})
+			if err != nil {
+				return err
+			}
+			if n == 0 {
 				badCode = true
 				return nil
 			}
-			if err := q.MarkPlayerVerified(ctx, sqlcgen.MarkPlayerVerifiedParams{ID: row.ID, PasswordHash: newHash}); err != nil {
+			if _, err := q.ClearUnverifiedPlayerEmail(ctx, sqlcgen.ClearUnverifiedPlayerEmailParams{
+				ProjectID: projectID, Email: &email,
+			}); err != nil {
+				return err
+			}
+			// A refused write is an error: the rollback keeps the challenge,
+			// so the owner of the address can still use the code.
+			playerID = me
+			if signedIn {
+				err = setProvenEmail(ctx, q, creds, email, in.Body.Password)
+			} else {
+				playerID, err = createVerifiedPlayer(ctx, q, projectID, email, in.Body.Password)
+			}
+			if err != nil {
 				return err
 			}
 			// A proven email also links the global account layer (display
 			// names, friends) — the in-client counterpart of the hosted
 			// invite-accept flow.
-			if err := attachVerifiedAccount(ctx, q, projectID, row.ID, email); err != nil {
+			if err := attachVerifiedAccount(ctx, q, projectID, playerID, email); err != nil {
 				return err
 			}
-			playerID = row.ID
-			return auditlog.Write(ctx, tx, row.ID, "auth.verify", "", nil)
+			if signedIn {
+				return auditlog.Write(ctx, tx, playerID, "auth.verify", "", nil)
+			}
+			if err := auditlog.Write(ctx, tx, playerID, "auth.signup", strconv.FormatInt(playerID, 10), nil); err != nil {
+				return err
+			}
+			return reservePlayerSlot(ctx, q, qc)
 		})
+		var qe *quota.ErrQuotaExceeded
 		switch {
-		case errors.Is(err, pgx.ErrNoRows), errors.Is(err, errVerifyBadCode), errors.Is(err, errVerifyExpired):
+		case errors.Is(err, pgx.ErrNoRows), errors.Is(err, errVerifyBadCode), errors.Is(err, errVerifyExpired),
+			webutil.UniqueViolationConstraint(err) == "project_players_email_uniq":
 			d.Metrics.Verification(observability.VerifyInvalid)
 			return nil, huma.Error400BadRequest("invalid email or code")
 		case errors.Is(err, errVerifyExhausted):
@@ -644,6 +654,9 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		case errors.Is(err, errVerifyAccountLocked):
 			d.Metrics.Verification(observability.VerifyThrottled)
 			return nil, huma.Error429TooManyRequests("account locked, contact support")
+		case errors.As(err, &qe):
+			d.Metrics.QuotaRejection(qe.Axis)
+			return nil, huma.Error403Forbidden("player registration is disabled: the tenant has reached its registered-player limit")
 		case err != nil:
 			return nil, serverError(ctx, "verify: tx", err)
 		}
@@ -657,8 +670,64 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		}
 
 		d.Metrics.Verification(observability.VerifyOK)
+		if !signedIn {
+			d.Metrics.Signup(observability.SignupPlayer)
+		}
 		return &verifyOutput{Body: verifyResult{PlayerID: playerID, Verified: true}}, nil
 	}
+}
+
+// sessionMayTakeEmail is the read-side check of verify with a session. A
+// player that has a password proves that it is the owner with it. A player
+// that has none must have no owner yet (the guard of link): a session alone
+// never sets credentials on a player with an email or an account.
+func sessionMayTakeEmail(creds sqlcgen.GetPlayerAuthCredentialsRow, password string) bool {
+	if len(creds.PasswordHash) > 0 {
+		return bcrypt.CompareHashAndPassword(creds.PasswordHash, []byte(password)) == nil
+	}
+	return !creds.HasEmail && !creds.HasAccount
+}
+
+// setProvenEmail writes the proven email on the player of the session. The
+// UPDATE repeats the check of sessionMayTakeEmail, because the player row can
+// change after that read. errVerifyBadCode: it did.
+func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPlayerAuthCredentialsRow, email, password string) error {
+	var n int64
+	var err error
+	if len(creds.PasswordHash) > 0 {
+		n, err = q.ChangePlayerProvenEmail(ctx, sqlcgen.ChangePlayerProvenEmailParams{
+			Email: &email, ID: creds.ID, ComparedHash: creds.PasswordHash,
+		})
+	} else {
+		hash, herr := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+		if herr != nil {
+			return fmt.Errorf("verify: bcrypt: %w", herr)
+		}
+		n, err = q.LinkPlayerProvenEmail(ctx, sqlcgen.LinkPlayerProvenEmailParams{
+			Email: &email, PasswordHash: hash, ID: creds.ID,
+		})
+	}
+	if err == nil && n == 0 {
+		return errVerifyBadCode
+	}
+	return err
+}
+
+// createVerifiedPlayer is verify with no session: a new player with the
+// proven email and this password. The email unique index refuses an address
+// that a player has.
+func createVerifiedPlayer(ctx context.Context, q *sqlcgen.Queries, projectID int64, email, password string) (int64, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err != nil {
+		return 0, fmt.Errorf("verify: bcrypt: %w", err)
+	}
+	externalID, err := webutil.RandomHex("user_", 16)
+	if err != nil {
+		return 0, fmt.Errorf("verify: external id: %w", err)
+	}
+	return q.CreateVerifiedEmailPlayer(ctx, sqlcgen.CreateVerifiedEmailPlayerParams{
+		ProjectID: projectID, ExternalID: externalID, Email: &email, PasswordHash: hash,
+	})
 }
 
 func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error) {
@@ -692,11 +761,6 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 			if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
 				return errBadCredentials
 			}
-			// Email verification gate: checked only after the password matches so
-			// an attacker can't probe verification state without valid credentials.
-			if !row.EmailVerifiedAt.Valid {
-				return errEmailUnverified
-			}
 			if err := playerBanCheck(ctx, q, row.ID); err != nil {
 				return err
 			}
@@ -715,10 +779,6 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 		if errors.Is(err, errBadCredentials) {
 			d.Metrics.Login(observability.SurfaceAPI, observability.LoginInvalid)
 			return nil, huma.Error401Unauthorized("invalid credentials")
-		}
-		if errors.Is(err, errEmailUnverified) {
-			d.Metrics.Login(observability.SurfaceAPI, observability.LoginUnverified)
-			return nil, huma.Error403Forbidden("email not verified")
 		}
 		if errors.Is(err, errPlayerBanned) {
 			d.Metrics.Login(observability.SurfaceAPI, observability.LoginLocked)
@@ -1039,7 +1099,6 @@ var (
 	errSessionRevoked           = errors.New("auth: session revoked or expired")
 	errPlayerBanned             = errors.New("auth: player banned in tenant")
 	errPlayerDisabled           = errors.New("auth: player disabled or unlinked")
-	errEmailUnverified          = errors.New("auth: email not verified")
 	errAdminDeleteRequest       = errors.New("auth: deletion requested by admin")
 	errCustomTokenNotConfigured = errors.New("auth: custom token public key not set")
 	errCustomTokenInvalid       = errors.New("auth: custom token invalid")
@@ -1141,19 +1200,6 @@ func checkPlayerQuotaSnapshot(qc sqlcgen.GetTenantQuotaContextRow) error {
 		return err
 	}
 	return limits.CheckPlayers(qc.PlayerCount)
-}
-
-// deleteUndeliveredEmailPlayer removes a new player whose verification email
-// failed and gives its slot back, so a retry is a fresh signup.
-func deleteUndeliveredEmailPlayer(ctx context.Context, d Deps, playerID int64, codeHash []byte) error {
-	return d.Pool.Q(ctx, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
-		n, err := q.DeleteUndeliveredEmailPlayer(ctx, sqlcgen.DeleteUndeliveredEmailPlayerParams{ID: playerID, ExpectedCodeHash: codeHash})
-		if err != nil || n == 0 {
-			return err
-		}
-		return q.ReleaseTenantPlayerSlots(ctx, n)
-	})
 }
 
 // reservePlayerSlot atomically claims a registered-player slot via the

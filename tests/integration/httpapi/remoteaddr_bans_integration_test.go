@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type remoteAddrEntry struct {
@@ -167,28 +168,22 @@ func TestRemoteAddr_get_scope_field_roundtrips_into_put(t *testing.T) {
 // TestTenantBan_blocks_login is the tenant-ban enforcement at the login point.
 func TestTenantBan_blocks_login(t *testing.T) {
 	c := startCluster(t)
-	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
 	srv := newServerForCluster(t, c)
 
-	// Sign up an email/password player, then link + ban their account.
-	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "k",
-		map[string]string{"email": "banme@example.com", "password": "hunter2hunter2"})
-	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
-
+	// An email/password player (this server has no mail recorder to finish a
+	// signup), then link + ban their account.
+	hash, err := bcrypt.GenerateFromPassword([]byte("hunter2hunter2"), bcrypt.MinCost)
+	require.NoError(t, err)
 	var playerID int64
-	var tenantID int64
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
-		`SELECT id, tenant_id FROM project_players WHERE email = 'banme@example.com'`).Scan(&playerID, &tenantID))
+		`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at)
+		 VALUES ($1, $2, 'user_banme', 'banme@example.com', $3, now()) RETURNING id`,
+		tenantID, projectID, hash).Scan(&playerID))
 	accID := linkPlayerAccountReturningID(t, c, playerID)
 
-	// Login refuses unverified emails; verify directly since this server has
-	// no mail recorder to complete the signup flow.
-	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET email_verified_at = now() WHERE id = $1`, playerID)
-	require.NoError(t, err)
-
 	// Login works before the ban.
-	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
 		map[string]string{"email": "banme@example.com", "password": "hunter2hunter2"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 

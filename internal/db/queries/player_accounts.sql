@@ -252,23 +252,6 @@ WHERE player_account_id = sqlc.arg(player_account_id)
 -- which sqlc's analyzer can't resolve column types for. It is called via raw
 -- tx.Query in internal/players (same approach as project_player_tenant).
 
--- name: DetachUnverifiedPlayerEmail :execrows
--- Tenant-scoped: takes a never-proven email and its pending codes off a
--- player, so the address is free for its owner. The password stays: with it
--- gone, the session of the row could set new credentials through a link.
--- 0 rows = the row was verified or deleted meanwhile.
-UPDATE project_players
-SET email                         = NULL,
-    signup_pending                = false,
-    password_reset_code_hash      = NULL,
-    email_verification_code_hash  = NULL,
-    email_verification_salt       = NULL,
-    email_verification_expires_at = NULL
-WHERE id = sqlc.arg(id)
-  AND tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND email_verified_at IS NULL
-  AND deleted_at IS NULL;
-
 -- name: LinkPlayerToAccount :exec
 -- Tenant-scoped (run under Pool.Q with app.tenant_id set): attaches a
 -- per-project player to a global account. Guarded by RLS on project_players.
@@ -311,7 +294,6 @@ WHERE id = sqlc.arg(id)
 --     replace (and re-mark verified) their real email.
 UPDATE project_players
 SET email = sqlc.arg(email),
-    signup_pending = false,
     password_reset_code_hash = NULL,
     email_verified_at = now(),
     player_account_id = sqlc.arg(player_account_id),
@@ -333,13 +315,13 @@ SELECT EXISTS (
 
 -- name: GetPlayerForAccountLink :one
 -- Tenant-scoped: finds an existing (possibly unlinked) player by project +
--- email so a public-join / invite can link it instead of creating a duplicate.
--- email_verified tells a proven email apart from one a player only typed in.
-SELECT id, player_account_id, (email_verified_at IS NOT NULL)::boolean AS email_verified,
-       (disabled_at IS NOT NULL)::boolean AS disabled
+-- proven email so a public-join / invite can link it instead of creating a
+-- duplicate.
+SELECT id, player_account_id
 FROM project_players
 WHERE project_id = sqlc.arg(project_id)
   AND email = sqlc.arg(email)
+  AND email_verified_at IS NOT NULL
   AND deleted_at IS NULL;
 
 -- name: CreateLinkedPlayer :one

@@ -34,6 +34,35 @@ func (q *Queries) CancelPlayerDeleteSelf(ctx context.Context, id int64) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const changePlayerProvenEmail = `-- name: ChangePlayerProvenEmail :execrows
+UPDATE project_players
+SET email = $1,
+    email_verified_at = now(),
+    password_reset_code_hash = NULL
+WHERE id = $2
+  AND tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND deleted_at IS NULL
+  AND password_hash = $3::bytea
+`
+
+type ChangePlayerProvenEmailParams struct {
+	Email        *string
+	ID           int64
+	ComparedHash []byte
+}
+
+// POST /v1/auth/verify with the session of a player that has a password: the
+// proven email replaces the one it has. 0 rows: the password is not the one
+// the caller compared. A reset code was mailed to the old address, so it must
+// not count for the new one.
+func (q *Queries) ChangePlayerProvenEmail(ctx context.Context, arg ChangePlayerProvenEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, changePlayerProvenEmail, arg.Email, arg.ID, arg.ComparedHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearPlayerPasswordResetLock = `-- name: ClearPlayerPasswordResetLock :exec
 UPDATE project_players
 SET password_reset_lifetime_attempts = 0,
@@ -49,18 +78,32 @@ func (q *Queries) ClearPlayerPasswordResetLock(ctx context.Context, id int64) er
 	return err
 }
 
-const clearPlayerVerificationLock = `-- name: ClearPlayerVerificationLock :exec
+const clearUnverifiedPlayerEmail = `-- name: ClearUnverifiedPlayerEmail :execrows
 UPDATE project_players
-SET email_verification_lifetime_attempts = 0,
-    email_verification_locked_until      = NULL
+SET email = NULL
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
+  AND project_id = $1
+  AND email = $2
+  AND email_verified_at IS NULL
+  AND deleted_at IS NULL
 `
 
-// The ClearPlayerPasswordResetLock twin for email verification.
-func (q *Queries) ClearPlayerVerificationLock(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, clearPlayerVerificationLock, id)
-	return err
+type ClearUnverifiedPlayerEmailParams struct {
+	ProjectID int64
+	Email     *string
+}
+
+// Rollout only: the previous release stores a pending address on the player
+// row, and the email unique index counts it. Before a proven email is
+// written, the same address leaves the rows that did not prove it. The
+// password stays (see LinkPlayerProvenEmail). Remove this query when no
+// supported release writes an unverified email.
+func (q *Queries) ClearUnverifiedPlayerEmail(ctx context.Context, arg ClearUnverifiedPlayerEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearUnverifiedPlayerEmail, arg.ProjectID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const completePlayerPasswordReset = `-- name: CompletePlayerPasswordReset :execrows
@@ -173,30 +216,41 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (C
 	return i, err
 }
 
-const deleteUndeliveredEmailPlayer = `-- name: DeleteUndeliveredEmailPlayer :execrows
-DELETE FROM project_players
-WHERE id = $1
-  AND email_verified_at IS NULL
-  AND email_verification_code_hash = $2::bytea
+const createVerifiedEmailPlayer = `-- name: CreateVerifiedEmailPlayer :one
+INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at)
+VALUES (
+    current_setting('app.tenant_id', true)::bigint,
+    $1, $2, $3,
+    $4, now()
+)
+RETURNING id
 `
 
-type DeleteUndeliveredEmailPlayerParams struct {
-	ID               int64
-	ExpectedCodeHash []byte
+type CreateVerifiedEmailPlayerParams struct {
+	ProjectID    int64
+	ExternalID   string
+	Email        *string
+	PasswordHash []byte
 }
 
-// Remove a new email player whose first verification email failed. The code
-// guard keeps a row that a later request changed.
-func (q *Queries) DeleteUndeliveredEmailPlayer(ctx context.Context, arg DeleteUndeliveredEmailPlayerParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteUndeliveredEmailPlayer, arg.ID, arg.ExpectedCodeHash)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// POST /v1/auth/verify with no session: the code proved the address, so the
+// new player has it as a proven email. The per-project email unique index
+// refuses an address that a player has.
+func (q *Queries) CreateVerifiedEmailPlayer(ctx context.Context, arg CreateVerifiedEmailPlayerParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createVerifiedEmailPlayer,
+		arg.ProjectID,
+		arg.ExternalID,
+		arg.Email,
+		arg.PasswordHash,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getPlayerAuthCredentials = `-- name: GetPlayerAuthCredentials :one
-SELECT id, password_hash, email, disabled_at,
+SELECT id, password_hash, disabled_at,
+       (email IS NOT NULL AND email_verified_at IS NOT NULL)::boolean AS has_email,
        (player_account_id IS NOT NULL)::boolean AS has_account
 FROM project_players
 WHERE id = $1
@@ -207,32 +261,33 @@ WHERE id = $1
 type GetPlayerAuthCredentialsRow struct {
 	ID           int64
 	PasswordHash []byte
-	Email        *string
 	DisabledAt   pgtype.Timestamptz
+	HasEmail     bool
 	HasAccount   bool
 }
 
-// Change-password / self-disable / link state read for the authenticated
-// caller.
+// Change-password / self-disable / link / verify state read for the
+// authenticated caller. has_email: a proven email.
 func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPlayerAuthCredentialsRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerAuthCredentials, id)
 	var i GetPlayerAuthCredentialsRow
 	err := row.Scan(
 		&i.ID,
 		&i.PasswordHash,
-		&i.Email,
 		&i.DisabledAt,
+		&i.HasEmail,
 		&i.HasAccount,
 	)
 	return i, err
 }
 
 const getPlayerByEmail = `-- name: GetPlayerByEmail :one
-SELECT id, project_id, password_hash, email_verified_at, session_epoch, session_generation
+SELECT id, project_id, password_hash, session_epoch, session_generation
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
+  AND email_verified_at IS NOT NULL
   AND deleted_at IS NULL
   AND disabled_at IS NULL
   AND unlinked_at IS NULL
@@ -247,7 +302,6 @@ type GetPlayerByEmailRow struct {
 	ID                int64
 	ProjectID         int64
 	PasswordHash      []byte
-	EmailVerifiedAt   pgtype.Timestamptz
 	SessionEpoch      int32
 	SessionGeneration int32
 }
@@ -259,6 +313,9 @@ type GetPlayerByEmailRow struct {
 // session_epoch comes from the same read as the lifecycle filter: a disable
 // that commits later bumps the epoch, so the token minted here is then stale.
 // session_generation does the same for the session: see CreateSession.
+// An email that is not verified is from a release that stored pending
+// addresses on the row. It counts as no email, here and in each lookup by
+// email.
 func (q *Queries) GetPlayerByEmail(ctx context.Context, arg GetPlayerByEmailParams) (GetPlayerByEmailRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerByEmail, arg.ProjectID, arg.Email)
 	var i GetPlayerByEmailRow
@@ -266,7 +323,6 @@ func (q *Queries) GetPlayerByEmail(ctx context.Context, arg GetPlayerByEmailPara
 		&i.ID,
 		&i.ProjectID,
 		&i.PasswordHash,
-		&i.EmailVerifiedAt,
 		&i.SessionEpoch,
 		&i.SessionGeneration,
 	)
@@ -318,13 +374,12 @@ const getPlayerPasswordResetState = `-- name: GetPlayerPasswordResetState :one
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
        password_reset_expires_at, password_reset_attempts,
        password_reset_lifetime_attempts, password_reset_locked_until,
-       password_reset_last_sent_at,
-       (email_verified_at IS NOT NULL)::boolean AS email_verified,
-       (signup_pending AND player_account_id IS NULL)::boolean AS signup_pending
+       password_reset_last_sent_at
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
+  AND email_verified_at IS NOT NULL
   AND deleted_at IS NULL AND disabled_at IS NULL AND unlinked_at IS NULL
 FOR NO KEY UPDATE
 `
@@ -344,18 +399,15 @@ type GetPlayerPasswordResetStateRow struct {
 	PasswordResetLifetimeAttempts int32
 	PasswordResetLockedUntil      pgtype.Timestamptz
 	PasswordResetLastSentAt       pgtype.Timestamptz
-	EmailVerified                 bool
-	SignupPending                 bool
 }
 
 // Reset-request/confirm state read, keyed like login. Filters mirror
-// GetPlayerByEmail: disabled/unlinked players read as unknown, verified or
-// not, so a reset cannot give a disabled or unlinked person a new player. An
-// unverified row is included: the reset code proves the address, and confirm
-// then gives the address to its owner (claimProvenEmail) and never sets a
-// password on a row that another player's session holds.
-// Row lock: as in GetPlayerVerificationState, so a code is never stored for
-// an address it was not mailed to.
+// GetPlayerByEmail: proven emails only, and disabled/unlinked players read as
+// unknown.
+// Row lock: it keeps the email fixed until the caller commits, so a code is
+// never stored for an address it was not mailed to. NO KEY: it blocks every
+// UPDATE of the row but not the foreign-key lock of a session insert, which
+// would deadlock a refresh with reset confirm.
 func (q *Queries) GetPlayerPasswordResetState(ctx context.Context, arg GetPlayerPasswordResetStateParams) (GetPlayerPasswordResetStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerPasswordResetState, arg.ProjectID, arg.Email)
 	var i GetPlayerPasswordResetStateRow
@@ -369,8 +421,6 @@ func (q *Queries) GetPlayerPasswordResetState(ctx context.Context, arg GetPlayer
 		&i.PasswordResetLifetimeAttempts,
 		&i.PasswordResetLockedUntil,
 		&i.PasswordResetLastSentAt,
-		&i.EmailVerified,
-		&i.SignupPending,
 	)
 	return i, err
 }
@@ -381,6 +431,7 @@ FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND email = $2
+  AND email_verified_at IS NOT NULL
   AND deleted_at IS NULL
   AND delete_requested_at IS NOT NULL
 `
@@ -410,70 +461,6 @@ func (q *Queries) GetPlayerPendingDeleteByEmail(ctx context.Context, arg GetPlay
 		&i.PasswordHash,
 		&i.DeleteRequestedAt,
 		&i.DeleteRequestedByAdmin,
-	)
-	return i, err
-}
-
-const getPlayerVerificationState = `-- name: GetPlayerVerificationState :one
-SELECT
-    id,
-    password_hash,
-    (signup_pending AND player_account_id IS NULL)::boolean AS signup_pending,
-    email_verified_at,
-    email_verification_code_hash,
-    email_verification_salt,
-    email_verification_expires_at,
-    email_verification_attempts,
-    email_verification_lifetime_attempts,
-    email_verification_locked_until,
-    email_verification_last_sent_at
-FROM project_players
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $1
-  AND email = $2
-  AND deleted_at IS NULL
-FOR NO KEY UPDATE
-`
-
-type GetPlayerVerificationStateParams struct {
-	ProjectID int64
-	Email     *string
-}
-
-type GetPlayerVerificationStateRow struct {
-	ID                                int64
-	PasswordHash                      []byte
-	SignupPending                     bool
-	EmailVerifiedAt                   pgtype.Timestamptz
-	EmailVerificationCodeHash         []byte
-	EmailVerificationSalt             []byte
-	EmailVerificationExpiresAt        pgtype.Timestamptz
-	EmailVerificationAttempts         int32
-	EmailVerificationLifetimeAttempts int32
-	EmailVerificationLockedUntil      pgtype.Timestamptz
-	EmailVerificationLastSentAt       pgtype.Timestamptz
-}
-
-// verify compares password_hash unless signup_pending is set. The row lock
-// keeps the email fixed until the caller commits: the writes that follow are
-// keyed by id, so a parallel email change must not land between them.
-// NO KEY: it blocks every UPDATE of the row but not the foreign-key lock of
-// a session insert, which would deadlock a refresh with reset confirm.
-func (q *Queries) GetPlayerVerificationState(ctx context.Context, arg GetPlayerVerificationStateParams) (GetPlayerVerificationStateRow, error) {
-	row := q.db.QueryRow(ctx, getPlayerVerificationState, arg.ProjectID, arg.Email)
-	var i GetPlayerVerificationStateRow
-	err := row.Scan(
-		&i.ID,
-		&i.PasswordHash,
-		&i.SignupPending,
-		&i.EmailVerifiedAt,
-		&i.EmailVerificationCodeHash,
-		&i.EmailVerificationSalt,
-		&i.EmailVerificationExpiresAt,
-		&i.EmailVerificationAttempts,
-		&i.EmailVerificationLifetimeAttempts,
-		&i.EmailVerificationLockedUntil,
-		&i.EmailVerificationLastSentAt,
 	)
 	return i, err
 }
@@ -542,49 +529,33 @@ func (q *Queries) GetTenantCustomTokenPublicKey(ctx context.Context) (string, er
 	return custom_token_public_key, err
 }
 
-const linkPlayerEmailCredentials = `-- name: LinkPlayerEmailCredentials :execrows
+const linkPlayerProvenEmail = `-- name: LinkPlayerProvenEmail :execrows
 UPDATE project_players
 SET email = $1,
-    signup_pending = false,
-    password_reset_code_hash = NULL,
+    email_verified_at = now(),
     password_hash = $2,
-    email_verification_code_hash = $3,
-    email_verification_salt = $4,
-    email_verification_expires_at = $5,
-    email_verification_last_sent_at = now()
-WHERE id = $6
+    password_reset_code_hash = NULL
+WHERE id = $3
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
-  AND email IS NULL
+  AND (email IS NULL OR email_verified_at IS NULL)
   AND password_hash IS NULL
   AND player_account_id IS NULL
 `
 
-type LinkPlayerEmailCredentialsParams struct {
-	Email                      *string
-	PasswordHash               []byte
-	EmailVerificationCodeHash  []byte
-	EmailVerificationSalt      []byte
-	EmailVerificationExpiresAt pgtype.Timestamptz
-	ID                         int64
+type LinkPlayerProvenEmailParams struct {
+	Email        *string
+	PasswordHash []byte
+	ID           int64
 }
 
-// POST /v1/auth/link: attach email + password sign-in to a player that has
-// never had any, minting the verification challenge in the same write. 0 rows
-// means the player has an owner already: an email, a password (a row keeps it
-// when DetachUnverifiedPlayerEmail takes its email), or an account. A session
-// alone must not set credentials there; that player sets an email in the
-// profile and verifies it with the password. The per-project email unique
-// index rejects an address another player uses.
-func (q *Queries) LinkPlayerEmailCredentials(ctx context.Context, arg LinkPlayerEmailCredentialsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, linkPlayerEmailCredentials,
-		arg.Email,
-		arg.PasswordHash,
-		arg.EmailVerificationCodeHash,
-		arg.EmailVerificationSalt,
-		arg.EmailVerificationExpiresAt,
-		arg.ID,
-	)
+// POST /v1/auth/verify with the session of a player that has no password:
+// the proven email and this password become its sign-in. 0 rows means the
+// player has an owner already: an email, a password or an account. A session
+// alone must not set credentials there. The guard is in the write, because
+// the caller's read took no lock. An unverified email counts as no email.
+func (q *Queries) LinkPlayerProvenEmail(ctx context.Context, arg LinkPlayerProvenEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, linkPlayerProvenEmail, arg.Email, arg.PasswordHash, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -641,52 +612,6 @@ type LockPlayerPasswordResetParams struct {
 
 func (q *Queries) LockPlayerPasswordReset(ctx context.Context, arg LockPlayerPasswordResetParams) error {
 	_, err := q.db.Exec(ctx, lockPlayerPasswordReset, arg.LockedUntil, arg.ID)
-	return err
-}
-
-const lockPlayerVerification = `-- name: LockPlayerVerification :exec
-UPDATE project_players
-SET email_verification_locked_until = $1::timestamptz
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $2
-`
-
-type LockPlayerVerificationParams struct {
-	LockedUntil pgtype.Timestamptz
-	ID          int64
-}
-
-func (q *Queries) LockPlayerVerification(ctx context.Context, arg LockPlayerVerificationParams) error {
-	_, err := q.db.Exec(ctx, lockPlayerVerification, arg.LockedUntil, arg.ID)
-	return err
-}
-
-const markPlayerVerified = `-- name: MarkPlayerVerified :exec
-UPDATE project_players
-SET email_verified_at                    = now(),
-    signup_pending                       = false,
-    password_hash                        = COALESCE($1::bytea, password_hash),
-    email_verification_code_hash         = NULL,
-    email_verification_salt              = NULL,
-    email_verification_expires_at        = NULL,
-    email_verification_attempts          = 0,
-    email_verification_lifetime_attempts = 0,
-    email_verification_locked_until      = NULL
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $2
-`
-
-type MarkPlayerVerifiedParams struct {
-	PasswordHash []byte
-	ID           int64
-}
-
-// A proven verification also restarts the lifetime budget and drops any
-// lockout, mirroring CompletePlayerPasswordReset. password_hash is set for a
-// signup_pending row only: the code is the proof there, so the password sent
-// with it replaces what any earlier signup stored.
-func (q *Queries) MarkPlayerVerified(ctx context.Context, arg MarkPlayerVerifiedParams) error {
-	_, err := q.db.Exec(ctx, markPlayerVerified, arg.PasswordHash, arg.ID)
 	return err
 }
 
@@ -766,35 +691,6 @@ func (q *Queries) ReservePlayerPasswordResetAttempt(ctx context.Context, arg Res
 	row := q.db.QueryRow(ctx, reservePlayerPasswordResetAttempt, arg.ID, arg.MaxAttempts)
 	var i ReservePlayerPasswordResetAttemptRow
 	err := row.Scan(&i.PasswordResetAttempts, &i.PasswordResetLifetimeAttempts)
-	return i, err
-}
-
-const reservePlayerVerifyAttempt = `-- name: ReservePlayerVerifyAttempt :one
-UPDATE project_players
-SET email_verification_attempts = email_verification_attempts + 1,
-    email_verification_lifetime_attempts = email_verification_lifetime_attempts + 1
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
-  AND email_verification_attempts < $2::int
-RETURNING email_verification_attempts, email_verification_lifetime_attempts
-`
-
-type ReservePlayerVerifyAttemptParams struct {
-	ID          int64
-	MaxAttempts int32
-}
-
-type ReservePlayerVerifyAttemptRow struct {
-	EmailVerificationAttempts         int32
-	EmailVerificationLifetimeAttempts int32
-}
-
-// Atomic check-and-bump (see ReserveControlPanelVerifyAttempt for the
-// TOCTOU explanation). Returns 0 rows when already at cap.
-func (q *Queries) ReservePlayerVerifyAttempt(ctx context.Context, arg ReservePlayerVerifyAttemptParams) (ReservePlayerVerifyAttemptRow, error) {
-	row := q.db.QueryRow(ctx, reservePlayerVerifyAttempt, arg.ID, arg.MaxAttempts)
-	var i ReservePlayerVerifyAttemptRow
-	err := row.Scan(&i.EmailVerificationAttempts, &i.EmailVerificationLifetimeAttempts)
 	return i, err
 }
 
@@ -923,37 +819,6 @@ func (q *Queries) SetPlayerPasswordResetChallenge(ctx context.Context, arg SetPl
 	return err
 }
 
-const setPlayerVerificationCode = `-- name: SetPlayerVerificationCode :exec
-UPDATE project_players
-SET email_verification_code_hash    = $3,
-    email_verification_salt         = $4,
-    email_verification_expires_at   = $5,
-    email_verification_attempts     = 0,
-    email_verification_last_sent_at = now()
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $1
-  AND id = $2
-`
-
-type SetPlayerVerificationCodeParams struct {
-	ProjectID                  int64
-	ID                         int64
-	EmailVerificationCodeHash  []byte
-	EmailVerificationSalt      []byte
-	EmailVerificationExpiresAt pgtype.Timestamptz
-}
-
-func (q *Queries) SetPlayerVerificationCode(ctx context.Context, arg SetPlayerVerificationCodeParams) error {
-	_, err := q.db.Exec(ctx, setPlayerVerificationCode,
-		arg.ProjectID,
-		arg.ID,
-		arg.EmailVerificationCodeHash,
-		arg.EmailVerificationSalt,
-		arg.EmailVerificationExpiresAt,
-	)
-	return err
-}
-
 const updatePlayerPassword = `-- name: UpdatePlayerPassword :execrows
 UPDATE project_players
 SET password_hash = $1
@@ -1020,72 +885,5 @@ func (q *Queries) UpsertPlayerByExternalID(ctx context.Context, arg UpsertPlayer
 		&i.SessionGeneration,
 		&i.Blocked,
 	)
-	return i, err
-}
-
-const upsertUnverifiedEmailPlayer = `-- name: UpsertUnverifiedEmailPlayer :one
-INSERT INTO project_players (
-    tenant_id, project_id, external_id, email, password_hash,
-    email_verification_code_hash, email_verification_salt,
-    email_verification_expires_at, email_verification_last_sent_at,
-    signup_pending
-)
-VALUES (
-    current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3,
-    $4, $5,
-    $6,
-    $7, now(), true
-)
-ON CONFLICT (tenant_id, project_id, email) WHERE email IS NOT NULL AND deleted_at IS NULL
-DO UPDATE SET
-    email_verification_code_hash    = EXCLUDED.email_verification_code_hash,
-    email_verification_salt         = EXCLUDED.email_verification_salt,
-    email_verification_expires_at   = EXCLUDED.email_verification_expires_at,
-    email_verification_attempts     = 0,
-    email_verification_last_sent_at = now()
-WHERE project_players.signup_pending
-  AND project_players.player_account_id IS NULL
-  AND project_players.email_verified_at IS NULL
-  AND (project_players.email_verification_last_sent_at IS NULL
-       OR project_players.email_verification_last_sent_at <= $8::timestamptz)
-RETURNING id, (xmax = 0) AS inserted
-`
-
-type UpsertUnverifiedEmailPlayerParams struct {
-	ProjectID                  int64
-	ExternalID                 string
-	Email                      *string
-	PasswordHash               []byte
-	EmailVerificationCodeHash  []byte
-	EmailVerificationSalt      []byte
-	EmailVerificationExpiresAt pgtype.Timestamptz
-	ResendBefore               pgtype.Timestamptz
-}
-
-type UpsertUnverifiedEmailPlayerRow struct {
-	ID       int64
-	Inserted bool
-}
-
-// Create a pending email player, or mint a new code for a pending row that
-// signup itself made, once the cooldown has passed. No row: the address is
-// verified, is pending on a row that has a session (link, profile change), or
-// is inside the cooldown. The password of a pending row is not replaced here;
-// verify sets it (MarkPlayerVerified). player_account_id IS NULL also covers
-// rows from a release that did not keep signup_pending: a verify sets it.
-func (q *Queries) UpsertUnverifiedEmailPlayer(ctx context.Context, arg UpsertUnverifiedEmailPlayerParams) (UpsertUnverifiedEmailPlayerRow, error) {
-	row := q.db.QueryRow(ctx, upsertUnverifiedEmailPlayer,
-		arg.ProjectID,
-		arg.ExternalID,
-		arg.Email,
-		arg.PasswordHash,
-		arg.EmailVerificationCodeHash,
-		arg.EmailVerificationSalt,
-		arg.EmailVerificationExpiresAt,
-		arg.ResendBefore,
-	)
-	var i UpsertUnverifiedEmailPlayerRow
-	err := row.Scan(&i.ID, &i.Inserted)
 	return i, err
 }

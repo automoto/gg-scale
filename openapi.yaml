@@ -3792,7 +3792,7 @@ paths:
         - Authentication
   /v1/auth/link:
     post:
-      description: "The in-client upgrade path for anonymous players: the player id and every save, score, and friend stay untouched. A verification code is emailed; after POST /v1/auth/verify the credentials work on any device, and verification also links the global GG Scale account (unlocking display names and friends). An email another player in the project uses is a 409."
+      description: "The in-client upgrade path for anonymous players: the player id and every save, score, and friend stay untouched. A verification code is emailed and nothing else changes. POST /v1/auth/verify with the code, the password and this player's X-Session-Token then sets the email and the password, and links the global GG Scale account (unlocking display names and friends). A player that has an email, a password or an account is a 409, and so is an email another player in the project has."
       operationId: linkEmail
       requestBody:
         content:
@@ -3917,7 +3917,7 @@ paths:
         - Authentication
   /v1/auth/password-reset:
     post:
-      description: Emails a reset code when the address belongs to a player of the project. Always answers 202 — the response never reveals whether an account exists. Repeat requests inside a one-minute cooldown send nothing. Finish with POST /v1/auth/password-reset/confirm.
+      description: Emails a reset code when the address is the verified email of a player of the project. Always answers 202 — the response never reveals whether an account exists. Repeat requests inside a one-minute cooldown send nothing. Finish with POST /v1/auth/password-reset/confirm.
       operationId: requestPasswordReset
       requestBody:
         content:
@@ -3941,7 +3941,7 @@ paths:
         - Authentication
   /v1/auth/password-reset/confirm:
     post:
-      description: "Sets the new password and revokes every existing session and refresh token for the player. Wrong codes are capped per code and per lifetime; a rejected new password does not consume the code. For an address that is not verified yet, the code proves the address: a pending signup becomes verified, and an address that another player set moves to a new player with this password."
+      description: Sets the new password and revokes every existing session and refresh token for the player. Wrong codes are capped per code and per lifetime; a rejected new password does not consume the code. A verification code is not a reset code.
       operationId: confirmPasswordReset
       requestBody:
         content:
@@ -3992,6 +3992,7 @@ paths:
         - Authentication
   /v1/auth/signup:
     post:
+      description: "Mails a verification code to the address. It creates no player and stores no password: POST /v1/auth/verify with the code creates the player, with the password sent there. Always answers 202 for a valid body. An address that a player has gets a sign-in notice. While a code is live for the address, nothing is sent; POST /v1/auth/verify/resend mails a new code."
       operationId: authSignup
       requestBody:
         content:
@@ -4043,7 +4044,7 @@ paths:
         - Authentication
   /v1/auth/verify:
     post:
-      description: Completes email verification. Send the code from the verification email and the password. After a signup, this password becomes the password of the player. After a link or a profile email change, it must be the password that the player already has. A wrong code and a wrong password get the same 400, and both count against the same attempt limit.
+      description: "Redeems the code from the verification email. The code proves the address; the request says who gets it. With no X-Session-Token it creates a new player with this email and password (a signup: 403 while player signup is disabled or at the registered-player limit). With X-Session-Token the email goes on the signed-in player: a player with no email, no password and no account also gets this password; a player that has a password must send its current password. A session token that is not valid gets 401. A wrong code and a wrong password get the same 400, and both count against the attempt limit of the address."
       operationId: authVerify
       requestBody:
         content:
@@ -4066,12 +4067,14 @@ paths:
           description: Error
       security:
         - PublishableKey: []
+        - PlayerSession: []
+          PublishableKey: []
       summary: Verify an email address with a code
       tags:
         - Authentication
   /v1/auth/verify/resend:
     post:
-      description: Mints a fresh code (replacing the old one) when the address belongs to an unverified player, subject to a one-minute cooldown. Always answers 202. Signing up again with an existing email also answers 202 and sends a sign-in notice instead of a duplicate account.
+      description: Mints a fresh code (replacing the old one) when a verification code is pending for the address (signup, link or profile email change), subject to a one-minute cooldown. Always answers 202.
       operationId: resendVerification
       requestBody:
         content:
@@ -6045,7 +6048,7 @@ paths:
       tags:
         - Player Profiles
     patch:
-      description: Setting display_name requires a linked GG Scale account; an empty string clears it.
+      description: "Setting display_name requires a linked GG Scale account; an empty string clears it. A new email changes nothing at once: a verification code goes to the new address (202), and the profile keeps the current email until POST /v1/auth/verify gets that code with X-Session-Token and the current password. The player must have a password (409 if not), and an email another player has is a 409."
       operationId: patchProfile
       requestBody:
         content:

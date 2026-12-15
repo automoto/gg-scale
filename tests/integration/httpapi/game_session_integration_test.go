@@ -27,7 +27,7 @@ func setPlayerEmail(t *testing.T, c *cluster, id int64, email string) {
 	t.Helper()
 	// bootstrapPool connects as the DB superuser, which bypasses RLS.
 	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET email = $1 WHERE id = $2`, email, id)
+		`UPDATE project_players SET email = $1, email_verified_at = now() WHERE id = $2`, email, id)
 	require.NoError(t, err)
 }
 

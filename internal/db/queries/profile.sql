@@ -9,18 +9,6 @@ WHERE p.id = $1
   AND p.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND p.deleted_at IS NULL;
 
--- name: GetProfileEmailState :one
--- Feeds the PATCH /v1/profile email guard: is the address changing, is it
--- already verified, and when did the last code go out (resend cooldown).
--- has_password: verify needs the password of the player, so a player with
--- none could never verify a new email.
-SELECT email, email_verified_at, email_verification_last_sent_at,
-       (password_hash IS NOT NULL)::boolean AS has_password
-FROM project_players
-WHERE id = $1
-  AND tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL;
-
 -- name: UpdateProfileXuid :exec
 -- Self-set secondary identifier. NULL clears it. The unique partial index
 -- on (project_id, xuid) rejects collisions with a constraint violation.
@@ -30,21 +18,14 @@ WHERE id = sqlc.arg('id')
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL;
 
--- name: UpdateProfileEmail :exec
--- Profile updates are deliberately narrow — only fields explicitly
--- enumerated server-side may change. PATCHing email re-triggers the
--- verify flow (handler clears email_verified_at). A reset code was mailed to
--- the old address, so it must not count for the new one.
+-- name: StampPlayerEmailMint :execrows
+-- One code mail for each player in a minute, for any address (link and
+-- profile email change). Without it one session could mail codes to many
+-- addresses. 0 rows: inside the cooldown.
 UPDATE project_players
-SET email                           = $2,
-    signup_pending                  = false,
-    password_reset_code_hash        = NULL,
-    email_verified_at               = NULL,
-    email_verification_code_hash    = $3,
-    email_verification_salt         = $4,
-    email_verification_expires_at   = $5,
-    email_verification_attempts     = 0,
-    email_verification_last_sent_at = now()
-WHERE id = $1
+SET email_verification_last_sent_at = sqlc.arg(now)::timestamptz
+WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+  AND (email_verification_last_sent_at IS NULL
+       OR email_verification_last_sent_at <= sqlc.arg(sent_before)::timestamptz);

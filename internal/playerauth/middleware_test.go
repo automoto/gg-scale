@@ -259,3 +259,46 @@ func TestMiddleware_returns_500_when_no_tenant_in_context(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
+
+func TestOptional_should_pass_a_request_with_no_session_header_and_no_player(t *testing.T) {
+	var got int64 = -1
+	rr := httptest.NewRecorder()
+
+	playerauth.Optional(newSigner(t), nil)(capturePlayer(&got)).ServeHTTP(rr, reqWithTenant(1))
+
+	assert.Equal(t, []any{http.StatusOK, int64(-1)}, []any{rr.Code, got})
+}
+
+func TestOptional_should_install_the_player_of_a_valid_session(t *testing.T) {
+	signer := newSigner(t)
+	tok, err := signer.Sign(auth.Claims{PlayerID: 42, TenantID: 1, ExpiresAt: time.Now().Add(time.Minute)})
+	require.NoError(t, err)
+	var got int64
+	rr := httptest.NewRecorder()
+	req := reqWithTenant(1)
+	req.Header.Set("X-Session-Token", tok)
+
+	playerauth.Optional(signer, nil)(capturePlayer(&got)).ServeHTTP(rr, req)
+
+	assert.Equal(t, []any{http.StatusOK, int64(42)}, []any{rr.Code, got})
+}
+
+// A session that is refused must not continue as a request with no session.
+func TestOptional_should_answer_401_for_a_session_header_that_is_refused(t *testing.T) {
+	signer := newSigner(t)
+	otherTenant, err := signer.Sign(auth.Claims{PlayerID: 42, TenantID: 2, ExpiresAt: time.Now().Add(time.Minute)})
+	require.NoError(t, err)
+	for name, token := range map[string]string{"empty": "", "malformed": "not-a-token", "other tenant": otherTenant} {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+			rr := httptest.NewRecorder()
+			req := reqWithTenant(1)
+			req.Header.Set("X-Session-Token", token)
+
+			playerauth.Optional(signer, nil)(next).ServeHTTP(rr, req)
+
+			assert.Equal(t, []any{http.StatusUnauthorized, false}, []any{rr.Code, called})
+		})
+	}
+}
