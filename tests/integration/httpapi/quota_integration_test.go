@@ -388,8 +388,12 @@ func TestBranchFollowup_player_quota_caps_all_growth_and_preserves_existing_path
 
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/anonymous", "player-quota", nil)
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(body))
+	// Signup makes no player. The verify that would make one is refused.
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/signup", "player-quota",
 		map[string]string{"email": "signup-at-cap@example.test", "password": "playerpass1"})
+	assert.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "player-quota",
+		map[string]string{"email": "signup-at-cap@example.test", "code": latestVerifyCode(t, rec), "password": "playerpass1"})
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(body))
 	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/custom-token", "player-quota",
 		map[string]string{"token": signCustomToken(t, priv, "custom-new-at-cap")})

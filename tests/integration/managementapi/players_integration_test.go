@@ -22,15 +22,15 @@ const (
 	playerDisplayName = "Ann the Great"
 )
 
-// namedPlayer adds a player with an email and a linked account that has a
-// display name.
+// namedPlayer adds a player with a proven email and a linked account that has
+// a display name.
 func (f *fixture) namedPlayer(projectID int64) int64 {
 	f.t.Helper()
 	return f.scalar(`WITH a AS (
 			INSERT INTO player_accounts (email, password_hash, display_name) VALUES ($2, '\x00'::bytea, $3) RETURNING id
 		)
-		INSERT INTO project_players (tenant_id, project_id, external_id, email, player_account_id)
-		SELECT p.tenant_id, p.id, 'ext-ann', $2, a.id FROM projects p, a WHERE p.id = $1 RETURNING id`,
+		INSERT INTO project_players (tenant_id, project_id, external_id, email, email_verified_at, player_account_id)
+		SELECT p.tenant_id, p.id, 'ext-ann', $2, now(), a.id FROM projects p, a WHERE p.id = $1 RETURNING id`,
 		projectID, playerEmail, playerDisplayName)
 }
 

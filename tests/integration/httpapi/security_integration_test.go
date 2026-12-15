@@ -169,8 +169,8 @@ func TestVerify_wrong_codes_burn_attempts_and_exhaust(t *testing.T) {
 
 	var attempts, lifetime int
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
-		`SELECT email_verification_attempts, email_verification_lifetime_attempts
-		 FROM project_players WHERE email = 'burn@example.com'`).Scan(&attempts, &lifetime))
+		`SELECT attempts, lifetime_attempts
+		 FROM email_challenges WHERE email = 'burn@example.com'`).Scan(&attempts, &lifetime))
 	assert.Equal(t, verifycode.MaxAttempts, attempts,
 		"wrong-code attempts must survive the failed request")
 	assert.Equal(t, verifycode.MaxAttempts, lifetime,
@@ -197,7 +197,7 @@ func TestVerify_correct_code_rejected_once_attempts_exhausted(t *testing.T) {
 	correct := extractVerifyToken(t, rec.Sent[0].Body)
 
 	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET email_verification_attempts = $1
+		`UPDATE email_challenges SET attempts = $1
 		 WHERE email = 'capped@example.com'`, verifycode.MaxAttempts)
 	require.NoError(t, err)
 
@@ -208,8 +208,8 @@ func TestVerify_correct_code_rejected_once_attempts_exhausted(t *testing.T) {
 
 // TestSignup_duplicate_email_is_throttled covers finding #2: a hostile caller
 // must not turn repeated duplicate signups into an email flood against a known
-// address. The first signup's mail starts the cooldown; a duplicate mails a
-// new code only after it.
+// address. While the code of the first signup is live, a duplicate mails
+// nothing; it mails a new code only after that code has expired.
 func TestSignup_duplicate_email_is_throttled(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
@@ -227,13 +227,13 @@ func TestSignup_duplicate_email_is_throttled(t *testing.T) {
 	signup()
 	inCooldown := len(rec.Sent) - initial
 	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET email_verification_last_sent_at = now() - interval '16 minutes' WHERE email = $1`, email)
+		`UPDATE email_challenges SET expires_at = now() - interval '1 minute' WHERE email = $1`, email)
 	require.NoError(t, err)
 	signup()
 	signup()
 
 	assert.Equal(t, []int{0, 1}, []int{inCooldown, len(rec.Sent) - initial - inCooldown},
-		"mails inside the cooldown, then after it")
+		"mails while the code is live, then after it")
 }
 
 // TestRefresh_reuse_of_rotated_token_revokes_all_sessions covers finding #3:

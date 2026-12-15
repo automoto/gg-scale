@@ -12,7 +12,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
@@ -88,7 +87,11 @@ func registerProfileRoutes(api huma.API, d Deps) {
 		Path:        "/v1/profile",
 		Summary:     "Update the caller's email, xuid, or display name",
 		Description: "Setting display_name requires a linked GG Scale account; " +
-			"an empty string clears it.",
+			"an empty string clears it. A new email changes nothing at once: a " +
+			"verification code goes to the new address (202), and the profile " +
+			"keeps the current email until POST /v1/auth/verify gets that code " +
+			"with X-Session-Token and the current password. The player must have " +
+			"a password (409 if not), and an email another player has is a 409.",
 		Tags:          []string{"Player Profiles"},
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusAccepted,
@@ -151,9 +154,33 @@ func profileGet(d Deps) func(context.Context, *struct{}) (*profileGetOutput, err
 var errNoLinkedAccount = errors.New("profile: no linked account")
 
 // errEmailNeedsPassword rejects an email change for a player with no
-// password. Verify needs that password, so the change would drop the current
-// email and leave one that can never be verified.
+// password. Verify needs that password, so the new email could never be
+// verified.
 var errEmailNeedsPassword = errors.New("profile: email change needs a password")
+
+var errEmailTaken = errors.New("profile: another player has the email")
+
+// mintProfileEmail starts an email change: it mints a challenge for the new
+// address. The row keeps its email until verify proves the new one. false:
+// nothing to mail (the address is the player's own proven email, or a code is
+// live for it).
+func mintProfileEmail(ctx context.Context, q *sqlcgen.Queries, projectID, me int64, email string, codeHash, salt []byte, now time.Time) (bool, error) {
+	holder, err := provenEmailPlayer(ctx, q, projectID, email)
+	if err != nil || holder == me {
+		return false, err
+	}
+	creds, err := q.GetPlayerAuthCredentials(ctx, me)
+	if err != nil {
+		return false, err
+	}
+	if len(creds.PasswordHash) == 0 {
+		return false, errEmailNeedsPassword
+	}
+	if holder != 0 {
+		return false, errEmailTaken
+	}
+	return mintEmailChallenge(ctx, q, projectID, email, codeHash, salt, now)
+}
 
 // normalizedDisplayName trims and validates a display_name patch value. Both
 // an absent field and an empty (post-trim) string return nil — the caller
@@ -187,8 +214,8 @@ func normalizedXUID(raw *string) (*string, error) {
 // profilePatch edits email, xuid, and/or display_name. Every field is
 // validated before anything is written, and all writes share one transaction,
 // so a rejected field never leaves another field committed. A new email
-// triggers a verification round-trip (clears email_verified_at, mints a new
-// verification token, sends mail) and returns 202; changes without an email
+// only mints a verification code and mails it (202): the row keeps its email
+// until POST /v1/auth/verify proves the new one. Changes that mail nothing
 // return 204.
 func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePatchOutput, error) {
 	return func(ctx context.Context, in *profilePatchInput) (*profilePatchOutput, error) {
@@ -216,7 +243,11 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		now := apiNow(d)
 		var code string
 		var codeHash, salt []byte
+		var projectID int64
 		if req.Email != nil {
+			if projectID, _, err = pinnedProject(ctx); err != nil {
+				return nil, err
+			}
 			if code, err = verifycode.GenerateCode(); err != nil {
 				return nil, serverError(ctx, "profile patch: code", err)
 			}
@@ -231,6 +262,14 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		emailSent := false
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
+			// The mint is the first write: verify takes the challenge and then
+			// the player row, and the two must take them in the same order.
+			if req.Email != nil {
+				var qerr error
+				if emailSent, qerr = mintProfileEmail(ctx, q, projectID, me, *req.Email, codeHash, salt, now); qerr != nil {
+					return qerr
+				}
+			}
 			if req.DisplayName != nil {
 				acc, qerr := q.GetPlayerLinkedAccountID(ctx, me)
 				if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
@@ -257,39 +296,6 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 					return qerr
 				}
 			}
-			if req.Email != nil {
-				st, qerr := q.GetProfileEmailState(ctx, me)
-				if qerr != nil {
-					return qerr
-				}
-				unchanged := st.Email != nil && *st.Email == *req.Email
-				// Skip the write+send when the address is unchanged and already
-				// verified (pure no-op), or when the per-recipient resend
-				// cooldown has not elapsed. The cooldown bounds this path to one
-				// mail per player per window regardless of the target address,
-				// closing the verification-email bombing vector; the
-				// changed-address check avoids a pointless resend.
-				if unchanged && st.EmailVerifiedAt.Valid {
-					return nil
-				}
-				if !st.HasPassword {
-					return errEmailNeedsPassword
-				}
-				if st.EmailVerificationLastSentAt.Valid &&
-					!verifycode.CanResend(st.EmailVerificationLastSentAt.Time, now) {
-					return nil
-				}
-				if qerr := q.UpdateProfileEmail(ctx, sqlcgen.UpdateProfileEmailParams{
-					ID:                         me,
-					Email:                      req.Email,
-					EmailVerificationCodeHash:  codeHash,
-					EmailVerificationSalt:      salt,
-					EmailVerificationExpiresAt: pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true},
-				}); qerr != nil {
-					return qerr
-				}
-				emailSent = true
-			}
 			return nil
 		})
 		switch {
@@ -297,7 +303,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 			return nil, huma.Error409Conflict("this player has no password, so it cannot verify a new email; a player with no email adds one with POST /v1/auth/link")
 		case errors.Is(err, errNoLinkedAccount):
 			return nil, huma.Error403Forbidden("link a GG Scale account to set a display name")
-		case webutil.UniqueViolationConstraint(err) == "project_players_email_uniq":
+		case errors.Is(err, errEmailTaken):
 			return nil, huma.Error409Conflict("email already in use")
 		case webutil.IsUniqueViolation(err):
 			return nil, huma.Error409Conflict("xuid already in use")

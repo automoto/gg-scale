@@ -1,9 +1,11 @@
 -- name: GetPlayerIDByEmail :one
--- Resolves an invite recipient by email within the caller's project.
+-- The player that has this proven email in the project: a game invite
+-- recipient, and the "address is taken" check of signup, link and profile.
 SELECT id FROM project_players
 WHERE tenant_id  = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg('project_id')
   AND email      = sqlc.arg('email')
+  AND email_verified_at IS NOT NULL
   AND deleted_at IS NULL;
 
 -- name: CreateGameInvite :one

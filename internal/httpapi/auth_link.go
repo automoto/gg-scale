@@ -3,20 +3,15 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
-	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/playerauth"
-	"github.com/automoto/gg-scale/internal/verifycode"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
 
@@ -29,10 +24,7 @@ const (
 	steamExternalIDPrefix = "steam:"
 )
 
-var (
-	errAlreadyHasCredentials = errors.New("auth link: player already has credentials")
-	errIdentityChanged       = errors.New("auth link: identity changed concurrently")
-)
+var errIdentityChanged = errors.New("auth link: identity changed concurrently")
 
 type linkEmailRequest struct {
 	Email    string `json:"email,omitempty" example:"player@example.com"`
@@ -55,10 +47,12 @@ func registerAuthLinkRoutes(api huma.API, d Deps) {
 		Summary:     "Attach email + password sign-in to the calling player",
 		Description: "The in-client upgrade path for anonymous players: the player id " +
 			"and every save, score, and friend stay untouched. A verification code " +
-			"is emailed; after POST /v1/auth/verify the credentials work on any " +
-			"device, and verification also links the global GG Scale account " +
-			"(unlocking display names and friends). An email another player in the " +
-			"project uses is a 409.",
+			"is emailed and nothing else changes. POST /v1/auth/verify with the " +
+			"code, the password and this player's X-Session-Token then sets the " +
+			"email and the password, and links the global GG Scale account " +
+			"(unlocking display names and friends). A player that has an email, " +
+			"a password or an account is a 409, and so is an email another " +
+			"player in the project has.",
 		Tags:          []string{"Authentication"},
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusAccepted,
@@ -85,6 +79,8 @@ func registerAuthLinkSteam(api huma.API, d Deps) {
 	}, authLinkSteam(d))
 }
 
+// authLinkEmail only mints a challenge for the address. The player gets the
+// email and a password in verify, with its session.
 func authLinkEmail(d Deps) func(context.Context, *linkEmailInput) (*struct{}, error) {
 	return func(ctx context.Context, in *linkEmailInput) (*struct{}, error) {
 		me, ok := playerauth.IDFromContext(ctx)
@@ -97,68 +93,29 @@ func authLinkEmail(d Deps) func(context.Context, *linkEmailInput) (*struct{}, er
 		if !validPassword(in.Body.Password) {
 			return nil, huma.Error400BadRequest("password must be 8–72 characters")
 		}
+		projectID, _, err := pinnedProject(ctx)
+		if err != nil {
+			return nil, err
+		}
 
-		// Cheap conflict check before the expensive hash: a repeat call on an
-		// already-credentialed player must not burn bcrypt work. The UPDATE's
-		// email IS NULL guard below stays authoritative under concurrency.
+		// A player that has an owner gets no code: verify would refuse it
+		// (LinkPlayerProvenEmail has the same guard).
 		creds, err := playerCredentials(ctx, d, me)
 		if err != nil {
 			return nil, serverError(ctx, "auth link: read", err)
 		}
-		if creds.Email != nil || len(creds.PasswordHash) > 0 || creds.HasAccount {
+		if creds.HasEmail || len(creds.PasswordHash) > 0 || creds.HasAccount {
 			return nil, huma.Error409Conflict("player already has sign-in credentials")
 		}
 
-		hash, err := bcrypt.GenerateFromPassword([]byte(in.Body.Password), bcryptCost)
+		holder, err := mintUnlessProven(ctx, d, projectID, in.Body.Email)
 		if err != nil {
-			return nil, serverError(ctx, "auth link: hash", err)
-		}
-		code, err := verifycode.GenerateCode()
-		if err != nil {
-			return nil, serverError(ctx, "auth link: code", err)
-		}
-		salt, err := verifycode.NewSalt()
-		if err != nil {
-			return nil, serverError(ctx, "auth link: salt", err)
-		}
-		now := apiNow(d)
-		email := in.Body.Email
-
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			rows, qerr := sqlcgen.New(tx).LinkPlayerEmailCredentials(ctx, sqlcgen.LinkPlayerEmailCredentialsParams{
-				Email:                      &email,
-				PasswordHash:               hash,
-				EmailVerificationCodeHash:  verifycode.HashCode(d.EmailVerifySigningKey, salt, code),
-				EmailVerificationSalt:      salt,
-				EmailVerificationExpiresAt: pgtype.Timestamptz{Time: now.Add(verifycode.CodeTTL), Valid: true},
-				ID:                         me,
-			})
-			if qerr != nil {
-				return qerr
-			}
-			if rows == 0 {
-				return errAlreadyHasCredentials
-			}
-			return auditlog.Write(ctx, tx, me, "auth.link_email", "", nil)
-		})
-		switch {
-		case errors.Is(err, errAlreadyHasCredentials):
-			return nil, huma.Error409Conflict("player already has sign-in credentials")
-		case webutil.IsUniqueViolation(err):
-			// The plan wants a clear error here (unlike signup's opaque 202):
-			// the caller is an authenticated, rate-limited player, not an
-			// anonymous prober.
-			return nil, huma.Error409Conflict("email already in use by another player")
-		case err != nil:
 			return nil, serverError(ctx, "auth link: tx", err)
 		}
-
-		if d.Mailer != nil {
-			_ = d.Mailer.Send(ctx, mailer.Message{
-				From: d.MailFrom, To: []string{email},
-				Subject: mailerVerifySubject,
-				Body:    fmt.Sprintf(mailerVerifyBodyTmpl, code),
-			})
+		if holder != 0 {
+			// A clear error here (unlike signup's opaque 202): the caller is
+			// an authenticated, rate-limited player, not an anonymous prober.
+			return nil, huma.Error409Conflict("email already in use by another player")
 		}
 		return nil, nil
 	}

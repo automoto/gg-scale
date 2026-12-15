@@ -220,34 +220,26 @@ func TestPasswordReset_request_cooldown_sends_one_mail(t *testing.T) {
 
 // ── profile email change (verification-mail throttle) ───────────────────────
 
-func TestProfileEmailChange_cooldown_bounds_verification_mail(t *testing.T) {
+// The mail throttle of an email change is for the address: one address gets
+// one code while that code is live. There is no limit for each player any
+// more, because a pending address has no owner.
+func TestProfileEmailChange_should_mail_one_code_to_an_address_while_the_code_is_live(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
 	srv, rec := newFullStackServer(t, c)
 
 	sess := signupVerifiedPlayer(t, srv.URL, "pw", rec, "changer@example.com", "password1")
-
-	// Clear the signup-era send timestamp so the first change is eligible.
-	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET email_verification_last_sent_at = now() - interval '2 minutes' WHERE id = $1`,
-		sess.PlayerID)
-	require.NoError(t, err)
 	before := len(rec.Sent)
 
-	// Changing to a new address sends exactly one verification mail.
-	resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "pw", sess.AccessToken,
-		map[string]string{"email": "victim@example.com"})
-	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
-
-	// Rapid repeats to attacker-chosen addresses are throttled: the
-	// per-recipient cooldown sends nothing more within the window, so a player
-	// can't turn PATCH /v1/profile into a verification-mail cannon.
-	for _, target := range []string{"victim@example.com", "victim2@example.com", "victim3@example.com"} {
-		resp, _ = authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "pw", sess.AccessToken,
-			map[string]string{"email": target})
-		assert.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, resp.StatusCode)
+	var got []int
+	for range 3 {
+		resp, _ := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "pw", sess.AccessToken,
+			map[string]string{"email": "victim@example.com"})
+		got = append(got, resp.StatusCode)
 	}
-	assert.Equal(t, before+1, len(rec.Sent), "cooldown bounds profile-email verification to one send per window")
+
+	assert.Equal(t, []int{http.StatusAccepted, http.StatusNoContent, http.StatusNoContent}, got)
+	assert.Equal(t, before+1, len(rec.Sent))
 }
 
 func TestProfileEmailChange_unchanged_verified_sends_nothing(t *testing.T) {
@@ -284,7 +276,7 @@ func TestVerifyResend_fresh_code_replaces_the_old_one(t *testing.T) {
 	require.Len(t, rec.Sent, 1, "resend inside the cooldown must not mail")
 
 	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET email_verification_last_sent_at = now() - interval '2 minutes'
+		`UPDATE email_challenges SET last_sent_at = now() - interval '2 minutes'
 		 WHERE email = 'resend@example.com'`)
 	require.NoError(t, err)
 	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify/resend", "pw",
@@ -706,24 +698,4 @@ func TestPasswordResetConfirm_should_not_deadlock_with_a_refresh(t *testing.T) {
 
 	assert.NoError(t, <-errs)
 	assert.NoError(t, <-errs)
-}
-
-func TestVerify_row_lock_should_not_block_a_session_insert(t *testing.T) {
-	c := startCluster(t)
-	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "race")
-	srv, rec := newFullStackServer(t, c)
-	email := "verify-lock@example.com"
-	sess := signupVerifiedPlayer(t, srv.URL, "race", rec, email, "oldpassword")
-	ctx := context.Background()
-
-	verify := tenantTx(t, c, tenantID)
-	_, err := sqlcgen.New(verify).GetPlayerVerificationState(ctx, sqlcgen.GetPlayerVerificationStateParams{ProjectID: projectID, Email: &email})
-	require.NoError(t, err)
-	insert := tenantTx(t, c, tenantID)
-	_, err = insert.Exec(ctx, "SET LOCAL lock_timeout = '2s'")
-	require.NoError(t, err)
-
-	_, err = sqlcgen.New(insert).CreateSession(ctx, sessionParams(projectID, sess.PlayerID, "other-device"))
-
-	assert.NoError(t, err)
 }

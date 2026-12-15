@@ -257,11 +257,11 @@ func TestLogin_before_verification_is_denied(t *testing.T) {
 		map[string]string{"email": "unverified@example.com", "password": "supersecret"})
 	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
-	// No verify step: the account exists with the correct password but an
-	// unverified email, so login must be refused rather than minting a session.
+	// No verify step: signup made no player, so login gets the same answer as
+	// for an unknown address.
 	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
 		map[string]string{"email": "unverified@example.com", "password": "supersecret"})
-	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(body))
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(body))
 }
 
 func TestSignup_responds_uniformly_on_duplicate(t *testing.T) {

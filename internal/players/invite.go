@@ -138,6 +138,13 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(row.TenantID, 10)); err != nil {
 			return err
 		}
+		// Rollout: the invite proves the address, so it leaves the rows of the
+		// previous release that did not prove it (ClearUnverifiedPlayerEmail).
+		if _, err := q.ClearUnverifiedPlayerEmail(r.Context(), sqlcgen.ClearUnverifiedPlayerEmailParams{
+			ProjectID: projectID, Email: &row.Email,
+		}); err != nil {
+			return err
+		}
 		if row.ProjectPlayerID != 0 {
 			// Admin "link player" invite: bind the proven email + account onto
 			// the exact target row instead of find-or-create-by-email. A unique
@@ -208,34 +215,15 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case eerr == nil:
+			// A row has an email only after proof, so this is the invitee's
+			// player.
 			if existing.PlayerAccountID.Valid && existing.PlayerAccountID != accountID {
 				return errInvitePlayerExists
 			}
-			if existing.EmailVerified || existing.PlayerAccountID.Valid {
-				// A proven email, or already this account's player.
-				if lerr := q.LinkPlayerToAccount(r.Context(), sqlcgen.LinkPlayerToAccountParams{
-					ID: existing.ID, PlayerAccountID: accountID,
-				}); lerr != nil {
-					return lerr
-				}
-				break
-			}
-			// Nobody proved this email: any session can set it through
-			// /v1/auth/link. Linking the row would give that session a player
-			// of the invitee's account, so the invitee gets a fresh player.
-			// A fresh player would lift the disable of that row.
-			if existing.Disabled {
-				return errInvitePlayerExists
-			}
-			n, derr := q.DetachUnverifiedPlayerEmail(r.Context(), existing.ID)
-			if derr != nil {
-				return derr
-			}
-			if n == 0 {
-				return errInvitePlayerExists
-			}
-			if cerr := createPlayer(); cerr != nil {
-				return cerr
+			if lerr := q.LinkPlayerToAccount(r.Context(), sqlcgen.LinkPlayerToAccountParams{
+				ID: existing.ID, PlayerAccountID: accountID,
+			}); lerr != nil {
+				return lerr
 			}
 		case errors.Is(eerr, pgx.ErrNoRows):
 			if cerr := createPlayer(); cerr != nil {

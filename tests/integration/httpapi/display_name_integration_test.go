@@ -310,16 +310,18 @@ func TestProfile_email_conflict_is_labeled_email(t *testing.T) {
 	seedTenantWithAPIKey(t, c.bootstrapPool, 2, "dn")
 	srv := newServerForCluster(t, c)
 
-	tokA, _ := anonymousLoginWithID(t, srv.URL, "dn")
-	resp, body := linkEmail(t, srv.URL, "dn", tokA, "claimed@example.com", "first-password-1")
-	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	// Player A has the address as a proven email.
+	_, idA := anonymousLoginWithID(t, srv.URL, "dn")
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET email = 'claimed@example.com', email_verified_at = now() WHERE id = $1`, idA)
+	require.NoError(t, err)
 
 	// A profile email change needs a player that has a password.
 	tokB, idB := anonymousLoginWithID(t, srv.URL, "dn")
-	_, err := c.bootstrapPool.Exec(context.Background(),
+	_, err = c.bootstrapPool.Exec(context.Background(),
 		`UPDATE project_players SET password_hash = '\x01' WHERE id = $1`, idB)
 	require.NoError(t, err)
-	resp, body = authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "dn", tokB,
+	resp, body := authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "dn", tokB,
 		map[string]string{"email": "claimed@example.com"})
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, string(body))
 	assert.Contains(t, string(body), "email already in use")
