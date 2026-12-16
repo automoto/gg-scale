@@ -9,6 +9,8 @@ commit, a lease that ends while a call is open.
 
 This directory has three models of gg-scale protocols. Each model follows the
 Go and SQL code step by step and names the function that each step comes from.
+`WORKFLOW.md` gives the steps to model another protocol, and `template.qnt`
+is a small model to start from.
 
 | Model | Code | Scope |
 | --- | --- | --- |

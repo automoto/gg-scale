@@ -15,7 +15,11 @@ FILTER="${1:-}"
 # "ok": the invariants hold in every reachable state of the model.
 # "violation": the checker must find a counterexample. These lines record the
 # open findings of README.md and the design decisions that it lists.
+# template.qnt is the example of WORKFLOW.md, not a model of the server.
 CHECKS='
+template.qnt|template_current|ok|storeUnderLimit
+template.qnt|template_current|violation|storeMatchesWorkerAfterGoodCall
+template.qnt|template_fixed|ok|storeUnderLimit storeMatchesWorkerAfterGoodCall
 connection_cap.qnt|connection_cap_current|ok|noFaultNoOverAdmission emergencyBounded
 connection_cap.qnt|connection_cap_current|violation|leaseCoversLocalGrant
 connection_cap.qnt|connection_cap_current|violation|storeKnowsHoldersAfterHeal

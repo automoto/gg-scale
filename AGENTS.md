@@ -43,6 +43,12 @@
 - Frontend (control panel and player UI): self-hosted assets only. No CDN, no Tailwind or Alpine, no inline `<script>` or `<style>`. One exception: when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set, the four public forms that mail a typed address and the two login forms load the Cloudflare Turnstile script (`webassets.TurnstileWidget`, CSP opened by `webutil.AllowTurnstile` on those routes only).
 - After completing a task, update the planning document that tracks it so completed work is marked done.
 
+## Formal Models
+
+- `specs/quint` has Quint models of the connection cap, player sessions, and the matchmaker. `make quint` checks them (about 4 minutes, needs Node.js and Java 17 or later).
+- When you change a function that a model names, change the model in the same pull request.
+- To model another protocol, follow `specs/quint/WORKFLOW.md`.
+
 ## Cloud Agent Environment
 
 - `.cursor/Dockerfile` provides pinned Go, Docker Engine/CLI, and `golangci-lint` versions plus Compose. It configures the `fuse-overlayfs` storage driver and Docker access for the Cloud Agent user.
