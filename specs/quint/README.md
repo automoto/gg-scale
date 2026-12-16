@@ -24,7 +24,7 @@ make quint
 
 This runs `specs/quint/check.sh`. It needs Node.js and Java 17 or later. The
 first run downloads Quint 0.35.0 and the Apalache distribution, which contains
-the TLC model checker. A full run takes about 6 minutes on 4 cores.
+the TLC model checker. A full run takes about 4 minutes on 4 cores.
 `./check.sh matchmaker` runs only the modules whose name contains that word.
 
 Each line of `check.sh` has an expected result. `ok` means that TLC visited
