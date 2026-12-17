@@ -3712,7 +3712,7 @@ paths:
         - Authentication
   /v1/auth/custom-token:
     post:
-      description: "The developer's backend signs a short-lived JWT (EdDSA or RS256, aud \"ggscale-custom-token\", required exp, an external_id claim) with its private key; GG Scale verifies it against the public key configured in the control panel and signs the player in, creating the player on first sign-in. A new external_id must not start with steam:, or be anon_ or user_ followed by 32 hex characters (400): those are the identities that Steam and GG Scale make."
+      description: "The developer's backend signs a short-lived JWT (EdDSA or RS256, aud \"ggscale-custom-token\", required exp, an external_id claim) with its private key; GG Scale verifies it against the public key configured in the control panel and signs the player in, creating the player on first sign-in. A new external_id must not start with steam:, or be anon_ or user_ followed by 32 hex characters (400): those are the identities that Steam and GG Scale make. A token opens only a custom-token player: the external_id of a Steam, anonymous, or email player is a 403."
       operationId: authCustomToken
       requestBody:
         content:
@@ -4042,7 +4042,7 @@ paths:
         - Authentication
   /v1/auth/steam:
     post:
-      description: Verifies a Steamworks session ticket with Valve and signs the player in, creating the player on first sign-in. Obtain the ticket with ISteamUser::GetAuthTicketForWebApi("ggscale") and hex-encode it. Requires the project's Steam credentials to be configured in the control panel. 401 means Valve rejected the ticket (fetch a fresh one); 502 means Valve was unreachable (retry with backoff).
+      description: "Verifies a Steamworks session ticket with Valve and signs the player in, creating the player on first sign-in. Obtain the ticket with ISteamUser::GetAuthTicketForWebApi(\"ggscale\") and hex-encode it. Requires the project's Steam credentials to be configured in the control panel. 401 means Valve rejected the ticket (fetch a fresh one); 502 means Valve was unreachable (retry with backoff). A ticket opens only a Steam player: 403 when a custom-token player from before the reserved ids holds this steam: id."
       operationId: authSteam
       requestBody:
         content:

@@ -38,7 +38,8 @@ func registerAuthSteam(api huma.API, d Deps) {
 			"and hex-encode it. Requires the project's Steam credentials to be " +
 			"configured in the control panel. 401 means Valve rejected the " +
 			"ticket (fetch a fresh one); 502 means Valve was unreachable (retry " +
-			"with backoff).",
+			"with backoff). A ticket opens only a Steam player: 403 when a " +
+			"custom-token player from before the reserved ids holds this steam: id.",
 		Tags:     []string{"Authentication"},
 		Security: apiKeySecurity,
 	}, authSteam(d))
@@ -117,6 +118,8 @@ func authSteam(d Deps) func(context.Context, *steamAuthInput) (*sessionOutput, e
 			return err
 		})
 		switch {
+		case errors.Is(err, errIdentityKindMismatch):
+			return nil, huma.Error403Forbidden("the player with this steam id does not sign in with steam")
 		case errors.Is(err, errPlayerBanned):
 			return nil, huma.Error403Forbidden("account banned")
 		case errors.Is(err, errPlayerDisabled):
