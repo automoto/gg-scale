@@ -1086,3 +1086,99 @@ func TestAuth_a_session_alone_should_add_no_sign_in_to_a_player_with_an_owner(t 
 		}
 	}
 }
+
+// The rule in one table: a credential opens only a player of its own kind.
+// The id does not say the kind. A custom token that names the id of a Steam
+// or generated player opens nothing, a Steam ticket opens no custom-token
+// player, and neither is a proof for a player of the other kind.
+func TestAuth_a_credential_should_open_only_a_player_of_its_own_kind(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	ticketOwner := steamTestID
+	valve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(valveOK(ticketOwner, false, false)))
+	}))
+	t.Cleanup(valve.Close)
+	var cipher *secretseal.Cipher
+	srv, rec := newEmailServer(t, c, func(d *httpapi.Deps) {
+		var err error
+		cipher, err = secretseal.Load(context.Background(), d.Pool, "")
+		require.NoError(t, err)
+		d.CredentialCipher = cipher
+		d.SteamAuth = &steamauth.Client{BaseURL: valve.URL}
+	})
+	seedSteamConfig(t, c, cipher, projectID, "480", steamTestKey)
+
+	stored := func(kind string) *string { return &kind }
+	players := []struct {
+		name, kind, externalID string  // an empty id keeps the anon_ id of the sign-in
+		stored                 *string // the identity_kind column; nil is a row from before it
+		byCustomToken          bool    // the first sign-in in the history
+	}{
+		{"anonymous", "generated", "", stored("generated"), false},
+		{"email", "generated", "user_0123456789abcdef0123456789ab%04d", stored("generated"), false},
+		{"steam", "steam", "steam:7656119796026%04d", stored("steam"), false},
+		{"steam link by the previous release", "steam", "steam:7656119796027%04d", stored("generated"), false},
+		{"steam from before the column", "steam", "steam:7656119796028%04d", nil, false},
+		{"custom", "custom", "studio-%04d", stored("custom"), true},
+		{"old custom with a steam id", "custom", "steam:7656119796029%04d", nil, true},
+		{"old custom with a generated id", "custom", "anon_0123456789abcdef0123456789ab%04d", nil, true},
+	}
+	n := 0
+	for _, p := range players {
+		for _, credential := range []string{"custom", "steam"} {
+			if credential == "steam" && !strings.HasPrefix(p.externalID, "steam:") {
+				continue // a Steam ticket names only steam: ids
+			}
+			n++
+			t.Run(p.name+", "+credential+" credential", func(t *testing.T) {
+				ctx := context.Background()
+				var session string
+				var id int64
+				if p.byCustomToken {
+					session, id = customTokenLogin(t, srv.URL, "k", priv, fmt.Sprintf("studio-first-%d", n))
+				} else {
+					session, id = anonymousLoginWithID(t, srv.URL, "k")
+				}
+				externalID := playerExternalID(t, c, id)
+				if p.externalID != "" {
+					externalID = fmt.Sprintf(p.externalID, n)
+				}
+				_, err := c.bootstrapPool.Exec(ctx,
+					`UPDATE project_players SET external_id = $2, identity_kind = $3 WHERE id = $1`, id, externalID, p.stored)
+				require.NoError(t, err)
+				ticketOwner = strings.TrimPrefix(externalID, "steam:")
+				playersBefore := playerCount(t, c)
+
+				var resp *http.Response
+				var body []byte
+				proofField, proof := "custom_token", signCustomToken(t, priv, externalID)
+				if credential == "steam" {
+					proofField, proof = "steam_ticket", steamTestTicket
+					resp, body = postSteamAuth(t, srv.URL, "k", steamTestTicket)
+				} else {
+					resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/custom-token", "k", map[string]string{"token": proof})
+				}
+
+				assert.Equal(t, playersBefore, playerCount(t, c), "the sign-in made a player")
+				if credential == p.kind {
+					var got steamSessionBody
+					require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+					require.NoError(t, json.Unmarshal(body, &got))
+					assert.Equal(t, id, got.PlayerID)
+					return
+				}
+				assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(body))
+				if p.kind == "generated" {
+					return // a generated player needs no proof on verify
+				}
+				mail := fmt.Sprintf("other-kind%d@example.test", n)
+				signupEmail(t, srv.URL, "k", mail, bobPW)
+				status := verifyWithProof(t, srv.URL, session, mail, latestVerifyCode(t, rec), bobPW, proofField, proof)
+				assert.Equal(t, http.StatusBadRequest, status)
+				assert.Empty(t, emailHolders(t, c, mail), "a credential of another kind was the proof")
+			})
+		}
+	}
+}

@@ -117,6 +117,8 @@ func authSteam(d Deps) func(context.Context, *steamAuthInput) (*sessionOutput, e
 			return err
 		})
 		switch {
+		case errors.Is(err, errIdentityKindMismatch):
+			return nil, huma.Error403Forbidden("the player with this steam id does not sign in with steam")
 		case errors.Is(err, errPlayerBanned):
 			return nil, huma.Error403Forbidden("account banned")
 		case errors.Is(err, errPlayerDisabled):

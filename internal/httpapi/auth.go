@@ -724,10 +724,10 @@ func proveSessionIdentity(ctx context.Context, d Deps, projectID, me int64, body
 	if len(creds.PasswordHash) > 0 || creds.IdentityKind == identityGenerated {
 		return ext, nil
 	}
-	// The proof is a credential that signs in to this exact player: a Steam
-	// ticket or a custom token for its external id.
+	// The proof is the credential that signs in to this exact player: a Steam
+	// ticket for a Steam player, a custom token for a custom-token player.
 	switch {
-	case body.SteamTicket != "":
+	case creds.IdentityKind == identitySteam && body.SteamTicket != "":
 		res, err := verifySteamTicketForProject(ctx, d, projectID, body.SteamTicket)
 		var status huma.StatusError
 		if errors.As(err, &status) && status.GetStatus() == http.StatusUnauthorized {
@@ -740,7 +740,7 @@ func proveSessionIdentity(ctx context.Context, d Deps, projectID, me int64, body
 		if steamExternalIDPrefix+res.SteamID != ext {
 			return "", huma.Error403Forbidden("steam ticket is for a different account")
 		}
-	case body.CustomToken != "":
+	case creds.IdentityKind == identityCustom && body.CustomToken != "":
 		var claims *customTokenClaims
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			var qerr error
@@ -1029,6 +1029,8 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 			return nil, huma.Error401Unauthorized("invalid custom token")
 		case errors.Is(err, errCustomTokenReservedID):
 			return nil, huma.Error400BadRequest("external_id must not start with steam: or have the form of a generated id")
+		case errors.Is(err, errIdentityKindMismatch):
+			return nil, huma.Error403Forbidden("this player does not sign in with a custom token")
 		case errors.Is(err, errPlayerBanned):
 			return nil, huma.Error403Forbidden("account banned")
 		case errors.Is(err, errPlayerDisabled):
@@ -1116,6 +1118,19 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 	default:
 		return 0, 0, fmt.Errorf("find player: %w", err)
 	}
+	if !created {
+		// A credential opens only a player of its own kind. The id alone
+		// does not say the kind: a Steam or generated player is not opened
+		// by a custom token that names its id, and an old custom-token
+		// player with a steam: id is not opened by a Steam ticket.
+		creds, err := q.GetPlayerAuthCredentials(ctx, playerID)
+		if err != nil {
+			return 0, 0, fmt.Errorf("identity kind: %w", err)
+		}
+		if creds.IdentityKind != kind {
+			return 0, 0, errIdentityKindMismatch
+		}
+	}
 	if err := playerBanCheck(ctx, q, playerID); err != nil {
 		return 0, 0, err
 	}
@@ -1193,6 +1208,7 @@ var (
 	errCustomTokenNotConfigured = errors.New("auth: custom token public key not set")
 	errCustomTokenInvalid       = errors.New("auth: custom token invalid")
 	errCustomTokenReservedID    = errors.New("auth: custom token external_id has a reserved prefix")
+	errIdentityKindMismatch     = errors.New("auth: the player signs in with another kind of credential")
 	errVerifyBadCode            = errors.New("auth: bad verification code")
 	errVerifyExpired            = errors.New("auth: verification code expired")
 	errVerifyExhausted          = errors.New("auth: verification attempts exhausted")
