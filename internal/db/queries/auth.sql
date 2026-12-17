@@ -1,9 +1,10 @@
 -- name: CreateAnonymousPlayer :one
-INSERT INTO project_players (tenant_id, project_id, external_id)
+INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
     $1,
-    $2
+    $2,
+    'generated'
 )
 RETURNING id, external_id, created_at, session_generation;
 
@@ -11,10 +12,10 @@ RETURNING id, external_id, created_at, session_generation;
 -- POST /v1/auth/verify with no session: the code proved the address, so the
 -- new player has it as a proven email. The per-project email unique index
 -- refuses an address that a player has.
-INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at)
+INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind, email, password_hash, email_verified_at)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    sqlc.arg(project_id), sqlc.arg(external_id), sqlc.arg(email),
+    sqlc.arg(project_id), sqlc.arg(external_id), 'generated', sqlc.arg(email),
     sqlc.arg(password_hash), now()
 )
 RETURNING id;
@@ -194,7 +195,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- the one the caller compared, and a player with no password has no proven
 -- email and no account.
 UPDATE project_players
-SET external_id = sqlc.arg(new_external_id)
+SET external_id = sqlc.arg(new_external_id),
+    identity_kind = 'steam'
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
@@ -209,12 +211,13 @@ FROM tenants
 WHERE id = current_setting('app.tenant_id', true)::bigint;
 
 -- name: UpsertPlayerByExternalID :one
--- Custom-token flow: find existing player with this external_id under
--- (tenant, project) or create one. Idempotent across repeated calls.
-INSERT INTO project_players (tenant_id, project_id, external_id)
+-- Steam and custom-token sign-in: find existing player with this external_id
+-- under (tenant, project) or create one. Idempotent across repeated calls.
+-- identity_kind is set only on a new row.
+INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2
+    sqlc.arg(project_id), sqlc.arg(external_id), sqlc.arg(identity_kind)
 )
 ON CONFLICT (tenant_id, project_id, external_id)
     WHERE deleted_at IS NULL
@@ -307,8 +310,15 @@ WHERE id = sqlc.arg(id)
 
 -- name: GetPlayerAuthCredentials :one
 -- Change-password / self-disable / link / verify state read for the
--- authenticated caller. has_email: a proven email.
+-- authenticated caller. has_email: a proven email. identity_kind: who made
+-- the external_id (see migration 0067). A row from before the column is read
+-- from its history. A stored 'generated' with a steam: id is a Steam link
+-- that the previous release made during a rollout: it set the id and not the
+-- kind. No other path gives a generated player a steam: id.
 SELECT id, external_id, password_hash, disabled_at,
+       (CASE WHEN identity_kind = 'generated' AND external_id LIKE 'steam:%' THEN 'steam'
+             ELSE COALESCE(identity_kind, player_identity_kind_from_history(tenant_id, id, external_id))
+        END)::text AS identity_kind,
        (email IS NOT NULL AND email_verified_at IS NOT NULL)::boolean AS has_email,
        (player_account_id IS NOT NULL)::boolean AS has_account
 FROM project_players

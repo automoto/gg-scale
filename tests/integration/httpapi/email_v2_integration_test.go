@@ -922,71 +922,167 @@ func TestEmailV2_verify_should_need_a_custom_token_for_a_custom_token_player(t *
 	assert.Equal(t, []int64{id}, emailHolders(t, c, bobMail))
 }
 
-// The prefixes anon_, user_ and steam: are for the identities that the server
-// makes. A custom token makes no new player with such an id. A custom-token
-// player from before that rule keeps its sign-in, and it is still a
-// custom-token player for the owner checks: only an id of the exact generated
-// form is a generated identity.
+// The kind of an identity (who made the external_id) is a stored fact of the
+// player. The text of the id does not say it: a custom token chooses its id
+// freely, and before the reserved prefixes it could choose any form.
 
-// oldCustomPlayer makes a custom-token player and gives it an id from before
-// the prefixes were reserved. Its session stays valid.
+const (
+	hex32           = "0123456789abcdef0123456789abcdef"
+	thiefSteamID    = "76561198000000001"
+	legacySteamForm = "steam:76561197960265728"
+)
+
+// oldCustomPlayer makes a custom-token player as a release from before the
+// identity_kind column did: an id of any form, and no stored kind. Its audit
+// history says that a custom token made it. Its session stays valid.
 func oldCustomPlayer(t *testing.T, c *cluster, srvURL string, priv ed25519.PrivateKey, externalID string) (string, int64) {
 	t.Helper()
-	tok, id := customTokenLogin(t, srvURL, "k", priv, "studio-old-1")
+	tok, id := customTokenLogin(t, srvURL, "k", priv, "studio-old-"+externalID)
 	_, err := c.bootstrapPool.Exec(context.Background(),
-		`UPDATE project_players SET external_id = $2 WHERE id = $1`, id, externalID)
+		`UPDATE project_players SET external_id = $2, identity_kind = NULL WHERE id = $1`, id, externalID)
 	require.NoError(t, err)
 	return tok, id
 }
 
-func TestCustomToken_should_keep_an_old_player_with_a_reserved_prefix_and_make_no_new_one(t *testing.T) {
+// A custom token makes no new player with an id in the space of the
+// identities that Steam and the server make. An old player with such an id
+// keeps its sign-in, and an id that only starts like one (user_42) is free.
+func TestCustomToken_should_keep_an_old_player_with_a_reserved_id_and_make_no_new_one(t *testing.T) {
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
 	priv := seedCustomTokenKey(t, c, tenantID)
 	srv, _ := newEmailServer(t, c)
-	_, oldID := oldCustomPlayer(t, c, srv.URL, priv, "user_1001")
+	_, oldID := oldCustomPlayer(t, c, srv.URL, priv, "anon_"+hex32)
 
-	_, again := customTokenLogin(t, srv.URL, "k", priv, "user_1001")
+	_, again := customTokenLogin(t, srv.URL, "k", priv, "anon_"+hex32)
 	var got []int
-	for _, id := range []string{"user_2002", "anon_2002", "steam:76561197960265728"} {
+	for _, id := range []string{"user_" + hex32, "anon_" + hex32[:31] + "0", legacySteamForm, "user_42"} {
 		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/custom-token", "k",
 			map[string]string{"token": signCustomToken(t, priv, id)})
 		got = append(got, resp.StatusCode)
 	}
 
 	assert.Equal(t, oldID, again)
-	assert.Equal(t, []int{http.StatusBadRequest, http.StatusBadRequest, http.StatusBadRequest}, got)
-	assert.Equal(t, 1, playerCount(t, c))
+	assert.Equal(t, []int{http.StatusBadRequest, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK}, got)
+	assert.Equal(t, 2, playerCount(t, c))
 }
 
-func TestEmailV2_verify_should_need_a_custom_token_for_an_old_player_with_a_reserved_prefix(t *testing.T) {
-	c := startCluster(t)
-	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
-	priv := seedCustomTokenKey(t, c, tenantID)
-	srv, rec := newEmailServer(t, c)
-	stolen, id := oldCustomPlayer(t, c, srv.URL, priv, "user_1001")
-	signupEmail(t, srv.URL, "k", bobMail, bobPW)
-	code := latestVerifyCode(t, rec)
+// An old custom-token player is a custom-token player whatever its id looks
+// like: a short reserved prefix, the exact generated form, or a steam: id.
+// Its session alone adds no email and links no Steam account, and its own
+// custom token is the proof.
+func TestEmailV2_an_old_custom_token_player_should_prove_itself_with_its_token(t *testing.T) {
+	for _, externalID := range []string{"user_1001", "anon_" + hex32, "user_" + hex32, legacySteamForm} {
+		t.Run(externalID, func(t *testing.T) {
+			c := startCluster(t)
+			tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+			priv := seedCustomTokenKey(t, c, tenantID)
+			srv, rec := newEmailServer(t, c)
+			stolen, id := oldCustomPlayer(t, c, srv.URL, priv, externalID)
+			signupEmail(t, srv.URL, "k", bobMail, bobPW)
+			code := latestVerifyCode(t, rec)
 
-	noToken := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "", "")
-	afterRefusal := emailHolders(t, c, bobMail)
-	owner := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "custom_token", signCustomToken(t, priv, "user_1001"))
+			noProof := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "", "")
+			link, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/link/steam", "k", stolen,
+				map[string]string{"ticket": steamTestTicket})
+			afterRefusals := emailHolders(t, c, bobMail)
+			idAfterRefusals := playerExternalID(t, c, id)
+			owner := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "custom_token", signCustomToken(t, priv, externalID))
 
-	assert.Equal(t, []int{http.StatusBadRequest, http.StatusOK}, []int{noToken, owner})
-	assert.Empty(t, afterRefusal)
-	assert.Equal(t, []int64{id}, emailHolders(t, c, bobMail))
+			assert.Equal(t, []int{http.StatusBadRequest, http.StatusConflict, http.StatusOK}, []int{noProof, link.StatusCode, owner})
+			assert.Empty(t, afterRefusals)
+			assert.Equal(t, externalID, idAfterRefusals)
+			assert.Equal(t, []int64{id}, emailHolders(t, c, bobMail))
+		})
+	}
 }
 
-func TestAuthLinkSteam_should_refuse_an_old_custom_token_player_with_a_reserved_prefix(t *testing.T) {
+// The rule in one table: with a session and nothing else, no player that has
+// an owner gets a new way to sign in. Only the player with no owner at all
+// (a generated identity, no password, no email, no account) does.
+func TestAuth_a_session_alone_should_add_no_sign_in_to_a_player_with_an_owner(t *testing.T) {
 	c := startCluster(t)
-	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
-	priv := seedCustomTokenKey(t, c, tenantID)
-	srv, _ := newEmailServer(t, c)
-	stolen, id := oldCustomPlayer(t, c, srv.URL, priv, "anon_1001")
+	_, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	valve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(valveOK(thiefSteamID, false, false)))
+	}))
+	t.Cleanup(valve.Close)
+	var cipher *secretseal.Cipher
+	srv, rec := newEmailServer(t, c, func(d *httpapi.Deps) {
+		var err error
+		cipher, err = secretseal.Load(context.Background(), d.Pool, "")
+		require.NoError(t, err)
+		d.CredentialCipher = cipher
+		d.SteamAuth = &steamauth.Client{BaseURL: valve.URL}
+	})
+	seedSteamConfig(t, c, cipher, projectID, "480", steamTestKey)
+	hash, err := bcrypt.GenerateFromPassword([]byte("owner-password-1"), bcrypt.MinCost)
+	require.NoError(t, err)
 
-	resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/link/steam", "k", stolen,
-		map[string]string{"ticket": steamTestTicket})
+	identities := []struct{ kind, externalID string }{
+		{"generated", ""}, // keeps the anon_ id of the sign-in
+		{"steam", "steam:7656119796026%04d"},
+		{"custom", "studio-%04d"},
+		{"custom", "anon_0123456789abcdef0123456789ab%04d"}, // an old id of the generated form
+		{"generated", "steam:7656119796027%04d"},            // a Steam link by the previous release: the id changed, the kind did not
+	}
+	owners := []struct{ name, set string }{
+		{"no owner", ""},
+		{"password", `password_hash = $2`},
+		{"email and account", `email = 'owner' || id || '@example.test', email_verified_at = now(), player_account_id = $3`},
+		{"account", `player_account_id = $3`},
+	}
+	n := 0
+	for _, ident := range identities {
+		for _, owner := range owners {
+			for _, path := range []string{"verify", "steam link"} {
+				n++
+				t.Run(fmt.Sprintf("%s %s, %s, %s", ident.kind, ident.externalID, owner.name, path), func(t *testing.T) {
+					stolen, id := anonymousLoginWithID(t, srv.URL, "k")
+					ctx := context.Background()
+					if ident.externalID != "" {
+						_, err := c.bootstrapPool.Exec(ctx,
+							`UPDATE project_players SET external_id = $2, identity_kind = $3 WHERE id = $1`,
+							id, fmt.Sprintf(ident.externalID, n), ident.kind)
+						require.NoError(t, err)
+					}
+					if owner.set != "" {
+						var accountID string
+						require.NoError(t, c.bootstrapPool.QueryRow(ctx,
+							`INSERT INTO player_accounts (email, email_verified_at) VALUES ($1, now()) RETURNING id`,
+							fmt.Sprintf("account%d@example.test", n)).Scan(&accountID))
+						// One statement shape for every owner state: unused parameters are cast.
+						_, err := c.bootstrapPool.Exec(ctx,
+							`UPDATE project_players SET `+owner.set+` WHERE id = $1 AND ($2::bytea IS NOT NULL) AND ($3::uuid IS NOT NULL)`,
+							id, hash, accountID)
+						require.NoError(t, err)
+					}
+					before := playerExternalID(t, c, id)
+					thiefMail := fmt.Sprintf("thief%d@example.test", n)
+					unowned := ident.externalID == "" && owner.set == ""
 
-	assert.Equal(t, http.StatusConflict, resp.StatusCode)
-	assert.Equal(t, "anon_1001", playerExternalID(t, c, id))
+					var status int
+					if path == "verify" {
+						signupEmail(t, srv.URL, "k", thiefMail, bobPW)
+						status = verifyWithProof(t, srv.URL, stolen, thiefMail, latestVerifyCode(t, rec), bobPW, "", "")
+					} else {
+						resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/link/steam", "k", stolen,
+							map[string]string{"ticket": steamTestTicket})
+						status = resp.StatusCode
+					}
+
+					gotEmail := len(emailHolders(t, c, thiefMail)) > 0
+					gotSteam := playerExternalID(t, c, id) != before
+					if unowned {
+						assert.True(t, status == http.StatusOK || status == http.StatusNoContent, "status %d", status)
+						assert.True(t, gotEmail || gotSteam, "a player with no owner can link")
+						return
+					}
+					assert.GreaterOrEqual(t, status, 400)
+					assert.False(t, gotEmail, "the session alone set an email")
+					assert.False(t, gotSteam, "the session alone linked Steam")
+				})
+			}
+		}
+	}
 }

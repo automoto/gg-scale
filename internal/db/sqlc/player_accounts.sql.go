@@ -112,12 +112,13 @@ func (q *Queries) ConsumePlayerAccountPasswordReset(ctx context.Context, tokenHa
 
 const createLinkedPlayer = `-- name: CreateLinkedPlayer :one
 INSERT INTO project_players (
-    tenant_id, project_id, external_id, email, email_verified_at, player_account_id
+    tenant_id, project_id, external_id, identity_kind, email, email_verified_at, player_account_id
 )
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
     $1,
     $2,
+    'generated',
     $3,
     now(),
     $4

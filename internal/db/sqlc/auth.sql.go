@@ -144,11 +144,12 @@ func (q *Queries) CompletePlayerPasswordReset(ctx context.Context, arg CompleteP
 }
 
 const createAnonymousPlayer = `-- name: CreateAnonymousPlayer :one
-INSERT INTO project_players (tenant_id, project_id, external_id)
+INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
     $1,
-    $2
+    $2,
+    'generated'
 )
 RETURNING id, external_id, created_at, session_generation
 `
@@ -217,10 +218,10 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (C
 }
 
 const createVerifiedEmailPlayer = `-- name: CreateVerifiedEmailPlayer :one
-INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at)
+INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind, email, password_hash, email_verified_at)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3,
+    $1, $2, 'generated', $3,
     $4, now()
 )
 RETURNING id
@@ -250,6 +251,9 @@ func (q *Queries) CreateVerifiedEmailPlayer(ctx context.Context, arg CreateVerif
 
 const getPlayerAuthCredentials = `-- name: GetPlayerAuthCredentials :one
 SELECT id, external_id, password_hash, disabled_at,
+       (CASE WHEN identity_kind = 'generated' AND external_id LIKE 'steam:%' THEN 'steam'
+             ELSE COALESCE(identity_kind, player_identity_kind_from_history(tenant_id, id, external_id))
+        END)::text AS identity_kind,
        (email IS NOT NULL AND email_verified_at IS NOT NULL)::boolean AS has_email,
        (player_account_id IS NOT NULL)::boolean AS has_account
 FROM project_players
@@ -263,12 +267,17 @@ type GetPlayerAuthCredentialsRow struct {
 	ExternalID   string
 	PasswordHash []byte
 	DisabledAt   pgtype.Timestamptz
+	IdentityKind string
 	HasEmail     bool
 	HasAccount   bool
 }
 
 // Change-password / self-disable / link / verify state read for the
-// authenticated caller. has_email: a proven email.
+// authenticated caller. has_email: a proven email. identity_kind: who made
+// the external_id (see migration 0067). A row from before the column is read
+// from its history. A stored 'generated' with a steam: id is a Steam link
+// that the previous release made during a rollout: it set the id and not the
+// kind. No other path gives a generated player a steam: id.
 func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPlayerAuthCredentialsRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerAuthCredentials, id)
 	var i GetPlayerAuthCredentialsRow
@@ -277,6 +286,7 @@ func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPl
 		&i.ExternalID,
 		&i.PasswordHash,
 		&i.DisabledAt,
+		&i.IdentityKind,
 		&i.HasEmail,
 		&i.HasAccount,
 	)
@@ -629,7 +639,8 @@ func (q *Queries) LockPlayerPasswordReset(ctx context.Context, arg LockPlayerPas
 
 const replacePlayerExternalID = `-- name: ReplacePlayerExternalID :execrows
 UPDATE project_players
-SET external_id = $1
+SET external_id = $1,
+    identity_kind = 'steam'
 WHERE id = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
@@ -869,10 +880,10 @@ func (q *Queries) UpdatePlayerPassword(ctx context.Context, arg UpdatePlayerPass
 }
 
 const upsertPlayerByExternalID = `-- name: UpsertPlayerByExternalID :one
-INSERT INTO project_players (tenant_id, project_id, external_id)
+INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2
+    $1, $2, $3
 )
 ON CONFLICT (tenant_id, project_id, external_id)
     WHERE deleted_at IS NULL
@@ -882,8 +893,9 @@ RETURNING id, (xmax = 0) AS inserted, session_epoch, session_generation,
 `
 
 type UpsertPlayerByExternalIDParams struct {
-	ProjectID  int64
-	ExternalID string
+	ProjectID    int64
+	ExternalID   string
+	IdentityKind *string
 }
 
 type UpsertPlayerByExternalIDRow struct {
@@ -894,13 +906,14 @@ type UpsertPlayerByExternalIDRow struct {
 	Blocked           bool
 }
 
-// Custom-token flow: find existing player with this external_id under
-// (tenant, project) or create one. Idempotent across repeated calls.
+// Steam and custom-token sign-in: find existing player with this external_id
+// under (tenant, project) or create one. Idempotent across repeated calls.
+// identity_kind is set only on a new row.
 // inserted is false when a parallel sign-in made the row first, so only one
 // caller takes a player slot. That row can be disabled or unlinked by now, so
 // the lifecycle state and the epoch come back from this same statement.
 func (q *Queries) UpsertPlayerByExternalID(ctx context.Context, arg UpsertPlayerByExternalIDParams) (UpsertPlayerByExternalIDRow, error) {
-	row := q.db.QueryRow(ctx, upsertPlayerByExternalID, arg.ProjectID, arg.ExternalID)
+	row := q.db.QueryRow(ctx, upsertPlayerByExternalID, arg.ProjectID, arg.ExternalID, arg.IdentityKind)
 	var i UpsertPlayerByExternalIDRow
 	err := row.Scan(
 		&i.ID,

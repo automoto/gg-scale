@@ -3712,7 +3712,7 @@ paths:
         - Authentication
   /v1/auth/custom-token:
     post:
-      description: "The developer's backend signs a short-lived JWT (EdDSA or RS256, aud \"ggscale-custom-token\", required exp, an external_id claim) with its private key; GG Scale verifies it against the public key configured in the control panel and signs the player in, creating the player on first sign-in. A new external_id must not start with anon_, user_ or steam: (400): those prefixes are for the identities that GG Scale makes."
+      description: "The developer's backend signs a short-lived JWT (EdDSA or RS256, aud \"ggscale-custom-token\", required exp, an external_id claim) with its private key; GG Scale verifies it against the public key configured in the control panel and signs the player in, creating the player on first sign-in. A new external_id must not start with steam:, or be anon_ or user_ followed by 32 hex characters (400): those are the identities that Steam and GG Scale make."
       operationId: authCustomToken
       requestBody:
         content:

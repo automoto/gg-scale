@@ -777,6 +777,7 @@ type ProjectPlayer struct {
 	DeleteRequestedAt                 pgtype.Timestamptz
 	DeleteRequestedByAdmin            bool
 	SessionGeneration                 int32
+	IdentityKind                      *string
 }
 
 type RateLimitOverride struct {

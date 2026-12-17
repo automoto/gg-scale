@@ -25,39 +25,33 @@ const (
 	steamExternalIDPrefix = "steam:"
 )
 
-type identityKind int
-
+// Who made the external_id of a player (project_players.identity_kind). The
+// owner checks read it; the text of the id cannot say it, because a custom
+// token chooses its id freely.
 const (
-	identityGenerated identityKind = iota // anonymous or email signup: the server made the id
-	identitySteam
-	identityCustom
+	identityGenerated = "generated" // anonymous sign-in, email signup, invite accept
+	identitySteam     = "steam"
+	identityCustom    = "custom"
 )
 
 // generatedIDHexLen is the hex length of an id from webutil.RandomHex(prefix, 16).
 const generatedIDHexLen = 32
 
-// identityKindOf says how a player signs in, from its external id. Only the
-// exact generated form is a generated identity: an id that merely starts
-// with anon_ or user_ is a custom-token id from before those prefixes were
-// reserved, and that player is an owner like any custom-token player.
-func identityKindOf(externalID string) identityKind {
+// reservedIdentityID: the id is in the space of the identities that the
+// server or Steam makes (steam:..., or the exact generated form). A custom
+// token makes no new player with such an id. The kind of a player never
+// comes from this text; the rule only keeps the id spaces apart.
+func reservedIdentityID(externalID string) bool {
 	if strings.HasPrefix(externalID, steamExternalIDPrefix) {
-		return identitySteam
+		return true
 	}
 	for _, prefix := range []string{anonExternalIDPrefix, emailExternalIDPrefix} {
 		rest, ok := strings.CutPrefix(externalID, prefix)
 		if ok && len(rest) == generatedIDHexLen && strings.Trim(rest, "0123456789abcdef") == "" {
-			return identityGenerated
+			return true
 		}
 	}
-	return identityCustom
-}
-
-// reservedIdentityPrefix: the id starts like an identity that the server makes.
-func reservedIdentityPrefix(externalID string) bool {
-	return strings.HasPrefix(externalID, anonExternalIDPrefix) ||
-		strings.HasPrefix(externalID, emailExternalIDPrefix) ||
-		strings.HasPrefix(externalID, steamExternalIDPrefix)
+	return false
 }
 
 var errIdentityChanged = errors.New("auth link: identity changed concurrently")
@@ -175,36 +169,24 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 
 		// Primary read: the documented flow creates an anonymous player and
 		// links Steam right after — a lagging replica would not see the row.
-		var current string
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			row, qerr := sqlcgen.New(tx).GetProfile(ctx, me)
-			if qerr != nil {
-				return qerr
-			}
-			current = row.ExternalID
-			return nil
-		})
+		creds, err := playerCredentials(ctx, d, me)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, huma.Error404NotFound("player not found")
 		}
 		if err != nil {
-			return nil, serverError(ctx, "steam link: profile", err)
+			return nil, serverError(ctx, "steam link: read", err)
 		}
-		kind := identityKindOf(current)
-		upgradable := kind == identityGenerated
+		current := creds.ExternalID
+		upgradable := creds.IdentityKind == identityGenerated
 		// A developer-keyed identity is rejected before the Valve round-trip;
-		// an existing steam: identity still needs the ticket to distinguish
+		// an existing Steam identity still needs the ticket to distinguish
 		// an idempotent re-link from a different account.
-		if kind == identityCustom {
+		if creds.IdentityKind == identityCustom {
 			return nil, huma.Error409Conflict("player identity cannot be replaced")
 		}
 
 		// Re-auth, as disable has: a stolen session alone must not add a way
 		// to sign in to a player that has an owner.
-		creds, err := playerCredentials(ctx, d, me)
-		if err != nil {
-			return nil, serverError(ctx, "steam link: read", err)
-		}
 		switch {
 		case len(creds.PasswordHash) > 0 && in.Body.Password == "":
 			return nil, huma.Error400BadRequest("password required to link steam to this player")
