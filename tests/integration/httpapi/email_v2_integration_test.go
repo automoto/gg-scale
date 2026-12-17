@@ -6,6 +6,7 @@ package httpapi_test
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -921,21 +922,71 @@ func TestEmailV2_verify_should_need_a_custom_token_for_a_custom_token_player(t *
 	assert.Equal(t, []int64{id}, emailHolders(t, c, bobMail))
 }
 
-// The kind of an identity is read from its prefix. A custom token must not
-// name an id that looks like a generated or a Steam identity.
-func TestCustomToken_should_refuse_an_external_id_with_a_reserved_prefix(t *testing.T) {
+// The prefixes anon_, user_ and steam: are for the identities that the server
+// makes. A custom token makes no new player with such an id. A custom-token
+// player from before that rule keeps its sign-in, and it is still a
+// custom-token player for the owner checks: only an id of the exact generated
+// form is a generated identity.
+
+// oldCustomPlayer makes a custom-token player and gives it an id from before
+// the prefixes were reserved. Its session stays valid.
+func oldCustomPlayer(t *testing.T, c *cluster, srvURL string, priv ed25519.PrivateKey, externalID string) (string, int64) {
+	t.Helper()
+	tok, id := customTokenLogin(t, srvURL, "k", priv, "studio-old-1")
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET external_id = $2 WHERE id = $1`, id, externalID)
+	require.NoError(t, err)
+	return tok, id
+}
+
+func TestCustomToken_should_keep_an_old_player_with_a_reserved_prefix_and_make_no_new_one(t *testing.T) {
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
 	priv := seedCustomTokenKey(t, c, tenantID)
 	srv, _ := newEmailServer(t, c)
+	_, oldID := oldCustomPlayer(t, c, srv.URL, priv, "user_1001")
 
+	_, again := customTokenLogin(t, srv.URL, "k", priv, "user_1001")
 	var got []int
-	for _, id := range []string{"user_1001", "anon_1001", "steam:76561197960265728", "studio-1001"} {
+	for _, id := range []string{"user_2002", "anon_2002", "steam:76561197960265728"} {
 		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/custom-token", "k",
 			map[string]string{"token": signCustomToken(t, priv, id)})
 		got = append(got, resp.StatusCode)
 	}
 
-	assert.Equal(t, []int{http.StatusBadRequest, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK}, got)
+	assert.Equal(t, oldID, again)
+	assert.Equal(t, []int{http.StatusBadRequest, http.StatusBadRequest, http.StatusBadRequest}, got)
 	assert.Equal(t, 1, playerCount(t, c))
+}
+
+func TestEmailV2_verify_should_need_a_custom_token_for_an_old_player_with_a_reserved_prefix(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	srv, rec := newEmailServer(t, c)
+	stolen, id := oldCustomPlayer(t, c, srv.URL, priv, "user_1001")
+	signupEmail(t, srv.URL, "k", bobMail, bobPW)
+	code := latestVerifyCode(t, rec)
+
+	noToken := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "", "")
+	afterRefusal := emailHolders(t, c, bobMail)
+	owner := verifyWithProof(t, srv.URL, stolen, bobMail, code, bobPW, "custom_token", signCustomToken(t, priv, "user_1001"))
+
+	assert.Equal(t, []int{http.StatusBadRequest, http.StatusOK}, []int{noToken, owner})
+	assert.Empty(t, afterRefusal)
+	assert.Equal(t, []int64{id}, emailHolders(t, c, bobMail))
+}
+
+func TestAuthLinkSteam_should_refuse_an_old_custom_token_player_with_a_reserved_prefix(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	srv, _ := newEmailServer(t, c)
+	stolen, id := oldCustomPlayer(t, c, srv.URL, priv, "anon_1001")
+
+	resp, _ := authedReq(t, http.MethodPost, srv.URL+"/v1/auth/link/steam", "k", stolen,
+		map[string]string{"ticket": steamTestTicket})
+
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Equal(t, "anon_1001", playerExternalID(t, c, id))
 }

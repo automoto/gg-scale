@@ -269,9 +269,9 @@ func registerAuthTokenRoutes(api huma.API, d Deps) {
 			"aud \"" + customTokenAudience + "\", required exp, an external_id claim) " +
 			"with its private key; GG Scale verifies it against the public key " +
 			"configured in the control panel and signs the player in, creating " +
-			"the player on first sign-in. The external_id must not start with " +
-			"anon_, user_ or steam: (400): those prefixes are for the identities " +
-			"that GG Scale makes.",
+			"the player on first sign-in. A new external_id must not start " +
+			"with anon_, user_ or steam: (400): those prefixes are for the " +
+			"identities that GG Scale makes.",
 		Tags:     []string{"Authentication"},
 		Security: apiKeySecurity,
 	}, authCustomToken(d))
@@ -720,16 +720,20 @@ func proveSessionIdentity(ctx context.Context, d Deps, projectID, me int64, body
 		return "", serverError(ctx, "verify: identity read", err)
 	}
 	ext := creds.ExternalID
+	kind := identityKindOf(ext)
 	switch {
-	case len(creds.PasswordHash) > 0,
-		strings.HasPrefix(ext, anonExternalIDPrefix),
-		strings.HasPrefix(ext, emailExternalIDPrefix):
+	case len(creds.PasswordHash) > 0, kind == identityGenerated:
 		return ext, nil
-	case strings.HasPrefix(ext, steamExternalIDPrefix):
+	case kind == identitySteam:
 		if body.SteamTicket == "" {
 			return "", huma.Error400BadRequest("steam_ticket required: this player signs in with steam")
 		}
 		res, err := verifySteamTicketForProject(ctx, d, projectID, body.SteamTicket)
+		var status huma.StatusError
+		if errors.As(err, &status) && status.GetStatus() == http.StatusUnauthorized {
+			// 401 on this route means the session; a bad ticket is a refused proof.
+			return "", huma.Error403Forbidden("steam ticket invalid")
+		}
 		if err != nil {
 			return "", err
 		}
@@ -750,7 +754,7 @@ func proveSessionIdentity(ctx context.Context, d Deps, projectID, me int64, body
 	switch {
 	case errors.Is(err, errCustomTokenNotConfigured):
 		return "", huma.Error400BadRequest("custom-token not configured for this tenant")
-	case errors.Is(err, errCustomTokenInvalid), errors.Is(err, errCustomTokenReservedID):
+	case errors.Is(err, errCustomTokenInvalid):
 		return "", huma.Error403Forbidden("custom token invalid")
 	case err != nil:
 		return "", serverError(ctx, "verify: custom token", err)
@@ -1014,7 +1018,7 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 			if err != nil {
 				return err
 			}
-			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, projectID, parsed.External, "auth.custom_token", refreshTok, now)
+			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, projectID, parsed.External, "auth.custom_token", true, refreshTok, now)
 			return err
 		})
 		switch {
@@ -1066,7 +1070,7 @@ func parseTenantCustomToken(ctx context.Context, q *sqlcgen.Queries, token strin
 // get-or-create the player by external id (respecting the tenant's player
 // quota), enforce bans, read the session epoch, audit, persist the refresh
 // session, and reserve a quota slot when the player is fresh.
-func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, externalID, auditAction, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
+func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, externalID, auditAction string, developerID bool, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
 	q := sqlcgen.New(tx)
 	qc, err := playerQuotaContext(ctx, q)
 	if err != nil {
@@ -1087,6 +1091,12 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 		playerID, sessionEpoch = existing.ID, int64(existing.SessionEpoch)
 		generation = existing.SessionGeneration
 	case errors.Is(err, pgx.ErrNoRows):
+		// The prefixes of the identities that the server makes are reserved:
+		// no new player gets a developer-chosen id that starts with one. A
+		// player from before this rule keeps its sign-in (the case above).
+		if developerID && reservedIdentityPrefix(externalID) {
+			return 0, 0, errCustomTokenReservedID
+		}
 		if err := checkPlayerQuotaSnapshot(qc); err != nil {
 			return 0, 0, err
 		}
@@ -1156,14 +1166,6 @@ func parseCustomToken(tokenStr string, pub crypto.PublicKey, now time.Time) (*cu
 	}
 	if parsed.External == "" {
 		return nil, errCustomTokenInvalid
-	}
-	// The prefixes of generated and Steam identities are reserved. The kind
-	// of an identity is read from its prefix (link, verify), so a
-	// developer-chosen id must not look like one of them.
-	for _, prefix := range []string{anonExternalIDPrefix, emailExternalIDPrefix, steamExternalIDPrefix} {
-		if strings.HasPrefix(parsed.External, prefix) {
-			return nil, errCustomTokenReservedID
-		}
 	}
 	if parsed.IssuedAt != nil && parsed.IssuedAt.After(now.Add(5*time.Minute)) {
 		return nil, errCustomTokenInvalid

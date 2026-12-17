@@ -25,6 +25,41 @@ const (
 	steamExternalIDPrefix = "steam:"
 )
 
+type identityKind int
+
+const (
+	identityGenerated identityKind = iota // anonymous or email signup: the server made the id
+	identitySteam
+	identityCustom
+)
+
+// generatedIDHexLen is the hex length of an id from webutil.RandomHex(prefix, 16).
+const generatedIDHexLen = 32
+
+// identityKindOf says how a player signs in, from its external id. Only the
+// exact generated form is a generated identity: an id that merely starts
+// with anon_ or user_ is a custom-token id from before those prefixes were
+// reserved, and that player is an owner like any custom-token player.
+func identityKindOf(externalID string) identityKind {
+	if strings.HasPrefix(externalID, steamExternalIDPrefix) {
+		return identitySteam
+	}
+	for _, prefix := range []string{anonExternalIDPrefix, emailExternalIDPrefix} {
+		rest, ok := strings.CutPrefix(externalID, prefix)
+		if ok && len(rest) == generatedIDHexLen && strings.Trim(rest, "0123456789abcdef") == "" {
+			return identityGenerated
+		}
+	}
+	return identityCustom
+}
+
+// reservedIdentityPrefix: the id starts like an identity that the server makes.
+func reservedIdentityPrefix(externalID string) bool {
+	return strings.HasPrefix(externalID, anonExternalIDPrefix) ||
+		strings.HasPrefix(externalID, emailExternalIDPrefix) ||
+		strings.HasPrefix(externalID, steamExternalIDPrefix)
+}
+
 var errIdentityChanged = errors.New("auth link: identity changed concurrently")
 
 type linkEmailRequest struct {
@@ -155,12 +190,12 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 		if err != nil {
 			return nil, serverError(ctx, "steam link: profile", err)
 		}
-		upgradable := strings.HasPrefix(current, anonExternalIDPrefix) ||
-			strings.HasPrefix(current, emailExternalIDPrefix)
+		kind := identityKindOf(current)
+		upgradable := kind == identityGenerated
 		// A developer-keyed identity is rejected before the Valve round-trip;
 		// an existing steam: identity still needs the ticket to distinguish
 		// an idempotent re-link from a different account.
-		if !upgradable && !strings.HasPrefix(current, steamExternalIDPrefix) {
+		if kind == identityCustom {
 			return nil, huma.Error409Conflict("player identity cannot be replaced")
 		}
 
