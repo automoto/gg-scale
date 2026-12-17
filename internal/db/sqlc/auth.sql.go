@@ -251,8 +251,9 @@ func (q *Queries) CreateVerifiedEmailPlayer(ctx context.Context, arg CreateVerif
 
 const getPlayerAuthCredentials = `-- name: GetPlayerAuthCredentials :one
 SELECT id, external_id, password_hash, disabled_at,
-       (CASE WHEN identity_kind = 'generated' AND external_id LIKE 'steam:%' THEN 'steam'
-             ELSE COALESCE(identity_kind, player_identity_kind_from_history(tenant_id, id, external_id))
+       (CASE WHEN identity_kind IS NULL OR (external_id LIKE 'steam:%' AND identity_kind <> 'steam')
+             THEN player_identity_kind_from_history(tenant_id, id, external_id)
+             ELSE identity_kind
         END)::text AS identity_kind,
        (email IS NOT NULL AND email_verified_at IS NOT NULL)::boolean AS has_email,
        (player_account_id IS NOT NULL)::boolean AS has_account
@@ -273,11 +274,11 @@ type GetPlayerAuthCredentialsRow struct {
 }
 
 // Change-password / self-disable / link / verify state read for the
-// authenticated caller. has_email: a proven email. identity_kind: who made
-// the external_id (see migration 0067). A row from before the column is read
-// from its history. A stored 'generated' with a steam: id is a Steam link
-// that the previous release made during a rollout: it set the id and not the
-// kind. No other path gives a generated player a steam: id.
+// authenticated caller, and the kind check of Steam and custom-token sign-in.
+// has_email: a proven email. identity_kind: the kind of credential that opens
+// the player (see migrations 0067 and 0069). The history decides for a row
+// from before the column, and for a steam: id with a stored kind that is not
+// steam: a Steam link by the previous release set the id and not the kind.
 func (q *Queries) GetPlayerAuthCredentials(ctx context.Context, id int64) (GetPlayerAuthCredentialsRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerAuthCredentials, id)
 	var i GetPlayerAuthCredentialsRow

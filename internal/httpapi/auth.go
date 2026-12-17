@@ -271,7 +271,9 @@ func registerAuthTokenRoutes(api huma.API, d Deps) {
 			"configured in the control panel and signs the player in, creating " +
 			"the player on first sign-in. A new external_id must not start " +
 			"with steam:, or be anon_ or user_ followed by 32 hex characters " +
-			"(400): those are the identities that Steam and GG Scale make.",
+			"(400): those are the identities that Steam and GG Scale make. A " +
+			"token opens only a custom-token player: the external_id of a " +
+			"Steam, anonymous, or email player is a 403.",
 		Tags:     []string{"Authentication"},
 		Security: apiKeySecurity,
 	}, authCustomToken(d))
