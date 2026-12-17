@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -45,9 +46,16 @@ func NewPlayerDeletePurgeWorker(pool *db.Pool, grace time.Duration) *PlayerDelet
 	return &PlayerDeletePurgeWorker{pool: pool, grace: grace}
 }
 
-// Work implements river.Worker.
+// Work implements river.Worker. The identity_kind backfill runs in this job
+// and not in one of its own: a new job kind needs its worker one release
+// before its first insert, and this sweep is the same per-tenant batch loop
+// over project_players.
 func (w *PlayerDeletePurgeWorker) Work(ctx context.Context, _ *river.Job[PlayerDeletePurgeArgs]) error {
-	return SweepDuePlayerDeletes(ctx, w.pool, w.grace, time.Now())
+	purgeErr := SweepDuePlayerDeletes(ctx, w.pool, w.grace, time.Now())
+	// A part of the job's time only: the backfill continues in the next run.
+	bctx, cancel := context.WithTimeout(ctx, identityKindBackfillBudget)
+	defer cancel()
+	return errors.Join(purgeErr, BackfillPlayerIdentityKinds(bctx, w.pool, identityKindBackfillBatch))
 }
 
 // SweepDuePlayerDeletes hard-deletes every player whose delete_requested_at

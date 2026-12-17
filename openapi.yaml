@@ -967,6 +967,23 @@ components:
             - correct-horse-battery-staple
           type: string
       type: object
+    LinkSteamRequest:
+      additionalProperties: false
+      properties:
+        password:
+          description: The current password of the player. Necessary when the player has one.
+          maxLength: 72
+          type: string
+        ticket:
+          examples:
+            - 14000000048bcd42aabbccdd
+          maxLength: 8192
+          minLength: 20
+          pattern: ^[0-9a-fA-F]+$
+          type: string
+      required:
+        - ticket
+      type: object
     ListRelayNodesOutputBody:
       additionalProperties: false
       properties:
@@ -3433,6 +3450,10 @@ components:
             - "482913"
           minLength: 1
           type: string
+        custom_token:
+          description: A fresh custom token for the signed-in player. Necessary when that player signs in with a custom token and has no password.
+          maxLength: 8192
+          type: string
         email:
           examples:
             - player@example.com
@@ -3442,6 +3463,11 @@ components:
           examples:
             - correct-horse-battery-staple
           minLength: 1
+          type: string
+        steam_ticket:
+          description: A fresh Steamworks session ticket. Necessary when the signed-in player signs in with Steam and has no password.
+          maxLength: 8192
+          pattern: ^[0-9a-fA-F]+$
           type: string
       required:
         - email
@@ -3686,7 +3712,7 @@ paths:
         - Authentication
   /v1/auth/custom-token:
     post:
-      description: The developer's backend signs a short-lived JWT (EdDSA or RS256, aud "ggscale-custom-token", required exp, an external_id claim) with its private key; GG Scale verifies it against the public key configured in the control panel and signs the player in, creating the player on first sign-in.
+      description: "The developer's backend signs a short-lived JWT (EdDSA or RS256, aud \"ggscale-custom-token\", required exp, an external_id claim) with its private key; GG Scale verifies it against the public key configured in the control panel and signs the player in, creating the player on first sign-in. A new external_id must not start with steam:, or be anon_ or user_ followed by 32 hex characters (400): those are the identities that Steam and GG Scale make."
       operationId: authCustomToken
       requestBody:
         content:
@@ -3817,13 +3843,13 @@ paths:
         - Authentication
   /v1/auth/link/steam:
     post:
-      description: Verifies a Steamworks session ticket (see POST /v1/auth/steam) and replaces the caller's generated identity with the Steam identity, so later native Steam sign-ins resolve to this player with all data intact. Only anonymous or email-signup identities can link; a Steam identity another player holds, or a developer-keyed custom-token identity, is a 409.
+      description: "Verifies a Steamworks session ticket (see POST /v1/auth/steam) and replaces the caller's generated identity with the Steam identity, so later native Steam sign-ins resolve to this player with all data intact. Only anonymous or email-signup identities can link; a Steam identity another player holds, or a developer-keyed custom-token identity, is a 409. A Steam identity is a way to sign in, so a session alone does not add one to a player that has an owner: a player that has a password sends it as password (400 when absent, 403 when wrong), and a player with an email or a linked account and no password gets 409."
       operationId: linkSteam
       requestBody:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SteamAuthRequest"
+              $ref: "#/components/schemas/LinkSteamRequest"
         required: true
       responses:
         "204":
@@ -4044,7 +4070,7 @@ paths:
         - Authentication
   /v1/auth/verify:
     post:
-      description: "Redeems the code from the verification email. The code proves the address; the request says who gets it. With no X-Session-Token it creates a new player with this email and password (a signup: 403 while player signup is disabled or at the registered-player limit). With X-Session-Token the email goes on the signed-in player: a player with no email, no password and no account also gets this password; a player that has a password must send its current password. A session token that is not valid gets 401. A wrong code and a wrong password get the same 400, and both count against the attempt limit of the address."
+      description: "Redeems the code from the verification email. The code proves the address; the request says who gets it. With no X-Session-Token it creates a new player with this email and password (a signup: 403 while player signup is disabled or at the registered-player limit). With X-Session-Token the email goes on the signed-in player: a player with no email, no password and no account also gets this password; a player that has a password must send its current password. A signed-in player that signs in with Steam or a custom token and has no password proves that identity again: it sends a fresh steam_ticket or custom_token (400 when absent, 403 when it is for a different player). A session token that is not valid gets 401. A wrong code and a wrong password get the same 400, and both count against the attempt limit of the address."
       operationId: authVerify
       requestBody:
         content:

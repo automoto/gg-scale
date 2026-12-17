@@ -11,6 +11,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const backfillPlayerIdentityKindBatch = `-- name: BackfillPlayerIdentityKindBatch :execrows
+WITH batch AS MATERIALIZED (
+    SELECT u.id
+    FROM project_players u
+    WHERE u.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND u.identity_kind IS NULL
+    ORDER BY u.id
+    LIMIT $1
+    FOR NO KEY UPDATE SKIP LOCKED
+)
+UPDATE project_players p
+SET identity_kind = player_identity_kind_from_history(p.tenant_id, p.id, p.external_id)
+FROM batch
+WHERE p.id = batch.id
+`
+
+// One batch of the identity_kind backfill for the current tenant (migration
+// 0067): players with no stored kind get it from their history. SKIP LOCKED:
+// a row that a request holds waits for the next sweep. NO KEY: the update
+// changes no key column, so a sign-in that inserts a session for a player of
+// the batch does not wait. MATERIALIZED: the batch is read once, so the
+// update never passes its bound.
+func (q *Queries) BackfillPlayerIdentityKindBatch(ctx context.Context, batch int32) (int64, error) {
+	result, err := q.db.Exec(ctx, backfillPlayerIdentityKindBatch, batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const cancelPlayerDeleteByAccount = `-- name: CancelPlayerDeleteByAccount :execrows
 UPDATE project_players
 SET disabled_at = CASE WHEN disabled_at = delete_requested_at THEN NULL ELSE disabled_at END,

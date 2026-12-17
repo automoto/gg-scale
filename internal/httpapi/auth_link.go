@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
@@ -24,6 +25,35 @@ const (
 	steamExternalIDPrefix = "steam:"
 )
 
+// Who made the external_id of a player (project_players.identity_kind). The
+// owner checks read it; the text of the id cannot say it, because a custom
+// token chooses its id freely.
+const (
+	identityGenerated = "generated" // anonymous sign-in, email signup, invite accept
+	identitySteam     = "steam"
+	identityCustom    = "custom"
+)
+
+// generatedIDHexLen is the hex length of an id from webutil.RandomHex(prefix, 16).
+const generatedIDHexLen = 32
+
+// reservedIdentityID: the id is in the space of the identities that the
+// server or Steam makes (steam:..., or the exact generated form). A custom
+// token makes no new player with such an id. The kind of a player never
+// comes from this text; the rule only keeps the id spaces apart.
+func reservedIdentityID(externalID string) bool {
+	if strings.HasPrefix(externalID, steamExternalIDPrefix) {
+		return true
+	}
+	for _, prefix := range []string{anonExternalIDPrefix, emailExternalIDPrefix} {
+		rest, ok := strings.CutPrefix(externalID, prefix)
+		if ok && len(rest) == generatedIDHexLen && strings.Trim(rest, "0123456789abcdef") == "" {
+			return true
+		}
+	}
+	return false
+}
+
 var errIdentityChanged = errors.New("auth link: identity changed concurrently")
 
 type linkEmailRequest struct {
@@ -35,8 +65,13 @@ type linkEmailInput struct {
 	Body linkEmailRequest
 }
 
+type linkSteamRequest struct {
+	Ticket   string `json:"ticket" minLength:"20" maxLength:"8192" pattern:"^[0-9a-fA-F]+$" example:"14000000048bcd42aabbccdd"`
+	Password string `json:"password,omitempty" maxLength:"72" doc:"The current password of the player. Necessary when the player has one."`
+}
+
 type linkSteamInput struct {
-	Body steamAuthRequest
+	Body linkSteamRequest
 }
 
 func registerAuthLinkRoutes(api huma.API, d Deps) {
@@ -57,11 +92,7 @@ func registerAuthLinkRoutes(api huma.API, d Deps) {
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusAccepted,
 	}, authLinkEmail(d))
-}
 
-// registerAuthLinkSteam is apart from the email link: it hashes no password,
-// so it does not sit behind the fixed per-IP cap.
-func registerAuthLinkSteam(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{
 		OperationID: "linkSteam",
 		Method:      http.MethodPost,
@@ -72,7 +103,11 @@ func registerAuthLinkSteam(api huma.API, d Deps) {
 			"so later native Steam sign-ins resolve to this player with all data " +
 			"intact. Only anonymous or email-signup identities can link; a Steam " +
 			"identity another player holds, or a developer-keyed custom-token " +
-			"identity, is a 409.",
+			"identity, is a 409. A Steam identity is a way to sign in, so a " +
+			"session alone does not add one to a player that has an owner: a " +
+			"player that has a password sends it as password (400 when absent, " +
+			"403 when wrong), and a player with an email or a linked account " +
+			"and no password gets 409.",
 		Tags:          []string{"Authentication"},
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusNoContent,
@@ -134,28 +169,33 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 
 		// Primary read: the documented flow creates an anonymous player and
 		// links Steam right after — a lagging replica would not see the row.
-		var current string
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			row, qerr := sqlcgen.New(tx).GetProfile(ctx, me)
-			if qerr != nil {
-				return qerr
-			}
-			current = row.ExternalID
-			return nil
-		})
+		creds, err := playerCredentials(ctx, d, me)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, huma.Error404NotFound("player not found")
 		}
 		if err != nil {
-			return nil, serverError(ctx, "steam link: profile", err)
+			return nil, serverError(ctx, "steam link: read", err)
 		}
-		upgradable := strings.HasPrefix(current, anonExternalIDPrefix) ||
-			strings.HasPrefix(current, emailExternalIDPrefix)
+		current := creds.ExternalID
+		upgradable := creds.IdentityKind == identityGenerated
 		// A developer-keyed identity is rejected before the Valve round-trip;
-		// an existing steam: identity still needs the ticket to distinguish
+		// an existing Steam identity still needs the ticket to distinguish
 		// an idempotent re-link from a different account.
-		if !upgradable && !strings.HasPrefix(current, steamExternalIDPrefix) {
+		if creds.IdentityKind == identityCustom {
 			return nil, huma.Error409Conflict("player identity cannot be replaced")
+		}
+
+		// Re-auth, as disable has: a stolen session alone must not add a way
+		// to sign in to a player that has an owner.
+		switch {
+		case len(creds.PasswordHash) > 0 && in.Body.Password == "":
+			return nil, huma.Error400BadRequest("password required to link steam to this player")
+		case len(creds.PasswordHash) > 0:
+			if bcrypt.CompareHashAndPassword(creds.PasswordHash, []byte(in.Body.Password)) != nil {
+				return nil, huma.Error403Forbidden("password incorrect")
+			}
+		case creds.HasEmail || creds.HasAccount:
+			return nil, huma.Error409Conflict("player has no password, so it cannot confirm a steam link")
 		}
 
 		res, err := verifySteamTicketForProject(ctx, d, projectID, in.Body.Ticket)
@@ -175,6 +215,7 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 				NewExternalID: target,
 				ID:            me,
 				OldExternalID: current,
+				PasswordHash:  creds.PasswordHash,
 			})
 			if qerr != nil {
 				return qerr

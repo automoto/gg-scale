@@ -87,6 +87,10 @@ type verifyRequest struct {
 	// Password becomes the password of a new player, or of a signed-in player
 	// that has none. A signed-in player that has a password sends that one.
 	Password string `json:"password" minLength:"1" example:"correct-horse-battery-staple"`
+	// A signed-in player that has no password and signs in with Steam or a
+	// custom token proves that identity again with one of these.
+	SteamTicket string `json:"steam_ticket,omitempty" maxLength:"8192" pattern:"^[0-9a-fA-F]+$" doc:"A fresh Steamworks session ticket. Necessary when the signed-in player signs in with Steam and has no password."`
+	CustomToken string `json:"custom_token,omitempty" maxLength:"8192" doc:"A fresh custom token for the signed-in player. Necessary when that player signs in with a custom token and has no password."`
 }
 
 type loginRequest struct {
@@ -209,7 +213,11 @@ func registerAuthVerifyRoute(api huma.API, d Deps) {
 			"limit). With X-Session-Token the email goes on the signed-in " +
 			"player: a player with no email, no password and no account also " +
 			"gets this password; a player that has a password must send its " +
-			"current password. A session token that is not valid gets 401. A " +
+			"current password. A signed-in player that signs in with Steam or " +
+			"a custom token and has no password proves that identity again: " +
+			"it sends a fresh steam_ticket or custom_token (400 when absent, " +
+			"403 when it is for a different player). A session token that is " +
+			"not valid gets 401. A " +
 			"wrong code and a wrong password get the same 400, and both count " +
 			"against the attempt limit of the address.",
 		Tags:        []string{"Authentication"},
@@ -261,7 +269,9 @@ func registerAuthTokenRoutes(api huma.API, d Deps) {
 			"aud \"" + customTokenAudience + "\", required exp, an external_id claim) " +
 			"with its private key; GG Scale verifies it against the public key " +
 			"configured in the control panel and signs the player in, creating " +
-			"the player on first sign-in.",
+			"the player on first sign-in. A new external_id must not start " +
+			"with steam:, or be anon_ or user_ followed by 32 hex characters " +
+			"(400): those are the identities that Steam and GG Scale make.",
 		Tags:     []string{"Authentication"},
 		Security: apiKeySecurity,
 	}, authCustomToken(d))
@@ -530,6 +540,13 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		now := apiNow(d)
 		normalizeEmail(&in.Body.Email)
 		email := in.Body.Email
+		// Before the code check: a refusal here spends no guess.
+		var provenIdentity string
+		if signedIn {
+			if provenIdentity, err = proveSessionIdentity(ctx, d, projectID, me, in.Body, now); err != nil {
+				return nil, err
+			}
+		}
 
 		var (
 			playerID           int64
@@ -621,7 +638,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			// so the owner of the address can still use the code.
 			playerID = me
 			if signedIn {
-				err = setProvenEmail(ctx, q, creds, email, in.Body.Password)
+				err = setProvenEmail(ctx, q, creds, provenIdentity, email, in.Body.Password)
 			} else {
 				playerID, err = createVerifiedPlayer(ctx, q, projectID, email, in.Body.Password)
 			}
@@ -688,10 +705,70 @@ func sessionMayTakeEmail(creds sqlcgen.GetPlayerAuthCredentialsRow, password str
 	return !creds.HasEmail && !creds.HasAccount
 }
 
+// proveSessionIdentity is the step-up of verify with a session. A Steam or
+// custom-token identity is an owner: a player that has one and no password
+// shows a fresh ticket or token for it, so a session alone cannot add an
+// email and a password there. A player with a password proves itself with
+// that; a generated identity has nothing to prove. The kind is the stored
+// identity_kind of the player, not the text of its id. It returns the
+// identity it read, which the write compares.
+func proveSessionIdentity(ctx context.Context, d Deps, projectID, me int64, body verifyRequest, now time.Time) (string, error) {
+	creds, err := playerCredentials(ctx, d, me)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", serverError(ctx, "verify: identity read", err)
+	}
+	ext := creds.ExternalID
+	if len(creds.PasswordHash) > 0 || creds.IdentityKind == identityGenerated {
+		return ext, nil
+	}
+	// The proof is a credential that signs in to this exact player: a Steam
+	// ticket or a custom token for its external id.
+	switch {
+	case body.SteamTicket != "":
+		res, err := verifySteamTicketForProject(ctx, d, projectID, body.SteamTicket)
+		var status huma.StatusError
+		if errors.As(err, &status) && status.GetStatus() == http.StatusUnauthorized {
+			// 401 on this route means the session; a bad ticket is a refused proof.
+			return "", huma.Error403Forbidden("steam ticket invalid")
+		}
+		if err != nil {
+			return "", err
+		}
+		if steamExternalIDPrefix+res.SteamID != ext {
+			return "", huma.Error403Forbidden("steam ticket is for a different account")
+		}
+	case body.CustomToken != "":
+		var claims *customTokenClaims
+		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+			var qerr error
+			claims, qerr = parseTenantCustomToken(ctx, sqlcgen.New(tx), body.CustomToken, now)
+			return qerr
+		})
+		switch {
+		case errors.Is(err, errCustomTokenNotConfigured):
+			return "", huma.Error400BadRequest("custom-token not configured for this tenant")
+		case errors.Is(err, errCustomTokenInvalid):
+			return "", huma.Error403Forbidden("custom token invalid")
+		case err != nil:
+			return "", serverError(ctx, "verify: custom token", err)
+		case claims.External != ext:
+			return "", huma.Error403Forbidden("custom token is for a different player")
+		}
+	case creds.IdentityKind == identitySteam:
+		return "", huma.Error400BadRequest("steam_ticket required: this player signs in with steam")
+	default:
+		return "", huma.Error400BadRequest("custom_token required: this player signs in with a custom token")
+	}
+	return ext, nil
+}
+
 // setProvenEmail writes the proven email on the player of the session. The
 // UPDATE repeats the check of sessionMayTakeEmail, because the player row can
 // change after that read. errVerifyBadCode: it did.
-func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPlayerAuthCredentialsRow, email, password string) error {
+func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPlayerAuthCredentialsRow, identity, email, password string) error {
 	var n int64
 	var err error
 	if len(creds.PasswordHash) > 0 {
@@ -704,7 +781,7 @@ func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPl
 			return fmt.Errorf("verify: bcrypt: %w", herr)
 		}
 		n, err = q.LinkPlayerProvenEmail(ctx, sqlcgen.LinkPlayerProvenEmailParams{
-			Email: &email, PasswordHash: hash, ID: creds.ID,
+			Email: &email, PasswordHash: hash, ID: creds.ID, ExternalID: identity,
 		})
 	}
 	if err == nil && n == 0 {
@@ -938,24 +1015,11 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 		var playerID, sessionEpoch int64
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			pemKey, err := q.GetTenantCustomTokenPublicKey(ctx)
+			parsed, err := parseTenantCustomToken(ctx, q, in.Body.Token, now)
 			if err != nil {
 				return err
 			}
-			if pemKey == "" {
-				return errCustomTokenNotConfigured
-			}
-			// The control panel validates keys on write, so a bad stored key
-			// is operator-corrupted state (raw SQL), not a client fault.
-			pub, err := customtoken.ParsePublicKey(pemKey)
-			if err != nil {
-				return fmt.Errorf("stored custom-token public key invalid: %w", err)
-			}
-			parsed, err := parseCustomToken(in.Body.Token, pub, now)
-			if err != nil {
-				return err
-			}
-			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, projectID, parsed.External, "auth.custom_token", refreshTok, now)
+			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, projectID, parsed.External, "auth.custom_token", identityCustom, refreshTok, now)
 			return err
 		})
 		switch {
@@ -963,6 +1027,8 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 			return nil, huma.Error400BadRequest("custom-token not configured for this tenant")
 		case errors.Is(err, errCustomTokenInvalid):
 			return nil, huma.Error401Unauthorized("invalid custom token")
+		case errors.Is(err, errCustomTokenReservedID):
+			return nil, huma.Error400BadRequest("external_id must not start with steam: or have the form of a generated id")
 		case errors.Is(err, errPlayerBanned):
 			return nil, huma.Error403Forbidden("account banned")
 		case errors.Is(err, errPlayerDisabled):
@@ -982,12 +1048,30 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 	}
 }
 
+// parseTenantCustomToken checks a custom token against the key of the tenant.
+func parseTenantCustomToken(ctx context.Context, q *sqlcgen.Queries, token string, now time.Time) (*customTokenClaims, error) {
+	pemKey, err := q.GetTenantCustomTokenPublicKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if pemKey == "" {
+		return nil, errCustomTokenNotConfigured
+	}
+	// The control panel validates keys on write, so a bad stored key
+	// is operator-corrupted state (raw SQL), not a client fault.
+	pub, err := customtoken.ParsePublicKey(pemKey)
+	if err != nil {
+		return nil, fmt.Errorf("stored custom-token public key invalid: %w", err)
+	}
+	return parseCustomToken(token, pub, now)
+}
+
 // signInExternalPlayer is the shared external-identity sign-in body used by
 // the custom-token and Steam handlers, inside the caller's auth transaction:
 // get-or-create the player by external id (respecting the tenant's player
 // quota), enforce bans, read the session epoch, audit, persist the refresh
 // session, and reserve a quota slot when the player is fresh.
-func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, externalID, auditAction, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
+func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, externalID, auditAction, kind, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
 	q := sqlcgen.New(tx)
 	qc, err := playerQuotaContext(ctx, q)
 	if err != nil {
@@ -1008,11 +1092,17 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 		playerID, sessionEpoch = existing.ID, int64(existing.SessionEpoch)
 		generation = existing.SessionGeneration
 	case errors.Is(err, pgx.ErrNoRows):
+		// No new player gets a developer-chosen id in the space of the
+		// identities that the server or Steam makes. A player from before
+		// this rule keeps its sign-in (the case above).
+		if kind == identityCustom && reservedIdentityID(externalID) {
+			return 0, 0, errCustomTokenReservedID
+		}
 		if err := checkPlayerQuotaSnapshot(qc); err != nil {
 			return 0, 0, err
 		}
 		row, err := q.UpsertPlayerByExternalID(ctx, sqlcgen.UpsertPlayerByExternalIDParams{
-			ProjectID: projectID, ExternalID: externalID,
+			ProjectID: projectID, ExternalID: externalID, IdentityKind: &kind,
 		})
 		if err != nil {
 			return 0, 0, fmt.Errorf("upsert player: %w", err)
@@ -1102,6 +1192,7 @@ var (
 	errAdminDeleteRequest       = errors.New("auth: deletion requested by admin")
 	errCustomTokenNotConfigured = errors.New("auth: custom token public key not set")
 	errCustomTokenInvalid       = errors.New("auth: custom token invalid")
+	errCustomTokenReservedID    = errors.New("auth: custom token external_id has a reserved prefix")
 	errVerifyBadCode            = errors.New("auth: bad verification code")
 	errVerifyExpired            = errors.New("auth: verification code expired")
 	errVerifyExhausted          = errors.New("auth: verification attempts exhausted")

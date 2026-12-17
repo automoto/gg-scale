@@ -329,12 +329,13 @@ WHERE project_id = sqlc.arg(project_id)
 -- account (public-join / invite-accept). The account's email ownership is
 -- already proven, so email_verified_at is set.
 INSERT INTO project_players (
-    tenant_id, project_id, external_id, email, email_verified_at, player_account_id
+    tenant_id, project_id, external_id, identity_kind, email, email_verified_at, player_account_id
 )
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
     sqlc.arg(project_id),
     sqlc.arg(external_id),
+    'generated',
     sqlc.arg(email),
     now(),
     sqlc.arg(player_account_id)
