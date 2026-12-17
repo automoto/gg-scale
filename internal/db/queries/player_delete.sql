@@ -67,3 +67,24 @@ FOR UPDATE;
 DELETE FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = ANY(sqlc.arg(ids)::bigint[]);
+
+-- name: BackfillPlayerIdentityKindBatch :execrows
+-- One batch of the identity_kind backfill for the current tenant (migration
+-- 0067): players with no stored kind get it from their history. SKIP LOCKED:
+-- a row that a request holds waits for the next sweep. NO KEY: the update
+-- changes no key column, so a sign-in that inserts a session for a player of
+-- the batch does not wait. MATERIALIZED: the batch is read once, so the
+-- update never passes its bound.
+WITH batch AS MATERIALIZED (
+    SELECT u.id
+    FROM project_players u
+    WHERE u.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND u.identity_kind IS NULL
+    ORDER BY u.id
+    LIMIT sqlc.arg(batch)
+    FOR NO KEY UPDATE SKIP LOCKED
+)
+UPDATE project_players p
+SET identity_kind = player_identity_kind_from_history(p.tenant_id, p.id, p.external_id)
+FROM batch
+WHERE p.id = batch.id;

@@ -6,14 +6,17 @@
 -- external_id cannot say it: a custom token chooses its id freely.
 --
 -- NULL: a release from before this column wrote the row. Its kind is read
--- from the history of the player with player_identity_kind_from_history, the
--- same rule as the backfill in 0068. The backfill is a migration of its own,
--- so this one holds its table lock only for a moment.
+-- from the history of the player with player_identity_kind_from_history.
+-- This migration changes no row, so it holds its table lock only for a
+-- moment. The hourly player sweep (internal/jobs) stores the kind of old
+-- rows with the same function, in small batches.
 ALTER TABLE project_players
     ADD COLUMN identity_kind TEXT;
 ALTER TABLE project_players
     ADD CONSTRAINT project_players_identity_kind_check
     CHECK (identity_kind IN ('generated', 'steam', 'custom')) NOT VALID;
+-- NOT VALID: no scan of the table under the lock. Every row is NULL now, and
+-- the constraint checks every later write.
 
 -- Every sign-in that makes a player writes its audit row in the same
 -- transaction (auth.anonymous, auth.steam, auth.custom_token), and audit rows

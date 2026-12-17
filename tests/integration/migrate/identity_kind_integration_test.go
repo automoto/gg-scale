@@ -14,10 +14,10 @@ import (
 	"github.com/automoto/gg-scale/internal/migrate"
 )
 
-// Migrations 0067 and 0068 read the kind of each old player from its history:
-// the first sign-in event that made it. The form of the id decides only for a
-// player with no such event.
-func TestIdentityKind_backfill_should_read_the_kind_from_the_history_of_the_player(t *testing.T) {
+// Migration 0067 changes no row. Its function reads the kind of an old player
+// from its history: the first sign-in event that made it. The form of the id
+// decides only for a player with no such event.
+func TestIdentityKind_should_read_the_kind_of_an_old_player_from_its_history(t *testing.T) {
 	// Arrange: the newest schema with 0068 and 0067 undone, and rows in the old shape.
 	dsn := startPostgres(t)
 	r, err := migrate.New(dsn, migrationsDir(t))
@@ -25,7 +25,7 @@ func TestIdentityKind_backfill_should_read_the_kind_from_the_history_of_the_play
 	t.Cleanup(func() { _ = r.Close() })
 	require.NoError(t, r.Up())
 	db := openDB(t, dsn)
-	execMigrationFile(t, db, "0068_identity_kind_backfill.down.sql")
+	execMigrationFile(t, db, "0068_identity_kind_unset_index.down.sql")
 	execMigrationFile(t, db, "0067_identity_kind.down.sql")
 
 	var tenantID, projectID int64
@@ -63,14 +63,19 @@ func TestIdentityKind_backfill_should_read_the_kind_from_the_history_of_the_play
 
 	// Act
 	execMigrationFile(t, db, "0067_identity_kind.up.sql")
-	execMigrationFile(t, db, "0068_identity_kind_backfill.up.sql")
+	execMigrationFile(t, db, "0068_identity_kind_unset_index.up.sql")
 
 	// Assert
 	got := make([]string, len(cases))
 	want := make([]string, len(cases))
 	for i, tc := range cases {
-		require.NoError(t, db.QueryRow(`SELECT identity_kind FROM project_players WHERE id = $1`, ids[i]).Scan(&got[i]))
+		require.NoError(t, db.QueryRow(
+			`SELECT player_identity_kind_from_history(tenant_id, id, external_id) FROM project_players WHERE id = $1`,
+			ids[i]).Scan(&got[i]))
 		want[i] = tc.want
 	}
+	var stored int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM project_players WHERE identity_kind IS NOT NULL`).Scan(&stored))
 	assert.Equal(t, want, got)
+	assert.Equal(t, 0, stored, "the migration stores nothing; the hourly sweep does")
 }
