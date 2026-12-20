@@ -116,7 +116,12 @@ func (c *CachedEpochValidator) currentEpoch(ctx context.Context, playerID int64,
 		c.record("bypass")
 		return c.inner.CurrentEpoch(ctx, playerID)
 	}
-	if found && now.Before(entry.expiresAt) && (tokenEpoch == nil || *tokenEpoch <= entry.epoch) {
+	var tokEpoch int64
+	hasTokEpoch := tokenEpoch != nil
+	if hasTokEpoch {
+		tokEpoch = *tokenEpoch
+	}
+	if CanUseCachedEpoch(int64(c.ttl), healthy, found, now.UnixNano(), entry.expiresAt.UnixNano(), hasTokEpoch, tokEpoch, entry.epoch) {
 		c.record("hit")
 		return entry.epoch, nil
 	}
@@ -134,8 +139,10 @@ func (c *CachedEpochValidator) currentEpoch(ctx context.Context, playerID int64,
 		c.record("miss")
 	}
 	c.mu.Lock()
-	if c.healthy && c.generation == generation {
-		if _, exists := c.entries[playerID]; !exists && len(c.entries) >= sessionEpochCacheMaxEntries {
+	if ShouldStoreCachedEpoch(c.healthy, generation, c.generation) {
+		_, exists := c.entries[playerID]
+		evictOne, _ := NextCacheSizeAfterInsert(len(c.entries), exists, sessionEpochCacheMaxEntries)
+		if evictOne {
 			for id := range c.entries {
 				delete(c.entries, id)
 				break

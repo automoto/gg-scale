@@ -126,17 +126,18 @@ func (c *Client) Verify(ctx context.Context, appID, webAPIKey, ticketHex string)
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Result{}, fmt.Errorf("%w: unexpected body", ErrUnavailable)
 	}
-	if parsed.Response.Error != nil {
-		return Result{}, fmt.Errorf("%w: code %d", ErrInvalidTicket, parsed.Response.Error.ErrorCode)
-	}
 	params := parsed.Response.Params
-	if params == nil || params.SteamID == "" {
-		return Result{}, fmt.Errorf("%w: unexpected body", ErrUnavailable)
-	}
-	// A params object with a non-OK verdict is still a rejection: only an
-	// explicit OK may sign a player in.
-	if params.Result != "OK" {
+	hasParams := params != nil
+	steamIDNonEmpty := hasParams && params.SteamID != ""
+	verdictOK := hasParams && params.Result == "OK"
+	switch ClassifySteamVerdict(resp.StatusCode, parsed.Response.Error != nil, hasParams, steamIDNonEmpty, verdictOK) {
+	case verdictInvalid:
+		if parsed.Response.Error != nil {
+			return Result{}, fmt.Errorf("%w: code %d", ErrInvalidTicket, parsed.Response.Error.ErrorCode)
+		}
 		return Result{}, fmt.Errorf("%w: verdict %q", ErrInvalidTicket, params.Result)
+	case verdictUnavailable:
+		return Result{}, fmt.Errorf("%w: unexpected body", ErrUnavailable)
 	}
 	return Result{
 		SteamID:         params.SteamID,

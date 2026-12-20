@@ -107,36 +107,38 @@ func (r Refusal) Write(w http.ResponseWriter) {
 // installs the player on ctx. The middleware and the realtime ticket path
 // both use it, so the rules stay in one place.
 func Admit(ctx context.Context, tenantID int64, claims auth.Claims, validator EpochValidator) (context.Context, Refusal) {
-	if claims.TenantID != tenantID {
-		return ctx, Refusal{Status: http.StatusForbidden}
-	}
-	// When the api_key is project-pinned, also assert the session's pid
-	// claim matches. Closes a same-tenant cross-project session-replay seam:
-	// a session minted under project A must not work when presented under
-	// an api_key pinned to project B.
-	if projectID, ok := db.ProjectFromContext(ctx); ok && claims.ProjectID != projectID {
-		return ctx, Refusal{Status: http.StatusForbidden}
-	}
-	if validator != nil {
-		var epoch int64
+	pinnedProjectID, hasProjectPin := db.ProjectFromContext(ctx)
+	var epoch int64
+	var revoked bool
+	var lookupErr bool
+	if claims.TenantID == tenantID && (!hasProjectPin || claims.ProjectID == pinnedProjectID) && validator != nil {
 		var err error
 		if tokenValidator, ok := validator.(TokenEpochValidator); ok {
 			epoch, err = tokenValidator.CurrentEpochForToken(ctx, claims.PlayerID, claims.SessionEpoch)
 		} else {
 			epoch, err = validator.CurrentEpoch(ctx, claims.PlayerID)
 		}
-		if errors.Is(err, ErrRevoked) {
-			return ctx, Refusal{Status: http.StatusUnauthorized}
+		revoked = errors.Is(err, ErrRevoked)
+		lookupErr = err != nil && !revoked
+	}
+	status, hasChallenge := EvaluateAdmission(
+		tenantID,
+		claims.TenantID,
+		hasProjectPin,
+		pinnedProjectID,
+		claims.ProjectID,
+		validator != nil,
+		revoked,
+		lookupErr,
+		claims.SessionEpoch,
+		epoch,
+	)
+	if status != 0 {
+		refusal := Refusal{Status: status}
+		if hasChallenge {
+			refusal.Challenge = `Bearer error="invalid_token", error_description="session revoked"`
 		}
-		if err != nil {
-			return ctx, Refusal{Status: http.StatusInternalServerError}
-		}
-		if claims.SessionEpoch != epoch {
-			// Stale epoch: the player was banned/disabled/changed password
-			// after this token was minted.
-			return ctx, Refusal{Status: http.StatusUnauthorized,
-				Challenge: `Bearer error="invalid_token", error_description="session revoked"`}
-		}
+		return ctx, refusal
 	}
 	ctx = WithID(ctx, claims.PlayerID)
 	ctx = WithSessionEpoch(ctx, claims.SessionEpoch)
@@ -189,15 +191,15 @@ func New(signer *auth.Signer, validator EpochValidator) func(http.Handler) http.
 func Optional(signer *auth.Signer, validator EpochValidator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if len(r.Header.Values(headerName)) == 0 {
+			headerPresent := len(r.Header.Values(headerName)) > 0
+			if !headerPresent {
 				next.ServeHTTP(w, r)
 				return
 			}
 			ctx, refusal := authenticate(r, signer, validator)
-			if refusal.Status == http.StatusForbidden {
-				refusal.Status = http.StatusUnauthorized
-			}
-			if refusal.Status != 0 {
+			admitted, outStatus := ResolveOptionalStatus(headerPresent, refusal.Status)
+			if !admitted {
+				refusal.Status = outStatus
 				refusal.Write(w)
 				return
 			}

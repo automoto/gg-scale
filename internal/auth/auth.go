@@ -64,7 +64,7 @@ type Signer struct {
 // least 32 bytes (the SHA-256 output size, RFC 2104's recommended minimum) —
 // shorter keys are rejected at construction so misconfiguration fails fast.
 func NewSigner(key []byte) (*Signer, error) {
-	if len(key) < minKeyLen {
+	if !IsValidSigningKeyLength(len(key)) {
 		return nil, fmt.Errorf("auth: signing key must be at least %d bytes (got %d)", minKeyLen, len(key))
 	}
 	return &Signer{key: key}, nil
@@ -98,7 +98,7 @@ func NewSignerRandom() (*Signer, error) {
 // otherwise-identical claim sets produce distinct tokens.
 func (s *Signer) Sign(c Claims) (string, error) {
 	now := time.Now()
-	if !c.ExpiresAt.After(now) {
+	if c.ExpiresAt.IsZero() || !CanSignAt(now.UnixNano(), c.ExpiresAt.UnixNano()) {
 		return "", fmt.Errorf("auth: claims ExpiresAt must be in the future (got %v)", c.ExpiresAt)
 	}
 
