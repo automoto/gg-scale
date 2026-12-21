@@ -250,6 +250,15 @@ func (s accountTOTPStore) ResetAttempts(ctx context.Context) error {
 	return s.h.resetAccountTOTPAttempts(ctx, s.accountID)
 }
 
+func (s accountTOTPStore) ReleaseAttempt(ctx context.Context) error {
+	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ReleasePlayerAccountTOTPAttempt(ctx, sqlcgen.ReleasePlayerAccountTOTPAttemptParams{
+			PlayerAccountID: s.accountID,
+			MaxAttempts:     int32(twofactor.MaxAttempts),
+		})
+	})
+}
+
 func (s accountTOTPStore) ClearEndedLock(ctx context.Context, now time.Time) error {
 	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		return sqlcgen.New(tx).ClearEndedPlayerAccountTOTPLock(ctx, sqlcgen.ClearEndedPlayerAccountTOTPLockParams{

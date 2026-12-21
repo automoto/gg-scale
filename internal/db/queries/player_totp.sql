@@ -49,6 +49,15 @@ SET attempts = 0,
     locked_until = NULL
 WHERE player_account_id = sqlc.arg(player_account_id);
 
+-- name: ReleasePlayerAccountTOTPAttempt :exec
+UPDATE player_account_totp
+SET attempts = GREATEST(attempts - 1, 0),
+    locked_until = CASE
+        WHEN attempts = sqlc.arg(max_attempts)::int THEN NULL
+        ELSE locked_until
+    END
+WHERE player_account_id = sqlc.arg(player_account_id);
+
 -- name: ClearEndedPlayerAccountTOTPLock :exec
 UPDATE player_account_totp
 SET attempts = 0,

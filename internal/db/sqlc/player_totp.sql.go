@@ -200,6 +200,26 @@ type InsertPlayerAccountTOTPBackupCodesParams struct {
 	CodeHash        []byte
 }
 
+const releasePlayerAccountTOTPAttempt = `-- name: ReleasePlayerAccountTOTPAttempt :exec
+UPDATE player_account_totp
+SET attempts = GREATEST(attempts - 1, 0),
+    locked_until = CASE
+        WHEN attempts = $1::int THEN NULL
+        ELSE locked_until
+    END
+WHERE player_account_id = $2
+`
+
+type ReleasePlayerAccountTOTPAttemptParams struct {
+	MaxAttempts     int32
+	PlayerAccountID pgtype.UUID
+}
+
+func (q *Queries) ReleasePlayerAccountTOTPAttempt(ctx context.Context, arg ReleasePlayerAccountTOTPAttemptParams) error {
+	_, err := q.db.Exec(ctx, releasePlayerAccountTOTPAttempt, arg.MaxAttempts, arg.PlayerAccountID)
+	return err
+}
+
 const reservePlayerAccountTOTPAttempt = `-- name: ReservePlayerAccountTOTPAttempt :one
 UPDATE player_account_totp
 SET attempts = attempts + 1,

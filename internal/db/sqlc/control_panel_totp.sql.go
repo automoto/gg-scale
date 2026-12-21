@@ -224,6 +224,30 @@ type InsertControlPanelTOTPBackupCodesParams struct {
 	CodeHash           []byte
 }
 
+const releaseControlPanelTOTPAttempt = `-- name: ReleaseControlPanelTOTPAttempt :exec
+UPDATE control_panel_user_totp
+SET attempts = GREATEST(attempts - 1, 0),
+    locked_until = CASE
+        WHEN attempts = $1::int THEN NULL
+        ELSE locked_until
+    END
+WHERE control_panel_user_id = $2
+`
+
+type ReleaseControlPanelTOTPAttemptParams struct {
+	MaxAttempts        int32
+	ControlPanelUserID int64
+}
+
+// Gives back one reserved attempt: a valid code that was already used is not
+// a guess. When that attempt reached the cap, the lockout that it set goes
+// with it. The attempts of other requests stay counted, so a used code
+// cannot clear the wrong codes that came before it.
+func (q *Queries) ReleaseControlPanelTOTPAttempt(ctx context.Context, arg ReleaseControlPanelTOTPAttemptParams) error {
+	_, err := q.db.Exec(ctx, releaseControlPanelTOTPAttempt, arg.MaxAttempts, arg.ControlPanelUserID)
+	return err
+}
+
 const reserveControlPanelTOTPAttempt = `-- name: ReserveControlPanelTOTPAttempt :one
 UPDATE control_panel_user_totp
 SET attempts = attempts + 1,

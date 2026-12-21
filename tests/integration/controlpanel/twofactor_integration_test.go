@@ -380,11 +380,11 @@ func TestControlPanelTwoFactor_fullFlow(t *testing.T) {
 	})
 }
 
-// TestControlPanelTwoFactor_replayedValidCodeDoesNotLock guards the fix for the
-// valid-code replay bug: resubmitting a cryptographically valid TOTP whose
-// timestep is already spent must be rejected as a bad code but must never
-// consume a lockout attempt. Only wrong codes count toward the lockout.
-func TestControlPanelTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
+// spentCodeChallenge turns on two-factor sign-in for one user, puts a second
+// browser at the challenge, and marks each code of the current window as
+// used. It returns that browser, the challenge URL and the secret.
+func spentCodeChallenge(t *testing.T) (bob *http.Client, challengeURL, secret string) {
+	t.Helper()
 	pool, raw := startTwoFactorDB(t)
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
 	require.NoError(t, err)
@@ -394,7 +394,7 @@ func TestControlPanelTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
 	srv := httptest.NewServer(root)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	userID := createVerifiedUser(t, raw, "replay@example.com")
 
@@ -407,13 +407,13 @@ func TestControlPanelTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	secretMatch := regexp.MustCompile(`<code>([A-Z2-7 ]+)</code>`).FindStringSubmatch(body)
 	require.Len(t, secretMatch, 2)
-	secret := strings.ReplaceAll(secretMatch[1], " ", "")
+	secret = strings.ReplaceAll(secretMatch[1], " ", "")
 	resp, _ = tfPostForm(t, admin, srv.URL+"/v1/control-panel/account/2fa/confirm",
 		url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {totpNow(t, secret)}})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// A fresh browser parks at the challenge.
-	bob := newBrowser(t)
+	bob = newBrowser(t)
 	resp, _ = tfPostForm(t, bob, srv.URL+tfLoginPath, loginForm("replay@example.com"))
 	require.Equal(t, tfChallenge, resp.Header.Get("Location"))
 
@@ -423,14 +423,45 @@ func TestControlPanelTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
 		`UPDATE control_panel_user_totp SET last_used_step = $1 WHERE control_panel_user_id = $2`,
 		time.Now().Unix()/30+10, userID)
 	require.NoError(t, err)
+	return bob, srv.URL + tfChallenge, secret
+}
+
+// TestControlPanelTwoFactor_replayedValidCodeDoesNotLock guards the fix for the
+// valid-code replay bug: resubmitting a cryptographically valid TOTP whose
+// timestep is already spent must be rejected as a bad code but must never
+// consume a lockout attempt. Only wrong codes count toward the lockout.
+func TestControlPanelTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
+	bob, challengeURL, secret := spentCodeChallenge(t)
 
 	// Replaying the valid-but-spent code well past the lockout cap must keep
 	// returning 401 and never 429: a valid code releases its reserved attempt.
 	for i := range twofactor.MaxAttempts + 2 {
-		resp, _ = tfPostForm(t, bob, srv.URL+tfChallenge, url.Values{"code": {totpNow(t, secret)}})
+		resp, _ := tfPostForm(t, bob, challengeURL, url.Values{"code": {totpNow(t, secret)}})
 		require.Equal(t, http.StatusUnauthorized, resp.StatusCode,
 			"replay #%d must be rejected as a bad code, not locked out", i)
 	}
+}
+
+// A used code gives back only its own attempt. The wrong codes before it stay
+// counted, so the fifth wrong code is the last one before the lockout.
+func TestControlPanelTwoFactor_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent(t *testing.T) {
+	// Arrange
+	bob, challengeURL, secret := spentCodeChallenge(t)
+	codes := []string{"000000", "000000", "000000", "000000", totpNow(t, secret), "000000", "000000"}
+	want := []int{
+		http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized,
+		http.StatusUnauthorized, http.StatusUnauthorized, http.StatusTooManyRequests,
+	}
+
+	// Act
+	got := make([]int, 0, len(codes))
+	for _, code := range codes {
+		resp, _ := tfPostForm(t, bob, challengeURL, url.Values{"code": {code}})
+		got = append(got, resp.StatusCode)
+	}
+
+	// Assert
+	assert.Equal(t, want, got)
 }
 
 func TestControlPanelTwoFactor_secret_pages_should_send_no_store(t *testing.T) {

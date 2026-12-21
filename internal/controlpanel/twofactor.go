@@ -282,6 +282,15 @@ func (s controlPanelTOTPStore) ResetAttempts(ctx context.Context) error {
 	return s.h.resetTOTPAttempts(ctx, s.userID)
 }
 
+func (s controlPanelTOTPStore) ReleaseAttempt(ctx context.Context) error {
+	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ReleaseControlPanelTOTPAttempt(ctx, sqlcgen.ReleaseControlPanelTOTPAttemptParams{
+			ControlPanelUserID: s.userID,
+			MaxAttempts:        int32(twofactor.MaxAttempts),
+		})
+	})
+}
+
 func (s controlPanelTOTPStore) ClearEndedLock(ctx context.Context, now time.Time) error {
 	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		return sqlcgen.New(tx).ClearEndedControlPanelTOTPLock(ctx, sqlcgen.ClearEndedControlPanelTOTPLockParams{

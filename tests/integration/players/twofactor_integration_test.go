@@ -341,11 +341,12 @@ func TestPlayerAccountTwoFactor_fullFlow(t *testing.T) {
 	})
 }
 
-// TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock guards the fix for
-// the valid-code replay bug: resubmitting a cryptographically valid TOTP whose
-// timestep is already spent must be rejected as a bad code but must never
-// consume a lockout attempt. Only wrong codes count toward the lockout.
-func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
+// spentCodeChallenge turns on two-factor sign-in for one account, puts a
+// second browser at the challenge, and marks each code of the current window
+// as used. It returns that browser, its CSRF token, the challenge URL and the
+// secret.
+func spentCodeChallenge(t *testing.T) (bob *http.Client, bobCSRF, challengeURL, secret string) {
+	t.Helper()
 	pool, raw := startPlayersDB(t)
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
 	require.NoError(t, err)
@@ -355,11 +356,11 @@ func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
 	root := chi.NewRouter()
 	root.Mount("/v1/players", players.New(players.Deps{Pool: pool, Mailer: noopMailer, MailFrom: "noreply@test", Config: players.Config{Mount: true}, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
 	srv := httptest.NewServer(root)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	createVerifiedAccount(t, raw, "replay@example.com")
 	loginURL := srv.URL + accountBasePath + "/login"
-	challengeURL := srv.URL + accountChallengePath
+	challengeURL = srv.URL + accountChallengePath
 
 	// Enroll 2FA to obtain the shared secret.
 	alice := newBrowser(t)
@@ -370,14 +371,14 @@ func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	secretMatch := regexp.MustCompile(`<code>([A-Z2-7 ]+)</code>`).FindStringSubmatch(body)
 	require.Len(t, secretMatch, 2)
-	secret := strings.ReplaceAll(secretMatch[1], " ", "")
+	secret = strings.ReplaceAll(secretMatch[1], " ", "")
 	resp, _ = tfPostForm(t, alice, srv.URL+accountTwoFactorPath+"/confirm",
 		url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {totpNow(t, secret)}})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// A fresh browser parks at the challenge.
-	bob := newBrowser(t)
-	bobCSRF := primeCSRF(t, bob, srv.URL)
+	bob = newBrowser(t)
+	bobCSRF = primeCSRF(t, bob, srv.URL)
 	resp, _ = tfPostForm(t, bob, loginURL, loginForm("replay@example.com", bobCSRF))
 	require.Equal(t, accountChallengePath, resp.Header.Get("Location"))
 
@@ -388,15 +389,46 @@ func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
 		 WHERE player_account_id = (SELECT id FROM player_accounts WHERE email = $2)`,
 		time.Now().Unix()/30+10, "replay@example.com")
 	require.NoError(t, err)
+	return bob, bobCSRF, challengeURL, secret
+}
+
+// TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock guards the fix for
+// the valid-code replay bug: resubmitting a cryptographically valid TOTP whose
+// timestep is already spent must be rejected as a bad code but must never
+// consume a lockout attempt. Only wrong codes count toward the lockout.
+func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
+	bob, bobCSRF, challengeURL, secret := spentCodeChallenge(t)
 
 	// Replaying the valid-but-spent code well past the lockout cap must keep
 	// returning 401 and never 429: a valid code releases its reserved attempt.
 	for i := range twofactor.MaxAttempts + 2 {
-		resp, _ = tfPostForm(t, bob, challengeURL,
+		resp, _ := tfPostForm(t, bob, challengeURL,
 			url.Values{"_csrf": {bobCSRF}, "code": {totpNow(t, secret)}})
 		require.Equal(t, http.StatusUnauthorized, resp.StatusCode,
 			"replay #%d must be rejected as a bad code, not locked out", i)
 	}
+}
+
+// A used code gives back only its own attempt. The wrong codes before it stay
+// counted, so the fifth wrong code is the last one before the lockout.
+func TestPlayerAccountTwoFactor_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent(t *testing.T) {
+	// Arrange
+	bob, bobCSRF, challengeURL, secret := spentCodeChallenge(t)
+	codes := []string{"000000", "000000", "000000", "000000", totpNow(t, secret), "000000", "000000"}
+	want := []int{
+		http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized,
+		http.StatusUnauthorized, http.StatusUnauthorized, http.StatusTooManyRequests,
+	}
+
+	// Act
+	got := make([]int, 0, len(codes))
+	for _, code := range codes {
+		resp, _ := tfPostForm(t, bob, challengeURL, url.Values{"_csrf": {bobCSRF}, "code": {code}})
+		got = append(got, resp.StatusCode)
+	}
+
+	// Assert
+	assert.Equal(t, want, got)
 }
 
 func TestPlayerAccountTwoFactor_secret_pages_should_send_no_store(t *testing.T) {

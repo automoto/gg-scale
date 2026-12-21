@@ -55,6 +55,19 @@ SET attempts = 0,
     locked_until = NULL
 WHERE control_panel_user_id = sqlc.arg(control_panel_user_id);
 
+-- name: ReleaseControlPanelTOTPAttempt :exec
+-- Gives back one reserved attempt: a valid code that was already used is not
+-- a guess. When that attempt reached the cap, the lockout that it set goes
+-- with it. The attempts of other requests stay counted, so a used code
+-- cannot clear the wrong codes that came before it.
+UPDATE control_panel_user_totp
+SET attempts = GREATEST(attempts - 1, 0),
+    locked_until = CASE
+        WHEN attempts = sqlc.arg(max_attempts)::int THEN NULL
+        ELSE locked_until
+    END
+WHERE control_panel_user_id = sqlc.arg(control_panel_user_id);
+
 -- name: ClearEndedControlPanelTOTPLock :exec
 -- A lock that has ended restarts the attempt budget. The guard in the WHERE
 -- lets only one of the requests that read the same ended lock clear it. The

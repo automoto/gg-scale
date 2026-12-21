@@ -40,6 +40,10 @@ type Store interface {
 	ReserveAttempt(ctx context.Context) error
 	// ResetAttempts clears the attempt counter and any lockout.
 	ResetAttempts(ctx context.Context) error
+	// ReleaseAttempt gives back the one attempt that this request reserved,
+	// and the lockout with it when that attempt reached the cap. The
+	// attempts of other requests stay counted.
+	ReleaseAttempt(ctx context.Context) error
 	// ClearEndedLock clears the attempt counter and the lockout only when
 	// the stored lockout ended at or before now. Requests that read the same
 	// ended lockout then share one attempt budget.
@@ -58,7 +62,8 @@ type Store interface {
 // arbitration or backup-code consumption. It returns the method used
 // ("totp" | "backup_code"). A nil cipher means the feature is off. A valid code
 // always releases its reserved attempt, so only wrong codes count toward the
-// lockout.
+// lockout. An accepted code also clears the count; a valid code that was
+// already used releases only its own attempt.
 func Verify(ctx context.Context, cipher *Cipher, s Store, code string, now time.Time, allowBackup bool) (string, error) {
 	if cipher == nil {
 		return "", ErrBadCode
@@ -111,7 +116,9 @@ func verifyTOTP(ctx context.Context, cipher *Cipher, s Store, cred Credential, c
 		// The code was valid but its timestep is already consumed (a replay of
 		// an accepted code). Since it validated, release the reserved attempt
 		// so retries don't drive the credential into lockout, then reject reuse.
-		if err := s.ResetAttempts(ctx); err != nil {
+		// Only that one attempt: a used code must not clear the wrong codes
+		// that came before it.
+		if err := s.ReleaseAttempt(ctx); err != nil {
 			return "", err
 		}
 		return "", ErrBadCode
