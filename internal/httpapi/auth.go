@@ -221,7 +221,12 @@ func registerAuthVerifyRoute(api huma.API, d Deps) {
 			"403 when it is for a different player). A session token that is " +
 			"not valid gets 401. A " +
 			"wrong code and a wrong password get the same 400, and both count " +
-			"against the attempt limit of the address.",
+			"against the attempt limit of the address. A proven email makes a " +
+			"GG Scale player account when the address has none, and links the " +
+			"player to it. When a player account exists for the address, the " +
+			"player is not linked: an invite from the studio links it. When " +
+			"that player account is banned in the tenant, the verify gets 403 " +
+			"and changes nothing.",
 		Tags:        []string{"Authentication"},
 		Security:    optionalPlayerSecurity,
 		Middlewares: huma.Middlewares{refuseSignupWhenDisabled(api, d)},
@@ -533,7 +538,7 @@ func checkCodeChallenge(ctx context.Context, key []byte, s challengeState, code 
 // 24h lock. Every refusal that is not a lock is the same 400.
 func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, error) {
 	return func(ctx context.Context, in *verifyInput) (*verifyOutput, error) {
-		projectID, _, err := pinnedProject(ctx)
+		projectID, tenantID, err := pinnedProject(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -651,10 +656,11 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			if err != nil {
 				return err
 			}
-			// A proven email also links the global account layer (display
-			// names, friends) — the in-client counterpart of the hosted
-			// invite-accept flow.
-			if err := attachVerifiedAccount(ctx, q, projectID, playerID, email); err != nil {
+			// A proven email makes a player account when the address has
+			// none, and links the player to it (display names, friends).
+			// When a player account exists, the player gets no link. A ban
+			// of that account is an error: the rollback makes no player.
+			if err := attachVerifiedAccount(ctx, q, tenantID, projectID, playerID, email); err != nil {
 				return err
 			}
 			if signedIn {
@@ -680,6 +686,8 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		case errors.As(err, &qe):
 			d.Metrics.QuotaRejection(qe.Axis)
 			return nil, huma.Error403Forbidden("player registration is disabled: the tenant has reached its registered-player limit")
+		case errors.Is(err, errPlayerBanned):
+			return nil, huma.Error403Forbidden("account banned")
 		case err != nil:
 			return nil, serverError(ctx, "verify: tx", err)
 		}

@@ -82,8 +82,9 @@ func TestAuthLink_email_full_upgrade_flow(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 	assert.Contains(t, string(body), `"level":9`)
 
-	// Verification attached the global account: display names unlock.
-	require.NotNil(t, playerAccountID(t, c, anonID), "verify must attach a player_accounts row")
+	// The address had no player account, so the verify made one and linked
+	// the player to it: display names work.
+	require.NotNil(t, playerAccountID(t, c, anonID), "verify must make and link a player_accounts row")
 	resp, body = patchDisplayName(t, srv.URL, "lk", tok, "Upgraded")
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode, string(body))
 }
@@ -140,29 +141,209 @@ func TestAuthLink_invalid_input_is_400(t *testing.T) {
 	}
 }
 
-func TestAuthVerify_attaches_existing_global_account(t *testing.T) {
+// ── the link to a player account ────────────────────────────────────────────
+
+// A proven email makes a player account when the address has none, and links
+// the player to it. When a player account exists for the address, the player
+// gets no link: only an invite from the studio links a player to a player
+// account that exists.
+
+const (
+	noAccountLinkText = "this player has no GG Scale account link: ask the studio of this game for an invite"
+	linkMail          = "ann@example.com"
+	linkGamePW        = "game-password-1"
+	linkWebsitePW     = "website-password-1"
+)
+
+// friendsList reads the friends of the session. It returns the status and the
+// body.
+func friendsList(t *testing.T, srvURL, apiKey, token string) (int, string) {
+	t.Helper()
+	resp, body := authedReq(t, http.MethodGet, srvURL+"/v1/friends/", apiKey, token, nil)
+	return resp.StatusCode, string(body)
+}
+
+// linkedAccountEmail returns the address of the verified player account that
+// the player has a link to, or "" when the player has no link.
+func linkedAccountEmail(t *testing.T, c *cluster, playerID int64) string {
+	t.Helper()
+	var email *string
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT a.email::text FROM project_players p
+		   LEFT JOIN player_accounts a ON a.id = p.player_account_id AND a.email_verified_at IS NOT NULL
+		  WHERE p.id = $1`, playerID).Scan(&email))
+	if email == nil {
+		return ""
+	}
+	return *email
+}
+
+// banAccountInTenant bans the player account of email in the tenant.
+func banAccountInTenant(t *testing.T, c *cluster, tenantID int64, email string) {
+	t.Helper()
+	tag, err := c.bootstrapPool.Exec(context.Background(),
+		`INSERT INTO tenant_player_bans (tenant_id, player_account_id, reason)
+		 SELECT $1, id, 'test' FROM player_accounts WHERE email = $2`, tenantID, email)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), tag.RowsAffected(), "no player account for %s", email)
+}
+
+func TestAccountLink_signup_should_not_link_a_player_to_an_account_that_exists(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
 	srv, rec := newFullStackServer(t, c)
+	seedVerifiedPlayerAccount(t, c, linkMail, linkWebsitePW)
 
-	var existingAcc string
-	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
-		`INSERT INTO player_accounts (email, password_hash, email_verified_at)
-		 VALUES ('shared@example.com', '\x00'::bytea, now()) RETURNING id::text`).Scan(&existingAcc))
+	ann := signupVerifiedPlayer(t, srv.URL, "lk", rec, linkMail, linkGamePW)
 
+	status, body := friendsList(t, srv.URL, "lk", ann.AccessToken)
+	assert.Nil(t, playerAccountID(t, c, ann.PlayerID), "the player must have no link")
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Contains(t, body, noAccountLinkText)
+}
+
+// The player of the session gets the email and the password, and no link.
+func TestAccountLink_link_should_not_link_a_signed_in_player_to_an_account_that_exists(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+	srv, rec := newFullStackServer(t, c)
+	seedVerifiedPlayerAccount(t, c, linkMail, linkWebsitePW)
 	tok, anonID := anonymousLoginWithID(t, srv.URL, "lk")
-	resp, body := linkEmail(t, srv.URL, "lk", tok, "shared@example.com", "supersecret")
+	resp, body := linkEmail(t, srv.URL, "lk", tok, linkMail, linkGamePW)
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
-	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
 
-	resp, body = authedReq(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk", tok,
-		map[string]string{"email": "shared@example.com", "code": code, "password": "supersecret"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	verified, _ := verifyEmail(t, srv.URL, "lk", tok, linkMail, latestVerifyCode(t, rec), linkGamePW)
 
-	acc := playerAccountID(t, c, anonID)
-	require.NotNil(t, acc)
-	assert.Equal(t, existingAcc, *acc,
-		"a proven email must attach to the existing global account, not mint a duplicate")
+	require.Equal(t, http.StatusOK, verified)
+	status, text := friendsList(t, srv.URL, "lk", tok)
+	assert.Equal(t, anonID, loginPlayer(t, srv.URL, "lk", linkMail, linkGamePW).PlayerID,
+		"the player must have the email and the password")
+	assert.Nil(t, playerAccountID(t, c, anonID), "the player must have no link")
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Contains(t, text, noAccountLinkText)
+}
+
+func TestAccountLink_signup_should_make_an_account_and_link_the_player(t *testing.T) {
+	// The value says whether the address has a row that was never verified.
+	cases := map[string]bool{
+		"when_the_address_has_no_account":  false,
+		"when_the_account_is_not_verified": true,
+	}
+	for name, unverifiedRow := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+			srv, rec := newFullStackServer(t, c)
+			if unverifiedRow {
+				_, err := c.bootstrapPool.Exec(context.Background(),
+					`INSERT INTO player_accounts (email, password_hash, display_name)
+					 VALUES ($1, '\x01'::bytea, 'squatter')`, linkMail)
+				require.NoError(t, err)
+			}
+
+			ann := signupVerifiedPlayer(t, srv.URL, "lk", rec, linkMail, linkGamePW)
+
+			status, _ := friendsList(t, srv.URL, "lk", ann.AccessToken)
+			assert.Equal(t, []any{linkMail, http.StatusOK},
+				[]any{linkedAccountEmail(t, c, ann.PlayerID), status})
+		})
+	}
+}
+
+// The first game made the player account. In the second game the account
+// exists, so the player there gets no link.
+func TestAccountLink_second_game_should_give_a_player_with_no_link(t *testing.T) {
+	secondGames := map[string]func(t *testing.T, c *cluster, firstTenant int64){
+		"of_the_same_studio": func(t *testing.T, c *cluster, firstTenant int64) {
+			seedProjectWithAPIKey(t, c, firstTenant, "game2")
+		},
+		"of_another_studio": func(t *testing.T, c *cluster, _ int64) {
+			seedTenantWithAPIKey(t, c.bootstrapPool, 0, "game2")
+		},
+	}
+	for name, seedSecond := range secondGames {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "game1")
+			seedSecond(t, c, tenantID)
+			srv, rec := newFullStackServer(t, c)
+			first := signupVerifiedPlayer(t, srv.URL, "game1", rec, linkMail, linkGamePW)
+
+			second := signupVerifiedPlayer(t, srv.URL, "game2", rec, linkMail, linkGamePW)
+
+			assert.Equal(t, []string{linkMail, ""},
+				[]string{linkedAccountEmail(t, c, first.PlayerID), linkedAccountEmail(t, c, second.PlayerID)})
+		})
+	}
+}
+
+func TestAccountLink_verify_should_refuse_an_account_that_is_banned_in_the_studio(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+	srv, rec := newFullStackServer(t, c)
+	seedVerifiedPlayerAccount(t, c, linkMail, linkWebsitePW)
+	banAccountInTenant(t, c, tenantID, linkMail)
+	signupEmail(t, srv.URL, "lk", linkMail, linkGamePW)
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "lk",
+		map[string]string{"email": linkMail, "code": latestVerifyCode(t, rec), "password": linkGamePW})
+
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(body))
+	assert.Contains(t, string(body), "account banned")
+	assert.Equal(t, 0, playerCount(t, c), "the verify must make no player")
+}
+
+func TestAccountLink_verify_should_not_give_the_email_of_a_banned_account_to_a_signed_in_player(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+	srv, rec := newFullStackServer(t, c)
+	seedVerifiedPlayerAccount(t, c, linkMail, linkWebsitePW)
+	banAccountInTenant(t, c, tenantID, linkMail)
+	tok, anonID := anonymousLoginWithID(t, srv.URL, "lk")
+	resp, body := linkEmail(t, srv.URL, "lk", tok, linkMail, linkGamePW)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	status, _ := verifyEmail(t, srv.URL, "lk", tok, linkMail, latestVerifyCode(t, rec), linkGamePW)
+
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Nil(t, playerEmail(t, c, anonID), "the player must not get the email")
+	assert.Equal(t, http.StatusUnauthorized, loginStatus(t, srv.URL, "lk", linkMail, linkGamePW),
+		"the player must not get the password")
+}
+
+// A ban is a decision of one studio. It does not count in the game of
+// another studio.
+func TestAccountLink_verify_should_ignore_a_ban_in_another_studio(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+	otherTenant, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "other")
+	srv, rec := newFullStackServer(t, c)
+	seedVerifiedPlayerAccount(t, c, linkMail, linkWebsitePW)
+	banAccountInTenant(t, c, otherTenant, linkMail)
+	signupEmail(t, srv.URL, "lk", linkMail, linkGamePW)
+
+	status, playerID := verifyEmail(t, srv.URL, "lk", "", linkMail, latestVerifyCode(t, rec), linkGamePW)
+
+	assert.Equal(t, http.StatusOK, status)
+	assert.Nil(t, playerAccountID(t, c, playerID), "the player must have no link")
+}
+
+// An invite from the studio stays the way to link a player to a player
+// account that exists.
+func TestAccountLink_studio_invite_should_link_a_player_to_an_account_that_exists(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "lk")
+	adminID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	seedVerifiedPlayerAccount(t, c, linkMail, linkWebsitePW)
+	ann := signupVerifiedPlayer(t, srv.URL, "lk", rec, linkMail, linkGamePW)
+	beforeInvite := linkedAccountEmail(t, c, ann.PlayerID)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+
+	invitePlayerAndAccept(t, srv.URL, rec, cookie, csrf, tenantID, projectID, linkMail, "")
+
+	assert.Equal(t, []string{"", linkMail}, []string{beforeInvite, linkedAccountEmail(t, c, ann.PlayerID)})
 }
 
 func TestAuthVerify_proven_email_should_take_over_unverified_squatter_account(t *testing.T) {

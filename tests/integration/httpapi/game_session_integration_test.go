@@ -891,7 +891,7 @@ func TestFriends_empty_returns_array_not_null(t *testing.T) {
 }
 
 // TestFriends_unlinked_player_gets_403 proves an anonymous / unlinked player
-// is told to link a gg-scale account before using friends.
+// is told to ask the studio for an invite before using friends.
 func TestFriends_unlinked_player_gets_403(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
@@ -900,7 +900,7 @@ func TestFriends_unlinked_player_gets_403(t *testing.T) {
 	tok, _ := anonymousLoginWithID(t, srv.URL, "k")
 	resp, body := authedReq(t, http.MethodGet, srv.URL+"/v1/friends/", "k", tok, nil)
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
-	assert.Contains(t, string(body), "link a GG Scale account")
+	assert.Contains(t, string(body), noAccountLinkText)
 }
 
 func TestProfile_xuid_uniqueness_conflict(t *testing.T) {

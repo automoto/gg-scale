@@ -3829,7 +3829,7 @@ paths:
         - Authentication
   /v1/auth/link:
     post:
-      description: "The in-client upgrade path for anonymous players: the player id and every save, score, and friend stay untouched. A verification code is emailed and nothing else changes. POST /v1/auth/verify with the code, the password and this player's X-Session-Token then sets the email and the password, and links the global GG Scale account (unlocking display names and friends). A player that has an email, a password or an account is a 409, and so is an email another player in the project has."
+      description: "The in-client upgrade path for anonymous players: the player id and every save, score, and friend stay untouched. A verification code is emailed and nothing else changes. POST /v1/auth/verify with the code, the password and this player's X-Session-Token then sets the email and the password. When the address has no GG Scale player account, the verify makes one and links the player to it, and display names and friends then work. When a player account exists for the address, the player is not linked: an invite from the studio links it. A player that has an email, a password or an account is a 409, and so is an email another player in the project has."
       operationId: linkEmail
       requestBody:
         content:
@@ -4081,7 +4081,7 @@ paths:
         - Authentication
   /v1/auth/verify:
     post:
-      description: "Redeems the code from the verification email. The code proves the address; the request says who gets it. With no X-Session-Token it creates a new player with this email and password (a signup: 403 while player signup is disabled or at the registered-player limit). With X-Session-Token the email goes on the signed-in player: a player with no email, no password and no account also gets this password; a player that has a password must send its current password. A signed-in player that signs in with Steam or a custom token and has no password proves that identity again: it sends a fresh steam_ticket or custom_token (400 when absent, 403 when it is for a different player). A session token that is not valid gets 401. A wrong code and a wrong password get the same 400, and both count against the attempt limit of the address."
+      description: "Redeems the code from the verification email. The code proves the address; the request says who gets it. With no X-Session-Token it creates a new player with this email and password (a signup: 403 while player signup is disabled or at the registered-player limit). With X-Session-Token the email goes on the signed-in player: a player with no email, no password and no account also gets this password; a player that has a password must send its current password. A signed-in player that signs in with Steam or a custom token and has no password proves that identity again: it sends a fresh steam_ticket or custom_token (400 when absent, 403 when it is for a different player). A session token that is not valid gets 401. A wrong code and a wrong password get the same 400, and both count against the attempt limit of the address. A proven email makes a GG Scale player account when the address has none, and links the player to it. When a player account exists for the address, the player is not linked: an invite from the studio links it. When that player account is banned in the tenant, the verify gets 403 and changes nothing."
       operationId: authVerify
       requestBody:
         content:

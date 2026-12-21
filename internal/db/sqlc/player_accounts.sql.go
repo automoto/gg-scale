@@ -49,7 +49,7 @@ func (q *Queries) BindPlayerLinkedEmail(ctx context.Context, arg BindPlayerLinke
 	return result.RowsAffected(), nil
 }
 
-const claimVerifiedPlayerAccount = `-- name: ClaimVerifiedPlayerAccount :exec
+const claimVerifiedPlayerAccount = `-- name: ClaimVerifiedPlayerAccount :execrows
 INSERT INTO player_accounts (email, password_hash, email_verified_at)
 VALUES ($1, $2, now())
 ON CONFLICT (email) DO UPDATE SET
@@ -75,9 +75,15 @@ type ClaimVerifiedPlayerAccountParams struct {
 // created it never proved the email, so the proven owner's password replaces
 // theirs and the row's pending code and display name are cleared. A verified
 // row is left alone.
-func (q *Queries) ClaimVerifiedPlayerAccount(ctx context.Context, arg ClaimVerifiedPlayerAccountParams) error {
-	_, err := q.db.Exec(ctx, claimVerifiedPlayerAccount, arg.Email, arg.PasswordHash)
-	return err
+// Returns 1 when it made the row or claimed an unverified row, and 0 when a
+// verified player account exists. A verify in a game links the player only
+// on 1.
+func (q *Queries) ClaimVerifiedPlayerAccount(ctx context.Context, arg ClaimVerifiedPlayerAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimVerifiedPlayerAccount, arg.Email, arg.PasswordHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const clearPlayerAccountVerificationLock = `-- name: ClearPlayerAccountVerificationLock :exec

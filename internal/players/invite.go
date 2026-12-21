@@ -111,7 +111,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 			if herr != nil {
 				return herr
 			}
-			if cerr := q.ClaimVerifiedPlayerAccount(r.Context(), sqlcgen.ClaimVerifiedPlayerAccountParams{
+			if _, cerr := q.ClaimVerifiedPlayerAccount(r.Context(), sqlcgen.ClaimVerifiedPlayerAccountParams{
 				Email:        row.Email,
 				PasswordHash: hash,
 			}); cerr != nil {
