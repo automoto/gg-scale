@@ -249,7 +249,7 @@ func (h *Handler) csrf(r *http.Request) string {
 }
 
 // verifyCookiePayload is the user ID + project ID + email parked while
-// the player types the 6-digit code. Signed with the shared email-verification
+// the player types the 8-digit code. Signed with the shared email-verification
 // key so an attacker can't forge a payload for another user / project.
 // ExpiresAt is a server-checked Unix-seconds expiry — the cookie MaxAge
 // is client-controlled and not trusted.

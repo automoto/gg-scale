@@ -11,6 +11,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,10 +19,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var (
-	csrfFieldRe = regexp.MustCompile(`name="_csrf" value="([^"]+)"`)
-	sixDigitRe  = regexp.MustCompile(`\b(\d{6})\b`)
-)
+var csrfFieldRe = regexp.MustCompile(`name="_csrf" value="([^"]+)"`)
 
 // getPlayerCSRF GETs a player-site page and returns its double-submit CSRF
 // token (the cookie is stored in the client's jar).
@@ -71,11 +69,9 @@ func TestPlayerAccount_signup_verify_login_happy_path(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	assert.Equal(t, "/v1/players/account/verify", resp.Header.Get("Location"))
 
-	// Recover the 6-digit code from the verification email.
+	// Recover the code from the verification email.
 	require.NotEmpty(t, rec.Sent)
-	codeMatch := sixDigitRe.FindStringSubmatch(rec.Sent[len(rec.Sent)-1].Body)
-	require.Len(t, codeMatch, 2, "no verification code in email body")
-	code := codeMatch[1]
+	code := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
 
 	// Verify.
 	csrf = getPlayerCSRF(t, client, base+"/verify")
@@ -245,16 +241,16 @@ func signUpUnverifiedPlayerAccount(t *testing.T, email string) (*http.Client, st
 	resp.Body.Close()
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	require.NotEmpty(t, rec.Sent)
-	codeMatch := sixDigitRe.FindStringSubmatch(rec.Sent[len(rec.Sent)-1].Body)
-	require.Len(t, codeMatch, 2, "no verification code in email body")
-	return client, base, codeMatch[1], c
+	return client, base, extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body), c
 }
 
+// wrongCode returns a code with the length of code that is not code.
 func wrongCode(code string) string {
-	if code == "000000" {
-		return "111111"
+	wrong := strings.Repeat("0", len(code))
+	if code == wrong {
+		return strings.Repeat("1", len(code))
 	}
-	return "000000"
+	return wrong
 }
 
 func postAccountVerifyCode(t *testing.T, client *http.Client, base, code string) int {

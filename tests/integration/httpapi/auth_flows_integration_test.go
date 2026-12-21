@@ -116,7 +116,7 @@ func TestPasswordReset_wrong_codes_hit_attempt_cap(t *testing.T) {
 
 	for range 5 {
 		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "pw",
-			map[string]string{"email": "cap@example.com", "code": "000000", "new_password": "newpassword"})
+			map[string]string{"email": "cap@example.com", "code": wrongCode(code), "new_password": "newpassword"})
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	}
 	// The cap blocks even the correct code now.

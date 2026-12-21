@@ -279,15 +279,17 @@ func TestPlayerAccountTwoFactor_fullFlow(t *testing.T) {
 
 		salt, err := verifycode.NewSalt()
 		require.NoError(t, err)
+		code, err := verifycode.GenerateCode()
+		require.NoError(t, err)
 		_, err = raw.Exec(context.Background(),
 			`UPDATE player_accounts
 			 SET email_verification_code_hash = $1, email_verification_salt = $2,
 			     email_verification_expires_at = now() + interval '15 minutes'
-			 WHERE email = $3`, verifycode.HashCode([]byte(testEmailVerifySigningKey), salt, "123456"), salt, accountEmail)
+			 WHERE email = $3`, verifycode.HashCode([]byte(testEmailVerifySigningKey), salt, code), salt, accountEmail)
 		require.NoError(t, err)
 
 		resp, _ = tfPostForm(t, erin, srv.URL+accountBasePath+"/verify",
-			url.Values{"_csrf": {erinCSRF}, "code": {"123456"}})
+			url.Values{"_csrf": {erinCSRF}, "code": {code}})
 		require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 		assert.Equal(t, accountChallengePath, resp.Header.Get("Location"), "verified 2FA player must land on the challenge, not the account home")
 		assert.Nil(t, jarCookie(t, erin, srv.URL, accountSessionCookieName))

@@ -136,7 +136,7 @@ func decodeVerifyCookie(raw string, key []byte) (verifyPendingPayload, bool) {
 	return verifyPendingPayload{UserID: id, ExpiresAt: exp, Email: email}, true
 }
 
-// startVerification mints a fresh 6-digit code, persists it, and emails
+// startVerification mints a fresh 8-digit code, persists it, and emails
 // it. Caller has already validated the user's password.
 func (h *Handler) startVerification(ctx context.Context, userID int64, email string) error {
 	state, err := h.fetchControlPanelVerifyState(ctx, userID)
@@ -303,8 +303,8 @@ func (h *Handler) verifyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := strings.TrimSpace(r.Form.Get("code"))
-	if len(code) != 6 {
-		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, VerifyPage(VerifyView{Email: p.Email, Error: "Enter the 6-digit code from your email."}))
+	if !verifycode.ValidFormat(code) {
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, VerifyPage(VerifyView{Email: p.Email, Error: "Enter the 8-digit code from your email."}))
 		return
 	}
 	err := h.confirmVerification(r.Context(), p.UserID, code)

@@ -83,7 +83,7 @@ type signupRequest struct {
 
 type verifyRequest struct {
 	Email string `json:"email" minLength:"1" example:"player@example.com"`
-	Code  string `json:"code" minLength:"1" example:"482913"`
+	Code  string `json:"code" minLength:"8" maxLength:"8" pattern:"^[0-9]{8}$" example:"48291357"`
 	// Password becomes the password of a new player, or of a signed-in player
 	// that has none. A signed-in player that has a password sends that one.
 	Password string `json:"password" minLength:"1" example:"correct-horse-battery-staple"`
@@ -579,7 +579,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			}
 			// A wrong code / lockout trip must COMMIT, not error out: an
 			// error would roll the attempt bump back with the rest of the
-			// tx, handing an attacker unlimited guesses at the 10^6 code
+			// tx, handing an attacker unlimited guesses at the 10^8 code
 			// space. The 400/429 is raised from the flags after commit.
 			// The challenge has no id: its key is the address.
 			var cerr error

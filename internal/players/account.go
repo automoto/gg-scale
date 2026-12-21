@@ -733,8 +733,8 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	code := strings.TrimSpace(r.Form.Get("code"))
 	view := AccountVerifyView{Email: p.Email, CSRFToken: h.csrf(r)}
-	if len(code) != 6 {
-		view.Error = "Enter the 6-digit code from your email."
+	if !verifycode.ValidFormat(code) {
+		view.Error = "Enter the 8-digit code from your email."
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountVerifyPage(view))
 		return
 	}

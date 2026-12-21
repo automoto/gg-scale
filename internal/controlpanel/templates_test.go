@@ -124,6 +124,31 @@ func TestTwoFactorSetupPage_should_ask_for_the_current_password_to_confirm(t *te
 	assert.Contains(t, form, `<input id="confirm_password" name="current_password" type="password" autocomplete="current-password" required>`)
 }
 
+func TestVerifyPage_should_say_that_the_email_code_has_8_digits(t *testing.T) {
+	html := renderToString(t, VerifyPage(VerifyView{Email: "alice@example.com"}))
+
+	assert.Contains(t, html, "We sent an 8-digit code to")
+}
+
+func TestVerifyPage_should_take_8_digits_in_the_code_input(t *testing.T) {
+	html := renderToString(t, VerifyPage(VerifyView{Email: "alice@example.com"}))
+
+	assert.Contains(t, html, `name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8"`)
+}
+
+// A code of an authenticator app has 6 digits. Only the email code has 8.
+func TestTwoFactorPages_should_keep_the_6_digit_text_of_the_authenticator_code(t *testing.T) {
+	pages := map[string]string{
+		"challenge": renderToString(t, TwoFactorChallengePage(TwoFactorChallengeView{})),
+		"setup":     renderToString(t, TwoFactorSetupPage(TwoFactorSetupView{QRDataURI: "data:image/png;base64,AAAA", Secret: "ABCD EFGH"})),
+	}
+	for name, html := range pages {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, html, "6-digit code")
+		})
+	}
+}
+
 func TestTwoFactorChallengePage_HasTrustDeviceAndNoCSRF(t *testing.T) {
 	html := renderToString(t, TwoFactorChallengePage(TwoFactorChallengeView{Error: "That code is incorrect."}))
 
