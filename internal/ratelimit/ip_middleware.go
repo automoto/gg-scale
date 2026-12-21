@@ -180,6 +180,17 @@ func NewCodeMailIPLimiter(lim Limiter, maxPerHour int, trust *ProxyTrust, reg pr
 	return apiKeyIPLimiter(lim, "code_mail", false, func(tenant.Tier) Limits { return limits }, trust, reg)
 }
 
+// NewAnonymousIPLimiter limits anonymous sign-in for each tenant and source
+// address. An anonymous sign-in makes a new player with no proof, so it has
+// its own budget on top of the token limiter. A rate of 0 means no limit.
+// Secret keys and a missing API key are handled as in NewTokenIPLimiter.
+func NewAnonymousIPLimiter(lim Limiter, limits Limits, trust *ProxyTrust, reg prometheus.Registerer) func(http.Handler) http.Handler {
+	if limits.RatePerSecond == 0 {
+		return unlimited
+	}
+	return apiKeyIPLimiter(lim, "anonymous", true, func(tenant.Tier) Limits { return limits }, trust, reg)
+}
+
 func unlimited(next http.Handler) http.Handler { return next }
 
 // apiKeyIPLimiter is the body of the per-IP limiters that run after the

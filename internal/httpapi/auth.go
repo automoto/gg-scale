@@ -230,9 +230,11 @@ func registerAuthVerifyRoute(api huma.API, d Deps) {
 
 // registerAuthTokenRoutes registers the non-bcrypt /v1/auth/*
 // operations; the router mounts them behind the tier-scaled
-// per-(tenant, IP) limiter (see ratelimit.NewTokenIPLimiter).
-func registerAuthTokenRoutes(api huma.API, d Deps) {
-	huma.Register(api, huma.Operation{
+// per-(tenant, IP) limiter (see ratelimit.NewTokenIPLimiter). Anonymous
+// sign-in goes on anonymous, the API of the group that also has its own
+// limit.
+func registerAuthTokenRoutes(api, anonymous huma.API, d Deps) {
+	huma.Register(anonymous, huma.Operation{
 		OperationID: "authAnonymous",
 		Method:      http.MethodPost,
 		Path:        "/v1/auth/anonymous",

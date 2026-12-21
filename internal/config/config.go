@@ -366,6 +366,12 @@ type Config struct {
 	// request and verify resend, for all games together. A request with a
 	// secret key does not count. 0 is no limit.
 	AuthCodeMailIPMaxPerHour int `env:"AUTH_CODE_MAIL_IP_MAX_PER_HOUR" envDefault:"60"`
+	// AuthAnonymousIPPerMinute / AuthAnonymousIPBurst limit anonymous sign-in
+	// for each tenant and source address, on top of the limit of the other
+	// token routes. A request with a secret key does not count. A rate of 0
+	// is no limit.
+	AuthAnonymousIPPerMinute int `env:"AUTH_ANONYMOUS_IP_PER_MINUTE" envDefault:"120"`
+	AuthAnonymousIPBurst     int `env:"AUTH_ANONYMOUS_IP_BURST" envDefault:"50"`
 
 	// Single sign-on. Each surface has its own OAuth app for each provider.
 	// An empty client ID turns the provider off for that surface and its

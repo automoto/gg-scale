@@ -267,12 +267,14 @@ func TestLoad_auth_limit_defaults(t *testing.T) {
 	cfg, err := config.Load()
 	require.NoError(t, err)
 
-	assert.Equal(t, 60, cfg.AuthCodeMailIPMaxPerHour)
+	assert.Equal(t, []int{60, 120, 50},
+		[]int{cfg.AuthCodeMailIPMaxPerHour, cfg.AuthAnonymousIPPerMinute, cfg.AuthAnonymousIPBurst})
 }
 
 // authLimitVars are the limits that 0 turns off.
 var authLimitVars = map[string]func(*config.Config) int{
 	"AUTH_CODE_MAIL_IP_MAX_PER_HOUR": func(c *config.Config) int { return c.AuthCodeMailIPMaxPerHour },
+	"AUTH_ANONYMOUS_IP_PER_MINUTE":   func(c *config.Config) int { return c.AuthAnonymousIPPerMinute },
 }
 
 func TestLoad_should_accept_zero_for_an_auth_limit(t *testing.T) {
@@ -291,7 +293,7 @@ func TestLoad_should_accept_zero_for_an_auth_limit(t *testing.T) {
 }
 
 func TestLoad_should_refuse_a_negative_auth_limit(t *testing.T) {
-	for name := range authLimitVars {
+	for _, name := range []string{"AUTH_CODE_MAIL_IP_MAX_PER_HOUR", "AUTH_ANONYMOUS_IP_PER_MINUTE", "AUTH_ANONYMOUS_IP_BURST"} {
 		t.Run(name, func(t *testing.T) {
 			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")
@@ -302,6 +304,17 @@ func TestLoad_should_refuse_a_negative_auth_limit(t *testing.T) {
 			assert.ErrorContains(t, err, name+" -1: must be a non-negative integer")
 		})
 	}
+}
+
+// A burst of 0 with the limit on refuses every anonymous sign-in.
+func TestLoad_should_refuse_an_anonymous_burst_of_zero_while_the_limit_is_on(t *testing.T) {
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("AUTH_ANONYMOUS_IP_BURST", "0")
+
+	_, err := config.Load()
+
+	assert.ErrorContains(t, err, "AUTH_ANONYMOUS_IP_BURST")
 }
 
 func TestLoad_defaults_two_factor_key_to_empty(t *testing.T) {
@@ -689,7 +702,7 @@ func clearEnv(t *testing.T) {
 		"PARTY_ENQUEUE_ENABLED",
 		"PARTY_CODE_IP_MAX_FAILURES", "PARTY_CODE_PLAYER_MAX_FAILURES", "PARTY_CODE_COOLDOWN",
 		"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES",
-		"AUTH_CODE_MAIL_IP_MAX_PER_HOUR",
+		"AUTH_CODE_MAIL_IP_MAX_PER_HOUR", "AUTH_ANONYMOUS_IP_PER_MINUTE", "AUTH_ANONYMOUS_IP_BURST",
 		"JWT_SIGNING_KEY", "JWT_SIGNING_KEY_FILE",
 		"EMAIL_VERIFY_SIGNING_KEY", "EMAIL_VERIFY_SIGNING_KEY_FILE",
 		"TWO_FACTOR_ENC_KEY", "TWO_FACTOR_ENC_KEY_FILE",

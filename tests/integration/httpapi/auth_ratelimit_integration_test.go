@@ -7,6 +7,7 @@ package httpapi_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -151,6 +152,88 @@ func TestAuthLink_should_throttle_above_ip_burst(t *testing.T) {
 	}
 
 	assert.Equal(t, http.StatusTooManyRequests, link())
+}
+
+// newAnonymousLimitServer starts a server that lets one source address make
+// burst anonymous sign-ins for a tenant. The bucket does not refill during a
+// test.
+func newAnonymousLimitServer(t *testing.T, c *cluster, burst float64) *httptest.Server {
+	t.Helper()
+	srv, _ := newFullStackServerWith(t, c, func(d *httpapi.Deps) {
+		d.AnonymousIPLimits = ratelimit.Limits{RatePerSecond: 0.001, Burst: burst}
+	})
+	return srv
+}
+
+func anonymousStatus(t *testing.T, srvURL, apiKey string) int {
+	t.Helper()
+	resp, _ := doJSON(t, http.MethodPost, srvURL+"/v1/auth/anonymous", apiKey, nil)
+	return resp.StatusCode
+}
+
+func TestAuthAnonymous_should_refuse_a_sign_in_over_its_own_burst(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "anon-own")
+	srv := newAnonymousLimitServer(t, c, 2)
+	first := anonymousStatus(t, srv.URL, "anon-own")
+	second := anonymousStatus(t, srv.URL, "anon-own")
+
+	// Act
+	third := anonymousStatus(t, srv.URL, "anon-own")
+
+	// Assert
+	assert.Equal(t, []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests}, []int{first, second, third})
+}
+
+func TestAuthAnonymous_should_not_refuse_a_refresh_from_an_address_over_the_burst(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "anon-refresh")
+	srv := newAnonymousLimitServer(t, c, 1)
+	_, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/anonymous", "anon-refresh", nil)
+	var session struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	require.NoError(t, json.Unmarshal(body, &session))
+	require.Equal(t, http.StatusTooManyRequests, anonymousStatus(t, srv.URL, "anon-refresh"))
+
+	// Act
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/refresh", "anon-refresh",
+		map[string]string{"refresh_token": session.RefreshToken})
+
+	// Assert
+	assert.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+}
+
+func TestAuthAnonymous_should_give_the_key_of_another_tenant_its_own_bucket(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "anon-tenant-one")
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "anon-tenant-two")
+	srv := newAnonymousLimitServer(t, c, 1)
+	anonymousStatus(t, srv.URL, "anon-tenant-one")
+	require.Equal(t, http.StatusTooManyRequests, anonymousStatus(t, srv.URL, "anon-tenant-one"))
+
+	// Act
+	status := anonymousStatus(t, srv.URL, "anon-tenant-two")
+
+	// Assert
+	assert.Equal(t, http.StatusOK, status)
+}
+
+func TestAuthAnonymous_should_not_limit_a_secret_key(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "anon-secret")
+	srv := newAnonymousLimitServer(t, c, 1)
+	first := anonymousStatus(t, srv.URL, "anon-secret")
+
+	// Act
+	second := anonymousStatus(t, srv.URL, "anon-secret")
+
+	// Assert
+	assert.Equal(t, []int{http.StatusOK, http.StatusOK}, []int{first, second})
 }
 
 // newCodeMailServer starts a server that lets one source address send

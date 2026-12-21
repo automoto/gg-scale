@@ -206,8 +206,21 @@ func (c *Config) checkMailProvider() error {
 
 // checkAuthLimits refuses a negative sign-in limit. 0 turns a limit off.
 func (c *Config) checkAuthLimits() error {
-	if c.AuthCodeMailIPMaxPerHour < 0 {
-		return fmt.Errorf("AUTH_CODE_MAIL_IP_MAX_PER_HOUR %d: must be a non-negative integer", c.AuthCodeMailIPMaxPerHour)
+	for _, n := range []struct {
+		name string
+		val  int
+	}{
+		{"AUTH_CODE_MAIL_IP_MAX_PER_HOUR", c.AuthCodeMailIPMaxPerHour},
+		{"AUTH_ANONYMOUS_IP_PER_MINUTE", c.AuthAnonymousIPPerMinute},
+		{"AUTH_ANONYMOUS_IP_BURST", c.AuthAnonymousIPBurst},
+	} {
+		if n.val < 0 {
+			return fmt.Errorf("%s %d: must be a non-negative integer", n.name, n.val)
+		}
+	}
+	// A bucket with no burst refuses every request.
+	if c.AuthAnonymousIPPerMinute > 0 && c.AuthAnonymousIPBurst == 0 {
+		return fmt.Errorf("AUTH_ANONYMOUS_IP_BURST must be 1 or more while AUTH_ANONYMOUS_IP_PER_MINUTE is not 0")
 	}
 	return nil
 }

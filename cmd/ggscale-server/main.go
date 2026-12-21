@@ -618,6 +618,10 @@ func run() error {
 		PartyEnqueueEnabled:   cfg.PartyEnqueueEnabled,
 		PlayerSignupDisabled:  cfg.PlayerSignupDisabled,
 		CodeMailIPMaxPerHour:  cfg.AuthCodeMailIPMaxPerHour,
+		AnonymousIPLimits: ratelimit.Limits{
+			RatePerSecond: float64(cfg.AuthAnonymousIPPerMinute) / 60,
+			Burst:         float64(cfg.AuthAnonymousIPBurst),
+		},
 		PartyCodeLimits: party.CodeLimits{
 			IPFailures:     cfg.PartyCodeIPMaxFailures,
 			PlayerFailures: cfg.PartyCodePlayerMaxFailures,

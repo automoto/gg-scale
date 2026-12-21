@@ -96,6 +96,10 @@ type Deps struct {
 	// email link, password reset request, verify resend) for each source
 	// address. 0 means no limit.
 	CodeMailIPMaxPerHour int
+	// AnonymousIPLimits is the bucket of anonymous sign-in for each tenant
+	// and source address, on top of the token limiter. A rate of 0 means no
+	// limit.
+	AnonymousIPLimits ratelimit.Limits
 	// StorageMaxValueBytes is the platform default cap on a storage object's
 	// value; 0 uses the compiled fallback (1 MiB).
 	StorageMaxValueBytes int64
@@ -511,7 +515,10 @@ func NewRouter(d Deps) http.Handler {
 				})
 				r.Group(func(r chi.Router) {
 					r.Use(ratelimit.NewTokenIPLimiter(d.Limiter, d.TokenIPLimits, d.ProxyTrust, reg))
-					registerAuthTokenRoutes(groupAPI(r, humaCfg), d)
+					// Anonymous sign-in makes a new player with no proof, so
+					// it has its own bucket after the token bucket.
+					anonymousLimit := ratelimit.NewAnonymousIPLimiter(d.Limiter, d.AnonymousIPLimits, d.ProxyTrust, reg)
+					registerAuthTokenRoutes(groupAPI(r, humaCfg), groupAPI(r.With(anonymousLimit), humaCfg), d)
 				})
 
 				r.Group(func(r chi.Router) {

@@ -41,7 +41,7 @@ func registerDocOperations(api huma.API, d Deps) {
 	registerHealthz(api, d)
 	registerAuthPasswordRoutes(api, api, d)
 	registerAuthVerifyRoute(api, d)
-	registerAuthTokenRoutes(api, d)
+	registerAuthTokenRoutes(api, api, d)
 	registerAuthLinkRoutes(api, api, d)
 	registerAuthAccountRoutes(api, d)
 	registerRemoteConfig(api, d)
