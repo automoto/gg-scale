@@ -870,10 +870,22 @@ func TestPlayerDetail_shows_placeholder_when_no_remote_addrs(t *testing.T) {
 
 func TestPlayerDetail_should_show_the_ban_form_for_a_player_with_no_link_and_an_account_of_its_address(t *testing.T) {
 	html := renderToString(t, PlayerDetailPage(PlayerDetailView{
-		Player: PlayerView{ID: 3, BanAccountID: "9f1c2d3e-0000-0000-0000-000000000000"},
+		Player: PlayerView{ID: 3, AddressAccountID: "9f1c2d3e-0000-0000-0000-000000000000"},
 	}))
 
 	assert.Contains(t, html, "Ban account across Account Tenant")
+}
+
+func TestPlayerDetail_should_show_the_account_of_the_proven_email_next_to_the_link(t *testing.T) {
+	html := renderToString(t, PlayerDetailPage(PlayerDetailView{
+		Player: PlayerView{
+			ID:               3,
+			AccountID:        "9f1c2d3e-0000-0000-0000-000000000001",
+			AddressAccountID: "9f1c2d3e-0000-0000-0000-000000000002",
+		},
+	}))
+
+	assert.Contains(t, html, "9f1c2d3e-0000-0000-0000-000000000002")
 }
 
 func TestPlayerDetail_should_show_no_ban_form_for_a_player_with_no_account(t *testing.T) {

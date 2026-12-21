@@ -102,6 +102,7 @@ const (
 	flashPlayerDeleteCancelled   flashCode = "player_delete_cancelled"
 	flashPlayerBanned            flashCode = "player_banned"
 	flashPlayerUnbanned          flashCode = "player_unbanned"
+	flashPlayerNotBanned         flashCode = "player_not_banned"
 	flashFleetCreated            flashCode = "fleet_created"
 	flashFleetUpdated            flashCode = "fleet_updated"
 	flashFleetDeleted            flashCode = "fleet_deleted"
@@ -206,6 +207,7 @@ var flashMessages = map[flashCode]string{ //nolint:gosec // page message texts, 
 	flashPlayerDeleteCancelled:  "Deletion cancelled. The player's data is kept.",
 	flashPlayerBanned:           "Player banned across the Account Tenant.",
 	flashPlayerUnbanned:         "Player unbanned.",
+	flashPlayerNotBanned:        "This player has no Account Tenant ban to lift.",
 	flashFleetCreated:           "Fleet created.",
 	flashFleetUpdated:           "Fleet updated.",
 	flashFleetDeleted:           "Fleet deleted.",

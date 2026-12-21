@@ -649,6 +649,89 @@ func TestAccountLink_an_unban_of_a_player_with_no_link_should_let_the_person_sig
 		"after the lift of the ban, the person cannot sign in")
 }
 
+// twoAccountPlayer is a person with a player in each of two games of one
+// tenant, and a player account for each address. The player of the second
+// game has a link to its first account and then proves the address of the
+// first game, so the account of its proven address is not its link. The
+// admin is signed in to the control panel.
+type twoAccountPlayer struct {
+	url                        string
+	cookie                     *http.Cookie
+	csrf                       string
+	tenantID                   int64
+	firstProject, firstPlayer  int64
+	secondProject, linkedOther int64
+}
+
+func seedTwoAccountPlayer(t *testing.T) twoAccountPlayer {
+	t.Helper()
+	c := startCluster(t)
+	tenantID, firstProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "first-game")
+	secondProject := seedProjectWithAPIKey(t, c, tenantID, "second-game")
+	adminID := seedControlPanelUser(t, c, "admin@example.test", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	first := signupVerifiedPlayer(t, srv.URL, "first-game", rec, linkFriendMail, linkOwnerPW)
+	second := signupVerifiedPlayer(t, srv.URL, "second-game", rec, linkOwnerMail, linkClientPW)
+	mails := len(rec.Snapshot())
+	authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "second-game", second.AccessToken,
+		map[string]string{"email": linkFriendMail})
+	code, ok := mailedCodeSince(t, rec, mails)
+	require.True(t, ok, "the email change mailed no code")
+	status, _ := verifyEmail(t, srv.URL, "second-game", second.AccessToken, linkFriendMail, code, linkClientPW)
+	require.Equal(t, http.StatusOK, status)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.test", "correct-horse-battery-staple")
+	return twoAccountPlayer{
+		url: srv.URL, cookie: cookie, csrf: csrf, tenantID: tenantID,
+		firstProject: firstProject, firstPlayer: first.PlayerID,
+		secondProject: secondProject, linkedOther: second.PlayerID,
+	}
+}
+
+// liftRequest sends the lift of a ban from the page of a player and returns
+// the redirect target.
+func liftRequest(t *testing.T, srvURL string, cookie *http.Cookie, csrf string, tenantID, projectID, playerID int64) string {
+	t.Helper()
+	target := srvURL + "/v1/control-panel" + playerDeleteBase(tenantID, projectID, playerID) + "/ban"
+	resp := postForm(t, noRedirectClient(), target, url.Values{"_csrf": {csrf}, "ban": {"false"}}, cookie)
+	resp.Body.Close()
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	return resp.Header.Get("Location")
+}
+
+// Rule 2, a player with two accounts. A ban from its page is also for the
+// account of its proven address, so it stops the player of the first game,
+// which has that address.
+func TestAccountLink_a_ban_of_a_player_with_two_accounts_should_stop_the_player_of_the_second_account(t *testing.T) {
+	p := seedTwoAccountPlayer(t)
+
+	banInControlPanel(t, p.url, p.cookie, p.csrf, p.tenantID, p.secondProject, p.linkedOther)
+
+	assert.NotEqual(t, http.StatusOK, loginStatus(t, p.url, "first-game", linkFriendMail, linkOwnerPW),
+		"after the ban, the player of the account of the proven address signs in")
+}
+
+// Rule 2, a player with two accounts. Its page shows the ban of the account
+// of its proven address, so the lift from its page must lift that ban.
+func TestAccountLink_a_lift_for_a_player_with_two_accounts_should_lift_the_ban_of_the_second_account(t *testing.T) {
+	p := seedTwoAccountPlayer(t)
+	banInControlPanel(t, p.url, p.cookie, p.csrf, p.tenantID, p.firstProject, p.firstPlayer)
+
+	liftRequest(t, p.url, p.cookie, p.csrf, p.tenantID, p.secondProject, p.linkedOther)
+
+	assert.Equal(t, http.StatusOK, loginStatus(t, p.url, "first-game", linkFriendMail, linkOwnerPW),
+		"after the lift, the player of the account of the proven address cannot sign in")
+}
+
+// A lift when no ban stops the player changes nothing, and the message says so.
+func TestAccountLink_a_lift_with_no_ban_should_say_that_no_ban_was_lifted(t *testing.T) {
+	p := seedNoLinkPlayer(t)
+
+	location := liftRequest(t, p.url, p.cookie, p.csrf, p.tenantID, p.secondProject, p.secondPlayer)
+
+	assert.Contains(t, location, "flash=player_not_banned")
+}
+
 // After a game verify claimed a row of the player website, no verify on the
 // player website for that row ends with a session. The person signed up on
 // the player website and in a game with one address. The game verify stops
