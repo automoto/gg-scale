@@ -140,16 +140,20 @@ func TestAccountTwoFactorSetupPage_should_ask_for_the_current_password_to_confir
 }
 
 func TestPlayerSite_should_throttle_two_factor_setup_above_auth_ip_burst(t *testing.T) {
-	h := newRateLimitedPlayerSite()
-	// With no session, the handler answers each request with a redirect to
-	// the login page, before any database work.
-	var rec *httptest.ResponseRecorder
-	for range int(ratelimit.AuthIPBurst) + 1 {
-		rec = httptest.NewRecorder()
-		h.ServeHTTP(rec, postAccountForm("/account/2fa/setup", url.Values{}))
-	}
+	for _, step := range []string{"setup", "confirm"} {
+		t.Run(step, func(t *testing.T) {
+			h := newRateLimitedPlayerSite()
+			// With no session, the handler answers each request with a
+			// redirect to the login page, before any database work.
+			var rec *httptest.ResponseRecorder
+			for range int(ratelimit.AuthIPBurst) + 1 {
+				rec = httptest.NewRecorder()
+				h.ServeHTTP(rec, postAccountForm("/account/2fa/"+step, url.Values{}))
+			}
 
-	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+			assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+		})
+	}
 }
 
 func TestAccountTwoFactorCookie_requires_cipher(t *testing.T) {
