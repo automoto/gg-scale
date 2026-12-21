@@ -866,7 +866,8 @@ func (q *Queries) SetPlayerPasswordResetChallenge(ctx context.Context, arg SetPl
 
 const updatePlayerPassword = `-- name: UpdatePlayerPassword :execrows
 UPDATE project_players
-SET password_hash = $1
+SET password_hash = $1,
+    session_epoch = session_epoch + 1
 WHERE id = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
@@ -879,8 +880,10 @@ type UpdatePlayerPasswordParams struct {
 	ComparedHash []byte
 }
 
+// Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // 0 rows: the password is not the one the caller compared (a reset committed
-// after it).
+// after it). The epoch bump ends every access token of the player, as a
+// password reset does.
 func (q *Queries) UpdatePlayerPassword(ctx context.Context, arg UpdatePlayerPasswordParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updatePlayerPassword, arg.PasswordHash, arg.ID, arg.ComparedHash)
 	if err != nil {

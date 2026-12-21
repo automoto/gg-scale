@@ -302,13 +302,28 @@ Tests (skipped): `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_c
 
 No fix is modelled yet.
 
+### 11. Fixed: change-password left the access tokens of the player valid
+
+Change-password revoked the refresh tokens but did not bump
+`session_epoch`. Each access token from before the change stayed valid until
+it expired (15 minutes), and an open realtime connection stayed open with no
+time limit, because the connection sweep closes a connection only when the
+epoch changes. A person who changed the password after a token was stolen
+did not end the session of the thief. Password reset and reuse detection
+bump the epoch.
+
+Fix (`CHANGE_PASSWORD_BUMPS_EPOCH`): `UpdatePlayerPassword` bumps
+`session_epoch` in the same statement as the new password, and
+`changePassword` sends the epoch notice in the same transaction and drops
+the cached epoch after the commit. Every access token of the player stops at
+once, also the token of the caller, and the sweep closes open connections.
+`player_sessions_password_change_before` is the code before the fix.
+
+Test: `TestChangePassword_full_flow` (integration). Before the fix, the
+access token of the caller still answered 200 after the change.
+
 ## Design decisions that the models record
 
-- `revokeAllEndsOlderAccessTokens` fails for `player_sessions_current`.
-  Change-password revokes refresh tokens but does not bump `session_epoch`,
-  so each access token from before the change stays valid for up to 15
-  minutes. `TestChangePassword_full_flow` requires this for the token of the
-  caller. Password reset and reuse detection do bump the epoch.
 - An established connection is never dropped to repair the count, so after a
   store outage the region can be above the ceiling. `noFaultNoOverAdmission`
   therefore claims the ceiling only while no store call has failed.

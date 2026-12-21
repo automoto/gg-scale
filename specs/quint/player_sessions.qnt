@@ -314,16 +314,15 @@ module player_sessions_logout_before {
   ).*
 }
 
-// The Go code as it is.
-module player_sessions_current {
+// The code before change-password bumped the epoch.
+module player_sessions_password_change_before {
   import player_sessions(
     CHECK_GENERATION = true, CHANGE_PASSWORD_BUMPS_EPOCH = false, LOGOUT_OF_ROTATED_IS_REUSE = true
   ).*
 }
 
-// The Go code, and change-password also bumps the epoch. README.md records
-// why the code does not do this.
-module player_sessions_fixed {
+// The Go code as it is.
+module player_sessions_current {
   import player_sessions(
     CHECK_GENERATION = true, CHANGE_PASSWORD_BUMPS_EPOCH = true, LOGOUT_OF_ROTATED_IS_REUSE = true
   ).*

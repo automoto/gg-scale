@@ -3924,7 +3924,7 @@ paths:
         - Authentication
   /v1/auth/password:
     post:
-      description: Requires the current password. Revokes every refresh token so other devices must sign in again; the caller's live access token keeps working until it expires.
+      description: "Requires the current password. Ends every session of the player at once, as a password reset does: each refresh token and each access token stops working, also those of the caller, and open realtime connections close. Every device signs in again with the new password."
       operationId: changePassword
       requestBody:
         content:
