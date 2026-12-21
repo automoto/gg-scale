@@ -37,8 +37,10 @@ Node.js and no Java.
 Each line of `check.sh` has an expected result. `ok` means that TLC visited
 every reachable state of the model and the invariants hold. `violation` means
 that TLC must find a counterexample: these lines record the open findings
-below. When a finding is fixed in Go, change the constant of the `_current`
-module and change the line to `ok`.
+below, the design decisions, the code before each fix, and the states that a
+model must reach. When a finding is fixed in Go, change the constant of the
+`_current` module and change the line to `ok`. Keep the code before the fix
+as a module with the constant off, with its `violation` line.
 
 To see a counterexample:
 
@@ -54,9 +56,11 @@ full state after each step.
 ## Findings
 
 Each finding has a test in Go that replays the counterexample against the
-real code. The tests fail today, so they are skipped with a `known gap`
-message. This is the same convention as the skipped tests for the open email
-takeover paths.
+real code. The tests of the open findings fail today, so they are skipped
+with a `known gap` message. This is the same convention as the skipped tests
+for the open email takeover paths. A fixed finding keeps its number and says
+how it was fixed. Its test runs, and a module with the constant of the fix
+off keeps the code before the fix.
 
 ### 1. A lost `Sync` response leaves the local allocation above the store row
 
@@ -105,21 +109,25 @@ did not return, call `Sync` with `Requested: 0` and take its result. The
 `partial` label of `ggscale_connection_cap_grant_sync_total` already counts
 this case.
 
-### 3. Logout with a rotated refresh token leaves the successor token live
+### 3. Fixed: logout with a rotated refresh token left the successor token live
 
 `RevokeSessionByRefreshHash` matches only a row with `revoked_at IS NULL`. For
-a token that rotation already revoked it changes 0 rows, and `authLogout`
-answers 204. The successor token stays usable. Refresh treats the same token
-as theft and revokes every session; logout does not. If a thief rotates a
-stolen token and the owner then logs out, the owner gets a success answer and
-the thief keeps a live session.
+a token that rotation already revoked it changed 0 rows, and `authLogout`
+answered 204. The successor token stayed usable. Refresh treats the same token
+as theft and revokes every session; logout did not. If a thief rotated a
+stolen token and the owner then logged out, the owner got a success answer and
+the thief kept a live session.
+
+Fix (`LOGOUT_OF_ROTATED_IS_REUSE`): when the revoke changes 0 rows,
+`authLogout` reads the session. For a token with `revoked_reason = 'rotated'`
+it runs `endSessionsOnTokenReuse`, the reuse path of refresh
+(`RevokeActivePlayerSessions` and the epoch bump). The answer is 204 for each
+state of the token. `player_sessions_logout_before` is the code before the
+fix.
 
 Test: `TestAuthLogout_should_end_the_session_when_the_token_was_rotated`
-(integration): the successor token still refreshes with 200.
-
-Proposed fix (`LOGOUT_OF_ROTATED_IS_REUSE`): when logout gets a token with
-`revoked_reason = 'rotated'`, run the reuse path of refresh
-(`RevokeActivePlayerSessions` and the epoch bump).
+(integration) runs. Before the fix, the successor token still refreshed with
+200.
 
 ### 4. A lost commit response makes the worker deallocate a live match server
 
@@ -192,7 +200,9 @@ and finds no violation of these properties in the current code:
   are bounded.
 - Sessions: after a revoke-all commits, no session from before it can refresh,
   for every interleaving of login, refresh and the revoke. Rotation keeps at
-  most one usable token for each login.
+  most one usable token for each login. After a logout returns success, no
+  refresh token of that login can refresh, also when the token was rotated
+  (finding 3).
   `player_sessions_no_generation` is the code before sessions stored
   `session_generation`: TLC finds that race in 6 steps.
 - Matchmaker: a match commits for its whole group or not at all; a matched
