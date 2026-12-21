@@ -142,6 +142,19 @@ func linkAndVerify(t *testing.T, g linkGame, email, password string) []string {
 	return []string{tok, accessTokenFor(t, g.url, g.key, email, password)}
 }
 
+// seedOldPlayer makes a player as a release from before verify linked
+// accounts left it: a proven address, a password and no account. No route
+// makes such a row now, and no migration gives it a link.
+func seedOldPlayer(t *testing.T, c *cluster, tenantID, projectID int64, email, password string) {
+	t.Helper()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	require.NoError(t, err)
+	_, err = c.bootstrapPool.Exec(context.Background(),
+		`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at)
+		 VALUES ($1, $2, $3, $4, $5, now())`, tenantID, projectID, "user_"+email, email, hash)
+	require.NoError(t, err)
+}
+
 // changeEmailAndVerify is the email change flow: a player that has a password
 // asks for the address in its profile, then verifies with its session and its
 // password. The player has no account: a row of a release from before verify
@@ -149,12 +162,7 @@ func linkAndVerify(t *testing.T, g linkGame, email, password string) []string {
 func changeEmailAndVerify(t *testing.T, g linkGame, email, password string) []string {
 	t.Helper()
 	oldMail := "old-" + email
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
-	require.NoError(t, err)
-	_, err = g.c.bootstrapPool.Exec(context.Background(),
-		`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at)
-		 VALUES ($1, $2, $3, $4, $5, now())`, g.tenantID, g.projectID, "user_"+oldMail, oldMail, hash)
-	require.NoError(t, err)
+	seedOldPlayer(t, g.c, g.tenantID, g.projectID, oldMail, password)
 	tok := loginPlayer(t, g.url, g.key, oldMail, password).AccessToken
 	mails := len(g.rec.Snapshot())
 	patchEmail(t, g.url, g.key, tok, email)
@@ -239,13 +247,13 @@ func waitBlockedOrDone(t *testing.T, c *cluster, n int, done <-chan int) (int, b
 	return status, ended
 }
 
-// goVerify sends a verify with no session and reports the status on the
-// channel.
-func goVerify(t *testing.T, srvURL, apiKey, email, code, password string) <-chan int {
+// goVerify sends a verify and reports the status on the channel. token is
+// the session of the request, "" for a verify with no session.
+func goVerify(t *testing.T, srvURL, apiKey, token, email, code, password string) <-chan int {
 	t.Helper()
 	done := make(chan int, 1)
 	go func() {
-		status, _ := verifyEmail(t, srvURL, apiKey, "", email, code, password)
+		status, _ := verifyEmail(t, srvURL, apiKey, token, email, code, password)
 		done <- status
 	}()
 	return done
@@ -280,9 +288,9 @@ func TestAccountLink_two_verifies_at_the_same_time_should_not_share_one_new_acco
 	secondCode := latestVerifyCode(t, rec)
 	hold := holdTenantRow(t, c, firstTenant)
 
-	first := goVerify(t, srv.URL, "first-studio", linkOwnerMail, firstCode, linkOwnerPW)
+	first := goVerify(t, srv.URL, "first-studio", "", linkOwnerMail, firstCode, linkOwnerPW)
 	_, firstEnded := waitBlockedOrDone(t, c, 1, first)
-	second := goVerify(t, srv.URL, "second-studio", linkOwnerMail, secondCode, linkClientPW)
+	second := goVerify(t, srv.URL, "second-studio", "", linkOwnerMail, secondCode, linkClientPW)
 	_, secondEnded := waitBlockedOrDone(t, c, 2, second)
 	t.Logf("the requests that wait for a lock: %q", waitingQueries(t, c))
 	require.NoError(t, hold.Commit(context.Background()))
@@ -298,14 +306,34 @@ func TestAccountLink_two_verifies_at_the_same_time_should_not_share_one_new_acco
 	assert.LessOrEqual(t, linked, 1, "two game clients hold a player of one account, and each made its request alone")
 }
 
-// banInControlPanel bans the player account of a player in the tenant, as a
-// control panel user of the studio does.
-func banInControlPanel(t *testing.T, srvURL string, cookie *http.Cookie, csrf string, tenantID, projectID, playerID int64) {
+// banRequest sends the ban of the player account of a player in the tenant,
+// as a control panel user of the studio does. It returns the status.
+func banRequest(t *testing.T, srvURL string, cookie *http.Cookie, csrf string, tenantID, projectID, playerID int64) int {
 	t.Helper()
 	target := srvURL + "/v1/control-panel" + playerDeleteBase(tenantID, projectID, playerID) + "/ban"
 	resp := postForm(t, noRedirectClient(), target, url.Values{"_csrf": {csrf}, "ban": {"true"}}, cookie)
 	resp.Body.Close()
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	return resp.StatusCode
+}
+
+// banInControlPanel sends the ban and requires that the control panel
+// accepts it.
+func banInControlPanel(t *testing.T, srvURL string, cookie *http.Cookie, csrf string, tenantID, projectID, playerID int64) {
+	t.Helper()
+	require.Equal(t, http.StatusSeeOther, banRequest(t, srvURL, cookie, csrf, tenantID, projectID, playerID))
+}
+
+// lockPlayerRow opens a transaction that locks the row of a player. The
+// caller ends it with Rollback.
+func lockPlayerRow(t *testing.T, c *cluster, playerID int64) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := c.bootstrapPool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	_, err = tx.Exec(ctx, `SELECT 1 FROM project_players WHERE id = $1 FOR UPDATE`, playerID)
+	require.NoError(t, err)
+	return tx
 }
 
 // playersUnderBan counts the players of the tenant, other than the first
@@ -368,7 +396,7 @@ func TestAccountLink_a_ban_that_arrives_during_a_verify_should_stop_the_proof(t 
 	code := latestVerifyCode(t, rec)
 	hold := holdTenantRow(t, c, tenantID)
 
-	verify := goVerify(t, srv.URL, "second-game", linkOwnerMail, code, linkClientPW)
+	verify := goVerify(t, srv.URL, "second-game", "", linkOwnerMail, code, linkClientPW)
 	_, ended := waitBlockedOrDone(t, c, 1, verify)
 	t.Logf("the requests that wait for a lock: %q", waitingQueries(t, c))
 	banInControlPanel(t, srv.URL, cookie, csrf, tenantID, firstProject, first.PlayerID)
@@ -387,7 +415,6 @@ func TestAccountLink_a_ban_that_arrives_during_a_verify_should_stop_the_proof(t 
 // person accepts. The player of the second game must not get the link.
 func TestAccountLink_a_ban_that_arrives_during_an_invite_accept_should_stop_the_link(t *testing.T) {
 	t.Skip("known gap: the accept of an invite reads the ban and writes the link in two statements, so a ban that commits between them does not stop the link. See specs/quint/README.md.")
-	ctx := context.Background()
 	c := startCluster(t)
 	tenantID, firstProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "first-game")
 	secondProject := seedProjectWithAPIKey(t, c, tenantID, "second-game")
@@ -404,11 +431,7 @@ func TestAccountLink_a_ban_that_arrives_during_an_invite_accept_should_stop_the_
 	inviteMail := sent[len(sent)-1].Body
 	// A lock on the row of the player: the accept reads no ban, and then waits
 	// at its link statement.
-	hold, err := c.bootstrapPool.Begin(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = hold.Rollback(ctx) })
-	_, err = hold.Exec(ctx, `SELECT 1 FROM project_players WHERE id = $1 FOR UPDATE`, playerID)
-	require.NoError(t, err)
+	hold := lockPlayerRow(t, c, playerID)
 
 	accept := make(chan int, 1)
 	go func() {
@@ -418,11 +441,130 @@ func TestAccountLink_a_ban_that_arrives_during_an_invite_accept_should_stop_the_
 	_, ended := waitBlockedOrDone(t, c, 1, accept)
 	t.Logf("the requests that wait for a lock: %q", waitingQueries(t, c))
 	banInControlPanel(t, srv.URL, cookie, csrf, tenantID, firstProject, first.PlayerID)
-	require.NoError(t, hold.Rollback(ctx))
+	require.NoError(t, hold.Rollback(context.Background()))
 	if !ended {
 		<-accept
 	}
 
 	assert.Zero(t, playersUnderBan(t, c, tenantID, first.PlayerID, linkOwnerMail),
 		"the accept linked a player to an account that is banned in the tenant")
+}
+
+// Rule 2, the link commits while the ban runs. The ban waits in the statement
+// that ends the sessions of the players of the tenant that have the link. In
+// that time a verify in the second game commits a link for a player that has
+// a session. After the ban, that session must get no answer.
+func TestAccountLink_a_ban_should_end_the_session_of_a_player_that_got_its_link_while_the_ban_ran(t *testing.T) {
+	t.Skip("known gap: the ban raises the session epoch of the players that have the link when its statement starts, so a link that commits while the ban runs keeps its session. See specs/quint/README.md.")
+	c := startCluster(t)
+	tenantID, firstProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "first-game")
+	seedProjectWithAPIKey(t, c, tenantID, "second-game")
+	adminID := seedControlPanelUser(t, c, "admin@example.test", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	first := signupVerifiedPlayer(t, srv.URL, "first-game", rec, linkOwnerMail, linkOwnerPW)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.test", "correct-horse-battery-staple")
+	tok, _ := anonymousLoginWithID(t, srv.URL, "second-game")
+	linkEmail(t, srv.URL, "second-game", tok, linkOwnerMail, linkClientPW)
+	code := latestVerifyCode(t, rec)
+	// A lock on the row of the first player: the ban reads the players that
+	// have the link, and then waits for this row.
+	hold := lockPlayerRow(t, c, first.PlayerID)
+
+	ban := make(chan int, 1)
+	go func() { ban <- banRequest(t, srv.URL, cookie, csrf, tenantID, firstProject, first.PlayerID) }()
+	_, banEnded := waitBlockedOrDone(t, c, 1, ban)
+	verify := goVerify(t, srv.URL, "second-game", tok, linkOwnerMail, code, linkClientPW)
+	_, verifyEnded := waitBlockedOrDone(t, c, 2, verify)
+	t.Logf("the requests that wait for a lock: %q", waitingQueries(t, c))
+	require.NoError(t, hold.Rollback(context.Background()))
+	if !banEnded {
+		<-ban
+	}
+	if !verifyEnded {
+		<-verify
+	}
+
+	resp, _ := authedReq(t, http.MethodGet, srv.URL+"/v1/friends", "second-game", tok, nil)
+	assert.NotEqual(t, http.StatusOK, resp.StatusCode,
+		"after the ban, a session of a player with the link to the banned account still gets an answer")
+}
+
+// Rule 2, a player that has the address and no link. The ban reads the link
+// of a player. A player of the tenant from an old release has the address of
+// the banned account, a password and no link. The banned person must not
+// sign in to it.
+func TestAccountLink_a_ban_should_stop_each_player_of_the_tenant_that_has_the_address(t *testing.T) {
+	t.Skip("known gap: a ban applies to a player through its link, so a player of the tenant that has the address of the banned account and no link still signs in. See specs/quint/README.md.")
+	c := startCluster(t)
+	tenantID, firstProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "first-game")
+	secondProject := seedProjectWithAPIKey(t, c, tenantID, "second-game")
+	adminID := seedControlPanelUser(t, c, "admin@example.test", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	seedOldPlayer(t, c, tenantID, secondProject, linkOwnerMail, linkClientPW)
+	first := signupVerifiedPlayer(t, srv.URL, "first-game", rec, linkOwnerMail, linkOwnerPW)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.test", "correct-horse-battery-staple")
+	banInControlPanel(t, srv.URL, cookie, csrf, tenantID, firstProject, first.PlayerID)
+
+	status := loginStatus(t, srv.URL, "second-game", linkOwnerMail, linkClientPW)
+
+	assert.NotEqual(t, http.StatusOK, status,
+		"a banned person signed in to a player of the tenant that has the address of the banned account")
+}
+
+// After a game verify claimed a row of the player website, no verify on the
+// player website for that row ends with a session. The person signed up on
+// the player website and in a game with one address. The game verify stops
+// at its last statement, after its claim. The website verify reads the row,
+// and then waits for the row at its second statement. The game verify
+// commits, and the website verify continues.
+func TestAccountLink_a_website_verify_should_give_no_session_after_a_game_verify_claimed_the_row(t *testing.T) {
+	t.Skip("known gap: the verify of the player website reads the code of the row and then marks the row with no guard, so it gives a session for a row that a game verify claimed between the two statements. See specs/quint/README.md.")
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "some-game")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	browser := jarClient(t)
+	base := srv.URL + "/v1/players/account"
+	mails := len(rec.Snapshot())
+	resp, err := browser.PostForm(base+"/signup", url.Values{
+		"_csrf": {getPlayerCSRF(t, browser, base+"/signup")}, "email": {linkOwnerMail},
+		"password": {linkOwnerPW}, "display_name": {"Owner"},
+	})
+	require.NoError(t, err)
+	resp.Body.Close()
+	websiteCode, ok := mailedCodeSince(t, rec, mails)
+	require.True(t, ok, "the player website sent no code")
+	form := url.Values{"_csrf": {getPlayerCSRF(t, browser, base+"/verify")}, "code": {websiteCode}}
+	signupEmail(t, srv.URL, "some-game", linkOwnerMail, linkClientPW)
+	gameCode := latestVerifyCode(t, rec)
+	hold := holdTenantRow(t, c, tenantID)
+
+	game := goVerify(t, srv.URL, "some-game", "", linkOwnerMail, gameCode, linkClientPW)
+	gameStatus, gameEnded := waitBlockedOrDone(t, c, 1, game)
+	website := make(chan int, 1)
+	go func() {
+		status := 0
+		if resp, err := browser.PostForm(base+"/verify", form); err == nil {
+			resp.Body.Close()
+			status = resp.StatusCode
+		}
+		website <- status
+	}()
+	_, websiteEnded := waitBlockedOrDone(t, c, 2, website)
+	t.Logf("the requests that wait for a lock: %q", waitingQueries(t, c))
+	require.NoError(t, hold.Commit(context.Background()))
+	if !gameEnded {
+		gameStatus = <-game
+	}
+	if !websiteEnded {
+		<-website
+	}
+	require.Equal(t, http.StatusOK, gameStatus, "the game verify must claim the row")
+
+	home, err := browser.Get(base + "/")
+	require.NoError(t, err)
+	home.Body.Close()
+	assert.NotEqual(t, http.StatusOK, home.StatusCode,
+		"the website verify gave a session for a row that a game verify claimed")
 }

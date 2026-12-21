@@ -13,7 +13,8 @@
 // authAnonymous), internal/httpapi/auth_link.go (authLinkEmail,
 // attachVerifiedAccount), internal/httpapi/profile.go (mintProfileEmail),
 // internal/players/invite.go (inviteAcceptHandler),
-// internal/players/account.go (accountSignup, accountVerify),
+// internal/players/account.go (accountSignup, accountVerify,
+// confirmAccountCode),
 // internal/projectadmin/players.go (PlayerInviter.Invite),
 // internal/controlpanel/players.go (playerToggleBanHandler), and
 // internal/db/queries/player_accounts.sql, player_bans.sql, auth.sql.
@@ -22,9 +23,9 @@
 //
 //   Rule 1. A code that a person types in a game can make a new player
 //   account, but it never links a player to a player account that exists.
-//   The strict form: a verify links its player only to the account row that
-//   the same request inserted. The second form: a verify never links its
-//   player to an account whose address was proven before the link.
+//   A player account that exists is a row whose address somebody proved
+//   (email_verified_at is set). A row from a sign-up on the player website
+//   that never typed the code is not such an account: a verify claims it.
 //
 //   Rule 2. A person whose player account is banned in a tenant cannot prove
 //   the address of that account for a player in a game of that tenant, and
@@ -32,6 +33,9 @@
 //
 //   Rule 3. Nothing that another person placed on an account row before its
 //   address was proven gives that person access to the account after it.
+//
+//   After a game verify or the accept of an invite claimed a row, no verify
+//   on the player website for that row ends with a session.
 //
 //   A person with a new address and no ban still gets a player and a new
 //   player account.
@@ -54,6 +58,15 @@
 // Steam sign-in, custom-token sign-in, anonymous sign-in and password reset
 // do not write the link.
 //
+// An assumption about a person, not a part of the model: the code of the
+// player website reaches only the person who reads the mailbox, and that
+// person types it only on the player website. If it does not hold, the other
+// person who made a row on the player website (with the address of the
+// person and an own password) proves the row with that code. That person
+// then has a session and the password of the player account of the address,
+// and rule 3 does not hold. Each later verify of the address in a game that
+// links to that account gives that person the data of the player.
+//
 // Transactions run at READ COMMITTED. Each statement is one step. A read sees
 // committed rows and the rows that its own transaction wrote. A write to a
 // locked row waits for the lock. A transaction can stop at any point (abort).
@@ -73,8 +86,8 @@
 //
 // Not in the model: a second address and a second player account, the code
 // itself (a verify step means that the correct code came with the request),
-// a person who gives the code of one request to another party, code and
-// token expiry, attempt limits, resend, unban, unlink, the friend rows,
+// code and token expiry, attempt limits, resend, unban, unlink, the friend
+// rows,
 // two-factor authentication, and a mint that waits for a verify of the same
 // game (the email unique index of project_players refuses the second player).
 module account_link {
@@ -89,8 +102,11 @@ module account_link {
   // The studio bans the player account in the tenant.
   const BANS: bool
   // The games that can start with a player from an old release: a password,
-  // a proven address that is not the address of the model, and no link.
+  // a proven address and no link.
   const OLD_PLAYER_GAMES: Set[int]
+  // A proposed change. MarkPlayerAccountVerified has the guard
+  // email_verified_at IS NULL, and 0 rows ends the request with no session.
+  const MARK_HAS_GUARD: bool
 
   // Who typed a password, and which request inserted an account row. 1 and
   // 2: the client of that game (a password), the verify of that game (a row).
@@ -106,6 +122,7 @@ module account_link {
   pure val NO_TX = 0
   pure val ACCEPT_TX = 12
   pure val BAN_TX = 13
+  pure val WEB_TX = 14
 
   pure val NO_TOKEN = -1
 
@@ -121,7 +138,8 @@ module account_link {
   // of the address. epoch: session_epoch.
   //
   // Ghost fields. proofBy is the request that put the address on the player:
-  // "none", "verify" or "invite". linkKind is the request that made the
+  // "none", "old" (an old release), "verify" or "invite". linkKind is the
+  // request that made the
   // link. "made": a verify linked the row that it inserted. "claimed": a
   // verify linked a row that was not verified, and made it verified.
   // "existing": a verify linked a row that was verified when the request
@@ -176,8 +194,14 @@ module account_link {
   // "bumped". bumped: the players whose epoch the UPDATE raised.
   type Ban = { pc: str, bumped: Set[int] }
 
-  // Ghost: results of requests that a property reads.
-  type Seen = { loginWhileBanned: bool, banRefusedLogin: bool, banRefusedAccept: bool }
+  // Ghost: results of requests that a property reads. webEnd is the end of
+  // the verify on the player website that reached its last statement:
+  // "none", "session" (a session, and no other request claimed the row),
+  // "sessionAfterClaim" (a session, and another request claimed the row
+  // before) or "refused" (no session, because another request claimed it).
+  type Seen = {
+    loginWhileBanned: bool, banRefusedLogin: bool, banRefusedAccept: bool, webEnd: str,
+  }
 
   pure val noAccount: Account = { state: "none", madeBy: NOBODY, pw: NOBODY }
   pure val noPlayer: Player = {
@@ -224,6 +248,9 @@ module account_link {
   // the player of the game.
   var tokens: int -> int
   var seen: Seen
+  // An open verify on the player website (accountVerify, confirmAccountCode).
+  // "idle", "read" or "reserved".
+  var web: str
 
   // The player row and its lock. An idle accept has no game.
   def playerOf(g: int): Player = if (GAMES.contains(g)) rows.players.get(g) else noPlayer
@@ -242,7 +269,8 @@ module account_link {
     accept' = idleAccept,
     ban' = idleBan,
     tokens' = GAMES.mapBy(_ => NO_TOKEN),
-    seen' = { loginWhileBanned: false, banRefusedLogin: false, banRefusedAccept: false },
+    seen' = { loginWhileBanned: false, banRefusedLogin: false, banRefusedAccept: false, webEnd: "none" },
+    web' = "idle",
   }
 
   // --- The game client ---
@@ -255,7 +283,7 @@ module account_link {
     verifies.get(g).pc == "idle",
     rows.players.get(g).email != "a",
     rows' = { ...rows, challenge: rows.challenge.set(g, true) },
-    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // The game has no player, and no open request can make one.
@@ -272,18 +300,28 @@ module account_link {
     gameIsEmpty(g),
     rows' = { ...rows, players: rows.players.set(g, { ...noPlayer, exists: true }) },
     tokens' = tokens.set(g, 0),
-    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, seen' = seen,
+    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, seen' = seen, web' = web,
   }
 
   // Not a request. A player from an old release, with a session: it has a
-  // password and a proven address that is not the address of the model, and
-  // no link. Today a verify always links, so only an old row has this form.
-  action oldPlayer(g: int): bool = all {
+  // password, a proven address and no link. email: "a" (the address of the
+  // model) or "other". Today a verify always links, and no migration gives
+  // an old row a link, so only an old row has this form. The player is there
+  // before the game gets a code: provenEmailPlayer refuses a code for an
+  // address that a player of the game has.
+  action oldPlayer(g: int, email: str): bool = all {
     OLD_PLAYER_GAMES.contains(g),
     gameIsEmpty(g),
-    rows' = { ...rows, players: rows.players.set(g, { ...noPlayer, exists: true, email: "other", pw: g }) },
+    not(rows.challenge.get(g)),
+    rows' = {
+      ...rows,
+      players: rows.players.set(g, {
+        ...noPlayer, exists: true, email: email, pw: g,
+        proofBy: if (email == "a") "old" else "none",
+      }),
+    },
     tokens' = tokens.set(g, 0),
-    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, seen' = seen,
+    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, seen' = seen, web' = web,
   }
 
   // authLogin: GetPlayerByEmail, the password, playerBanCheck
@@ -305,7 +343,7 @@ module account_link {
         loginWhileBanned: seen.loginWhileBanned or (not(refused) and rows.banned and p.email == "a"),
         banRefusedLogin: seen.banRefusedLogin or refused,
       },
-      rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, ban' = ban,
+      rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, web' = web,
     }
   }
 
@@ -322,7 +360,7 @@ module account_link {
       ...idleVerify, pc: "reserved", session: session,
       rowAtStart: rows.account.state, banAtStart: rows.banned,
     }),
-    rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+    rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // authVerify with a session, GetPlayerAuthCredentials and
@@ -337,7 +375,7 @@ module account_link {
       t.pc == "reserved",
       t.session,
       verifies' = verifies.set(g, if (allowed) { ...t, pc: "credentials", hadPassword: p.pw != NOBODY } else idleVerify),
-      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -348,7 +386,7 @@ module account_link {
     all {
       (t.pc == "reserved" and not(t.session)) or t.pc == "credentials",
       verifies' = verifies.set(g, { ...t, pc: "deleted" }),
-      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -375,7 +413,7 @@ module account_link {
       locks.player.get(g) == NO_TX,
       verifies' = verifies.set(g, if (refused) idleVerify else { ...t, pc: "written", player: written }),
       locks' = if (refused) locks else { ...locks, player: locks.player.set(g, g) },
-      rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -386,7 +424,7 @@ module account_link {
     all {
       t.pc == "written",
       verifies' = verifies.set(g, { ...t, pc: if (t.player.linked) "attached" else "linkRead" }),
-      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -396,7 +434,7 @@ module account_link {
     all {
       t.pc == "linkRead",
       verifies' = verifies.set(g, { ...t, pc: "passwordRead" }),
-      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -415,7 +453,7 @@ module account_link {
         account: claim(rows.account, g, t.player.pw),
       }),
       locks' = { ...locks, account: g },
-      rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -426,7 +464,7 @@ module account_link {
     all {
       t.pc == "claimed",
       verifies' = verifies.set(g, { ...t, pc: "found" }),
-      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -443,7 +481,7 @@ module account_link {
     all {
       t.pc == "found",
       verifies' = verifies.set(g, { ...t, pc: "bound", player: { ...t.player, linked: true, linkKind: kind } }),
-      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -469,7 +507,7 @@ module account_link {
       },
       locks' = release(locks, g),
       verifies' = verifies.set(g, idleVerify),
-      accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -478,7 +516,7 @@ module account_link {
     verifies.get(g).pc != "idle",
     verifies' = verifies.set(g, idleVerify),
     locks' = release(locks, g),
-    rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+    rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // --- The player website ---
@@ -491,20 +529,64 @@ module account_link {
     rows.account.state == "none",
     locks.account == NO_TX,
     rows' = { ...rows, account: { state: "unverified", madeBy: who, pw: who } },
-    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
-  // accountVerify, confirmAccountCode, MarkPlayerAccountVerified: the code
-  // from the mail, in the browser that made the sign-up. Only the owner of
-  // the mailbox has the code. One step: the request needs no row but this
-  // one, and a row that is verified refuses the code (errAlreadyVerified).
-  action webVerify: bool = all {
+  // accountVerify, confirmAccountCode, GetPlayerAccountVerificationState:
+  // the request reads the state and the code hash of the row. The browser
+  // has the verify cookie of the sign-up, and the person typed the code of
+  // the mail: only the person who reads the mailbox has that code. A row
+  // that is verified ends the request here with no session
+  // (errAlreadyVerified).
+  action webRead: bool = all {
     WEBSITE,
+    web == "idle",
     rows.account.state == "unverified",
-    rows.account.pw == OWNER,
+    rows.account.madeBy == OWNER,
+    web' = "read",
+    rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+  }
+
+  // confirmAccountCode, ReservePlayerAccountVerifyAttempt: the UPDATE counts
+  // the attempt. It waits for the lock of the row and has no guard on
+  // email_verified_at. The request then compares the code with the hash
+  // that its first statement read.
+  action webReserve: bool = all {
+    web == "read",
     locks.account == NO_TX,
-    rows' = { ...rows, account: { ...rows.account, state: "verified" } },
-    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+    web' = "reserved",
+    locks' = { ...locks, account: WEB_TX },
+    rows' = rows, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+  }
+
+  // confirmAccountCode, MarkPlayerAccountVerified, and the commit. Then
+  // accountVerify gives the session (finishAccountLogin). Today the UPDATE
+  // has no guard: a row that another request claimed after the first
+  // statement gets the mark again, and the request ends with a session.
+  // With MARK_HAS_GUARD the UPDATE changes 0 rows for such a row, and the
+  // request ends with no session.
+  action webMark: bool = {
+    val claimed = rows.account.state == "verified"
+    val end =
+      if (not(claimed)) "session"
+      else if (MARK_HAS_GUARD) "refused"
+      else "sessionAfterClaim"
+    all {
+      web == "reserved",
+      rows' = { ...rows, account: { ...rows.account, state: "verified" } },
+      locks' = release(locks, WEB_TX),
+      web' = "idle",
+      seen' = { ...seen, webEnd: end },
+      verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens,
+    }
+  }
+
+  // A verify on the player website stops before its commit.
+  action webAbort: bool = all {
+    web != "idle",
+    web' = "idle",
+    locks' = release(locks, WEB_TX),
+    rows' = rows, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
   }
 
   // --- The studio and the invite ---
@@ -519,7 +601,7 @@ module account_link {
       rows.invite.get(g) == "none",
       if (kind == "player") p.exists else (not(p.exists) or p.email == "a"),
       rows' = { ...rows, invite: rows.invite.set(g, kind) },
-      locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen,
+      locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -529,14 +611,14 @@ module account_link {
     accept.pc == "idle",
     rows.invite.get(g) == "email" or rows.invite.get(g) == "player",
     accept' = { ...idleAccept, pc: "looked", game: g, kind: rows.invite.get(g), banAtStart: rows.banned },
-    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // inviteAcceptHandler, FindVerifiedAccountIDByEmail.
   action acceptFindVerified: bool = all {
     accept.pc == "looked",
     accept' = { ...accept, pc: if (rows.account.state == "verified") "resolved" else "noVerified" },
-    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // inviteAcceptHandler, ClaimVerifiedPlayerAccount with the password from
@@ -550,14 +632,14 @@ module account_link {
       account: claim(rows.account, ACCEPT, OWNER),
     },
     locks' = { ...locks, account: ACCEPT_TX },
-    rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+    rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // inviteAcceptHandler, FindAccountIDByEmail.
   action acceptFind: bool = all {
     accept.pc == "claimed",
     accept' = { ...accept, pc: "resolved" },
-    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // inviteAcceptHandler, IsAccountBannedInTenant: a ban refuses the accept
@@ -567,7 +649,7 @@ module account_link {
     accept' = if (rows.banned) idleAccept else { ...accept, pc: "banChecked" },
     locks' = if (rows.banned) release(locks, ACCEPT_TX) else locks,
     seen' = { ...seen, banRefusedAccept: seen.banRefusedAccept or rows.banned },
-    rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens,
+    rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, web' = web,
   }
 
   // inviteAcceptHandler for a link invite, BindPlayerLinkedEmail on the
@@ -587,7 +669,7 @@ module account_link {
         newLink: not(p.linked), newProof: p.email != "a",
       },
       locks' = if (refused) release(locks, ACCEPT_TX) else { ...locks, player: locks.player.set(g, ACCEPT_TX) },
-      rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -599,7 +681,7 @@ module account_link {
       accept.pc == "banChecked",
       accept.kind == "email",
       accept' = { ...accept, pc: if (p.exists and p.email == "a") "hasPlayer" else "noPlayer" },
-      rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -617,7 +699,7 @@ module account_link {
         newLink: not(p.linked), newProof: false,
       },
       locks' = { ...locks, player: locks.player.set(g, ACCEPT_TX) },
-      rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -637,7 +719,7 @@ module account_link {
         newLink: true, newProof: true,
       },
       locks' = if (refused) release(locks, ACCEPT_TX) else { ...locks, player: locks.player.set(g, ACCEPT_TX) },
-      rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+      rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -645,7 +727,7 @@ module account_link {
   action acceptMark: bool = all {
     accept.pc == "linked",
     accept' = { ...accept, pc: "marked" },
-    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // inviteAcceptHandler: ReserveTenantPlayerSlot for a new player, and the
@@ -669,7 +751,7 @@ module account_link {
       },
       locks' = release(locks, ACCEPT_TX),
       accept' = idleAccept,
-      verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+      verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -678,7 +760,7 @@ module account_link {
     accept.pc != "idle",
     accept' = idleAccept,
     locks' = release(locks, ACCEPT_TX),
-    rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen,
+    rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // --- The ban ---
@@ -691,14 +773,14 @@ module account_link {
     not(rows.banned),
     GAMES.exists(g => rows.players.get(g).linked),
     ban' = { ...idleBan, pc: "read" },
-    rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen,
+    rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // playerToggleBanHandler, CreateTenantPlayerBan.
   action banCreate: bool = all {
     ban.pc == "read",
     ban' = { ...ban, pc: "created" },
-    rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen,
+    rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // playerToggleBanHandler, BumpAccountPlayerEpochsInTenant: the UPDATE
@@ -712,7 +794,7 @@ module account_link {
       targets.forall(g => locks.player.get(g) == NO_TX),
       ban' = { pc: "bumped", bumped: targets },
       locks' = { ...locks, player: GAMES.mapBy(g => if (targets.contains(g)) BAN_TX else locks.player.get(g)) },
-      rows' = rows, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen,
+      rows' = rows, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -729,7 +811,7 @@ module account_link {
     },
     locks' = release(locks, BAN_TX),
     ban' = idleBan,
-    verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen,
+    verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // A ban stops before its commit: the transaction rolls back.
@@ -737,19 +819,24 @@ module account_link {
     ban.pc != "idle",
     ban' = idleBan,
     locks' = release(locks, BAN_TX),
-    rows' = rows, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen,
+    rows' = rows, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen, web' = web,
   }
 
   action step = any {
     {
       nondet g = GAMES.oneOf()
       any {
-        mint(g), anonymous(g), oldPlayer(g), login(g),
+        mint(g), anonymous(g), login(g),
         verifyCredentials(g), verifyDelete(g), verifyWrite(g),
         attachReadLink(g), attachReadPassword(g), attachClaim(g), attachFind(g), attachBind(g),
         verifyCommit(g), verifyAbort(g),
         acceptLookup(g),
       }
+    },
+    {
+      nondet g = GAMES.oneOf()
+      nondet email = Set("a", "other").oneOf()
+      oldPlayer(g, email)
     },
     {
       nondet g = GAMES.oneOf()
@@ -765,7 +852,7 @@ module account_link {
       nondet who = Set(OWNER, OTHER).oneOf()
       webSignup(who)
     },
-    webVerify,
+    webRead, webReserve, webMark, webAbort,
     acceptFindVerified, acceptClaim, acceptFind, acceptBanCheck,
     acceptBind, acceptGetPlayer, acceptLinkExisting, acceptCreate,
     acceptMark, acceptCommit, acceptAbort,
@@ -779,11 +866,6 @@ module account_link {
   pure val BY_VERIFY = Set("made", "claimed", "existing", "raced")
   // A token passes the epoch check of the player.
   def tokenIsGood(g: int): bool = tokens.get(g) == player(g).epoch
-
-  // Rule 1, strict form. A verify links its player only to the account row
-  // that the same request inserted.
-  val verifyLinksOnlyTheAccountItMade =
-    GAMES.forall(g => Set("none", "made", "invite").contains(player(g).linkKind))
 
   // Rule 1. A verify never links its player to an account whose address was
   // proven before the request started.
@@ -851,13 +933,19 @@ module account_link {
   val banEndsTheSessionsOfEachLinkedPlayer = GAMES.forall(g => not(sessionUnderBan(g, "clear")))
 
   // Rule 2, the effect. While the account is banned in the tenant, no player
-  // that has the address as a proven email signs in with its password.
+  // of the tenant that has the address as a proven email signs in with its
+  // password. The ban reads the link of the player, so this holds only when
+  // each player that has the address has the link.
   val noLoginWithTheAddressWhileBanned = not(seen.loginWhileBanned)
 
   // Rule 3. After the address is proven, the row does not have the password
   // of another person who typed the address on the player website.
   val signUpOfAnotherPersonGivesNoAccess =
     not(rows.account.state == "verified" and rows.account.pw == OTHER)
+
+  // After a game verify or the accept of an invite claimed a row, no verify
+  // on the player website for that row ends with a session.
+  val noWebsiteSessionAfterAClaim = seen.webEnd != "sessionAfterClaim"
 
   // A verify that made a new account leaves its player with the proven
   // address and the link.
@@ -884,6 +972,11 @@ module account_link {
   val banNeverRefusesLogin = not(seen.banRefusedLogin)
   // The ban refuses the accept of an invite.
   val banNeverRefusesAccept = not(seen.banRefusedAccept)
+  // A verify on the player website gives a session.
+  val websiteVerifyNeverGivesASession = seen.webEnd != "session"
+  // The guard of MarkPlayerAccountVerified refuses a verify on the player
+  // website, because another request claimed the row.
+  val guardNeverRefusesAWebsiteVerify = seen.webEnd != "refused"
   // A row that the sign-up of another person made gets proven.
   val rowOfAnotherPersonIsNeverProven =
     not(rows.account.state == "verified" and rows.account.madeBy == OTHER)
@@ -913,33 +1006,48 @@ module account_link {
     GAMES.forall(g => not(verifies.get(g).pc != "idle" and rows.banned and not(verifies.get(g).banAtStart)))
 }
 
-// The code as it is, with each actor. TLC needs about 3 minutes for all
-// states. The three modules after it have fewer actors and are faster.
+// The code as it is, with each actor.
 module account_link_current {
   import account_link(
-    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(2)
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(2),
+    MARK_HAS_GUARD = false
   ).*
 }
 
-// The code as it is: the game clients and the player website. For rule 1,
-// rule 3 and the new address.
+// The three modules that follow have fewer actors. Their counterexamples are
+// shorter, and each one is a run of account_link_current.
+
+// The game clients and the player website. For rule 1 and rule 3.
 module account_link_current_verify {
   import account_link(
-    GAMES = Set(1, 2), WEBSITE = true, INVITES = false, BANS = false, OLD_PLAYER_GAMES = Set(2)
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = false, BANS = false, OLD_PLAYER_GAMES = Set(2),
+    MARK_HAS_GUARD = false
   ).*
 }
 
-// The code as it is: the game clients, the player website and the invites.
-// For a verify and an accept on one player, and for rule 3.
+// The game clients, the player website and the invites. For a verify and an
+// accept on one player.
 module account_link_current_invite {
   import account_link(
-    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set()
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(),
+    MARK_HAS_GUARD = false
   ).*
 }
 
-// The code as it is: the game clients, the invites and the ban. For rule 2.
+// The game clients, the invites and the ban, with no player of an old
+// release. For rule 2.
 module account_link_current_ban {
   import account_link(
-    GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set()
+    GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
+    MARK_HAS_GUARD = false
+  ).*
+}
+
+// The code with the proposed guard on MarkPlayerAccountVerified: the game
+// clients, the player website and the invites.
+module account_link_mark_guard {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(2),
+    MARK_HAS_GUARD = true
   ).*
 }
