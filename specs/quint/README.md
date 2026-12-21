@@ -21,6 +21,7 @@ is a small model to start from.
 | `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
 | `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
 | `email_code_attempts.qnt` | `internal/controlpanel/verify.go`, `internal/players/account.go`, `internal/httpapi/auth.go`, `auth_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `player_accounts.sql`, `email_challenges.sql`, `auth.sql` | The attempt counters of one email code (control panel, player website, game API, password reset), with requests at the same time, the end of a lock and a request for a new code. |
+| `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
 
 ## Run
 
@@ -32,7 +33,8 @@ This runs `specs/quint/check.sh`. It needs Node.js and Java 21 or later. The
 first run downloads Quint 0.35.0 and the Apalache distribution, which contains
 the TLC model checker. `check.sh` runs four checks at the same time (set
 `JOBS` to change that), and `tlc.json` gives each check a heap of 2 GB and 2
-worker threads. A full run takes about 4 minutes on 8 cores.
+worker threads. A full run takes about 15 minutes on 8 cores;
+`account_link_current` alone takes about 7 minutes.
 `make quint-docker` runs the same checks in Docker, on a computer that has no
 Node.js and no Java.
 `./check.sh matchmaker` runs only the modules whose name contains that word.
@@ -59,7 +61,7 @@ full state after each step.
 ## Findings
 
 Each finding has a test in Go that replays the counterexample against the
-real code. The tests of the open findings fail today, so they are skipped
+real code, except finding 19. The tests of the open findings fail today, so they are skipped
 with a `known gap` message. This is the same convention as the skipped tests
 for the open email takeover paths. A fixed finding keeps its number and says
 how it was fixed. Its test runs, and a module with the constant of the fix
@@ -356,6 +358,157 @@ Tests (integration, for the control panel and for the player website):
 they failed with 6 compares for a code with 5 attempts, 38 compares for a
 lifetime limit of 20, and 2 mails for two requests.
 
+### 13. Fixed: a code typed in a game linked a player to a player account that exists
+
+`attachVerifiedAccount` linked the player of the verify to the row that
+`ClaimVerifiedPlayerAccount` found, also to a row that was verified before
+the request. A game client that got one code for the address then read the
+friend list of that player account. The same occurred when another request
+made the row verified while the verify ran, and when the verifies of two
+games for one new address ran at the same time: the second verify linked
+its player to the account that the first one made.
+
+Fix (`LINK_ONLY_NEW_ACCOUNT`): the verify links the player only when the
+claim made or claimed a row (1 row). For 0 rows the player gets the proven
+address and no link. Only an invite from the studio links a player to a
+player account that exists.
+
+Code before: `account_link_before_verify` breaks
+`verifyNeverLinksAProvenAccount`, `verifyNeverLinksAnAccountProvenMeanwhile`
+and `twoVerifiesNeverShareOneNewAccount`. `account_link_before_invite`
+breaks `verifyNeverLinksAnAccountProvenMeanwhile` too.
+
+Tests (integration, `tests/integration/httpapi/account_link_model_integration_test.go`):
+`TestAccountLink_a_code_typed_in_a_game_should_not_open_an_account_that_exists`,
+`TestAccountLink_two_verifies_at_the_same_time_should_not_share_one_new_account`.
+
+### 14. Fixed: a verify read no ban
+
+No statement of a verify read the ban. A person whose player account was
+banned in a tenant proved the address in another game of the tenant, and got
+a player with the link to the banned account.
+
+Fix (`LINK_ONLY_NEW_ACCOUNT`, the same change): for 0 rows the verify reads
+the ban of that account in the tenant (`IsAccountBannedInTenant`). A ban
+fails the verify with 403, and the transaction rolls back. A row that the
+claim made or claimed has no ban.
+
+Code before: `account_link_before_ban` breaks `verifyNeverProvesUnderABan`,
+`verifyNeverLinksUnderABan` and `noSessionAfterALinkUnderABan`.
+
+Test: `TestAccountLink_a_banned_person_should_get_no_other_player_of_the_tenant`.
+
+### 15. Fixed: a ban applied only through the link
+
+`IsPlayerBannedByTenant` and `BumpAccountPlayerEpochsInTenant` read the link
+of the player. A player of the tenant that had the address of the banned
+account as a proven email and no link signed in, and kept its session. A
+row of an old release has that form. After the fix of finding 13, each
+verify for an address that has a player account makes that form too.
+
+Fix (`BAN_FOLLOWS_ADDRESS`): the ban applies to a player that has the link,
+or whose proven email is the proven address of the account. Sign-in,
+refresh, external sign-in, the session verify of game servers, the relay and
+the matchmaker read the ban with that query, and the bump of the ban raises
+the epoch of the same players. The ban handler takes the account from the
+link, or, for a player with no link, from the verified player account of its
+proven address (`ban_account_id` of `GetPlayerForProject`). The player page
+shows the Ban button for such a player.
+
+Code before: `account_link_before` breaks `noLoginWithTheAddressWhileBanned`
+(a row of an old release). `account_link_old_ban`, the code after the fix of
+the verify and before the fix of the ban, breaks
+`noLoginWithTheAddressWhileBanned` and `noSessionWhileBanned`. The lock
+alone is not sufficient: `account_link_no_ban_address`, the code as built
+without this constant, breaks the same two properties.
+
+Tests: `TestAccountLink_a_ban_should_stop_each_player_of_the_tenant_that_has_the_address`,
+`TestAccountLink_a_ban_that_arrives_during_a_verify_should_stop_the_player_that_it_proves`,
+`TestAccountLink_a_ban_should_stop_a_player_that_verifies_the_address_while_the_ban_runs`,
+`TestAccountLink_a_ban_of_a_player_with_no_link_should_stop_each_player_with_the_address`,
+`TestAccountLink_an_unban_of_a_player_with_no_link_should_let_the_person_sign_in_again`.
+
+### 16. Fixed: a ban ran at the same time as a verify or an accept
+
+The ban took no lock. A ban that committed between the ban read and the
+commit of a verify or an accept did not stop its proof or its link. The bump
+of the ban changed only the rows that were committed when it ran, so a proof
+or a link that committed after the bump kept its session after the ban.
+
+Fix (`BAN_LOCKS_ACCOUNT`): the ban locks the account row
+(`LockPlayerAccount`) before it writes. The accept locks the row after it
+finds or claims the account and before it reads the ban. The verify holds
+the lock from `ClaimVerifiedPlayerAccount` to its commit (`ON CONFLICT DO
+UPDATE` locks the row also when its `WHERE` is false). So a ban, a verify
+and an accept of one account run one after the other. A request that locked
+the row first commits first, and the ban then applies to its player through
+the link or the address: `noSessionWhileBanned` holds for each order.
+
+Code before: `account_link_before_ban` breaks
+`verifyNeverProvesOrLinksWhenTheBanArrives`,
+`acceptNeverProvesOrLinksWhenTheBanArrives`,
+`noSessionAfterALinkWhenTheBanArrives`, `banEndsTheSessionsOfEachLinkedPlayer`
+and `noSessionWhileBanned`. `account_link_old_ban` breaks them too. The
+address alone is not sufficient: `account_link_no_ban_lock`, the code as
+built without this constant, breaks `noSessionWhileBanned`,
+`verifyNeverProvesOrLinksWhenTheBanArrives` and
+`acceptNeverProvesOrLinksWhenTheBanArrives`.
+
+Tests: `TestAccountLink_a_ban_that_arrives_during_a_verify_should_end_the_session_of_the_player`,
+`TestAccountLink_a_ban_that_arrives_during_an_invite_accept_should_end_the_sessions_of_the_player`.
+
+### 17. Fixed: a website verify gave a session for a row that a game verify claimed
+
+The verify of the player website read the code of the row, and then marked
+the row with no guard. A game verify that claimed the row between the two
+statements took the row, and the website verify still ended with a session.
+
+Fix (`MARK_HAS_GUARD`): `MarkPlayerAccountVerified` changes only a row that
+is not verified, and 0 rows ends the request with no session. The first read
+of the website verify also locks the row now (finding 12), so that order
+cannot occur in the code. The model keeps the plain read:
+`account_link_mark_guard`, the code as built with no guard, breaks
+`noWebsiteSessionAfterAClaim`.
+
+Code before: `account_link_before_verify` breaks `noWebsiteSessionAfterAClaim`.
+
+Test: `TestAccountLink_a_website_verify_should_give_no_session_after_a_game_verify_claimed_the_row`.
+
+### 18. Fixed: a player account that a game verify made had the password of the game
+
+`ClaimVerifiedPlayerAccount` gave the new or claimed player account the
+password hash of the player of the game. A game client keeps each password
+that a person types in it, so the game client could sign in to the player
+website as that person.
+
+Fix (`CLAIM_HAS_NO_PASSWORD`, decided by the owner): a verify in a game
+makes or claims the player account with no password. The person sets one
+with the forgot-password mail of the player website (`sendPlayerAccountPasswordReset`
+mails each player account that is not disabled, also one with no password).
+The player in the game keeps its own password. The accept of an
+invite still gives the password that the person typed on the player
+website. `verifiedAccountHasAPassword` fails on purpose in the code as
+built: it shows the accounts with no password.
+
+Code before: `account_link_before_verify` breaks
+`accountPasswordIsNeverAGamePassword`.
+
+Tests: `TestAccountLink_the_password_typed_in_a_game_should_not_open_the_player_website`,
+`TestAccountLink_a_player_account_that_a_game_verify_makes_should_have_no_password`,
+`TestAccountLink_a_player_account_that_a_game_verify_makes_should_get_a_password_from_the_reset_mail`.
+
+### 19. The accept of an invite can lose the password of its form
+
+The accept asks for a password when `FindVerifiedAccountIDByEmail` finds no
+verified row, and then runs `ClaimVerifiedPlayerAccount` with it. When
+another request makes the row verified between the two statements, the claim
+changes no row. The account keeps the password of that request (no password
+when that request was a game verify), and the accept still links the player
+and signs the person in. `account_link_current_invite` breaks
+`acceptNeverDropsThePasswordOfItsForm`, and the code before breaks it too.
+No replay test. The effect is small: the person who accepts has the mail of
+the invite, and gets a password with the forgot-password mail.
+
 ## Design decisions that the models record
 
 - An established connection is never dropped to repair the count, so after a
@@ -369,7 +522,7 @@ lifetime limit of 20, and 2 mails for two requests.
 
 ## What the models confirm
 
-TLC visits every reachable state of each model (up to 1.5 million states)
+TLC visits every reachable state of each model (up to 2.5 million states)
 and finds no violation of these properties in the current code:
 
 - Email codes: on the control panel and on the player website, two
@@ -377,6 +530,19 @@ and finds no violation of these properties in the current code:
   attempts, the lifetime limit holds when a lock ends, and two requests
   for a new code mail one code (`email_code_attempts_current`,
   `email_code_attempts_player_account_current`).
+- Account link: in the modules of the code as built, a code typed in a game
+  never links a player to a player account that exists, also when two
+  requests run at the same time. A banned person proves the address in no
+  game of the tenant and gets no linked player there. While a ban stands, no
+  player of the tenant that has the link or the proven address has a session
+  that passes the epoch check, and no sign-in with the address to a game of
+  the tenant is accepted, for each order of a ban, a verify and an accept.
+  The sign-up of another person on the player website gives that person no
+  access after the address is proven. After a game verify or an accept
+  claimed a row, no website verify of that row ends with a session. The
+  password of a player account is never a password that a game client held.
+  A person with a new address and no ban still gets a player and a new player
+  account (the module reaches that state) (findings 13 to 18).
 - Connection cap: with no store fault, the region never admits more than the
   ceiling; `localGrantValidity` always ends before the store lease
   (`leaseCoversLocalGrant`, once finding 1 is fixed); emergency admissions
@@ -420,6 +586,26 @@ and finds no violation of these properties in the current code:
 - With two requests and a code that was used before,
   `two_factor_lock_replay_two` checks only `releaseKeepsWrongCodes`, not
   `lockPeriodKeepsBudget`. The comment of the module says why.
+- `account_link.qnt` has one address and one player account. A player that
+  has a link and a password can prove a second address
+  (`ChangePlayerProvenEmail` has no guard on the link).
+  `attachVerifiedAccount` then returns at the link: it takes no lock and
+  reads no ban for the account of the second address. The ban check of
+  sign-in then reads both accounts, but the Ban and Lift buttons of the
+  player page act on the account of the link only.
+- In `account_link.qnt` the bump of a ban is one step: it takes its rows when
+  none of them is locked. Postgres takes them from the snapshot of the
+  statement. With the account lock of the ban, no row starts to match while
+  the bump waits, so the two give the same result for the code as built.
+- The first read of the website verify locks the row in the code.
+  `account_link.qnt` keeps a plain read, so it has more orders than the code.
+- `email_code_attempts.qnt` leaves out the two other writers of the cooldown
+  of a player account: `StampPlayerAccountExistsNotice` and
+  `ReleasePlayerAccountExistsNotice` (the "account exists" mail of a website
+  sign-up). The stamp only moves the cooldown later and mails no code. The
+  release clears the column only when it still holds its own stamp, and
+  before the stamp the value was empty or older than the cooldown, so the
+  cooldown check gives the same answer as before the stamp.
 - When you change a function that a model names, change the model in the same
   pull request.
 - `quint run` (random simulation) found only the shortest counterexample.
