@@ -13,8 +13,10 @@
 // authAnonymous), internal/httpapi/auth_link.go (authLinkEmail,
 // attachVerifiedAccount), internal/httpapi/profile.go (mintProfileEmail),
 // internal/players/invite.go (inviteAcceptHandler),
-// internal/players/account.go (accountSignup, accountVerify,
-// confirmAccountCode),
+// internal/players/account.go (accountSignup, accountLogin, accountVerify,
+// confirmAccountCode), internal/players/account_password_reset.go
+// (accountResetPassword), internal/jobs/password_reset.go
+// (sendPlayerAccountPasswordReset),
 // internal/projectadmin/players.go (PlayerInviter.Invite),
 // internal/controlpanel/players.go (playerToggleBanHandler), and
 // internal/db/queries/player_accounts.sql, player_bans.sql, auth.sql.
@@ -36,6 +38,13 @@
 //
 //   After a game verify or the accept of an invite claimed a row, no verify
 //   on the player website for that row ends with a session.
+//
+//   The password of a player account is never a password that a game
+//   client held. A game client keeps each password that a person types in
+//   it. A player account gets its password from a sign-up on the player
+//   website, from the accept form of an invite, from the forgot-password
+//   mail, and from a verify in a game: ClaimVerifiedPlayerAccount copies the
+//   password hash of the player of the game.
 //
 //   A person with a new address and no ban still gets a player and a new
 //   player account.
@@ -65,7 +74,8 @@
 // person and an own password) proves the row with that code. That person
 // then has a session and the password of the player account of the address,
 // and rule 3 does not hold. Each later verify of the address in a game that
-// links to that account gives that person the data of the player.
+// links to that account gives that person the data of the player. The
+// model has the same assumption for the link of the forgot-password mail.
 //
 // Transactions run at READ COMMITTED. Each statement is one step. A read sees
 // committed rows and the rows that its own transaction wrote. A write to a
@@ -87,9 +97,18 @@
 // Not in the model: a second address and a second player account, the code
 // itself (a verify step means that the correct code came with the request),
 // code and token expiry, attempt limits, resend, unban, unlink, the friend
-// rows,
-// two-factor authentication, and a mint that waits for a verify of the same
-// game (the email unique index of project_players refuses the second player).
+// rows, two-factor authentication, and a mint that waits for a verify of the
+// same game (the email unique index of project_players refuses the second
+// player).
+//
+// Also not in the model: the sign-up with Google on the player website
+// (ssoSignUp). It makes a verified row with no password in one INSERT, only
+// for an address that has no row. For rule 1 that row is an account that its
+// owner made and proved on the player website. And a person who types one
+// password in two places: the model gives each place its own password. And
+// the forgot-password mail for a row that is not verified: the reset gives
+// the row the password of the person who reads the mailbox, and the row
+// stays not verified.
 module account_link {
   // The games of the tenant. The verify of game g is transaction g.
   const GAMES: Set[int]
@@ -107,6 +126,9 @@ module account_link {
   // A proposed change. MarkPlayerAccountVerified has the guard
   // email_verified_at IS NULL, and 0 rows ends the request with no session.
   const MARK_HAS_GUARD: bool
+  // A possible change. A verify in a game makes or claims the player account
+  // with no password. The person sets one with the forgot-password mail.
+  const CLAIM_HAS_NO_PASSWORD: bool
 
   // Who typed a password, and which request inserted an account row. 1 and
   // 2: the client of that game (a password), the verify of that game (a row).
@@ -187,7 +209,7 @@ module account_link {
   type Accept = {
     pc: str, game: int, kind: str,
     player: Player, wrotePlayer: bool, wroteAccount: bool, account: Account,
-    newLink: bool, newProof: bool, banAtStart: bool,
+    newLink: bool, newProof: bool, banAtStart: bool, tookPassword: bool,
   }
 
   // An open ban (playerToggleBanHandler). pc: "idle", "read", "created",
@@ -201,6 +223,8 @@ module account_link {
   // before) or "refused" (no session, because another request claimed it).
   type Seen = {
     loginWhileBanned: bool, banRefusedLogin: bool, banRefusedAccept: bool, webEnd: str,
+    // An accept took a password in its form, and its claim changed no row.
+    acceptDroppedPassword: bool,
   }
 
   pure val noAccount: Account = { state: "none", madeBy: NOBODY, pw: NOBODY }
@@ -216,7 +240,7 @@ module account_link {
   pure val idleAccept: Accept = {
     pc: "idle", game: 0, kind: "none",
     player: noPlayer, wrotePlayer: false, wroteAccount: false, account: noAccount,
-    newLink: false, newProof: false, banAtStart: false,
+    newLink: false, newProof: false, banAtStart: false, tookPassword: false,
   }
   pure val idleBan: Ban = { pc: "idle", bumped: Set() }
 
@@ -269,7 +293,10 @@ module account_link {
     accept' = idleAccept,
     ban' = idleBan,
     tokens' = GAMES.mapBy(_ => NO_TOKEN),
-    seen' = { loginWhileBanned: false, banRefusedLogin: false, banRefusedAccept: false, webEnd: "none" },
+    seen' = {
+      loginWhileBanned: false, banRefusedLogin: false, banRefusedAccept: false, webEnd: "none",
+      acceptDroppedPassword: false,
+    },
     web' = "idle",
   }
 
@@ -439,9 +466,11 @@ module account_link {
   }
 
   // attachVerifiedAccount, ClaimVerifiedPlayerAccount with the password hash
-  // of the player. The statement waits for an insert or an update of the
-  // account row that did not commit yet. It locks the row that it finds,
-  // also when that row is verified and does not change.
+  // of the player: the password that a person typed in the game client.
+  // With CLAIM_HAS_NO_PASSWORD the statement gives the row no password. The
+  // statement waits for an insert or an update of the account row that did
+  // not commit yet. It locks the row that it finds, also when that row is
+  // verified and does not change.
   action attachClaim(g: int): bool = {
     val t = verifies.get(g)
     all {
@@ -450,7 +479,7 @@ module account_link {
       verifies' = verifies.set(g, {
         ...t, pc: "claimed", rowAtClaim: rows.account.state,
         wroteAccount: rows.account.state != "verified",
-        account: claim(rows.account, g, t.player.pw),
+        account: claim(rows.account, g, if (CLAIM_HAS_NO_PASSWORD) NOBODY else t.player.pw),
       }),
       locks' = { ...locks, account: g },
       rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
@@ -534,10 +563,11 @@ module account_link {
 
   // accountVerify, confirmAccountCode, GetPlayerAccountVerificationState:
   // the request reads the state and the code hash of the row. The browser
-  // has the verify cookie of the sign-up, and the person typed the code of
-  // the mail: only the person who reads the mailbox has that code. A row
-  // that is verified ends the request here with no session
-  // (errAlreadyVerified).
+  // has the verify cookie: from the sign-up, or from a login with the
+  // password of the row (accountLogin sends a row that is not verified to
+  // the verify page). The person typed the code of the mail: only the person
+  // who reads the mailbox has that code. A row that is verified ends the
+  // request here with no session (errAlreadyVerified).
   action webRead: bool = all {
     WEBSITE,
     web == "idle",
@@ -581,6 +611,22 @@ module account_link {
     }
   }
 
+  // The forgot-password mail of the player website:
+  // sendPlayerAccountPasswordReset mails a link to the address, and the form
+  // behind the link sets the password (SetPlayerAccountPassword). The link
+  // reaches only the person who reads the mailbox. One step: the UPDATE is
+  // the only statement of the request on the account row. The code sends
+  // the mail for a row that is not verified too; the model has the reset
+  // only for a verified row (see "Not in the model").
+  action webReset: bool = all {
+    WEBSITE,
+    rows.account.state == "verified",
+    rows.account.pw != OWNER,
+    locks.account == NO_TX,
+    rows' = { ...rows, account: { ...rows.account, pw: OWNER } },
+    locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
+  }
+
   // A verify on the player website stops before its commit.
   action webAbort: bool = all {
     web != "idle",
@@ -622,12 +668,14 @@ module account_link {
   }
 
   // inviteAcceptHandler, ClaimVerifiedPlayerAccount with the password from
-  // the accept form.
+  // the accept form: the person typed it on the player website. A row that
+  // another request made verified after FindVerifiedAccountIDByEmail does
+  // not change, and the password of the form is lost.
   action acceptClaim: bool = all {
     accept.pc == "noVerified",
     locks.account == NO_TX,
     accept' = {
-      ...accept, pc: "claimed",
+      ...accept, pc: "claimed", tookPassword: true,
       wroteAccount: rows.account.state != "verified",
       account: claim(rows.account, ACCEPT, OWNER),
     },
@@ -751,7 +799,11 @@ module account_link {
       },
       locks' = release(locks, ACCEPT_TX),
       accept' = idleAccept,
-      verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
+      seen' = {
+        ...seen,
+        acceptDroppedPassword: seen.acceptDroppedPassword or (accept.tookPassword and not(accept.wroteAccount)),
+      },
+      verifies' = verifies, ban' = ban, tokens' = tokens, web' = web,
     }
   }
 
@@ -852,7 +904,7 @@ module account_link {
       nondet who = Set(OWNER, OTHER).oneOf()
       webSignup(who)
     },
-    webRead, webReserve, webMark, webAbort,
+    webRead, webReserve, webMark, webAbort, webReset,
     acceptFindVerified, acceptClaim, acceptFind, acceptBanCheck,
     acceptBind, acceptGetPlayer, acceptLinkExisting, acceptCreate,
     acceptMark, acceptCommit, acceptAbort,
@@ -952,10 +1004,33 @@ module account_link {
   val verifyOfNewAddressGivesLinkedPlayer =
     GAMES.forall(g => rows.account.madeBy == g implies (player(g).email == "a" and player(g).linked))
 
-  // Not one of the three rules. It records who knows the password of a
-  // player account: a row that a verify made or claimed has the password
-  // that was typed in the game client.
-  val gameClientDoesNotKnowAccountPassword = not(GAMES.contains(rows.account.pw))
+  // A game client keeps each password that a person types in it. The
+  // password with the number of a game is the one that a person typed in the
+  // client of that game.
+  def heldByAGameClient(password: int): bool = GAMES.contains(password)
+
+  // The password of a player account is never a password that a game client
+  // held.
+  val accountPasswordIsNeverAGamePassword = not(heldByAGameClient(rows.account.pw))
+
+  // The accept of an invite gives the account row that it inserts or claims
+  // the password that the person typed on the player website. The row of an
+  // open accept is accept.account, and the commit writes it.
+  val acceptKeepsThePasswordOfItsForm =
+    accept.wroteAccount implies accept.account.pw == OWNER
+
+  // An accept that took a password in its form gives that password to the
+  // account.
+  val acceptNeverDropsThePasswordOfItsForm = not(seen.acceptDroppedPassword)
+
+  // A verified account has a password. In the model of the code as it is
+  // this holds: each request of the model that makes a row verified gives it
+  // a password. (In the code, a row from a sign-up with Google on the player
+  // website has no password. That sign-up is not in the model.) It does not
+  // hold with CLAIM_HAS_NO_PASSWORD: it shows the accounts for which the
+  // person must use the forgot-password mail.
+  val verifiedAccountHasAPassword =
+    rows.account.state == "verified" implies rows.account.pw != NOBODY
 
   // Not properties. A violation shows that the model can reach the state.
 
@@ -977,6 +1052,10 @@ module account_link {
   // The guard of MarkPlayerAccountVerified refuses a verify on the player
   // website, because another request claimed the row.
   val guardNeverRefusesAWebsiteVerify = seen.webEnd != "refused"
+  // The forgot-password mail gives the password of the person to an account
+  // that a verify in a game inserted.
+  val resetNeverGivesAPasswordToAnAccountOfAGame =
+    not(GAMES.contains(rows.account.madeBy) and rows.account.pw == OWNER)
   // A row that the sign-up of another person made gets proven.
   val rowOfAnotherPersonIsNeverProven =
     not(rows.account.state == "verified" and rows.account.madeBy == OTHER)
@@ -1010,7 +1089,7 @@ module account_link {
 module account_link_current {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(2),
-    MARK_HAS_GUARD = false
+    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = false
   ).*
 }
 
@@ -1021,7 +1100,7 @@ module account_link_current {
 module account_link_current_verify {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = false, BANS = false, OLD_PLAYER_GAMES = Set(2),
-    MARK_HAS_GUARD = false
+    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = false
   ).*
 }
 
@@ -1030,7 +1109,7 @@ module account_link_current_verify {
 module account_link_current_invite {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(),
-    MARK_HAS_GUARD = false
+    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = false
   ).*
 }
 
@@ -1039,7 +1118,7 @@ module account_link_current_invite {
 module account_link_current_ban {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
-    MARK_HAS_GUARD = false
+    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = false
   ).*
 }
 
@@ -1048,6 +1127,16 @@ module account_link_current_ban {
 module account_link_mark_guard {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(2),
-    MARK_HAS_GUARD = true
+    MARK_HAS_GUARD = true, CLAIM_HAS_NO_PASSWORD = false
+  ).*
+}
+
+// The code with the possible change to the password of an account that a
+// verify in a game makes or claims: the game clients, the player website and
+// the invites.
+module account_link_no_game_password {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(2),
+    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = true
   ).*
 }

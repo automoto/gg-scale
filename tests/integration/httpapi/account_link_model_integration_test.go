@@ -519,17 +519,14 @@ func TestAccountLink_a_website_verify_should_give_no_session_after_a_game_verify
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "some-game")
 	srv, rec := newControlPanelAndPlayerServer(t, c)
-	browser := jarClient(t)
 	base := srv.URL + "/v1/players/account"
-	mails := len(rec.Snapshot())
-	resp, err := browser.PostForm(base+"/signup", url.Values{
-		"_csrf": {getPlayerCSRF(t, browser, base+"/signup")}, "email": {linkOwnerMail},
-		"password": {linkOwnerPW}, "display_name": {"Owner"},
-	})
-	require.NoError(t, err)
-	resp.Body.Close()
-	websiteCode, ok := mailedCodeSince(t, rec, mails)
-	require.True(t, ok, "the player website sent no code")
+	// A verify on the player website for a row that no request claimed must
+	// give a session.
+	other := jarClient(t)
+	postAccountVerifyCode(t, other, base, websiteSignUp(t, other, base, rec, linkNewMail))
+	require.True(t, hasWebsiteSession(t, other, base), "a verify on the player website must give a session")
+	browser := jarClient(t)
+	websiteCode := websiteSignUp(t, browser, base, rec, linkOwnerMail)
 	form := url.Values{"_csrf": {getPlayerCSRF(t, browser, base+"/verify")}, "code": {websiteCode}}
 	signupEmail(t, srv.URL, "some-game", linkOwnerMail, linkClientPW)
 	gameCode := latestVerifyCode(t, rec)
@@ -557,9 +554,66 @@ func TestAccountLink_a_website_verify_should_give_no_session_after_a_game_verify
 	}
 	require.Equal(t, http.StatusOK, gameStatus, "the game verify must claim the row")
 
+	assert.False(t, hasWebsiteSession(t, browser, base),
+		"the website verify gave a session for a row that a game verify claimed")
+}
+
+// websiteSignUp signs up on the player website with the browser. It returns
+// the code of the mail.
+func websiteSignUp(t *testing.T, browser *http.Client, base string, rec *mailer.Recorder, email string) string {
+	t.Helper()
+	mails := len(rec.Snapshot())
+	resp, err := browser.PostForm(base+"/signup", url.Values{
+		"_csrf": {getPlayerCSRF(t, browser, base+"/signup")}, "email": {email},
+		"password": {linkOwnerPW}, "display_name": {"Person"},
+	})
+	require.NoError(t, err)
+	resp.Body.Close()
+	code, ok := mailedCodeSince(t, rec, mails)
+	require.True(t, ok, "the player website sent no code")
+	return code
+}
+
+// hasWebsiteSession tells if the browser has a session of the player
+// website: the account page answers 200 only with a session.
+func hasWebsiteSession(t *testing.T, browser *http.Client, base string) bool {
+	t.Helper()
 	home, err := browser.Get(base + "/")
 	require.NoError(t, err)
 	home.Body.Close()
-	assert.NotEqual(t, http.StatusOK, home.StatusCode,
-		"the website verify gave a session for a row that a game verify claimed")
+	return home.StatusCode == http.StatusOK
+}
+
+// websiteLogin signs in on the player website with a new browser. It tells
+// if that browser then has a session.
+func websiteLogin(t *testing.T, base, email, password string) bool {
+	t.Helper()
+	browser := jarClient(t)
+	resp, err := browser.PostForm(base+"/login", url.Values{
+		"_csrf": {getPlayerCSRF(t, browser, base+"/login")}, "email": {email}, "password": {password},
+	})
+	require.NoError(t, err)
+	resp.Body.Close()
+	return hasWebsiteSession(t, browser, base)
+}
+
+// The password of a player account is never a password that a game client
+// held. A person with a new address signs up in a game and types the code.
+// The game client holds the password of that sign-up. That password must not
+// open the player account of the address on the player website.
+func TestAccountLink_the_password_typed_in_a_game_should_not_open_the_player_website(t *testing.T) {
+	t.Skip("known gap: a verify in a game gives the new player account the password that the person typed in the game client, so that password opens the player website. See specs/quint/README.md.")
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "some-game")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	base := srv.URL + "/v1/players/account"
+	// The password of an account that came from the player website must open
+	// the player website.
+	seedVerifiedPlayerAccount(t, c, linkFriendMail, linkOwnerPW)
+	require.True(t, websiteLogin(t, base, linkFriendMail, linkOwnerPW), "a login on the player website must work")
+	signupVerifiedPlayer(t, srv.URL, "some-game", rec, linkOwnerMail, linkClientPW)
+
+	opened := websiteLogin(t, base, linkOwnerMail, linkClientPW)
+
+	assert.False(t, opened, "the password that the person typed in the game opens the player website")
 }
