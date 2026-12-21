@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -221,13 +222,29 @@ func clientIP(remoteAddr string) string {
 	return host
 }
 
+// AddressGroup returns the value that a limiter key or a failure count uses
+// for a source address. An IPv4 address is its own group. An IPv6 address
+// gives its /64 network, because one host can use every address in its /64.
+// Text that is not an address comes back unchanged.
+func AddressGroup(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
 func ipBucketKey(ip, routeClass string) string {
-	return fmt.Sprintf("ratelimit:ip:%s:%s", routeClass, ip)
+	return fmt.Sprintf("ratelimit:ip:%s:%s", routeClass, AddressGroup(ip))
 }
 
 // tenantIPBucketKey scopes an IP bucket to a tenant so shared NAT/CGNAT
 // addresses never cross-contaminate tenants (and tier-dependent limits
 // stay coherent on one bucket).
 func tenantIPBucketKey(tenantID int64, ip, routeClass string) string {
-	return fmt.Sprintf("ratelimit:ip:%s:%d:%s", routeClass, tenantID, ip)
+	return fmt.Sprintf("ratelimit:ip:%s:%d:%s", routeClass, tenantID, AddressGroup(ip))
 }

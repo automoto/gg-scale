@@ -538,6 +538,27 @@ func TestPartyCodeIPBudgetIsPerProject(t *testing.T) {
 	})
 }
 
+func TestPartyCodeIPBudget_should_block_a_second_address_in_the_same_ipv6_64(t *testing.T) {
+	// Arrange
+	pool := startMigratedDB(t)
+	tenantID, projectID, first := seedTenantProjectPlayer(t, pool, "ip-network", "first")
+	_, _, second := seedTenantProjectPlayerInto(t, pool, tenantID, projectID, "second")
+	ctx := db.WithTenant(context.Background(), tenantID)
+	store := party.NewStore(db.NewPool(pool)).WithCodeLimits(party.CodeLimits{IPFailures: 2, PlayerFailures: 100, Cooldown: time.Minute})
+	for range 2 {
+		_, err := store.JoinCode(ctx, projectID, first, "0000000000000000", "2001:db8:1:2::1")
+		if !assert.ErrorIs(t, err, party.ErrInvite) {
+			return
+		}
+	}
+
+	// Act
+	_, err := store.JoinCode(ctx, projectID, second, "0000000000000000", "2001:db8:1:2::2")
+
+	// Assert
+	assert.ErrorIs(t, err, party.ErrCooldown)
+}
+
 func TestPartyCodeLimitsAreConfigurable(t *testing.T) {
 	pool := startMigratedDB(t)
 	tenantID, projectID, player := seedTenantProjectPlayer(t, pool, "code-config", "player")

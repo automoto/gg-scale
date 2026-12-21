@@ -104,6 +104,19 @@ func TestTokenIPLimiter_should_bucket_by_tenant_and_ip(t *testing.T) {
 	assert.Equal(t, lim.keys[0], lim.keys[3], "same tenant and IP → same bucket")
 }
 
+func TestTokenIPLimiter_should_use_one_bucket_for_one_ipv6_64(t *testing.T) {
+	// Arrange
+	lim := &captureLimiter{decision: ratelimit.Decision{Allowed: true}}
+	h := ratelimit.NewTokenIPLimiter(lim, nil, nil, prometheus.NewRegistry())(nopHandler())
+
+	// Act
+	h.ServeHTTP(httptest.NewRecorder(), tokenReq("[2001:db8:1:2::1]:50000", publishableKey(1, tenant.Tier0)))
+	h.ServeHTTP(httptest.NewRecorder(), tokenReq("[2001:db8:1:2::2]:50000", publishableKey(1, tenant.Tier0)))
+
+	// Assert
+	assert.Equal(t, []string{"ratelimit:ip:token:1:2001:db8:1:2::/64", "ratelimit:ip:token:1:2001:db8:1:2::/64"}, lim.keys)
+}
+
 func TestTokenIPLimiter_should_bypass_secret_keys(t *testing.T) {
 	lim := &captureLimiter{decision: ratelimit.Decision{Allowed: false, RetryAfter: time.Minute}}
 	mw := ratelimit.NewTokenIPLimiter(lim, nil, nil, prometheus.NewRegistry())

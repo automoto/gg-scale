@@ -131,7 +131,7 @@ func (a authenticator) chargeFailure(r *http.Request, aerr *authError) *authErro
 		return aerr
 	}
 	ctx := r.Context()
-	decision, err := a.d.Limiter.Allow(ctx, "ratelimit:ip:management_token:"+a.d.ProxyTrust.ClientIP(r),
+	decision, err := a.d.Limiter.Allow(ctx, "ratelimit:ip:management_token:"+ratelimit.AddressGroup(a.d.ProxyTrust.ClientIP(r)),
 		a.d.AuthFailuresPerMinute/60, a.d.AuthFailureBurst)
 	if err != nil {
 		slog.ErrorContext(ctx, "management token: per-IP bucket", "err", err)

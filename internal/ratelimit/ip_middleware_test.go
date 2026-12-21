@@ -1,6 +1,7 @@
 package ratelimit_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/cache/memory"
 	"github.com/automoto/gg-scale/internal/ratelimit"
 )
 
@@ -90,7 +92,50 @@ func TestIPLimiter_handles_ipv6_remote_addr(t *testing.T) {
 	mw(nopHandler()).ServeHTTP(rr, ipReq("[2001:db8::1]:50000"))
 
 	require.Len(t, lim.keys, 1)
-	assert.Contains(t, lim.keys[0], "2001:db8::1")
+	assert.Contains(t, lim.keys[0], "2001:db8::/64")
+}
+
+func TestIPLimiter_should_refuse_a_second_address_in_the_same_ipv6_64(t *testing.T) {
+	// Arrange
+	store := memory.New()
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	h := ratelimit.NewIPLimiter(ratelimit.NewCacheLimiter(store), ratelimit.AuthIPRate, 1, nil, prometheus.NewRegistry())(nopHandler())
+	h.ServeHTTP(httptest.NewRecorder(), ipReq("[2001:db8:1:2::1]:50000"))
+	rr := httptest.NewRecorder()
+
+	// Act
+	h.ServeHTTP(rr, ipReq("[2001:db8:1:2::2]:50000"))
+
+	// Assert
+	assert.Equal(t, http.StatusTooManyRequests, rr.Code)
+}
+
+func TestAddressGroup(t *testing.T) {
+	tests := []struct {
+		name string
+		ip   string
+		want string
+	}{
+		{"should_keep_an_ipv4_address", "203.0.113.7", "203.0.113.7"},
+		{"should_return_the_ipv4_address_of_an_ipv4_mapped_address", "::ffff:203.0.113.7", "203.0.113.7"},
+		{"should_return_the_64_network_of_an_ipv6_address", "2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"},
+		{"should_drop_a_zone", "fe80::1%en0", "fe80::/64"},
+		{"should_keep_text_that_is_not_an_address", "not-an-address", "not-an-address"},
+		{"should_keep_empty_text", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ratelimit.AddressGroup(tc.ip))
+		})
+	}
+}
+
+func TestAddressGroup_should_be_equal_for_two_addresses_in_one_ipv6_64(t *testing.T) {
+	assert.Equal(t, ratelimit.AddressGroup("2001:db8:1:2::1"), ratelimit.AddressGroup("2001:db8:1:2:ffff:ffff:ffff:ffff"))
+}
+
+func TestAddressGroup_should_differ_for_two_ipv6_64_networks(t *testing.T) {
+	assert.NotEqual(t, ratelimit.AddressGroup("2001:db8:1:2::1"), ratelimit.AddressGroup("2001:db8:1:3::1"))
 }
 
 func TestIPLimiter_returns_500_on_limiter_error(t *testing.T) {
