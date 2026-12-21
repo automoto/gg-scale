@@ -41,12 +41,18 @@ SELECT
     a.remote_addr_ip_public,
     a.remote_addr_dns,
     a.remote_addr_iroh,
-    (b.id IS NOT NULL)::boolean AS tenant_banned
+    -- The same rule as IsPlayerBannedByTenant: the link, or the proven address.
+    (EXISTS (
+        SELECT 1
+        FROM tenant_player_bans b
+        JOIN player_accounts ba ON ba.id = b.player_account_id
+        WHERE b.tenant_id = p.tenant_id
+          AND (ba.id = u.player_account_id
+               OR (ba.email = u.email AND ba.email_verified_at IS NOT NULL AND u.email_verified_at IS NOT NULL))
+    ))::boolean AS tenant_banned
 FROM project_players u
 JOIN projects p ON p.id = u.project_id
 LEFT JOIN player_accounts a ON a.id = u.player_account_id
-LEFT JOIN tenant_player_bans b
-       ON b.player_account_id = u.player_account_id AND b.tenant_id = p.tenant_id
 WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND u.project_id = sqlc.arg(project_id)
   AND u.id = sqlc.arg(id)

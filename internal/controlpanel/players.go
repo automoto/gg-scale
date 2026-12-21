@@ -618,9 +618,10 @@ func remoteAddrScopeLabel(s remoteaddr.Scope) string {
 	}
 }
 
-// playerToggleBanHandler bans / unbans a player's GLOBAL account across the
-// tenant. Requires the player to be linked to an account. Bumps session_epoch
-// on every player of the account in this tenant so live JWTs die immediately.
+// playerToggleBanHandler bans / unbans the player account of a player across
+// the tenant. The account is the link of the player, or the verified account
+// of its proven email. Bumps session_epoch on every player of the account in
+// this tenant so live JWTs die immediately.
 func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request) {
 	tenantID, ok := parsePathID(w, r, "tenantID")
 	if !ok {
@@ -658,10 +659,24 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
-		if !row.PlayerAccountID.Valid {
+		acctID := row.PlayerAccountID
+		if !acctID.Valid && row.EmailVerifiedAt.Valid {
+			// A code typed in a game never links a player to an account
+			// that exists, so the account comes from the proven address.
+			acc, ferr := q.FindVerifiedAccountIDByEmail(ctx, row.Email)
+			if ferr != nil && !errors.Is(ferr, pgx.ErrNoRows) {
+				return ferr
+			}
+			acctID = acc
+		}
+		if !acctID.Valid {
 			return errPlayerNotLinked
 		}
-		acctID := row.PlayerAccountID
+		// A verify and an invite accept lock the account row before their
+		// ban check, so the ban and those requests run one after the other.
+		if err := q.LockPlayerAccount(ctx, acctID); err != nil {
+			return err
+		}
 		if ban {
 			var reasonPtr *string
 			if reason != "" {
