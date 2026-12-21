@@ -776,6 +776,32 @@ func TestAccountLink_a_player_account_that_a_game_verify_makes_should_have_no_pa
 	assert.True(t, noPassword, "the player account that a game verify made has a password")
 }
 
+// Rule 2 for a player that has a link. The person changes the email of that
+// player to the address of another player account, and that account is
+// banned in the tenant. The verify must fail with 403, as it does for a
+// player with no link, so the player does not take the banned address.
+func TestAccountLink_a_linked_player_should_get_403_when_it_proves_the_address_of_a_banned_account(t *testing.T) {
+	c := startCluster(t)
+	tenantID, firstProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "first-game")
+	seedProjectWithAPIKey(t, c, tenantID, "second-game")
+	adminID := seedControlPanelUser(t, c, "admin@example.test", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	banned := signupVerifiedPlayer(t, srv.URL, "first-game", rec, linkFriendMail, linkOwnerPW)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.test", "correct-horse-battery-staple")
+	banInControlPanel(t, srv.URL, cookie, csrf, tenantID, firstProject, banned.PlayerID)
+	linked := signupVerifiedPlayer(t, srv.URL, "second-game", rec, linkOwnerMail, linkClientPW)
+	mails := len(rec.Snapshot())
+	authedReq(t, http.MethodPatch, srv.URL+"/v1/profile", "second-game", linked.AccessToken,
+		map[string]string{"email": linkFriendMail})
+	code, ok := mailedCodeSince(t, rec, mails)
+	require.True(t, ok, "the email change mailed no code")
+
+	status, _ := verifyEmail(t, srv.URL, "second-game", linked.AccessToken, linkFriendMail, code, linkClientPW)
+
+	assert.Equal(t, http.StatusForbidden, status, "a linked player took the address of a banned player account")
+}
+
 // A person whose player account a verify in a game made sets a password with
 // the forgot-password mail of the player website, and then signs in there.
 func TestAccountLink_a_player_account_that_a_game_verify_makes_should_get_a_password_from_the_reset_mail(t *testing.T) {

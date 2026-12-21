@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
@@ -248,14 +249,15 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 //
 // The address has no player account: it makes one and links the player to
 // it. The address has a row that was never verified: it claims the row with
-// the password of the player and links the player, so a website signup that
-// never proved the email cannot keep the account.
+// no password and links the player, so a website signup that never proved
+// the email cannot keep the account.
 //
 // A verified player account exists for the address: the player gets no link.
 // A code that a person types in a game never links a player to a player
 // account that exists; an invite from the studio does that. A ban of that
-// account in the tenant still counts: errPlayerBanned stops the verify, so
-// the banned person gets no player with this address.
+// account in the tenant still counts, also for a player that has a link:
+// errPlayerBanned stops the verify, so the banned person gets no player with
+// this address.
 //
 // When the guards of the bind refuse (the player got a link to a different
 // account in the meantime), the verify still succeeds: the guards protect
@@ -266,7 +268,7 @@ func attachVerifiedAccount(ctx context.Context, q *sqlcgen.Queries, tenantID, pr
 		return err
 	}
 	if acc.Valid {
-		return nil
+		return refuseBannedAddress(ctx, q, tenantID, email)
 	}
 	// The read fails for a player that is disabled or that left the project,
 	// so such a player gets no player account.
@@ -285,20 +287,43 @@ func attachVerifiedAccount(ctx context.Context, q *sqlcgen.Queries, tenantID, pr
 		return err
 	}
 	if made == 0 {
-		// A row from the query means a ban; no row means no ban.
-		_, err = q.IsAccountBannedInTenant(ctx, sqlcgen.IsAccountBannedInTenantParams{
-			TenantID: tenantID, PlayerAccountID: accID,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		return errPlayerBanned
+		return refuseBannedAccount(ctx, q, tenantID, accID)
 	}
 	_, err = q.BindPlayerLinkedEmail(ctx, sqlcgen.BindPlayerLinkedEmailParams{
 		Email: &email, PlayerAccountID: accID, ID: playerID,
 	})
 	return err
+}
+
+// refuseBannedAddress is the ban check for a player that has a link and
+// proves an address. The lock of the account row of the address makes a ban
+// of that account wait until this verify ends, so the bump of the ban then
+// sees the proven address of the player.
+func refuseBannedAddress(ctx context.Context, q *sqlcgen.Queries, tenantID int64, email string) error {
+	accID, err := q.FindVerifiedAccountIDByEmail(ctx, email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := q.LockPlayerAccount(ctx, accID); err != nil {
+		return err
+	}
+	return refuseBannedAccount(ctx, q, tenantID, accID)
+}
+
+// refuseBannedAccount returns errPlayerBanned when the account is banned in
+// the tenant. A row from the query means a ban; no row means no ban.
+func refuseBannedAccount(ctx context.Context, q *sqlcgen.Queries, tenantID int64, accID pgtype.UUID) error {
+	_, err := q.IsAccountBannedInTenant(ctx, sqlcgen.IsAccountBannedInTenantParams{
+		TenantID: tenantID, PlayerAccountID: accID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errPlayerBanned
 }
