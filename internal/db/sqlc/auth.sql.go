@@ -510,7 +510,8 @@ type GetSessionByRefreshHashRow struct {
 
 // Joined to project_players so refresh fails for disabled / deleted accounts
 // even if the refresh token is still otherwise valid. revoked_reason lets the
-// refresh handler tell a replayed *rotated* token (theft) from a logged-out one.
+// refresh and logout handlers tell a rotated token that comes back (theft)
+// from a logged-out one.
 // A session from an older generation reads as unknown. NULL is a session from
 // a release that did not store the generation.
 func (q *Queries) GetSessionByRefreshHash(ctx context.Context, arg GetSessionByRefreshHashParams) (GetSessionByRefreshHashRow, error) {
@@ -788,16 +789,24 @@ func (q *Queries) RevokeSession(ctx context.Context, id int64) (int64, error) {
 const revokeSessionByRefreshHash = `-- name: RevokeSessionByRefreshHash :one
 UPDATE sessions
 SET revoked_at = now(), revoked_reason = 'logout'
-WHERE refresh_hash = $1
+WHERE project_id = $1
+  AND refresh_hash = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND revoked_at IS NULL
 RETURNING player_id
 `
 
-// Logout path: a later replay of this hash is a benign stale-client retry, not
-// reuse, so it must NOT trip the family kill.
-func (q *Queries) RevokeSessionByRefreshHash(ctx context.Context, refreshHash []byte) (int64, error) {
-	row := q.db.QueryRow(ctx, revokeSessionByRefreshHash, refreshHash)
+type RevokeSessionByRefreshHashParams struct {
+	ProjectID   int64
+	RefreshHash []byte
+}
+
+// Logout path. The project is the one of the API key, so the key of one game
+// cannot end a session of another game. It has no player filter: a disabled
+// player can still end its session. A later replay of this hash is a stale
+// retry of the client, not reuse, so it does not end the other sessions.
+func (q *Queries) RevokeSessionByRefreshHash(ctx context.Context, arg RevokeSessionByRefreshHashParams) (int64, error) {
+	row := q.db.QueryRow(ctx, revokeSessionByRefreshHash, arg.ProjectID, arg.RefreshHash)
 	var player_id int64
 	err := row.Scan(&player_id)
 	return player_id, err

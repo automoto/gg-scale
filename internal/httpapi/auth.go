@@ -908,35 +908,19 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 				return err
 			}
 			if row.RevokedAt.Valid {
-				// Replaying a token revoked by *rotation* means it was
-				// captured — the legitimate client already rotated past it.
-				// Treat it as theft: revoke every live session for the player
-				// and bump the epoch so outstanding access tokens die at the
-				// gate immediately. (A client that lost the rotation response
-				// and retries the old token trips this too and must re-auth —
-				// the accepted cost of reuse detection.) A token revoked by
-				// logout is a benign stale retry and falls through to the plain
-				// 401 below. The mitigation must COMMIT, so we set a flag and
-				// return nil (an error would roll it back) and surface the
-				// opaque 401 after.
-				if row.RevokedReason != nil && *row.RevokedReason == sessionRevokedRotated {
-					if _, err := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
-						ProjectID: row.ProjectID,
-						PlayerID:  row.PlayerID,
-					}); err != nil {
-						return err
-					}
-					if err := q.BumpPlayerSessionEpoch(ctx, row.PlayerID); err != nil {
-						return err
-					}
-					if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, row.PlayerID); err != nil {
-						return err
-					}
-					playerID = row.PlayerID
-					reuseDetected = true
-					return auditlog.Write(ctx, tx, row.PlayerID, "auth.refresh_reuse", "", nil)
+				// The reuse response must commit. A reused token returns nil
+				// here, and the handler answers 401 after the commit. A token
+				// that a logout revoked is a stale retry and gets only the 401.
+				reused, err := endSessionsOnTokenReuse(ctx, tx, row)
+				if err != nil {
+					return err
 				}
-				return errSessionRevoked
+				if !reused {
+					return errSessionRevoked
+				}
+				playerID = row.PlayerID
+				reuseDetected = true
+				return nil
 			}
 			if row.ExpiresAt.Time.Before(now) {
 				return errSessionRevoked
@@ -980,28 +964,90 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 	}
 }
 
+// authLogout ends the session of a refresh token in the project of the API
+// key. The answer is 204 for each state of the token, so the answer does not
+// show that state.
 func authLogout(d Deps) func(context.Context, *logoutInput) (*struct{}, error) {
 	return func(ctx context.Context, in *logoutInput) (*struct{}, error) {
+		projectID, _, err := pinnedProject(ctx)
+		if err != nil {
+			return nil, err
+		}
 		hash := sha256.Sum256([]byte(in.Body.RefreshToken))
-		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
+
+		var reusePlayerID int64
+		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			playerID, err := q.RevokeSessionByRefreshHash(ctx, hash[:])
-			if err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					// Unknown or already-revoked refresh token. Treat the
-					// logout as a no-op rather than 500 — the client's
-					// goal (no live session for this token) is satisfied.
-					return nil
-				}
+			playerID, err := q.RevokeSessionByRefreshHash(ctx, sqlcgen.RevokeSessionByRefreshHashParams{
+				ProjectID:   projectID,
+				RefreshHash: hash[:],
+			})
+			if err == nil {
+				return auditlog.Write(ctx, tx, playerID, "auth.logout", "", nil)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			return auditlog.Write(ctx, tx, playerID, "auth.logout", "", nil)
+			// No live session of this project has the token. The revoke
+			// waits for a refresh that rotates the token at the same time,
+			// so this read sees that rotation.
+			row, err := q.GetSessionByRefreshHash(ctx, sqlcgen.GetSessionByRefreshHashParams{
+				ProjectID:   projectID,
+				RefreshHash: hash[:],
+			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			reused, err := endSessionsOnTokenReuse(ctx, tx, row)
+			if reused {
+				reusePlayerID = row.PlayerID
+			}
+			return err
 		})
 		if err != nil {
 			return nil, serverError(ctx, "logout: tx", err)
 		}
+		if reusePlayerID != 0 {
+			dropCachedEpochs(d, reusePlayerID)
+		}
 		return nil, nil
 	}
+}
+
+// endSessionsOnTokenReuse is the response to a refresh token that a rotation
+// replaced and that a client sends again. The client that rotated it holds the
+// newer token, so a second holder has the old one. The response ends each
+// session of the player in the project and makes its access tokens stale. A
+// client that lost the answer of a rotation and sends the old token gets the
+// same response and must sign in again.
+//
+// The function reports false and changes nothing for a token in another
+// state. After a true result, the caller commits and then calls
+// dropCachedEpochs.
+func endSessionsOnTokenReuse(ctx context.Context, tx pgx.Tx, row sqlcgen.GetSessionByRefreshHashRow) (bool, error) {
+	if row.RevokedReason == nil || *row.RevokedReason != sessionRevokedRotated {
+		return false, nil
+	}
+	q := sqlcgen.New(tx)
+	if _, err := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
+		ProjectID: row.ProjectID,
+		PlayerID:  row.PlayerID,
+	}); err != nil {
+		return false, err
+	}
+	if err := q.BumpPlayerSessionEpoch(ctx, row.PlayerID); err != nil {
+		return false, err
+	}
+	if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, row.PlayerID); err != nil {
+		return false, err
+	}
+	if err := auditlog.Write(ctx, tx, row.PlayerID, "auth.refresh_reuse", "", nil); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // authCustomToken accepts a tenant-signed JWT carrying an external_id; ggscale
@@ -1222,10 +1268,10 @@ var (
 )
 
 // sessionRevokedRotated is the sessions.revoked_reason value auth.sql writes
-// when a refresh token is superseded by rotation (RevokeSession). authRefresh
-// reads it to tell a replayed rotated token (reuse/theft) from a logged-out
-// one; the 'logout' and 'reuse_detected' values are only ever written in SQL,
-// never read here.
+// when a refresh token is superseded by rotation (RevokeSession).
+// endSessionsOnTokenReuse reads it for refresh and logout, to tell a rotated
+// token that comes back (reuse/theft) from a logged-out one. The 'logout' and
+// 'reuse_detected' values are only ever written in SQL, never read here.
 const sessionRevokedRotated = "rotated"
 
 // dummyBcryptHash is a valid bcryptCost=12 hash used to flatten login timing

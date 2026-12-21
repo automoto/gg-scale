@@ -69,7 +69,8 @@ RETURNING id, created_at;
 -- name: GetSessionByRefreshHash :one
 -- Joined to project_players so refresh fails for disabled / deleted accounts
 -- even if the refresh token is still otherwise valid. revoked_reason lets the
--- refresh handler tell a replayed *rotated* token (theft) from a logged-out one.
+-- refresh and logout handlers tell a rotated token that comes back (theft)
+-- from a logged-out one.
 -- A session from an older generation reads as unknown. NULL is a session from
 -- a release that did not store the generation.
 SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
@@ -94,11 +95,14 @@ WHERE id = $1
   AND revoked_at IS NULL;
 
 -- name: RevokeSessionByRefreshHash :one
--- Logout path: a later replay of this hash is a benign stale-client retry, not
--- reuse, so it must NOT trip the family kill.
+-- Logout path. The project is the one of the API key, so the key of one game
+-- cannot end a session of another game. It has no player filter: a disabled
+-- player can still end its session. A later replay of this hash is a stale
+-- retry of the client, not reuse, so it does not end the other sessions.
 UPDATE sessions
 SET revoked_at = now(), revoked_reason = 'logout'
-WHERE refresh_hash = $1
+WHERE project_id = sqlc.arg(project_id)
+  AND refresh_hash = sqlc.arg(refresh_hash)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND revoked_at IS NULL
 RETURNING player_id;
