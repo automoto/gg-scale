@@ -1000,22 +1000,23 @@ func (h *Handler) notifyDuplicateAccountSignup(ctx context.Context, email string
 		return fmt.Errorf("lookup duplicate player account: %w", err)
 	}
 	if account.EmailVerifiedAt.Valid {
-		return h.noticeVerifiedAccount(ctx, account.ID, email)
+		return h.noticeAccountExists(ctx, account.ID, email)
 	}
 	err := h.startAccountVerification(ctx, account.ID, email)
 	if errors.Is(err, errVerifyAccountLocked) || errors.Is(err, errAccountVerifyResendTooSoon) {
-		return h.sendAccountExistsEmail(ctx, email)
+		return h.noticeAccountExists(ctx, account.ID, email)
 	}
 	return err
 }
 
-// noticeVerifiedAccount mails the owner of a verified account at most once in
+// noticeAccountExists mails the owner of an account at most once in
 // verifycode.ResendCooldown. One guarded statement takes the slot, so two
-// signups at the same time send one notice. Inside the cooldown it sends
+// signups at the same time send one notice. A verify code that went out
+// less than a cooldown ago holds the slot too. Inside the cooldown it sends
 // nothing and returns nil, so the signup gets the answer of a new address.
 // When the mail fails, the slot goes back, so the next signup also fails
 // with 503, as the signup of a new address does while mail is down.
-func (h *Handler) noticeVerifiedAccount(ctx context.Context, accountID pgtype.UUID, email string) error {
+func (h *Handler) noticeAccountExists(ctx context.Context, accountID pgtype.UUID, email string) error {
 	now := pgtype.Timestamptz{Time: h.now(), Valid: true}
 	var stamped int64
 	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
