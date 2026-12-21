@@ -24,9 +24,11 @@ is a small model to start from.
 make quint
 ```
 
-This runs `specs/quint/check.sh`. It needs Node.js and Java 17 or later. The
+This runs `specs/quint/check.sh`. It needs Node.js and Java 21 or later. The
 first run downloads Quint 0.35.0 and the Apalache distribution, which contains
 the TLC model checker. A full run takes about 4 minutes on 4 cores.
+`make quint-docker` runs the same checks in Docker, on a computer that has no
+Node.js and no Java.
 `./check.sh matchmaker` runs only the modules whose name contains that word.
 
 Each line of `check.sh` has an expected result. `ok` means that TLC visited

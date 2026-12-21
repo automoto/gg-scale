@@ -1,7 +1,7 @@
 .PHONY: help build fmt test coverage coverage-reports install-test-reporter test-ci check-test-suites check-e2e-buckets \
 	test-integration test-integration-ci test-e2e test-e2e-a test-e2e-b test-e2e-ci \
 	test-plugins e2e e2e-agones \
-	lint check quint sqlc-gen templ-generate openapi \
+	lint check quint quint-docker sqlc-gen templ-generate openapi \
 	proto build-example-plugin seed \
 	up down logs psql migrate migrate-new \
 	up-full down-full \
@@ -150,8 +150,14 @@ lint: ## golangci-lint
 
 check: lint test ## Local CI mirror: lint + unit tests
 
-quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 17+)
-	./specs/quint/check.sh
+quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 21+)
+	./specs/quint/check.sh $(QUINT_FILTER)
+
+QUINT_IMAGE ?= ggscale-quint:local
+
+quint-docker: ## Same as `make quint`, in Docker (no Node.js or Java on the host). QUINT_FILTER=<part of a module name> narrows the run
+	docker build -q -t $(QUINT_IMAGE) - < specs/quint/Dockerfile
+	docker run --rm -e QUINT=quint -v $(CURDIR)/specs/quint:/work -v ggscale-quint-cache:/root/.quint $(QUINT_IMAGE) ./check.sh $(QUINT_FILTER)
 
 # ─── Codegen ────────────────────────────────────────────────────────────
 

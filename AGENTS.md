@@ -45,7 +45,7 @@
 
 ## Formal Models
 
-- `specs/quint` has Quint models of the connection cap, player sessions, and the matchmaker. `make quint` checks them (about 4 minutes, needs Node.js and Java 17 or later).
+- `specs/quint` has Quint models of the connection cap, player sessions, and the matchmaker. `make quint` checks them (about 4 minutes, needs Node.js and Java 21 or later). `make quint-docker` runs the same checks in Docker.
 - When you change a function that a model names, change the model in the same pull request.
 - To model another protocol, follow `specs/quint/WORKFLOW.md`.
 

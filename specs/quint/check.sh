@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the model checker on each model and compares the result with the
-# expected result. Needs Node.js and Java 17 or later. The first run
+# expected result. Needs Node.js and Java 21 or later. The first run
 # downloads Quint and the Apalache distribution (it contains TLC).
 #
 #   ./check.sh             all models

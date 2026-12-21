@@ -221,7 +221,7 @@ In the same pull request as the Go change:
 - When you change a function that a model names, change the model in the
   same pull request and run `make quint`.
 - CI does not run `make quint`. It takes about 4 minutes and needs Node.js
-  and Java 17 or later.
+  and Java 21 or later. `make quint-docker` runs the same checks in Docker.
 - A model that no longer follows the code is worse than no model. Delete a
   model that nobody keeps up to date.
 
