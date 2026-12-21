@@ -380,9 +380,6 @@ func TestAuthRefresh_preRevokedSession_returns401WithoutCreatingSuccessor(t *tes
 
 // A counterexample from the Quint model in specs/quint/player_sessions.qnt.
 func TestAuthLogout_should_end_the_session_when_the_token_was_rotated(t *testing.T) {
-	t.Skip("known gap: logout with a refresh token that was rotated returns 204 and leaves the " +
-		"successor token live. See specs/quint/README.md.")
-
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "rotated-logout")
 	srv := newServerForCluster(t, c)
