@@ -113,8 +113,6 @@ func postFormHeld(c *http.Client, rawURL string, form url.Values) error {
 }
 
 func TestControlPanelTwoFactorSetup_should_show_no_secret_when_setup_has_a_session_and_no_password(t *testing.T) {
-	t.Skip("known gap: the setup response shows a two-factor secret to a person who has the session and did not give the password. See specs/quint/README.md.")
-
 	// Arrange
 	const email = "setup-thief@example.com"
 	srv, raw, cipher := startGatedControlPanel(t, newWriteGate(twoFactorTable))
@@ -132,8 +130,6 @@ func TestControlPanelTwoFactorSetup_should_show_no_secret_when_setup_has_a_sessi
 }
 
 func TestControlPanelTwoFactorSetup_should_show_no_secret_when_a_wrong_code_has_a_session_and_no_password(t *testing.T) {
-	t.Skip("known gap: after a wrong code, the confirm response shows the pending two-factor secret to a person who has the session and did not give the password. See specs/quint/README.md.")
-
 	// Arrange: the owner starts the setup and has not confirmed it.
 	const email = "confirm-thief@example.com"
 	srv, raw, cipher := startGatedControlPanel(t, newWriteGate(twoFactorTable))
@@ -153,8 +149,6 @@ func TestControlPanelTwoFactorSetup_should_show_no_secret_when_a_wrong_code_has_
 }
 
 func TestControlPanelTwoFactorSetup_should_stay_off_when_setup_and_confirm_have_a_session_and_no_password(t *testing.T) {
-	t.Skip("known gap: a person who has the session and did not give the password turns two-factor sign-in on with a secret that the owner does not have. See specs/quint/README.md.")
-
 	// Arrange
 	const email = "lockout@example.com"
 	srv, raw, cipher := startGatedControlPanel(t, newWriteGate(twoFactorTable))
@@ -175,8 +169,6 @@ func TestControlPanelTwoFactorSetup_should_stay_off_when_setup_and_confirm_have_
 }
 
 func TestControlPanelTwoFactorSetup_should_stay_off_when_the_account_has_no_password(t *testing.T) {
-	t.Skip("known gap: an account that has no password turns two-factor sign-in on. See specs/quint/README.md.")
-
 	// Arrange: a signed-in user whose account has no password, as an account
 	// that signs in with Google only.
 	const email = "no-password@example.com"
@@ -199,8 +191,6 @@ func TestControlPanelTwoFactorSetup_should_stay_off_when_the_account_has_no_pass
 }
 
 func TestControlPanelTwoFactorSetup_should_turn_on_only_the_secret_that_the_confirm_checked(t *testing.T) {
-	t.Skip("known gap: a setup request between the read and the write of a confirm request turns on a secret that the confirm did not check. See specs/quint/README.md.")
-
 	// Arrange: the owner starts the setup and has a correct code.
 	const email = "confirm-race@example.com"
 	gate := newWriteGate(twoFactorTable)

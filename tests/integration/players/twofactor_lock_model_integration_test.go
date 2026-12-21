@@ -209,8 +209,6 @@ func comparedWrongCodes(t *testing.T, c *http.Client, base, csrf, code string) i
 }
 
 func TestPlayerAccountTwoFactorLock_should_compare_five_wrong_codes_at_most_when_a_request_is_open_at_the_end_of_a_lock(t *testing.T) {
-	t.Skip("known gap: a request that read the row at the end of a lock clears a newer count and a newer lock, so 10 wrong codes are compared in one lock period. See specs/quint/README.md.")
-
 	// Arrange
 	const email = "lock-end@example.com"
 	gate := newWriteGate(twoFactorTable)
@@ -264,8 +262,6 @@ func TestPlayerAccountTwoFactorLock_should_compare_five_wrong_codes_at_most_when
 }
 
 func TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent(t *testing.T) {
-	t.Skip("known gap: a code that was used before clears the count of wrong codes, so no lock occurs. See specs/quint/README.md.")
-
 	// Arrange: the owner signs in with a correct code. Another person saw that
 	// code and has the password.
 	const email = "used-code@example.com"
