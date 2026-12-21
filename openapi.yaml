@@ -276,7 +276,7 @@ components:
             - PlayerTwo
           type: string
         email:
-          description: Set only for an accepted friend that has a player in this project.
+          description: Set only for an accepted friend whose player account has a linked player in this project that is not disabled.
           examples:
             - friend@example.com
           type: string

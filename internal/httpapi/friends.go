@@ -44,7 +44,7 @@ type friendEntry struct {
 	AccountID   string          `json:"account_id" example:"6f9619ff-8b86-4d01-b42d-00cf4fc964ff"`
 	PlayerID    *int64          `json:"player_id,omitempty" example:"87"`
 	Status      string          `json:"status" example:"accepted"`
-	Email       *string         `json:"email,omitempty" example:"friend@example.com" doc:"Set only for an accepted friend that has a player in this project."`
+	Email       *string         `json:"email,omitempty" example:"friend@example.com" doc:"Set only for an accepted friend whose player account has a linked player in this project that is not disabled."`
 	DisplayName *string         `json:"display_name,omitempty" example:"PlayerTwo"`
 	Presence    *friendPresence `json:"presence,omitempty"`
 	CreatedAt   string          `json:"created_at" example:"2026-01-02T15:04:05Z"`
