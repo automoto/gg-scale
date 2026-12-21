@@ -217,6 +217,40 @@ func TestProxyTrust_single_value_header(t *testing.T) {
 	assert.Equal(t, "198.51.100.99", pt.ClientIP(r))
 }
 
+func TestProxyTrust_ClientIP(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+		lines  []string
+		want   string
+	}{
+		{"should_read_one_value", "CF-Connecting-IP", []string{"203.0.113.7"}, "203.0.113.7"},
+		{"should_skip_a_trusted_proxy_in_a_list", "X-Forwarded-For", []string{"203.0.113.7, 198.51.100.2"}, "203.0.113.7"},
+		{"should_read_a_list_split_over_two_lines", "X-Forwarded-For", []string{"203.0.113.7", "198.51.100.2"}, "203.0.113.7"},
+		{"should_read_the_line_that_the_proxy_added_after_the_line_of_the_client", "X-Forwarded-For", []string{"192.0.2.66", "203.0.113.7"}, "203.0.113.7"},
+		{"should_accept_an_address_with_a_port", "X-Forwarded-For", []string{"203.0.113.7:4711"}, "203.0.113.7"},
+		{"should_accept_an_ipv6_address_with_a_port", "X-Forwarded-For", []string{"[2001:db8::7]:443"}, "2001:db8::7"},
+		{"should_not_use_the_value_left_of_an_address_with_a_port", "X-Forwarded-For", []string{"192.0.2.66, 203.0.113.7:4711"}, "203.0.113.7"},
+		{"should_skip_an_entry_that_is_not_an_address", "X-Forwarded-For", []string{"203.0.113.7, not-an-address"}, "203.0.113.7"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange: the TCP peer and 198.51.100.2 are trusted proxies.
+			pt := ratelimit.NewProxyTrust(tc.header, []string{"10.0.0.0/8", "198.51.100.2/32"})
+			r := ipReq("10.1.2.3:40000")
+			for _, line := range tc.lines {
+				r.Header.Add(tc.header, line)
+			}
+
+			// Act
+			got := pt.ClientIP(r)
+
+			// Assert
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestNewProxyTrust_nil_when_unconfigured(t *testing.T) {
 	assert.Nil(t, ratelimit.NewProxyTrust("", []string{"10.0.0.0/8"}))
 	assert.Nil(t, ratelimit.NewProxyTrust("CF-Connecting-IP", nil))

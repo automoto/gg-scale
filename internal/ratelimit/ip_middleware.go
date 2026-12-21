@@ -52,6 +52,10 @@ func NewProxyTrust(header string, cidrs []string) *ProxyTrust {
 // CIDR. Walking right-to-left and discarding trusted hops means a client can't
 // forge its bucket by prepending a value — anything it sends sits to the left
 // of the trusted edge and is skipped.
+//
+// All lines of the header are read as one list, because a proxy can add its
+// own line after the line that the client sent (HAProxy option forwardfor).
+// An entry can have a port, because some proxies add one.
 func (p *ProxyTrust) ClientIP(r *http.Request) string {
 	host := clientIP(r.RemoteAddr)
 	if p == nil {
@@ -61,15 +65,29 @@ func (p *ProxyTrust) ClientIP(r *http.Request) string {
 	if peer == nil || !ipInAnyNet(peer, p.networks) {
 		return host
 	}
-	parts := strings.Split(r.Header.Get(p.header), ",")
+	parts := strings.Split(strings.Join(r.Header.Values(p.header), ","), ",")
 	for i := len(parts) - 1; i >= 0; i-- {
-		ip := net.ParseIP(strings.TrimSpace(parts[i]))
+		ip := forwardedIP(strings.TrimSpace(parts[i]))
 		if ip == nil || ipInAnyNet(ip, p.networks) {
 			continue // malformed, or another trusted hop
 		}
 		return ip.String()
 	}
 	return host
+}
+
+// forwardedIP parses one entry of a forwarded header: an address, or an
+// address with a port ("203.0.113.7:4711", "[2001:db8::7]:443"). It returns
+// nil for an entry that is not an address.
+func forwardedIP(entry string) net.IP {
+	if ip := net.ParseIP(entry); ip != nil {
+		return ip
+	}
+	host, _, err := net.SplitHostPort(entry)
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host)
 }
 
 func ipInAnyNet(ip net.IP, networks []*net.IPNet) bool {
