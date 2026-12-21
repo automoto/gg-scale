@@ -378,6 +378,35 @@ func TestAuthRefresh_preRevokedSession_returns401WithoutCreatingSuccessor(t *tes
 	assert.Equal(t, int64(1), sessionCount)
 }
 
+// A counterexample from the Quint model in specs/quint/player_sessions.qnt.
+func TestAuthLogout_should_end_the_session_when_the_token_was_rotated(t *testing.T) {
+	t.Skip("known gap: logout with a refresh token that was rotated returns 204 and leaves the " +
+		"successor token live. See specs/quint/README.md.")
+
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "rotated-logout")
+	srv := newServerForCluster(t, c)
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/anonymous", "rotated-logout", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	var first, second struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	require.NoError(t, json.Unmarshal(body, &first))
+	// Some other holder of the token rotates it.
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/refresh", "rotated-logout",
+		map[string]string{"refresh_token": first.RefreshToken})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.NoError(t, json.Unmarshal(body, &second))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/logout", "rotated-logout",
+		map[string]string{"refresh_token": first.RefreshToken})
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(body))
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/refresh", "rotated-logout",
+		map[string]string{"refresh_token": second.RefreshToken})
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(body))
+}
+
 func TestHealthz_remains_public_with_auth_deps_present(t *testing.T) {
 	c := startCluster(t)
 	srv := newServerForCluster(t, c)

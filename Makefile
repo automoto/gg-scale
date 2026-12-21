@@ -1,7 +1,7 @@
 .PHONY: help build fmt test coverage coverage-reports install-test-reporter test-ci check-test-suites check-e2e-buckets \
 	test-integration test-integration-ci test-e2e test-e2e-a test-e2e-b test-e2e-ci \
 	test-plugins e2e e2e-agones \
-	lint check sqlc-gen templ-generate openapi \
+	lint check quint sqlc-gen templ-generate openapi \
 	proto build-example-plugin seed \
 	up down logs psql migrate migrate-new \
 	up-full down-full \
@@ -149,6 +149,9 @@ lint: ## golangci-lint
 	golangci-lint run
 
 check: lint test ## Local CI mirror: lint + unit tests
+
+quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 17+)
+	./specs/quint/check.sh
 
 # ─── Codegen ────────────────────────────────────────────────────────────
 
