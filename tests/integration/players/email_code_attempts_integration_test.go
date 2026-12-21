@@ -269,14 +269,6 @@ func (e *codeAttempts) locked() bool {
 	return locked
 }
 
-func (e *codeAttempts) verified() bool {
-	e.t.Helper()
-	var verified bool
-	require.NoError(e.t, e.raw.QueryRow(context.Background(),
-		`SELECT email_verified_at IS NOT NULL FROM player_accounts WHERE email = $1`, codeAccountEmail).Scan(&verified))
-	return verified
-}
-
 // guessUntilLocked sends wrong guesses until the player account is locked.
 // It returns the number of guesses that the server compared with a code.
 // Each guess is for a new code, so the lock comes when the code has attempts

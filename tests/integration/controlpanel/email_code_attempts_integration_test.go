@@ -268,14 +268,6 @@ func (e *codeAttempts) locked() bool {
 	return locked
 }
 
-func (e *codeAttempts) verified() bool {
-	e.t.Helper()
-	var verified bool
-	require.NoError(e.t, e.raw.QueryRow(context.Background(),
-		`SELECT email_verified_at IS NOT NULL FROM control_panel_users WHERE id = $1`, e.userID).Scan(&verified))
-	return verified
-}
-
 // guessUntilLocked sends wrong guesses until the user is locked. When a code
 // has no attempt left, the cooldown passes and the user asks for a new code.
 // It returns the number of guesses that the server compared with a code.
