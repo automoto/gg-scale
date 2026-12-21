@@ -298,6 +298,7 @@ templ AccountTwoFactorPage(vm AccountTwoFactorView) {
 					</form>
 				} else {
 					<p>{ msgSetPasswordFirst }</p>
+					<p><a href={ templ.URL("/v1/players/account/forgot-password") }>Set a password</a></p>
 				}
 			</section>
 		} else {

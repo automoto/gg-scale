@@ -7,6 +7,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -841,6 +842,39 @@ func TestAccountLink_the_password_typed_in_a_game_should_not_open_the_player_web
 	opened := websiteLogin(t, base, linkOwnerMail, linkClientPW)
 
 	assert.False(t, opened, "the password that the person typed in the game opens the player website")
+}
+
+// websiteLoginBody signs in on the player website and returns the page of
+// the answer.
+func websiteLoginBody(t *testing.T, base, email, password string) string {
+	t.Helper()
+	browser := jarClient(t)
+	resp, err := browser.PostForm(base+"/login", url.Values{
+		"_csrf": {getPlayerCSRF(t, browser, base+"/login")}, "email": {email}, "password": {password},
+	})
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return string(body)
+}
+
+// A person whose player account a game made types the game password on the
+// player website. The answer names the forgot-password link. An address with
+// no player account gets the same answer, so the answer tells nothing about
+// the address.
+func TestAccountLink_a_failed_website_sign_in_should_name_the_forgot_password_link_for_each_address(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "some-game")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	base := srv.URL + "/v1/players/account"
+	signupVerifiedPlayer(t, srv.URL, "some-game", rec, linkOwnerMail, linkClientPW)
+	const hint = "If a game made your account or you have no password yet, use the forgot-password link below to set one."
+
+	gameMade := websiteLoginBody(t, base, linkOwnerMail, linkClientPW)
+	unknown := websiteLoginBody(t, base, "nobody@example.test", linkClientPW)
+
+	assert.Equal(t, []bool{true, true}, []bool{strings.Contains(gameMade, hint), strings.Contains(unknown, hint)})
 }
 
 // A player account that a verify in a game makes has no password, not an

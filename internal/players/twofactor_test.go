@@ -116,6 +116,11 @@ func TestAccountTwoFactorPage_setup_card(t *testing.T) {
 			contains:    "Set a password first: use the forgot-password page, then come back.",
 			notContains: setupAction,
 		},
+		{
+			name:     "should_link_an_account_with_no_password_to_the_forgot_password_page",
+			vm:       AccountTwoFactorView{Available: true},
+			contains: `<a href="/v1/players/account/forgot-password">`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

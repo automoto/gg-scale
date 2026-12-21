@@ -717,9 +717,15 @@ func (h *Handler) accountLogin(w http.ResponseWriter, r *http.Request) {
 	h.finishAccountLogin(w, r, row.ID, email, row.SessionEpoch)
 }
 
+// renderAccountLoginError is the answer to each failed sign-in: a wrong
+// password, an address with no player account, and an account with no
+// password get the same text, so the text tells nothing about the address.
+// A player account that a game made has no password, so the text names the
+// way to set one.
 func (h *Handler) renderAccountLoginError(w http.ResponseWriter, r *http.Request, email string) {
 	h.metrics.Login(observability.SurfacePlayer, observability.LoginInvalid)
-	h.renderAccountLogin(w, r, http.StatusUnauthorized, email, "Invalid email or password.")
+	h.renderAccountLogin(w, r, http.StatusUnauthorized, email,
+		"Invalid email or password. If a game made your account or you have no password yet, use the forgot-password link below to set one.")
 }
 
 func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
