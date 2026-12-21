@@ -25,7 +25,8 @@ SET confirmed_at = now(),
     attempts = 0,
     locked_until = NULL
 WHERE player_account_id = sqlc.arg(player_account_id)
-  AND confirmed_at IS NULL;
+  AND confirmed_at IS NULL
+  AND secret_enc = sqlc.arg(secret_enc);
 
 -- name: DeletePlayerAccountTOTP :exec
 DELETE FROM player_account_totp

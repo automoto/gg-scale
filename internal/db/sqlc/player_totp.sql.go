@@ -37,15 +37,17 @@ SET confirmed_at = now(),
     locked_until = NULL
 WHERE player_account_id = $2
   AND confirmed_at IS NULL
+  AND secret_enc = $3
 `
 
 type ConfirmPlayerAccountTOTPParams struct {
 	LastUsedStep    int64
 	PlayerAccountID pgtype.UUID
+	SecretEnc       []byte
 }
 
 func (q *Queries) ConfirmPlayerAccountTOTP(ctx context.Context, arg ConfirmPlayerAccountTOTPParams) (int64, error) {
-	result, err := q.db.Exec(ctx, confirmPlayerAccountTOTP, arg.LastUsedStep, arg.PlayerAccountID)
+	result, err := q.db.Exec(ctx, confirmPlayerAccountTOTP, arg.LastUsedStep, arg.PlayerAccountID, arg.SecretEnc)
 	if err != nil {
 		return 0, err
 	}

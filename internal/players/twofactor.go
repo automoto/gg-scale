@@ -526,6 +526,7 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 		rows, qerr := q.ConfirmPlayerAccountTOTP(r.Context(), sqlcgen.ConfirmPlayerAccountTOTPParams{
 			PlayerAccountID: accountID,
 			LastUsedStep:    step,
+			SecretEnc:       row.SecretEnc,
 		})
 		if qerr != nil {
 			return qerr

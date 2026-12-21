@@ -40,17 +40,21 @@ SET confirmed_at = now(),
     locked_until = NULL
 WHERE control_panel_user_id = $2
   AND confirmed_at IS NULL
+  AND secret_enc = $3
 `
 
 type ConfirmControlPanelTOTPParams struct {
 	LastUsedStep       int64
 	ControlPanelUserID int64
+	SecretEnc          []byte
 }
 
 // last_used_step records the enrollment code's timestep so the same code
-// cannot be replayed at the first login challenge.
+// cannot be replayed at the first login challenge. secret_enc is the secret
+// that the caller read and checked the code against: when a later setup
+// replaced it, zero rows match, so only a checked secret is turned on.
 func (q *Queries) ConfirmControlPanelTOTP(ctx context.Context, arg ConfirmControlPanelTOTPParams) (int64, error) {
-	result, err := q.db.Exec(ctx, confirmControlPanelTOTP, arg.LastUsedStep, arg.ControlPanelUserID)
+	result, err := q.db.Exec(ctx, confirmControlPanelTOTP, arg.LastUsedStep, arg.ControlPanelUserID, arg.SecretEnc)
 	if err != nil {
 		return 0, err
 	}

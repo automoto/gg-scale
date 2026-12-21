@@ -20,14 +20,17 @@ WHERE control_panel_user_id = sqlc.arg(control_panel_user_id);
 
 -- name: ConfirmControlPanelTOTP :execrows
 -- last_used_step records the enrollment code's timestep so the same code
--- cannot be replayed at the first login challenge.
+-- cannot be replayed at the first login challenge. secret_enc is the secret
+-- that the caller read and checked the code against: when a later setup
+-- replaced it, zero rows match, so only a checked secret is turned on.
 UPDATE control_panel_user_totp
 SET confirmed_at = now(),
     last_used_step = sqlc.arg(last_used_step),
     attempts = 0,
     locked_until = NULL
 WHERE control_panel_user_id = sqlc.arg(control_panel_user_id)
-  AND confirmed_at IS NULL;
+  AND confirmed_at IS NULL
+  AND secret_enc = sqlc.arg(secret_enc);
 
 -- name: DeleteControlPanelTOTP :exec
 -- Backup codes cascade with the credential row.

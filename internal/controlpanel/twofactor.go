@@ -539,6 +539,7 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 		rows, qerr := q.ConfirmControlPanelTOTP(r.Context(), sqlcgen.ConfirmControlPanelTOTPParams{
 			ControlPanelUserID: session.User.ID,
 			LastUsedStep:       step,
+			SecretEnc:          row.SecretEnc,
 		})
 		if qerr != nil {
 			return qerr
