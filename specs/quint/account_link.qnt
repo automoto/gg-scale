@@ -7,19 +7,26 @@
 // person on the player website, for all games. A session of a linked player
 // reads and changes the friend list of the player account through the game
 // API. Game clients use the game API, and the platform does not trust a game
-// client. The model follows each statement that writes the link.
+// client. The model follows each statement that writes the link, and each
+// statement of a tenant ban.
 //
 // Sources: internal/httpapi/auth.go (authSignup, authVerify, authLogin,
-// authAnonymous), internal/httpapi/auth_link.go (authLinkEmail,
-// attachVerifiedAccount), internal/httpapi/profile.go (mintProfileEmail),
-// internal/players/invite.go (inviteAcceptHandler),
+// playerBanCheck, authAnonymous), internal/httpapi/auth_link.go
+// (authLinkEmail, attachVerifiedAccount), internal/httpapi/profile.go
+// (mintProfileEmail), internal/players/invite.go (inviteAcceptHandler),
 // internal/players/account.go (accountSignup, accountLogin, accountVerify,
 // confirmAccountCode), internal/players/account_password_reset.go
 // (accountResetPassword), internal/jobs/password_reset.go
 // (sendPlayerAccountPasswordReset),
 // internal/projectadmin/players.go (PlayerInviter.Invite),
 // internal/controlpanel/players.go (playerToggleBanHandler), and
-// internal/db/queries/player_accounts.sql, player_bans.sql, auth.sql.
+// internal/db/queries/player_accounts.sql, player_bans.sql,
+// players_control_panel.sql, friends.sql (FindAccountIDByEmail), auth.sql.
+//
+// The modules account_link_current* follow the code as built. The modules
+// account_link_before* follow the code before the fixes: each fix is a
+// const flag, and each flag is false there. Each other module differs from
+// them in one or two flags, and its comment says how.
 //
 // The properties, in plain words:
 //
@@ -28,10 +35,18 @@
 //   A player account that exists is a row whose address somebody proved
 //   (email_verified_at is set). A row from a sign-up on the player website
 //   that never typed the code is not such an account: a verify claims it.
+//   When the address has a player account, the verify proves the address
+//   for the player and makes no link.
 //
 //   Rule 2. A person whose player account is banned in a tenant cannot prove
 //   the address of that account for a player in a game of that tenant, and
 //   cannot get a player in that tenant that is linked to that account.
+//   When a verify or an accept locks the account row before the ban does,
+//   it commits before the ban, and the ban then applies to its player
+//   through the link or the address. So while the ban stands, no player of
+//   the tenant that has the link or the proven address has a session that
+//   passes the epoch check, and no sign-in with the address to a game of
+//   the tenant is accepted.
 //
 //   Rule 3. Nothing that another person placed on an account row before its
 //   address was proven gives that person access to the account after it.
@@ -42,9 +57,13 @@
 //   The password of a player account is never a password that a game
 //   client held. A game client keeps each password that a person types in
 //   it. A player account gets its password from a sign-up on the player
-//   website, from the accept form of an invite, from the forgot-password
-//   mail, and from a verify in a game: ClaimVerifiedPlayerAccount copies the
-//   password hash of the player of the game.
+//   website, from the accept form of an invite and from the forgot-password
+//   mail. A verify in a game makes or claims the player account with no
+//   password (its call of ClaimVerifiedPlayerAccount writes NULL), and the
+//   person sets one with the forgot-password mail. Before, the claim copied
+//   the password hash of the player of the game. The player in the game
+//   keeps its own password. The accept of an invite runs the same statement
+//   with the password of its form.
 //
 //   A person with a new address and no ban still gets a player and a new
 //   player account.
@@ -73,8 +92,9 @@
 // person who made a row on the player website (with the address of the
 // person and an own password) proves the row with that code. That person
 // then has a session and the password of the player account of the address,
-// and rule 3 does not hold. Each later verify of the address in a game that
-// links to that account gives that person the data of the player. The
+// and rule 3 does not hold. Each later link of a player to that account
+// gives that person the data of the player: the accept of an invite, and
+// before LINK_ONLY_NEW_ACCOUNT also a verify of the address in a game. The
 // model has the same assumption for the link of the forgot-password mail.
 //
 // Transactions run at READ COMMITTED. Each statement is one step. A read sees
@@ -83,11 +103,42 @@
 //
 // player_accounts has no tenant. The games of the model are in one tenant,
 // because a ban is for one tenant. For rule 1 the games can be in two
-// tenants: no statement of a verify reads the tenant of the account.
+// tenants: the statements of a verify that make, claim and link the account
+// do not read the tenant. Only the ban read of a verify (attachBanCheck)
+// reads the tenant, and that read is for rule 2.
 //
-// A ban is a row for an account in a tenant. It applies to a player through
-// the link of the player (IsPlayerBannedByTenant): sign-in, refresh and the
-// epoch bump of the ban read the link.
+// A ban is a row for an account in a tenant. It applies to a player of the
+// tenant that has the link to the account, or whose proven email is the
+// proven address of the account (IsPlayerBannedByTenant). Sign-in, refresh,
+// external sign-in, the session verify of game servers, the relay and the
+// matchmaker read the ban with that query. The model has sign-in for all of
+// them. The ban raises the epoch of the same players
+// (BumpAccountPlayerEpochsInTenant), so their access tokens fail the epoch
+// check. The ban takes the account from the link of the player, or from the
+// proven email of a player with no link (FindVerifiedAccountIDByEmail).
+//
+// The ban locks the account row (LockPlayerAccount) before it writes. A
+// verify holds that lock from its claim (ClaimVerifiedPlayerAccount) to its
+// commit, and reads the ban when the claim made no row. An accept holds the
+// lock from its claim of the account, or from the lock that follows its find
+// of a verified account, to its commit, and reads the ban after the lock. So
+// a ban, a verify and an accept of the account run one after the other.
+// Before the fix of the ban, the query and the bump read the link only, and
+// the ban took no lock.
+//
+// The bump of the ban is one step in the model. It waits until no player row
+// of its set is locked, and then takes its set from the committed rows.
+// Postgres takes the set from the snapshot of the statement and checks a
+// locked row again after the wait, so it does not bump a row that starts to
+// match while it waits. With the account lock of the ban, no row starts to
+// match then: a verify or an accept commits a proof or a link of the address
+// only after it locked the account row (a player that has the link matches
+// already).
+//
+// The first statement of the verify on the player website
+// (GetPlayerAccountVerificationState) locks the row in the code as built.
+// The model keeps a plain read for it. So the model has more orders than the
+// code, and a property that holds in the model holds for the code.
 //
 // A game has one player in the model: the player that gets the address. A
 // verify with no session needs a game with no player. Runs where a game has
@@ -99,7 +150,10 @@
 // code and token expiry, attempt limits, resend, unban, unlink, the friend
 // rows, two-factor authentication, and a mint that waits for a verify of the
 // same game (the email unique index of project_players refuses the second
-// player).
+// player). With a second address, a player that has a link and a password
+// can prove another address (ChangePlayerProvenEmail has no guard on the
+// link). attachVerifiedAccount then returns at the link: no claim, no lock
+// and no ban read for the account of the other address.
 //
 // Also not in the model: the sign-up with Google on the player website
 // (ssoSignUp). It makes a verified row with no password in one INSERT, only
@@ -123,11 +177,32 @@ module account_link {
   // The games that can start with a player from an old release: a password,
   // a proven address and no link.
   const OLD_PLAYER_GAMES: Set[int]
-  // A proposed change. MarkPlayerAccountVerified has the guard
-  // email_verified_at IS NULL, and 0 rows ends the request with no session.
+  // The fixes. Each one is true in the code as built and false in the code
+  // before.
+  // MarkPlayerAccountVerified has the guard email_verified_at IS NULL, and 0
+  // rows ends the request with no session.
   const MARK_HAS_GUARD: bool
-  // A possible change. A verify in a game makes or claims the player account
-  // with no password. The person sets one with the forgot-password mail.
+  // attachVerifiedAccount links the player only when
+  // ClaimVerifiedPlayerAccount made or claimed a row (1 row). For 0 rows (a
+  // verified player account has the address) it reads the ban of that
+  // account (IsAccountBannedInTenant): a ban fails the verify, and with no
+  // ban the verify succeeds with no link. Before, it linked the player to
+  // the row in each case and read no ban.
+  const LINK_ONLY_NEW_ACCOUNT: bool
+  // The ban applies to a player that has the link or the proven address of
+  // the account: IsPlayerBannedByTenant, the account that the ban takes, and
+  // BumpAccountPlayerEpochsInTenant. Before, each one read the link only.
+  const BAN_FOLLOWS_ADDRESS: bool
+  // The ban locks the account row (LockPlayerAccount) before it writes. The
+  // accept locks it after it finds the account and before it reads the ban.
+  // Before, neither took that lock.
+  const BAN_LOCKS_ACCOUNT: bool
+  // A verify in a game makes or claims the player account with no password:
+  // its call of ClaimVerifiedPlayerAccount writes NULL for a new row and for
+  // a row that it claims. The person sets one with the forgot-password mail.
+  // Before, the claim copied the password hash of the player of the game.
+  // The accept of an invite runs the same statement with the password of its
+  // form.
   const CLAIM_HAS_NO_PASSWORD: bool
 
   // Who typed a password, and which request inserted an account row. 1 and
@@ -212,8 +287,8 @@ module account_link {
     newLink: bool, newProof: bool, banAtStart: bool, tookPassword: bool,
   }
 
-  // An open ban (playerToggleBanHandler). pc: "idle", "read", "created",
-  // "bumped". bumped: the players whose epoch the UPDATE raised.
+  // An open ban (playerToggleBanHandler). pc: "idle", "read", "locked",
+  // "created", "bumped". bumped: the players whose epoch the UPDATE raised.
   type Ban = { pc: str, bumped: Set[int] }
 
   // Ghost: results of requests that a property reads. webEnd is the end of
@@ -225,6 +300,8 @@ module account_link {
     loginWhileBanned: bool, banRefusedLogin: bool, banRefusedAccept: bool, webEnd: str,
     // An accept took a password in its form, and its claim changed no row.
     acceptDroppedPassword: bool,
+    // The ban read of a verify (attachBanCheck) refused the verify.
+    banRefusedVerify: bool,
   }
 
   pure val noAccount: Account = { state: "none", madeBy: NOBODY, pw: NOBODY }
@@ -280,6 +357,12 @@ module account_link {
   def playerOf(g: int): Player = if (GAMES.contains(g)) rows.players.get(g) else noPlayer
   def lockOf(g: int): int = if (GAMES.contains(g)) locks.player.get(g) else NO_TX
 
+  // A ban of the account applies to the committed player p: the link, or
+  // with BAN_FOLLOWS_ADDRESS the proven email that is the address of the
+  // verified account (IsPlayerBannedByTenant, BumpAccountPlayerEpochsInTenant).
+  def banApplies(p: Player): bool =
+    p.linked or (BAN_FOLLOWS_ADDRESS and p.email == "a" and rows.account.state == "verified")
+
   action init = all {
     rows' = {
       account: noAccount,
@@ -295,7 +378,7 @@ module account_link {
     tokens' = GAMES.mapBy(_ => NO_TOKEN),
     seen' = {
       loginWhileBanned: false, banRefusedLogin: false, banRefusedAccept: false, webEnd: "none",
-      acceptDroppedPassword: false,
+      acceptDroppedPassword: false, banRefusedVerify: false,
     },
     web' = "idle",
   }
@@ -332,14 +415,19 @@ module account_link {
 
   // Not a request. A player from an old release, with a session: it has a
   // password, a proven address and no link. email: "a" (the address of the
-  // model) or "other". Today a verify always links, and no migration gives
-  // an old row a link, so only an old row has this form. The player is there
-  // before the game gets a code: provenEmailPlayer refuses a code for an
-  // address that a player of the game has.
+  // model) or "other". No migration gives an old row a link. Before
+  // LINK_ONLY_NEW_ACCOUNT a verify always linked, so only an old row had
+  // this form. With it, a verify for an address that has a player account
+  // makes the same form. The player is there before the game gets a code:
+  // provenEmailPlayer refuses a code for an address that a player of the
+  // game has. It is there before the ban too: the row of an old release
+  // cannot come after a ban, or between the bump of a ban and its commit.
   action oldPlayer(g: int, email: str): bool = all {
     OLD_PLAYER_GAMES.contains(g),
     gameIsEmpty(g),
     not(rows.challenge.get(g)),
+    ban.pc == "idle",
+    not(rows.banned),
     rows' = {
       ...rows,
       players: rows.players.set(g, {
@@ -352,14 +440,15 @@ module account_link {
   }
 
   // authLogin: GetPlayerByEmail, the password, playerBanCheck
-  // (IsPlayerBannedByTenant reads the link of the player and the ban of that
-  // account), insertSession. One step: a ban that commits after the check
-  // bumps the epoch of each linked player, so the token of this login then
-  // fails the epoch check. player_sessions.qnt has the order of a login and
-  // an epoch bump.
+  // (IsPlayerBannedByTenant: the ban of the account of the link, and with
+  // BAN_FOLLOWS_ADDRESS also the ban of the verified account of the proven
+  // email), insertSession. One step: a ban that commits after the check
+  // bumps the epoch of each player that the check reads, so the token of
+  // this login then fails the epoch check. player_sessions.qnt has the order
+  // of a login and an epoch bump.
   action login(g: int): bool = {
     val p = rows.players.get(g)
-    val refused = rows.banned and p.linked
+    val refused = rows.banned and banApplies(p)
     all {
       p.exists,
       p.email != "none",
@@ -456,6 +545,9 @@ module account_link {
   }
 
   // attachVerifiedAccount, GetPlayerByEmail: the password hash of the player.
+  // Before CLAIM_HAS_NO_PASSWORD the claim used that hash. The step reads
+  // nothing that the model keeps, so it changes no result when the code no
+  // longer runs the read.
   action attachReadPassword(g: int): bool = {
     val t = verifies.get(g)
     all {
@@ -465,12 +557,15 @@ module account_link {
     }
   }
 
-  // attachVerifiedAccount, ClaimVerifiedPlayerAccount with the password hash
-  // of the player: the password that a person typed in the game client.
-  // With CLAIM_HAS_NO_PASSWORD the statement gives the row no password. The
-  // statement waits for an insert or an update of the account row that did
-  // not commit yet. It locks the row that it finds, also when that row is
-  // verified and does not change.
+  // attachVerifiedAccount, ClaimVerifiedPlayerAccount. With
+  // CLAIM_HAS_NO_PASSWORD the statement gives the row no password. Before,
+  // it gave the row the password hash of the player: the password that a
+  // person typed in the game client. The statement waits for an insert or
+  // an update of the account row that did not commit yet, and for the lock
+  // of a ban or an accept. It locks the row that it finds, also when that
+  // row is verified and does not change. The lock stays until the commit.
+  // wroteAccount: the statement made or claimed the row (1 row), not a
+  // verified row (0 rows).
   action attachClaim(g: int): bool = {
     val t = verifies.get(g)
     all {
@@ -499,7 +594,8 @@ module account_link {
 
   // attachVerifiedAccount, BindPlayerLinkedEmail: the link. The guards (no
   // other account, no other verified email) hold for the row that this
-  // request wrote.
+  // request wrote. With LINK_ONLY_NEW_ACCOUNT only when the claim made or
+  // claimed the row. Before, also for a verified row.
   action attachBind(g: int): bool = {
     val t = verifies.get(g)
     val kind =
@@ -509,13 +605,35 @@ module account_link {
       else "raced"
     all {
       t.pc == "found",
+      not(LINK_ONLY_NEW_ACCOUNT) or t.wroteAccount,
       verifies' = verifies.set(g, { ...t, pc: "bound", player: { ...t.player, linked: true, linkKind: kind } }),
       rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
+  // attachVerifiedAccount with LINK_ONLY_NEW_ACCOUNT, IsAccountBannedInTenant:
+  // the claim made no row, so a verified player account has the address. The
+  // player gets no link. A ban of that account in the tenant fails the
+  // verify (errPlayerBanned, 403), and the transaction rolls back. The
+  // request holds the account lock from its claim. With BAN_LOCKS_ACCOUNT, a
+  // ban that locked the row before the claim has committed, and a later ban
+  // waits for this request.
+  action attachBanCheck(g: int): bool = {
+    val t = verifies.get(g)
+    all {
+      LINK_ONLY_NEW_ACCOUNT,
+      t.pc == "found",
+      not(t.wroteAccount),
+      verifies' = verifies.set(g, if (rows.banned) idleVerify else { ...t, pc: "attached" }),
+      locks' = if (rows.banned) release(locks, g) else locks,
+      seen' = { ...seen, banRefusedVerify: seen.banRefusedVerify or rows.banned },
+      rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, web' = web,
+    }
+  }
+
   // authVerify: the audit row, ReserveTenantPlayerSlot (no session), and the
-  // commit. No statement of the request reads the ban.
+  // commit. Before LINK_ONLY_NEW_ACCOUNT no statement of the request read the
+  // ban. With it, attachBanCheck is the only one.
   action verifyCommit(g: int): bool = {
     val t = verifies.get(g)
     val stamp = banStamp(rows.banned, t.banAtStart)
@@ -590,11 +708,11 @@ module account_link {
   }
 
   // confirmAccountCode, MarkPlayerAccountVerified, and the commit. Then
-  // accountVerify gives the session (finishAccountLogin). Today the UPDATE
-  // has no guard: a row that another request claimed after the first
-  // statement gets the mark again, and the request ends with a session.
-  // With MARK_HAS_GUARD the UPDATE changes 0 rows for such a row, and the
-  // request ends with no session.
+  // accountVerify gives the session (finishAccountLogin). With
+  // MARK_HAS_GUARD the UPDATE changes 0 rows for a row that another request
+  // claimed after the first statement, and the request ends with no session
+  // (errAlreadyVerified). Before, the UPDATE had no guard: such a row got the
+  // mark again, and the request ended with a session.
   action webMark: bool = {
     val claimed = rows.account.state == "verified"
     val end =
@@ -660,11 +778,22 @@ module account_link {
     rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
   }
 
-  // inviteAcceptHandler, FindVerifiedAccountIDByEmail.
-  action acceptFindVerified: bool = all {
-    accept.pc == "looked",
-    accept' = { ...accept, pc: if (rows.account.state == "verified") "resolved" else "noVerified" },
-    rows' = rows, locks' = locks, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
+  // inviteAcceptHandler, FindVerifiedAccountIDByEmail. With
+  // BAN_LOCKS_ACCOUNT, also LockPlayerAccount on the verified row that it
+  // finds: the code runs that lock later, before the ban check. One step is
+  // enough, because a verified row stays verified: the find gives the same
+  // row when the lock is free. For a row that is not verified, the lock
+  // comes from acceptClaim.
+  action acceptFindVerified: bool = {
+    val verified = rows.account.state == "verified"
+    val lock = BAN_LOCKS_ACCOUNT and verified
+    all {
+      accept.pc == "looked",
+      not(lock) or locks.account == NO_TX,
+      accept' = { ...accept, pc: if (verified) "resolved" else "noVerified" },
+      locks' = if (lock) { ...locks, account: ACCEPT_TX } else locks,
+      rows' = rows, verifies' = verifies, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
+    }
   }
 
   // inviteAcceptHandler, ClaimVerifiedPlayerAccount with the password from
@@ -691,7 +820,9 @@ module account_link {
   }
 
   // inviteAcceptHandler, IsAccountBannedInTenant: a ban refuses the accept
-  // (errInviteBanned) and the request rolls back.
+  // (errInviteBanned) and the request rolls back. With BAN_LOCKS_ACCOUNT the
+  // request holds the account lock here, so no ban commits from this read to
+  // the commit of the request.
   action acceptBanCheck: bool = all {
     accept.pc == "resolved",
     accept' = if (rows.banned) idleAccept else { ...accept, pc: "banChecked" },
@@ -818,29 +949,46 @@ module account_link {
   // --- The ban ---
 
   // playerToggleBanHandler, GetPlayerForProject: the ban needs a player of
-  // the tenant that has a link. The model has one ban.
+  // the tenant that has a link. With BAN_FOLLOWS_ADDRESS, a player with no
+  // link and a proven email gives the verified account of that address
+  // (FindVerifiedAccountIDByEmail). One step: the model has one account, and
+  // a link, a proof and a verified row stay. The model has one ban.
   action banRead: bool = all {
     BANS,
     ban.pc == "idle",
     not(rows.banned),
-    GAMES.exists(g => rows.players.get(g).linked),
+    GAMES.exists(g => banApplies(rows.players.get(g))),
     ban' = { ...idleBan, pc: "read" },
     rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen, web' = web,
   }
 
+  // playerToggleBanHandler with BAN_LOCKS_ACCOUNT, LockPlayerAccount: SELECT
+  // ... FOR NO KEY UPDATE on the account row. It waits for a verify that
+  // claimed the row, an accept that locked it, and an update of the player
+  // website; each of them waits for it until the ban commits.
+  action banLock: bool = all {
+    BAN_LOCKS_ACCOUNT,
+    ban.pc == "read",
+    locks.account == NO_TX,
+    ban' = { ...ban, pc: "locked" },
+    locks' = { ...locks, account: BAN_TX },
+    rows' = rows, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen, web' = web,
+  }
+
   // playerToggleBanHandler, CreateTenantPlayerBan.
   action banCreate: bool = all {
-    ban.pc == "read",
+    ban.pc == (if (BAN_LOCKS_ACCOUNT) "locked" else "read"),
     ban' = { ...ban, pc: "created" },
     rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, tokens' = tokens, seen' = seen, web' = web,
   }
 
   // playerToggleBanHandler, BumpAccountPlayerEpochsInTenant: the UPDATE
-  // sees the committed players of the tenant that have the link. It waits
-  // for the lock of such a row. A link that did not commit yet is not in
+  // sees the committed players of the tenant that the ban applies to (the
+  // link, and with BAN_FOLLOWS_ADDRESS the proven address). It waits for the
+  // lock of such a row. A link or a proof that did not commit yet is not in
   // its rows.
   action banBump: bool = {
-    val targets = GAMES.filter(g => rows.players.get(g).linked)
+    val targets = GAMES.filter(g => banApplies(rows.players.get(g)))
     all {
       ban.pc == "created",
       targets.forall(g => locks.player.get(g) == NO_TX),
@@ -881,7 +1029,7 @@ module account_link {
         mint(g), anonymous(g), login(g),
         verifyCredentials(g), verifyDelete(g), verifyWrite(g),
         attachReadLink(g), attachReadPassword(g), attachClaim(g), attachFind(g), attachBind(g),
-        verifyCommit(g), verifyAbort(g),
+        attachBanCheck(g), verifyCommit(g), verifyAbort(g),
         acceptLookup(g),
       }
     },
@@ -908,7 +1056,7 @@ module account_link {
     acceptFindVerified, acceptClaim, acceptFind, acceptBanCheck,
     acceptBind, acceptGetPlayer, acceptLinkExisting, acceptCreate,
     acceptMark, acceptCommit, acceptAbort,
-    banRead, banCreate, banBump, banCommit, banAbort,
+    banRead, banLock, banCreate, banBump, banCommit, banAbort,
   }
 
   // --- Properties ---
@@ -919,33 +1067,43 @@ module account_link {
   // A token passes the epoch check of the player.
   def tokenIsGood(g: int): bool = tokens.get(g) == player(g).epoch
 
+  // Each property holds in the modules of the code as built, except the two
+  // that their comments name: one is open, and one is false on purpose. The
+  // comment of a property names the fix that it needs; the modules of the
+  // code before break it.
+
   // Rule 1. A verify never links its player to an account whose address was
-  // proven before the request started.
+  // proven before the request started. LINK_ONLY_NEW_ACCOUNT.
   val verifyNeverLinksAProvenAccount =
     GAMES.forall(g => player(g).linkKind != "existing")
 
   // Rule 1, two requests at the same time. A verify never links its player
   // to an account that another request made verified while the verify ran.
+  // LINK_ONLY_NEW_ACCOUNT.
   val verifyNeverLinksAnAccountProvenMeanwhile =
     GAMES.forall(g => player(g).linkKind != "raced")
 
   // Rule 1, two verifies at the same time. A verify never links its player
   // to an account that the verify of another game inserted while it ran.
+  // LINK_ONLY_NEW_ACCOUNT.
   val twoVerifiesNeverShareOneNewAccount =
     GAMES.forall(g => not(player(g).linkKind == "raced" and GAMES.contains(rows.account.madeBy)))
 
   // Rule 2. No verify commits a proof of the address for a player of the
   // tenant when the account was banned in the tenant before the request.
+  // LINK_ONLY_NEW_ACCOUNT: the ban read of attachBanCheck.
   val verifyNeverProvesUnderABan =
     GAMES.forall(g => not(player(g).proofBy == "verify" and player(g).proofBan == "banned"))
 
   // Rule 2. No verify commits a link to the account when the account was
-  // banned in the tenant before the request.
+  // banned in the tenant before the request. LINK_ONLY_NEW_ACCOUNT.
   val verifyNeverLinksUnderABan =
     GAMES.forall(g => not(BY_VERIFY.contains(player(g).linkKind) and player(g).linkBan == "banned"))
 
   // Rule 2, the ban commits between two statements of a verify. The verify
-  // then commits no proof and no link.
+  // then commits no proof and no link. LINK_ONLY_NEW_ACCOUNT and
+  // BAN_LOCKS_ACCOUNT: a ban that commits after the start of the verify
+  // locked the row before the claim, so the ban read of the verify sees it.
   val verifyNeverProvesOrLinksWhenTheBanArrives =
     GAMES.forall(g => and {
       not(player(g).proofBy == "verify" and player(g).proofBan == "arrived"),
@@ -961,7 +1119,7 @@ module account_link {
     })
 
   // Rule 2, the ban commits between two statements of an accept. The accept
-  // then commits no proof and no link.
+  // then commits no proof and no link. BAN_LOCKS_ACCOUNT.
   val acceptNeverProvesOrLinksWhenTheBanArrives =
     GAMES.forall(g => and {
       not(player(g).proofBy == "invite" and player(g).proofBan == "arrived"),
@@ -975,19 +1133,31 @@ module account_link {
     rows.banned and player(g).linked and player(g).linkBan == stamp and tokenIsGood(g)
 
   // The link committed under a ban that was there before its request.
+  // LINK_ONLY_NEW_ACCOUNT.
   val noSessionAfterALinkUnderABan = GAMES.forall(g => not(sessionUnderBan(g, "banned")))
 
-  // The ban committed while the request of the link ran.
+  // The ban committed while the request of the link ran. BAN_LOCKS_ACCOUNT.
   val noSessionAfterALinkWhenTheBanArrives = GAMES.forall(g => not(sessionUnderBan(g, "arrived")))
 
   // The link committed before the ban committed: the ban ends the sessions
-  // of each player that had the link.
+  // of each player that had the link. BAN_LOCKS_ACCOUNT: a link that commits
+  // after the bump and before the commit of the ban is the case that fails
+  // without it.
   val banEndsTheSessionsOfEachLinkedPlayer = GAMES.forall(g => not(sessionUnderBan(g, "clear")))
+
+  // Rule 2, the effect, for each order. While the account is banned in the
+  // tenant, no player of the tenant that has the link or the address as a
+  // proven email has an access token that passes the epoch check. A proof
+  // or a link that committed before the ban is in it too: the ban ends that
+  // session. LINK_ONLY_NEW_ACCOUNT, BAN_FOLLOWS_ADDRESS and BAN_LOCKS_ACCOUNT.
+  val noSessionWhileBanned =
+    GAMES.forall(g => not(rows.banned and (player(g).linked or player(g).email == "a") and tokenIsGood(g)))
 
   // Rule 2, the effect. While the account is banned in the tenant, no player
   // of the tenant that has the address as a proven email signs in with its
-  // password. The ban reads the link of the player, so this holds only when
-  // each player that has the address has the link.
+  // password. BAN_FOLLOWS_ADDRESS. Before it, the ban read the link of the
+  // player only, so this held only when each player that had the address
+  // had the link.
   val noLoginWithTheAddressWhileBanned = not(seen.loginWhileBanned)
 
   // Rule 3. After the address is proven, the row does not have the password
@@ -996,7 +1166,7 @@ module account_link {
     not(rows.account.state == "verified" and rows.account.pw == OTHER)
 
   // After a game verify or the accept of an invite claimed a row, no verify
-  // on the player website for that row ends with a session.
+  // on the player website for that row ends with a session. MARK_HAS_GUARD.
   val noWebsiteSessionAfterAClaim = seen.webEnd != "sessionAfterClaim"
 
   // A verify that made a new account leaves its player with the proven
@@ -1010,7 +1180,8 @@ module account_link {
   def heldByAGameClient(password: int): bool = GAMES.contains(password)
 
   // The password of a player account is never a password that a game client
-  // held.
+  // held. CLAIM_HAS_NO_PASSWORD: before it, ClaimVerifiedPlayerAccount
+  // copied the password hash of the player of the game.
   val accountPasswordIsNeverAGamePassword = not(heldByAGameClient(rows.account.pw))
 
   // The accept of an invite gives the account row that it inserts or claims
@@ -1020,15 +1191,19 @@ module account_link {
     accept.wroteAccount implies accept.account.pw == OWNER
 
   // An accept that took a password in its form gives that password to the
-  // account.
+  // account. Open: it is false in the code as built and in the code before.
+  // Another request makes the row verified between
+  // FindVerifiedAccountIDByEmail and ClaimVerifiedPlayerAccount, the claim
+  // changes no row, and the account keeps the password of that request (in
+  // the code as built: no password, when that request was a game verify).
   val acceptNeverDropsThePasswordOfItsForm = not(seen.acceptDroppedPassword)
 
-  // A verified account has a password. In the model of the code as it is
-  // this holds: each request of the model that makes a row verified gives it
-  // a password. (In the code, a row from a sign-up with Google on the player
-  // website has no password. That sign-up is not in the model.) It does not
-  // hold with CLAIM_HAS_NO_PASSWORD: it shows the accounts for which the
-  // person must use the forgot-password mail.
+  // A verified account has a password. It holds in the code before: each
+  // request of the model that makes a row verified gives it a password. (In
+  // the code, a row from a sign-up with Google on the player website has no
+  // password. That sign-up is not in the model.) It is false on purpose in
+  // the code as built (CLAIM_HAS_NO_PASSWORD): it shows the accounts for
+  // which the person must use the forgot-password mail.
   val verifiedAccountHasAPassword =
     rows.account.state == "verified" implies rows.account.pw != NOBODY
 
@@ -1053,7 +1228,8 @@ module account_link {
   // website, because another request claimed the row.
   val guardNeverRefusesAWebsiteVerify = seen.webEnd != "refused"
   // The forgot-password mail gives the password of the person to an account
-  // that a verify in a game inserted.
+  // that a verify in a game inserted. With CLAIM_HAS_NO_PASSWORD this is how
+  // the person sets the first password of that account.
   val resetNeverGivesAPasswordToAnAccountOfAGame =
     not(GAMES.contains(rows.account.madeBy) and rows.account.pw == OWNER)
   // A row that the sign-up of another person made gets proven.
@@ -1083,13 +1259,35 @@ module account_link {
   // A ban commits while a verify is open.
   val banNeverArrivesDuringVerify =
     GAMES.forall(g => not(verifies.get(g).pc != "idle" and rows.banned and not(verifies.get(g).banAtStart)))
+  // A verify proves the address for its player and makes no link, because
+  // the address has a player account (LINK_ONLY_NEW_ACCOUNT).
+  val verifyNeverProvesWithNoLink =
+    GAMES.forall(g => not(player(g).proofBy == "verify" and not(player(g).linked)))
+  // The ban read of a verify refuses the verify (LINK_ONLY_NEW_ACCOUNT).
+  val banNeverRefusesVerify = not(seen.banRefusedVerify)
+  // A verify proves the address for a player that has a session, with no
+  // link, and commits before the ban. The ban then commits, and applies to
+  // the player through the address. noSessionWhileBanned says that the
+  // session no longer passes the epoch check.
+  val banNeverFollowsAProofWithNoLink =
+    not(rows.banned and GAMES.exists(g => and {
+      player(g).proofBy == "verify", player(g).proofBan == "clear", not(player(g).linked),
+      tokens.get(g) != NO_TOKEN,
+    }))
+  // An accept links a player that has a session, and commits before the ban.
+  // The ban then commits, and applies to the player through the link.
+  val banNeverFollowsAnInviteLink =
+    not(rows.banned and GAMES.exists(g => and {
+      player(g).linkKind == "invite", player(g).linkBan == "clear", tokens.get(g) != NO_TOKEN,
+    }))
 }
 
-// The code as it is, with each actor.
+// The code as built, with each actor: each fix is true.
 module account_link_current {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(2),
-    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = false
+    MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
   ).*
 }
 
@@ -1100,7 +1298,8 @@ module account_link_current {
 module account_link_current_verify {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = false, BANS = false, OLD_PLAYER_GAMES = Set(2),
-    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = false
+    MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
   ).*
 }
 
@@ -1109,34 +1308,103 @@ module account_link_current_verify {
 module account_link_current_invite {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(),
-    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = false
+    MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
   ).*
 }
 
 // The game clients, the invites and the ban, with no player of an old
-// release. For rule 2.
+// release. For rule 2. A verify for an address that has a player account
+// makes a player of the same form as an old one.
 module account_link_current_ban {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
-    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = false
+    MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
   ).*
 }
 
-// The code with the proposed guard on MarkPlayerAccountVerified: the game
-// clients, the player website and the invites.
+// The code before the fixes, as on main before them: each fix is false. The
+// violation lines of check.sh for these modules are the evidence for the
+// fixes. The four modules have the actors of the four modules of the code as
+// built.
+module account_link_before {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(2),
+    MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = false, BAN_FOLLOWS_ADDRESS = false,
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+  ).*
+}
+
+module account_link_before_verify {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = false, BANS = false, OLD_PLAYER_GAMES = Set(2),
+    MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = false, BAN_FOLLOWS_ADDRESS = false,
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+  ).*
+}
+
+module account_link_before_invite {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(),
+    MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = false, BAN_FOLLOWS_ADDRESS = false,
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+  ).*
+}
+
+module account_link_before_ban {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
+    MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = false, BAN_FOLLOWS_ADDRESS = false,
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+  ).*
+}
+
+// The code after the fix of the verify and the guard, and before the fix of
+// the ban: BAN_FOLLOWS_ADDRESS and BAN_LOCKS_ACCOUNT are false, and so is
+// CLAIM_HAS_NO_PASSWORD, which came later. The replay tests of the fix of
+// the ban failed on this code. The actors of account_link_current_ban.
+module account_link_old_ban {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
+    MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = false,
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+  ).*
+}
+
+// The code as built with one part of the fix of the ban: it differs from
+// account_link_current_ban only in BAN_LOCKS_ACCOUNT = false. The ban
+// follows the address and takes no lock.
+module account_link_no_ban_lock {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
+    MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = true
+  ).*
+}
+
+// The code as built with the other part of the fix of the ban: it differs
+// from account_link_current_ban only in BAN_FOLLOWS_ADDRESS = false. The ban
+// takes the lock and reads the link only.
+module account_link_no_ban_address {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
+    MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = false,
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
+  ).*
+}
+
+// The code as built without the guard of MarkPlayerAccountVerified: it
+// differs from the code as built only in MARK_HAS_GUARD = false. In the
+// code, the first read of the website verify also locks the row now, so a
+// game verify cannot claim the row between that read and the mark. The
+// model keeps the plain read, so this module shows the order that the guard
+// covers. The game clients, the player website, the invites and a player of
+// an old release.
 module account_link_mark_guard {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(2),
-    MARK_HAS_GUARD = true, CLAIM_HAS_NO_PASSWORD = false
-  ).*
-}
-
-// The code with the possible change to the password of an account that a
-// verify in a game makes or claims: the game clients, the player website and
-// the invites.
-module account_link_no_game_password {
-  import account_link(
-    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(2),
-    MARK_HAS_GUARD = false, CLAIM_HAS_NO_PASSWORD = true
+    MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
   ).*
 }
