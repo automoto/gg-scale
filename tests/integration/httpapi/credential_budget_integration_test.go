@@ -328,9 +328,6 @@ func TestBadKeyBudget_should_not_refuse_a_valid_key_when_its_address_sent_no_unk
 }
 
 func TestRealtimeTicket_should_limit_the_lookups_for_unknown_tickets_from_one_address(t *testing.T) {
-	t.Skip("known gap: no limit runs before the lookup of a realtime ticket, so each unknown ticket " +
-		"from one address gets a database lookup. See specs/quint/README.md.")
-
 	c := startCluster(t)
 	b := newBudgetServer(t, c)
 	const requests = 2 * int(ratelimit.BadKeyBurst)

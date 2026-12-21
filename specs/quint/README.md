@@ -7,7 +7,7 @@ order of the steps, including the orders that tests almost never hit: a
 request that stops between two statements, a response that is lost after a
 commit, a lease that ends while a call is open.
 
-This directory has three models of gg-scale protocols. Each model follows the
+This directory has models of gg-scale protocols. Each model follows the
 Go and SQL code step by step and names the function that each step comes from.
 `WORKFLOW.md` gives the steps to model another protocol, and `template.qnt`
 is a small model to start from.
@@ -17,6 +17,7 @@ is a small model to start from.
 | `connection_cap.qnt` | `internal/ratelimit/leased_connection_cap.go`, `postgres_connection_cap.go` | Two processes share a CCU ceiling through leased grants in Postgres. |
 | `player_sessions.qnt` | `internal/httpapi/auth.go`, `auth_account.go`, `auth_password_reset.go`, `internal/db/queries/auth.sql` | Login, refresh-token rotation, logout and the paths that revoke every session, as interleaved READ COMMITTED transactions. |
 | `matchmaker.qnt` | `internal/matchmaker/worker.go`, `pgqueue.go`, `internal/db/queries/matchmaker.sql`, `internal/jobs/matchmaker_gc.go`, `matchmaker_resolutions.go` | Two workers claim tickets, start a server and commit a match, with cancel, the claim sweeper, crashes and the two cleanup jobs. |
+| `credential_budget.qnt` | `internal/tenant/middleware.go`, `cache.go`, `internal/ratelimit/badkey.go`, `internal/httpapi/realtime_ticket.go` | The budget of one source address for API keys and realtime tickets that do not exist, with requests at the same time. |
 
 ## Run
 
@@ -26,7 +27,9 @@ make quint
 
 This runs `specs/quint/check.sh`. It needs Node.js and Java 21 or later. The
 first run downloads Quint 0.35.0 and the Apalache distribution, which contains
-the TLC model checker. A full run takes about 4 minutes on 4 cores.
+the TLC model checker. `check.sh` runs four checks at the same time (set
+`JOBS` to change that), and `tlc.json` gives each check a heap of 2 GB and 2
+worker threads. A full run takes about 4 minutes on 8 cores.
 `make quint-docker` runs the same checks in Docker, on a computer that has no
 Node.js and no Java.
 `./check.sh matchmaker` runs only the modules whose name contains that word.
@@ -131,6 +134,42 @@ Proposed fix (`VERIFY_BEFORE_DISCARD`): after a commit error, read the tickets
 again. If they are matched with this match id, keep the server and continue
 as for a good commit.
 
+### 5. The budget for unknown credentials is exact only for one request at a time
+
+`badKeyLimiter` checks the bucket of the source address before the database
+lookup, and it charges the bucket after the lookup. With one request at a time
+an address gets at most 60 lookups, and then one more in each second
+(`credential_budget_serial`). When requests of one address run at the same
+time, TLC finds four orders that give more lookups:
+
+- Each request that is in flight while the bucket has a token gets a lookup.
+  With no lost charge, the lookups stay below the budget plus the requests in
+  flight (`lookupsInFlightBound`).
+- A charge that arrives while the check of another request holds the last
+  token is lost. In this order no bound holds (`neverFreeLookups`).
+- A lookup that ends in an error is not charged. A client that leaves during
+  the lookup gives such an error.
+- The check takes a token for a moment. A valid key gets 429 when more than 60
+  valid requests of its address are in the check at the same moment
+  (`validKeyNotRefused`). A valid key comes to the check only when the key
+  cache does not hold it.
+
+Effect: more database work for a short time. An API key and a ticket have 256
+random bits, so more lookups do not help to guess one.
+
+Tests (skipped): `TestBadKeyBudget_should_hold_for_unknown_keys_that_arrive_at_the_same_time`,
+`TestBadKeyBudget_should_hold_when_a_charge_arrives_during_the_check_of_another_request`,
+`TestBadKeyBudget_should_hold_when_the_client_leaves_during_the_lookup`,
+`TestBadKeyBudget_should_not_refuse_a_valid_key_when_its_address_sent_no_unknown_key`.
+
+Decision: no change. A charge before the lookup would charge each valid key
+that the cache does not hold for the failures of other clients.
+
+Fixed: a wrong realtime ticket had no limit. The ticket route now uses the
+same check and charge, on the same bucket (`TICKET_HAS_GATE`).
+`credential_budget_open_tickets` is the code before. Test:
+`TestRealtimeTicket_should_limit_the_lookups_for_unknown_tickets_from_one_address`.
+
 ## Design decisions that the models record
 
 - `revokeAllEndsOlderAccessTokens` fails for `player_sessions_current`.
@@ -144,9 +183,8 @@ as for a good commit.
 
 ## What the models confirm
 
-TLC visits every reachable state of each model (between 100 000 and 1.5
-million states) and finds no violation of these properties in the current
-code:
+TLC visits every reachable state of each model (up to 1.5 million states)
+and finds no violation of these properties in the current code:
 
 - Connection cap: with no store fault, the region never admits more than the
   ceiling; `localGrantValidity` always ends before the store lease
@@ -162,6 +200,10 @@ code:
   server has an owner that will end it (a worker, a resolution row or a
   committed match), also when a worker crashes at any step; a ticket fails on
   the last attempt and not before.
+- Unknown credentials: with one request at a time, one source address gets at
+  most the budget of lookups and its refill, for API keys and realtime tickets
+  together; the bucket never goes below zero; a valid key is not refused when
+  its address sent no unknown credential.
 
 ## Limits
 

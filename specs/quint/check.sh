@@ -5,16 +5,22 @@
 #
 #   ./check.sh             all models
 #   ./check.sh matchmaker  the models whose module name contains "matchmaker"
+#
+# JOBS (default 4) is the number of checks that run at the same time.
+# tlc.json gives each check a heap of 2 GB and 2 worker threads, so that the
+# checks fit in 8 cores and 10 GB.
 set -u
 cd "$(dirname "$0")" || exit 1
 
-QUINT="${QUINT:-npx --yes @informalsystems/quint@0.35.0}"
+export QUINT="${QUINT:-npx --yes @informalsystems/quint@0.35.0}"
 FILTER="${1:-}"
+JOBS="${JOBS:-4}"
 
 # file | module | expected result | invariants
 # "ok": the invariants hold in every reachable state of the model.
 # "violation": the checker must find a counterexample. These lines record the
-# open findings of README.md and the design decisions that it lists.
+# open findings of README.md, the design decisions that it lists, the gaps
+# that the code had before a fix, and the states that a model must reach.
 # template.qnt is the example of WORKFLOW.md, not a model of the server.
 CHECKS='
 template.qnt|template_current|ok|storeUnderLimit
@@ -33,14 +39,33 @@ matchmaker.qnt|matchmaker_current|ok|matchedTicketsHaveServer matchesAreWhole no
 matchmaker.qnt|matchmaker_current|violation|neverMatches
 matchmaker.qnt|matchmaker_ambiguous|violation|matchedTicketsHaveServer
 matchmaker.qnt|matchmaker_fixed|ok|matchedTicketsHaveServer matchesAreWhole noOrphanServer attemptsBounded
+credential_budget.qnt|credential_budget_open_tickets|ok|gatedLookupsInBudget
+credential_budget.qnt|credential_budget_open_tickets|violation|lookupsInBudget
+credential_budget.qnt|credential_budget_serial|ok|lookupsInBudget validKeyNotRefused tokensInRange
+credential_budget.qnt|credential_budget_serial|violation|noValidKeyAdmitted
+credential_budget.qnt|credential_budget_serial|violation|noUnknownRefused
+credential_budget.qnt|credential_budget_serial_fault|ok|validKeyNotRefused tokensInRange lookupsInFlightBoundAlways
+credential_budget.qnt|credential_budget_serial_fault|violation|lookupsInBudget
+credential_budget.qnt|credential_budget_at_budget|ok|validKeyNotRefused lookupsInFlightBound neverFreeLookups tokensInRange
+credential_budget.qnt|credential_budget_at_budget|violation|lookupsInBudget
+credential_budget.qnt|credential_budget_at_budget|violation|lookupLimitNotReached
+credential_budget.qnt|credential_budget_current|ok|lookupsInFlightBound tokensInRange
+credential_budget.qnt|credential_budget_current|violation|lookupsInBudget
+credential_budget.qnt|credential_budget_current|violation|inFlightBoundNotReached
+credential_budget.qnt|credential_budget_current|violation|lookupsInFlightBoundAlways
+credential_budget.qnt|credential_budget_current|violation|neverFreeLookups
+credential_budget.qnt|credential_budget_current|violation|validKeyNotRefused
 '
 
-failed=0
-while IFS='|' read -r file module want invariants; do
-  if [ -z "$file" ]; then continue; fi
-  case "$module" in *"$FILTER"*) ;; *) continue ;; esac
+# Checks one line of CHECKS that has its number in front. Each check starts
+# its own Apalache server, and the number gives the port of that server.
+check_line() {
+  local number file module want invariants output got
+  if [ -z "$1" ]; then return 0; fi
+  IFS='|' read -r number file module want invariants <<< "$1"
   # shellcheck disable=SC2086 # QUINT and invariants hold more than one word.
-  output="$($QUINT verify "$file" --main="$module" --backend=tlc --invariants $invariants 2>&1)"
+  output="$($QUINT verify "$file" --main="$module" --backend=tlc --tlc-config=tlc.json \
+    --server-endpoint="localhost:$((8822 + number))" --invariants $invariants 2>&1)"
   case "$output" in
     *"[ok]"*) got=ok ;;
     *"[violation]"*) got=violation ;;
@@ -48,13 +73,24 @@ while IFS='|' read -r file module want invariants; do
   esac
   if [ "$got" = "$want" ]; then
     echo "pass  $module: $invariants ($got)"
-    continue
+    return 0
   fi
-  failed=1
-  echo "FAIL  $module: $invariants (expected $want, got $got)"
-  echo "$output" | tail -n 40
-done <<CHECKS_END
-$CHECKS
-CHECKS_END
+  output="$(tail -n 40 <<< "$output")"
+  echo "FAIL  $module: $invariants (expected $want, got $got)"$'\n'"$output"
+  return 1
+}
+export -f check_line
+
+lines="$(awk -F'|' -v filter="$FILTER" 'NF && index($2, filter) { print ++n "|" $0 }' <<< "$CHECKS")"
+if [ -z "$lines" ]; then
+  echo "no module name contains \"$FILTER\""
+  exit 1
+fi
+
+failed=0
+# The first check runs alone, because the first run downloads the tools.
+check_line "$(head -n 1 <<< "$lines")" || failed=1
+tail -n +2 <<< "$lines" | tr '\n' '\0' |
+  xargs -0 -n 1 -P "$JOBS" bash -c 'check_line "${1:-}"' _ || failed=1
 
 exit "$failed"
