@@ -42,22 +42,30 @@ const (
 
 type heldRequestKey struct{}
 
-// writeGate is a pgx.QueryTracer. It stops the marked request after its
-// reads, before its first UPDATE of one table, until the test opens the gate.
+// writeGate is a pgx.QueryTracer. It stops the marked request before its
+// first query that contains match, until the test opens the gate.
 type writeGate struct {
-	table    string
+	match    string
 	hold     sync.Once
 	release  sync.Once
 	reached  chan struct{}
 	released chan struct{}
 }
 
+// newWriteGate stops the marked request after its reads, before its first
+// UPDATE of table.
 func newWriteGate(table string) *writeGate {
-	return &writeGate{table: table, reached: make(chan struct{}), released: make(chan struct{})}
+	return newQueryGate("UPDATE " + table)
+}
+
+// newQueryGate stops the marked request before its first query that contains
+// match, for example the name of a query.
+func newQueryGate(match string) *writeGate {
+	return &writeGate{match: match, reached: make(chan struct{}), released: make(chan struct{})}
 }
 
 func (g *writeGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(heldRequestKey{}) == nil || !strings.Contains(data.SQL, "UPDATE "+g.table) {
+	if ctx.Value(heldRequestKey{}) == nil || !strings.Contains(data.SQL, g.match) {
 		return ctx
 	}
 	g.hold.Do(func() {
@@ -294,4 +302,68 @@ func TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_
 
 	// Assert
 	assert.LessOrEqual(t, compared, twofactor.MaxAttempts, "wrong codes that the server compared before the lock")
+}
+
+func TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_the_owner_signs_in_while_a_used_code_is_open(t *testing.T) {
+	t.Skip("known gap: when the owner signs in between the reserve and the release of a used code, the " +
+		"release gives back the attempt of a later wrong code. See specs/quint/README.md.")
+
+	// Arrange: the owner signs in with the code of this step. Another person
+	// saw that code and has the password. The gate stops the request of the
+	// used code before s.ReleaseAttempt.
+	const email = "release-open@example.com"
+	gate := newQueryGate("ReleasePlayerAccountTOTPAttempt")
+	srv, raw, cipher := startGatedPlayers(t, gate)
+	createVerifiedAccount(t, raw, email)
+	secret := enrollTwoFactor(t, raw, cipher, email)
+	wrong := wrongTOTPCode(t, secret)
+	used, err := totp.GenerateCode(secret, time.Now())
+	require.NoError(t, err)
+	first, firstCSRF := challengeBrowser(t, srv.URL, email)
+	status, err := postCode(first, srv.URL, firstCSRF, used, false)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSeeOther, status, "the owner must get through with the code")
+	owner, ownerCSRF := challengeBrowser(t, srv.URL, email)
+	held, heldCSRF := challengeBrowser(t, srv.URL, email)
+	other, otherCSRF := challengeBrowser(t, srv.URL, email)
+
+	// Act: the used code stops before it gives back its attempt. The owner
+	// signs in with the next code, and the other person sends wrong codes until
+	// the lock. Then the used code continues, and the other person sends wrong
+	// codes until the lock again.
+	type answer struct {
+		status int
+		err    error
+	}
+	heldAnswer := make(chan answer, 1)
+	go func() {
+		status, err := postCode(held, srv.URL, heldCSRF, used, true)
+		heldAnswer <- answer{status, err}
+	}()
+	var early *answer
+	select {
+	case <-gate.reached:
+		t.Log("the used code stopped before it gave back its attempt")
+	case a := <-heldAnswer:
+		early = &a
+		t.Log("the used code ended and did not stop before it gave back an attempt")
+	}
+	status, err = postCode(owner, srv.URL, ownerCSRF, nextStepCode(t, secret), false)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSeeOther, status, "the owner must get through with the next code")
+	compared := comparedWrongCodes(t, other, srv.URL, otherCSRF, wrong)
+	gate.open()
+	last := early
+	if last == nil {
+		a := <-heldAnswer
+		last = &a
+	}
+	require.NoError(t, last.err)
+	require.Equal(t, http.StatusUnauthorized, last.status, "the used code must be refused")
+	compared += comparedWrongCodes(t, other, srv.URL, otherCSRF, wrong)
+	_, inWindow := twofactor.ValidateCode(secret, used, time.Now())
+	require.True(t, inWindow, "the used code must stay a valid code to the end of the test")
+
+	// Assert
+	assert.LessOrEqual(t, compared, twofactor.MaxAttempts, "wrong codes that the server compared after the owner signed in")
 }

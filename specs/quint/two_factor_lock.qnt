@@ -101,6 +101,9 @@ module two_factor_lock {
   var ownerFailedAlone: bool
   // Ghost: a correct code got through after a lock ended.
   var passedAfterLock: bool
+  // Ghost: the wrong codes that were checked since the last reset or clear of
+  // the row.
+  var wrongSince: int
 
   // A step of request i ends the "alone" state of each other open request.
   pure def disturb(rs: int -> Req, i: int): int -> Req =
@@ -131,14 +134,15 @@ module two_factor_lock {
     overrun' = 0,
     ownerFailedAlone' = false,
     passedAfterLock' = false,
+    wrongSince' = 0,
   }
 
   // Verify in internal/twofactor/verify.go, s.Credential
   // (GetControlPanelTOTP, GetPlayerAccountTOTP), with the time that the
-  // handler read. A lock that has ended sends the request
-  // to ResetAttempts. A lock that runs ends the request with ErrLocked and
-  // changes nothing, so it is not a step. The owner sends a new code each
-  // time. A used code is valid for one more clock step.
+  // handler read. A lock that has ended sends the request to resetEnded. A
+  // lock that runs ends the request with ErrLocked and changes nothing, so it
+  // is not a step. The owner sends a new code each time. A used code is valid
+  // for one more clock step.
   action readRow(i: int, kind: Kind): bool = {
     val ended = lockedUntil != NONE and now >= lockedUntil
     all {
@@ -152,7 +156,7 @@ module two_factor_lock {
       }),
       attempts' = attempts, lockedUntil' = lockedUntil, lastStep' = lastStep, now' = now,
       periodGuesses' = periodGuesses, lockEnd' = lockEnd, overrun' = overrun,
-      ownerFailedAlone' = ownerFailedAlone, passedAfterLock' = passedAfterLock,
+      ownerFailedAlone' = ownerFailedAlone, passedAfterLock' = passedAfterLock, wrongSince' = wrongSince,
     }
   }
 
@@ -173,6 +177,7 @@ module two_factor_lock {
       attempts' = if (clears) 0 else attempts,
       lockedUntil' = if (clears) NONE else lockedUntil,
       reqs' = disturb(reqs, i).set(i, { ...r, pc: "reserve" }),
+      wrongSince' = if (clears) 0 else wrongSince,
       lastStep' = lastStep, now' = now,
       periodGuesses' = periodGuesses, lockEnd' = lockEnd, overrun' = overrun,
       ownerFailedAlone' = ownerFailedAlone, passedAfterLock' = passedAfterLock,
@@ -203,6 +208,7 @@ module two_factor_lock {
       lockEnd' = if (locks) now + LOCK else endNow,
       overrun' = if (checked) rule.over else overrun,
       ownerFailedAlone' = (ownerFailedAlone or (not(granted) and r.kind == Right and r.alone)),
+      wrongSince' = if (checked) wrongSince + 1 else wrongSince,
       lastStep' = lastStep, now' = now, passedAfterLock' = passedAfterLock,
     }
   }
@@ -220,7 +226,7 @@ module two_factor_lock {
       reqs' = disturb(reqs, i).set(i, { ...r, pc: if (fresh) "passReset" else "replayReset" }),
       attempts' = attempts, lockedUntil' = lockedUntil, now' = now,
       periodGuesses' = periodGuesses, lockEnd' = lockEnd, overrun' = overrun,
-      ownerFailedAlone' = ownerFailedAlone, passedAfterLock' = passedAfterLock,
+      ownerFailedAlone' = ownerFailedAlone, passedAfterLock' = passedAfterLock, wrongSince' = wrongSince,
     }
   }
 
@@ -248,6 +254,7 @@ module two_factor_lock {
       overrun' = overrun,
       ownerFailedAlone' = (ownerFailedAlone or (not(pass) and r.kind == Right and r.alone)),
       passedAfterLock' = (passedAfterLock or (pass and r.sawEnded)),
+      wrongSince' = if (release) wrongSince else 0,
       lastStep' = lastStep, now' = now,
     }
   }
@@ -259,7 +266,7 @@ module two_factor_lock {
     now' = now + 1,
     attempts' = attempts, lockedUntil' = lockedUntil, lastStep' = lastStep, reqs' = reqs,
     periodGuesses' = periodGuesses, lockEnd' = lockEnd, overrun' = overrun,
-    ownerFailedAlone' = ownerFailedAlone, passedAfterLock' = passedAfterLock,
+    ownerFailedAlone' = ownerFailedAlone, passedAfterLock' = passedAfterLock, wrongSince' = wrongSince,
   }
 
   action step = any {
@@ -294,6 +301,11 @@ module two_factor_lock {
   // A correct code gets through when no lock runs and no other request does
   // a step while its request is open.
   val ownerAloneGetsThrough = not(ownerFailedAlone)
+
+  // A used code gives back only the attempt of its own request: the count is
+  // never below the wrong codes that were checked since the last reset or
+  // clear of the row.
+  val releaseKeepsWrongCodes = attempts >= wrongSince
 
   // Not a property. A violation shows that the worst case occurs.
   val worstCaseNotReached = overrun < MAX_ATTEMPTS * (REQUESTS - 1)
@@ -331,13 +343,22 @@ module two_factor_lock_three_requests {
 }
 
 // The Go code as it is, with one request at a time, and a person who has a
-// code that the owner used. With two open requests, the rule of this model
-// keeps a lock that the attempt of a used code made early and that
-// s.ReleaseAttempt removed, so TLC reports the fifth wrong code as one too
-// many. That case is not checked.
+// code that the owner used.
 module two_factor_lock_replay {
   import two_factor_lock(
     MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 1, OWNER = true, REPLAY = true, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = true, RELEASE_OWN_ATTEMPT = true
+  ).*
+}
+
+// The Go code as it is, with two open requests, the owner, and a person who
+// has a code that the owner used. Check releaseKeepsWrongCodes here, not
+// lockPeriodKeepsBudget: the rule keeps a lock that the attempt of a used
+// code made early and that s.ReleaseAttempt removed, so TLC reports the fifth
+// wrong code as one too many.
+module two_factor_lock_replay_two {
+  import two_factor_lock(
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 2, OWNER = true, REPLAY = true, PASS_CLEARS = true,
     CLEAR_ONLY_ENDED_LOCK = true, RELEASE_OWN_ATTEMPT = true
   ).*
 }

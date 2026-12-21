@@ -260,10 +260,47 @@ used code, four wrong codes, and so on.
 Fix (`RELEASE_OWN_ATTEMPT`): `ReleaseAttempt` (`ReleaseControlPanelTOTPAttempt`,
 `ReleasePlayerAccountTOTPAttempt`) subtracts one attempt, and clears the lock
 only when the count is at the maximum. `two_factor_lock_replay_before` is the
-code before the fix.
+code before the fix. The fix holds for one request at a time. Finding 10 is
+an order with two requests.
 
 Tests: `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent`,
 `TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent`.
+
+### 10. A used code can give back the attempt of a later wrong code
+
+`ReleaseAttempt` subtracts one attempt from the count that is in the row when
+it runs. That is not always the attempt of its own request. TLC finds this
+order in 11 steps (`releaseKeepsWrongCodes` fails in
+`two_factor_lock_replay_two`):
+
+1. The owner sends a correct code. Its request reserves an attempt and sets
+   the used step.
+2. A second request sends the same code and reserves an attempt. The count
+   is 2.
+3. The request of the owner calls `ResetAttempts`. The count is 0.
+4. A wrong code reserves an attempt and is compared. The count is 1.
+5. The second request finds the step used (0 rows) and calls
+   `ReleaseAttempt`. The count is 0, after one wrong code.
+
+Each step is a separate statement in its own transaction, so the real code
+can do this order. The tests stop the used code before its release. In that
+time the owner signs in with the next code, and the person sends wrong codes
+until the lock. When the release runs at the maximum, it also clears that
+lock. The server then compares 6 wrong codes after the sign-in of the owner.
+
+Effect: when a correct code of the owner arrives while used codes are
+between their reserve and their release, a person with the password gets one
+more wrong code for each of those used codes. That time is a few
+milliseconds. The used code can come from the person, who then must have a
+code that the owner used, or from a second send of the owner, for example a
+double click. A correct code clears the count on purpose (see the design
+decisions), so this adds to the 5 wrong codes that each correct code of the
+owner gives.
+
+Tests (skipped): `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_the_owner_signs_in_while_a_used_code_is_open`,
+`TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_the_owner_signs_in_while_a_used_code_is_open`.
+
+No fix is modelled yet.
 
 ## Design decisions that the models record
 
@@ -309,7 +346,7 @@ and finds no violation of these properties in the current code:
 - Two-factor lock: with up to three requests at the same time, also at the
   end of a lock, no more than five wrong codes are compared in one lock
   period (finding 8). With one request at a time, a code that was used
-  before does not clear the wrong codes before it (finding 9). The count
+  before gives back only the attempt of its own request (finding 9). The count
   never goes above the maximum, and a count at the maximum has a lock. A
   correct code that has no other request at the same time gets through when
   no lock runs.
@@ -326,8 +363,9 @@ and finds no violation of these properties in the current code:
   small bounds (two processes, a ceiling of 4, three tickets). It does not
   prove the Go code. The replay tests are the link between the two.
 - Each model lists at its top what it leaves out.
-- `two_factor_lock.qnt` checks a code that was used before only with one
-  request at a time. The comment of `two_factor_lock_replay` says why.
+- With two requests and a code that was used before,
+  `two_factor_lock_replay_two` checks only `releaseKeepsWrongCodes`, not
+  `lockPeriodKeepsBudget`. The comment of the module says why.
 - When you change a function that a model names, change the model in the same
   pull request.
 - `quint run` (random simulation) found only the shortest counterexample.
