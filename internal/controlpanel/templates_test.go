@@ -52,9 +52,28 @@ func TestAccountPage_TwoFactorCardStates(t *testing.T) {
 	}{
 		{
 			name:        "should_offer_enable_when_available_and_not_enrolled",
-			vm:          AccountView{TwoFactorAvailable: true},
+			vm:          AccountView{TwoFactorAvailable: true, HasPassword: true},
 			contains:    "/v1/control-panel/account/2fa/setup",
 			notContains: "/v1/control-panel/account/2fa/disable",
+		},
+		{
+			name:        "should_ask_for_the_current_password_before_setup",
+			vm:          AccountView{TwoFactorAvailable: true, HasPassword: true},
+			contains:    `<input id="setup_password" name="current_password" type="password" autocomplete="current-password" required aria-describedby="setup_password-error">`,
+			notContains: `id="setup_password-error"`,
+		},
+		{
+			name: "should_show_the_setup_password_error",
+			vm: AccountView{TwoFactorAvailable: true, HasPassword: true,
+				FieldErrors: map[string]string{"setup_password": "Current password is incorrect"}},
+			contains:    `<small class="field-error" id="setup_password-error">Current password is incorrect</small>`,
+			notContains: "/v1/control-panel/account/2fa/disable",
+		},
+		{
+			name:        "should_tell_a_user_with_no_password_to_set_one",
+			vm:          AccountView{TwoFactorAvailable: true},
+			contains:    "Set a password first: use the forgot-password page, then come back.",
+			notContains: "/v1/control-panel/account/2fa/setup",
 		},
 		{
 			name:        "should_offer_disable_and_regenerate_when_enrolled",
@@ -94,6 +113,15 @@ func TestTwoFactorSetupPage_RendersQRAndSecret(t *testing.T) {
 	assert.Contains(t, html, `src="data:image/png;base64,AAAA"`)
 	assert.Contains(t, html, "ABCD EFGH")
 	assert.Contains(t, html, "/v1/control-panel/account/2fa/confirm")
+}
+
+func TestTwoFactorSetupPage_should_ask_for_the_current_password_to_confirm(t *testing.T) {
+	html := renderToString(t, TwoFactorSetupPage(TwoFactorSetupView{}))
+
+	_, form, _ := strings.Cut(html, `action="/v1/control-panel/account/2fa/confirm"`)
+	form, _, _ = strings.Cut(form, "</form>")
+
+	assert.Contains(t, form, `<input id="confirm_password" name="current_password" type="password" autocomplete="current-password" required>`)
 }
 
 func TestTwoFactorChallengePage_HasTrustDeviceAndNoCSRF(t *testing.T) {

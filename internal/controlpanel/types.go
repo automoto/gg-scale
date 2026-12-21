@@ -631,7 +631,8 @@ type AccountView struct {
 	TwoFactorEnabled     bool
 	BackupCodesRemaining int
 	// HasPassword is false for a user who signs in only through a provider.
-	// The forms then do not ask for a current password.
+	// The page then does not offer two-factor setup, and the other forms do
+	// not ask for a current password.
 	HasPassword   bool
 	SignInMethods []SSOProviderView
 }

@@ -202,7 +202,6 @@ func New(d Deps) http.Handler {
 		})
 		r.Get("/tenants", h.openTenant)
 		r.Get("/account/password", h.accountPage)
-		r.Post("/account/2fa/setup", h.twoFactorSetup)
 		// These check the current password or a 2FA code, so a stolen
 		// session cannot guess the password without limit.
 		r.Group(func(r chi.Router) {
@@ -212,6 +211,7 @@ func New(d Deps) http.Handler {
 			r.Post("/account/sso/{provider}/link", h.ssoLinkStart)
 			r.Post("/account/sso/{provider}/unlink", h.ssoUnlink)
 			r.Post("/account/password", h.updatePassword)
+			r.Post("/account/2fa/setup", h.twoFactorSetup)
 			r.Post("/account/2fa/confirm", h.twoFactorConfirm)
 			r.Post("/account/2fa/disable", h.twoFactorDisable)
 			r.Post("/account/2fa/backup-codes", h.twoFactorRegenerateBackupCodes)

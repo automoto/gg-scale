@@ -35,6 +35,9 @@ const (
 	// msgTwoFactorBroken covers a secret that no configured key can open —
 	// the operator changed or removed key material after enrollments.
 	msgTwoFactorBroken = "Two-factor authentication is temporarily unavailable. Contact your operator."
+	// msgSetPasswordFirst refuses two-factor setup for a user with no
+	// password: setup must be confirmed with the current password.
+	msgSetPasswordFirst = "Set a password first: use the forgot-password page, then come back."
 )
 
 // These alias the shared twofactor verify sentinels so the challenge and
@@ -414,8 +417,14 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, session 
 
 func (h *Handler) twoFactorSetup(w http.ResponseWriter, r *http.Request) {
 	session, _ := sessionFromContext(r.Context())
+	if !webutil.ParseForm(w, r) {
+		return
+	}
 	if h.twoFactor == nil {
 		h.renderAccount(w, r, session, http.StatusConflict, func(vm *AccountView) { vm.Error = msgTwoFactorUnavailable })
+		return
+	}
+	if !h.setupPasswordConfirmed(w, r, session) {
 		return
 	}
 	key, err := twofactor.GenerateKey(twoFactorIssuer, session.User.Email)
@@ -469,6 +478,11 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.twoFactor == nil {
 		h.renderAccount(w, r, session, http.StatusConflict, func(vm *AccountView) { vm.Error = msgTwoFactorUnavailable })
+		return
+	}
+	// The password comes before the code: a wrong password must not show
+	// the pending secret again.
+	if !h.setupPasswordConfirmed(w, r, session) {
 		return
 	}
 	row, found, err := h.getTOTP(r.Context(), session.User.ID)
@@ -604,6 +618,17 @@ func (h *Handler) passwordConfirmed(w http.ResponseWriter, r *http.Request, sess
 		return false
 	}
 	return true
+}
+
+// setupPasswordConfirmed checks the current password before each step of
+// two-factor setup, so a stolen session alone cannot turn it on. A user with
+// no password is refused. It returns false when it has written the response.
+func (h *Handler) setupPasswordConfirmed(w http.ResponseWriter, r *http.Request, session controlPanelSession) bool {
+	if !session.HasPassword {
+		h.renderAccount(w, r, session, http.StatusConflict, func(vm *AccountView) { vm.Error = msgSetPasswordFirst })
+		return false
+	}
+	return h.passwordConfirmed(w, r, session, "setup_password")
 }
 
 func (h *Handler) twoFactorDisable(w http.ResponseWriter, r *http.Request) {

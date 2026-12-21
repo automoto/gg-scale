@@ -1184,12 +1184,19 @@ templ twoFactorCard(vm AccountView) {
 			<p class="card-subtitle">Not available on this server. Ask your operator to configure a two-factor encryption key.</p>
 		} else if !vm.TwoFactorEnabled {
 			<p class="card-subtitle">Add a second sign-in step with an authenticator app such as Google Authenticator.</p>
-			<form method="post" action="/v1/control-panel/account/2fa/setup">
-				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-				<div class="form-actions">
-					<button type="submit" class="btn-inline">Enable two-factor authentication</button>
-				</div>
-			</form>
+			if vm.HasPassword {
+				<form method="post" action="/v1/control-panel/account/2fa/setup">
+					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+					<label for="setup_password">Current password</label>
+					<input id="setup_password" name="current_password" type="password" autocomplete="current-password" required aria-describedby="setup_password-error"/>
+					@fieldError(vm.FieldErrors, "setup_password")
+					<div class="form-actions">
+						<button type="submit" class="btn-inline">Enable two-factor authentication</button>
+					</div>
+				</form>
+			} else {
+				<p>{ msgSetPasswordFirst }</p>
+			}
 		} else {
 			<p class="card-subtitle">Enabled. Backup codes remaining: { stringFromInt(int64(vm.BackupCodesRemaining)) }.</p>
 			<h3>Regenerate backup codes</h3>
@@ -1257,6 +1264,8 @@ templ TwoFactorSetupPage(vm TwoFactorSetupView) {
 			<p><code>{ vm.Secret }</code></p>
 			<form method="post" action="/v1/control-panel/account/2fa/confirm">
 				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+				<label for="confirm_password">Current password</label>
+				<input id="confirm_password" name="current_password" type="password" autocomplete="current-password" required/>
 				<label for="code">6-digit code</label>
 				<input id="code" name="code" type="text" class="code-input" inputmode="numeric" autocomplete="one-time-code" required/>
 				<div class="form-actions">
