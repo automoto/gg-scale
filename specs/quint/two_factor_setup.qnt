@@ -34,16 +34,19 @@
 // expired devices delete them. They are in the model. Left out: the delete of
 // the account, which ends all rows.
 //
-// Not in the model: the steps inside Verify (see two_factor_lock.qnt), a
-// guess of a code by a person who does not have the secret, a second request
-// of the same kind by the same person at the same time, and the sign-out of
-// the owner (it ends the session of the thief, as ownerSetsPassword does).
+// Not in the model: the steps inside Verify and a guess of a code there (see
+// two_factor_lock.qnt), a second request of the same kind by the same person
+// at the same time, and the sign-out of the owner (it ends the session of the
+// thief, as ownerSetsPassword does).
 module two_factor_setup {
   // The account has a password at the start. false: it signs in with Google
   // only.
   const HAS_PASSWORD: bool
   // A second person has the session of the owner.
   const THIEF: bool
+  // The thief can send a correct code for a secret that the thief did not
+  // see, by a guess.
+  const GUESS: bool
   // The secrets that setup can make.
   const MAX_SECRETS: int
 
@@ -80,6 +83,9 @@ module two_factor_setup {
   var thiefSawCodes: bool
   // Ghost: confirm turned on a secret that its request did not check.
   var uncheckedSecretOn: bool
+  // Ghost: confirm turned on a secret for the thief, who did not see it and
+  // sent a correct guess.
+  var guessTurnedOn: bool
   // Ghost: a confirm of the owner with a correct code ended with two-factor
   // sign-in off.
   var ownerConfirmEndedOff: bool
@@ -115,6 +121,7 @@ module two_factor_setup {
     turnedOnWithNoPassword' = false,
     thiefSawCodes' = false,
     uncheckedSecretOn' = false,
+    guessTurnedOn' = false,
     ownerConfirmEndedOff' = false,
     ownerLostAccess' = false,
   }
@@ -136,26 +143,32 @@ module two_factor_setup {
     confirming' = confirming, disabling' = disabling, turnedOnBy' = turnedOnBy, turnedOffBy' = turnedOffBy,
     turnedOnWithNoPassword' = turnedOnWithNoPassword, thiefSawCodes' = thiefSawCodes,
     uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,
+    guessTurnedOn' = guessTurnedOn,
   }
 
   // twoFactorConfirm in internal/controlpanel/twofactor.go and
   // accountTwoFactorConfirm in internal/players/twofactor.go, first part. The
   // check is the session. getTOTP reads the row, and ValidateCode compares
-  // the code with the pending secret. A person sends a correct code only for
-  // a secret that this person saw. After a wrong code, the response shows the
-  // pending secret again (renderTwoFactorSetup, status 422).
-  action confirmRead(a: Actor): bool = {
-    val correct = hasCode(a)
+  // the code with the pending secret. A person sends a correct code for a
+  // secret that this person saw. With GUESS, the thief can also send a
+  // correct code for a secret that the thief did not see (lucky): these
+  // routes have no limit of wrong codes, and a pending row has no end time.
+  // After a wrong code, the response shows the pending secret again
+  // (renderTwoFactorSetup, status 422).
+  action confirmRead(a: Actor, lucky: bool): bool = {
+    val correct = hasCode(a) or lucky
     all {
       hasSession(a),
       confirming.get(a) == NO_SECRET,
       row.state == Pending,
+      lucky implies (GUESS and a == Thief and not(hasCode(a))),
       confirming' = if (correct) confirming.set(a, row.secret) else confirming,
       seen' = if (correct) seen else seen.setBy(a, s => s.union(Set(row.secret))),
       row' = row, hasPassword' = hasPassword, secrets' = secrets, codeHolders' = codeHolders, trusted' = trusted,
       thiefSession' = thiefSession, disabling' = disabling, turnedOnBy' = turnedOnBy, turnedOffBy' = turnedOffBy,
       turnedOnWithNoPassword' = turnedOnWithNoPassword, thiefSawCodes' = thiefSawCodes,
       uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,
+      guessTurnedOn' = guessTurnedOn,
     }
   }
 
@@ -176,6 +189,7 @@ module two_factor_setup {
       turnedOnWithNoPassword' = (turnedOnWithNoPassword or (on and not(hasPassword))),
       thiefSawCodes' = (thiefSawCodes or (on and a == Thief)),
       uncheckedSecretOn' = (uncheckedSecretOn or (on and row.secret != confirming.get(a))),
+      guessTurnedOn' = (guessTurnedOn or (on and row.secret == confirming.get(a) and not(hasCode(a)))),
       ownerConfirmEndedOff' = (ownerConfirmEndedOff or (a == Owner and row.state == Absent)),
       hasPassword' = hasPassword, secrets' = secrets, seen' = seen, thiefSession' = thiefSession,
       disabling' = disabling, turnedOffBy' = turnedOffBy,
@@ -197,6 +211,7 @@ module two_factor_setup {
     trusted' = trusted, thiefSession' = thiefSession, confirming' = confirming, turnedOnBy' = turnedOnBy,
     turnedOffBy' = turnedOffBy, turnedOnWithNoPassword' = turnedOnWithNoPassword, thiefSawCodes' = thiefSawCodes,
     uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,
+    guessTurnedOn' = guessTurnedOn,
   }
 
   // twoFactorDisable and accountTwoFactorDisable, second part: one
@@ -213,6 +228,7 @@ module two_factor_setup {
     thiefSession' = thiefSession, confirming' = confirming, turnedOnBy' = turnedOnBy,
     turnedOnWithNoPassword' = turnedOnWithNoPassword, thiefSawCodes' = thiefSawCodes,
     uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,
+    guessTurnedOn' = guessTurnedOn,
   }
 
   // twoFactorRegenerateBackupCodes in internal/controlpanel/twofactor.go and
@@ -230,6 +246,7 @@ module two_factor_setup {
     thiefSession' = thiefSession, confirming' = confirming, disabling' = disabling, turnedOnBy' = turnedOnBy,
     turnedOffBy' = turnedOffBy, turnedOnWithNoPassword' = turnedOnWithNoPassword,
     uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,
+    guessTurnedOn' = guessTurnedOn,
   }
 
   // twoFactorChallenge in internal/controlpanel/twofactor.go and
@@ -246,6 +263,7 @@ module two_factor_setup {
     thiefSession' = thiefSession, confirming' = confirming, disabling' = disabling, turnedOnBy' = turnedOnBy,
     turnedOffBy' = turnedOffBy, turnedOnWithNoPassword' = turnedOnWithNoPassword, thiefSawCodes' = thiefSawCodes,
     uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,
+    guessTurnedOn' = guessTurnedOn,
   }
 
   // updatePassword in internal/controlpanel/account.go (it needs the current
@@ -263,6 +281,7 @@ module two_factor_setup {
     disabling' = disabling, turnedOnBy' = turnedOnBy, turnedOffBy' = turnedOffBy,
     turnedOnWithNoPassword' = turnedOnWithNoPassword, thiefSawCodes' = thiefSawCodes,
     uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,
+    guessTurnedOn' = guessTurnedOn,
   }
 
   // SweepExpiredTrustedDevices in internal/jobs/trusted_device_gc.go: a
@@ -274,13 +293,19 @@ module two_factor_setup {
     thiefSession' = thiefSession, confirming' = confirming, disabling' = disabling, turnedOnBy' = turnedOnBy,
     turnedOffBy' = turnedOffBy, turnedOnWithNoPassword' = turnedOnWithNoPassword, thiefSawCodes' = thiefSawCodes,
     uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,
+    guessTurnedOn' = guessTurnedOn,
   }
 
   action step = all {
     any {
       {
         nondet a = Set(Owner, Thief).oneOf()
-        any { setup(a), confirmRead(a), confirmWrite(a), disableVerify(a), disableWrite(a), newBackupCodes(a) }
+        any { setup(a), confirmWrite(a), disableVerify(a), disableWrite(a), newBackupCodes(a) }
+      },
+      {
+        nondet a = Set(Owner, Thief).oneOf()
+        nondet lucky = Set(true, false).oneOf()
+        confirmRead(a, lucky)
       },
       ownerTrustsDevice,
       ownerSetsPassword,
@@ -315,6 +340,10 @@ module two_factor_setup {
   // The secret that confirm turns on is the secret that its request checked.
   val confirmTurnsOnTheCheckedSecret = not(uncheckedSecretOn)
 
+  // The thief does not turn two-factor sign-in on with a correct guess of
+  // the code of a secret that the thief did not see. For GUESS = true.
+  val noTurnOnByGuess = not(guessTurnedOn)
+
   // A valid user gets through: a confirm of the owner with a correct code
   // ends with two-factor sign-in on. For THIEF = false.
   val ownerConfirmEndsOn = not(ownerConfirmEndedOff)
@@ -333,22 +362,29 @@ module two_factor_setup {
 }
 
 // The Go code as it is: an account with a password, the owner and the thief.
+// Each person sends a correct code only for a secret that this person saw.
 module two_factor_setup_current {
-  import two_factor_setup(HAS_PASSWORD = true, THIEF = true, MAX_SECRETS = 3).*
+  import two_factor_setup(HAS_PASSWORD = true, THIEF = true, GUESS = false, MAX_SECRETS = 3).*
 }
 
 // The Go code as it is, with the owner only.
 module two_factor_setup_owner_only {
-  import two_factor_setup(HAS_PASSWORD = true, THIEF = false, MAX_SECRETS = 3).*
+  import two_factor_setup(HAS_PASSWORD = true, THIEF = false, GUESS = false, MAX_SECRETS = 3).*
 }
 
 // The Go code as it is, for an account with no password, with the owner only.
 module two_factor_setup_no_password {
-  import two_factor_setup(HAS_PASSWORD = false, THIEF = false, MAX_SECRETS = 3).*
+  import two_factor_setup(HAS_PASSWORD = false, THIEF = false, GUESS = false, MAX_SECRETS = 3).*
 }
 
 // The Go code as it is, for an account with no password, with the owner and
 // the thief.
 module two_factor_setup_no_password_thief {
-  import two_factor_setup(HAS_PASSWORD = false, THIEF = true, MAX_SECRETS = 3).*
+  import two_factor_setup(HAS_PASSWORD = false, THIEF = true, GUESS = false, MAX_SECRETS = 3).*
+}
+
+// The Go code as it is, with the owner and a thief who sends codes to the
+// confirm route until one is correct.
+module two_factor_setup_guess {
+  import two_factor_setup(HAS_PASSWORD = true, THIEF = true, GUESS = true, MAX_SECRETS = 3).*
 }

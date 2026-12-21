@@ -211,3 +211,25 @@ func TestPlayerAccountTwoFactorSetup_should_turn_on_only_the_secret_that_the_con
 	secret, on, _ := storedTwoFactor(t, raw, cipher, email)
 	assert.False(t, on && secret != checked, "two-factor sign-in is on with a secret that the confirm request did not check")
 }
+
+func TestPlayerAccountTwoFactorSetup_should_stay_off_when_a_guessed_code_has_a_session_and_no_password(t *testing.T) {
+	t.Skip("known gap: a person who has the session, did not give the password and did not see the secret turns two-factor sign-in on with a correct guess of the code. The confirm route has no limit of wrong codes. See specs/quint/README.md.")
+
+	// Arrange: the owner starts the setup and has not confirmed it.
+	const email = "guess@example.com"
+	srv, raw, cipher := startGatedPlayers(t, newWriteGate(twoFactorTable))
+	createVerifiedAccount(t, raw, email)
+	owner, ownerCSRF := signedInBrowser(t, srv.URL, email)
+	_, ownerBody := tfPostForm(t, owner, srv.URL+twoFactorSetupPath, url.Values{"_csrf": {ownerCSRF}, "current_password": {tfTestPassword}})
+	secret, _, found := storedTwoFactor(t, raw, cipher, email)
+	require.True(t, found && showsSecret(ownerBody, secret), "the owner must get the secret")
+	thief, csrf := thiefBrowser(t, owner, srv.URL)
+
+	// Act: the thief did not see the secret. The test sends the code that a
+	// correct guess gives.
+	tfPostForm(t, thief, srv.URL+twoFactorConfirmPath, url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
+
+	// Assert
+	_, on, _ := storedTwoFactor(t, raw, cipher, email)
+	assert.False(t, on, "two-factor sign-in was turned on by a person who did not give the password")
+}
