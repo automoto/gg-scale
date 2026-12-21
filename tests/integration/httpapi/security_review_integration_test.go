@@ -70,6 +70,39 @@ func TestAccountSignup_duplicate_email_indistinguishable(t *testing.T) {
 	assert.Equal(t, loc, newLoc)
 }
 
+// A signup with the address of a verified player account mails its owner
+// once in a cooldown, so repeated signups cannot flood the inbox.
+func TestAccountSignup_should_send_one_notice_for_two_signups_with_a_verified_address(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	seedVerifiedPlayerAccount(t, c, "owner@example.com", "owner-password-1")
+	accountSignup(t, srv.URL, "owner@example.com", "someone-else-1")
+
+	// Act
+	accountSignup(t, srv.URL, "owner@example.com", "someone-else-2")
+
+	// Assert
+	assert.Len(t, rec.Snapshot(), 1)
+}
+
+// Inside the cooldown no notice goes out, and the answer is still the answer
+// to a new address, so it does not show that the address has an account.
+func TestAccountSignup_should_answer_in_the_notice_cooldown_like_a_new_address(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	srv, _ := newControlPanelAndPlayerServer(t, c)
+	seedVerifiedPlayerAccount(t, c, "owner@example.com", "owner-password-1")
+	accountSignup(t, srv.URL, "owner@example.com", "someone-else-1")
+	freshStatus, freshLocation := accountSignup(t, srv.URL, "fresh@example.com", "hunter2hunter2")
+
+	// Act
+	status, location := accountSignup(t, srv.URL, "owner@example.com", "someone-else-2")
+
+	// Assert
+	assert.Equal(t, []any{freshStatus, freshLocation}, []any{status, location})
+}
+
 // seedProjectWithAPIKey adds a second project + project-pinned api key under an
 // existing tenant, so a test can exercise cross-project isolation within one
 // tenant.

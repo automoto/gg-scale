@@ -1000,13 +1000,52 @@ func (h *Handler) notifyDuplicateAccountSignup(ctx context.Context, email string
 		return fmt.Errorf("lookup duplicate player account: %w", err)
 	}
 	if account.EmailVerifiedAt.Valid {
-		return h.sendAccountExistsEmail(ctx, email)
+		return h.noticeVerifiedAccount(ctx, account.ID, email)
 	}
 	err := h.startAccountVerification(ctx, account.ID, email)
 	if errors.Is(err, errVerifyAccountLocked) || errors.Is(err, errAccountVerifyResendTooSoon) {
 		return h.sendAccountExistsEmail(ctx, email)
 	}
 	return err
+}
+
+// noticeVerifiedAccount mails the owner of a verified account at most once in
+// verifycode.ResendCooldown. One guarded statement takes the slot, so two
+// signups at the same time send one notice. Inside the cooldown it sends
+// nothing and returns nil, so the signup gets the answer of a new address.
+// When the mail fails, the slot goes back, so the next signup also fails
+// with 503, as the signup of a new address does while mail is down.
+func (h *Handler) noticeVerifiedAccount(ctx context.Context, accountID pgtype.UUID, email string) error {
+	now := pgtype.Timestamptz{Time: h.now(), Valid: true}
+	var stamped int64
+	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		var qerr error
+		stamped, qerr = sqlcgen.New(tx).StampPlayerAccountExistsNotice(ctx, sqlcgen.StampPlayerAccountExistsNoticeParams{
+			ID:         accountID,
+			Now:        now,
+			SentBefore: pgtype.Timestamptz{Time: now.Time.Add(-verifycode.ResendCooldown), Valid: true},
+		})
+		return qerr
+	}); err != nil {
+		return fmt.Errorf("stamp account exists notice: %w", err)
+	}
+	if stamped == 0 {
+		return nil
+	}
+	sendErr := h.sendAccountExistsEmail(ctx, email)
+	if sendErr == nil {
+		return nil
+	}
+	rctx := context.WithoutCancel(ctx)
+	if err := h.pool.BootstrapQ(rctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ReleasePlayerAccountExistsNotice(rctx, sqlcgen.ReleasePlayerAccountExistsNoticeParams{
+			ID:        accountID,
+			StampedAt: now,
+		})
+	}); err != nil {
+		return errors.Join(sendErr, fmt.Errorf("release account exists notice: %w", err))
+	}
+	return sendErr
 }
 
 func accountVerificationUnavailable(w http.ResponseWriter) {

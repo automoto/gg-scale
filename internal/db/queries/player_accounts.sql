@@ -115,6 +115,27 @@ WHERE id = sqlc.arg(id)
   AND email_verified_at IS NULL
   AND email_verification_code_hash = sqlc.arg(expected_code_hash)::bytea;
 
+-- name: StampPlayerAccountExistsNotice :execrows
+-- One "account exists" notice for each verified account in a cooldown. A
+-- signup with the address of a verified account mails its owner, so without
+-- it repeated signups flood the inbox. 0 rows: inside the cooldown.
+UPDATE player_accounts
+SET email_verification_last_sent_at = sqlc.arg(now)::timestamptz
+WHERE id = sqlc.arg(id)
+  AND email_verified_at IS NOT NULL
+  AND (email_verification_last_sent_at IS NULL
+       OR email_verification_last_sent_at <= sqlc.arg(sent_before)::timestamptz);
+
+-- name: ReleasePlayerAccountExistsNotice :exec
+-- Give back the notice slot when its mail failed, so the next signup tries
+-- again and answers like a new address. Before the stamp the value was empty
+-- or older than the cooldown, so empty gives each reader the same answer. A
+-- newer stamp is kept.
+UPDATE player_accounts
+SET email_verification_last_sent_at = NULL
+WHERE id = sqlc.arg(id)
+  AND email_verification_last_sent_at = sqlc.arg(stamped_at)::timestamptz;
+
 -- name: ReservePlayerAccountVerifyAttempt :one
 -- Atomic check-and-bump; returns 0 rows when already at the per-code cap.
 UPDATE player_accounts
