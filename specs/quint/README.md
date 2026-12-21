@@ -410,10 +410,11 @@ Fix (`BAN_FOLLOWS_ADDRESS`): the ban applies to a player that has the link,
 or whose proven email is the proven address of the account. Sign-in,
 refresh, external sign-in, the session verify of game servers, the relay and
 the matchmaker read the ban with that query, and the bump of the ban raises
-the epoch of the same players. The ban handler takes the account from the
-link, or, for a player with no link, from the verified player account of its
-proven address (`ban_account_id` of `GetPlayerForProject`). The player page
-shows the Ban button for such a player.
+the epoch of the same players. The ban handler acts on the account of the
+link and on the verified player account of the proven address, when that is
+another account (`address_account_id` of `GetPlayerForProject`,
+`playerBanAccounts`). The player page shows the Ban button for a player with
+no link that has such an account.
 
 Code before: `account_link_before` breaks `noLoginWithTheAddressWhileBanned`
 (a row of an old release). `account_link_old_ban`, the code after the fix of
@@ -488,14 +489,20 @@ mails each player account that is not disabled, also one with no password).
 The player in the game keeps its own password. The accept of an
 invite still gives the password that the person typed on the player
 website. `verifiedAccountHasAPassword` fails on purpose in the code as
-built: it shows the accounts with no password.
+built: it shows the accounts with no password. Migration 0070 clears the
+password of each player account that an older release made this way, when
+the account still has the copy of the hash of a game player with the same
+address, and ends its sessions on the player website. An account whose game
+player changed its password after the copy keeps the copy: no row records
+it.
 
 Code before: `account_link_before_verify` breaks
 `accountPasswordIsNeverAGamePassword`.
 
 Tests: `TestAccountLink_the_password_typed_in_a_game_should_not_open_the_player_website`,
 `TestAccountLink_a_player_account_that_a_game_verify_makes_should_have_no_password`,
-`TestAccountLink_a_player_account_that_a_game_verify_makes_should_get_a_password_from_the_reset_mail`.
+`TestAccountLink_a_player_account_that_a_game_verify_makes_should_get_a_password_from_the_reset_mail`,
+`TestCopiedGamePasswords_should_clear_only_the_copy_of_the_hash_of_a_game_player`.
 
 ### 19. The accept of an invite can lose the password of its form
 
@@ -589,10 +596,13 @@ and finds no violation of these properties in the current code:
 - `account_link.qnt` has one address and one player account. A player that
   has a link and a password can prove a second address
   (`ChangePlayerProvenEmail` has no guard on the link).
-  `attachVerifiedAccount` then returns at the link: it takes no lock and
-  reads no ban for the account of the second address. The ban check of
-  sign-in then reads both accounts, but the Ban and Lift buttons of the
-  player page act on the account of the link only.
+  `attachVerifiedAccount` then makes no link, but it locks the account of
+  the second address and reads its ban, and the Ban and Lift buttons of the
+  player page act on both accounts. The model does not check that case;
+  integration tests do:
+  `TestAccountLink_a_linked_player_should_get_403_when_it_proves_the_address_of_a_banned_account`,
+  `TestAccountLink_a_ban_of_a_player_with_two_accounts_should_stop_the_player_of_the_second_account`,
+  `TestAccountLink_a_lift_for_a_player_with_two_accounts_should_lift_the_ban_of_the_second_account`.
 - In `account_link.qnt` the bump of a ban is one step: it takes its rows when
   none of them is locked. Postgres takes them from the snapshot of the
   statement. With the account lock of the ban, no row starts to match while

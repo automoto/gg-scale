@@ -152,8 +152,10 @@
 // same game (the email unique index of project_players refuses the second
 // player). With a second address, a player that has a link and a password
 // can prove another address (ChangePlayerProvenEmail has no guard on the
-// link). attachVerifiedAccount then returns at the link: no claim, no lock
-// and no ban read for the account of the other address.
+// link). attachVerifiedAccount then makes no claim and no link, but it locks
+// the account of the other address and reads its ban; a ban of the player
+// then acts on both accounts (playerBanAccounts). Integration tests cover
+// that case.
 //
 // Also not in the model: the sign-up with Google on the player website
 // (ssoSignUp). It makes a verified row with no password in one INSERT, only
@@ -534,13 +536,40 @@ module account_link {
   }
 
   // attachVerifiedAccount, GetPlayerLinkedAccountID: a player that has a
-  // link keeps it, and the function returns.
+  // link keeps it. With LINK_ONLY_NEW_ACCOUNT it then reads the ban of the
+  // account of the address (attachLinkedBanCheck). Before, the function
+  // returned.
   action attachReadLink(g: int): bool = {
     val t = verifies.get(g)
+    val after =
+      if (not(t.player.linked)) "linkRead"
+      else if (LINK_ONLY_NEW_ACCOUNT) "linkedLock"
+      else "attached"
     all {
       t.pc == "written",
-      verifies' = verifies.set(g, { ...t, pc: if (t.player.linked) "attached" else "linkRead" }),
+      verifies' = verifies.set(g, { ...t, pc: after }),
       rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
+    }
+  }
+
+  // attachVerifiedAccount with LINK_ONLY_NEW_ACCOUNT, refuseBannedAddress: a
+  // player that has a link locks the verified account of the address
+  // (FindVerifiedAccountIDByEmail, LockPlayerAccount) and reads its ban
+  // (IsAccountBannedInTenant). A ban fails the verify (errPlayerBanned, 403),
+  // and the transaction rolls back. In the model the player has one address,
+  // so that account is the account of the link. The lock waits for a ban, an
+  // accept or a claim that holds the row. One step for the lock and the read:
+  // a ban that takes the lock commits before the read or after this request.
+  action attachLinkedBanCheck(g: int): bool = {
+    val t = verifies.get(g)
+    all {
+      LINK_ONLY_NEW_ACCOUNT,
+      t.pc == "linkedLock",
+      locks.account == NO_TX or locks.account == g,
+      verifies' = verifies.set(g, if (rows.banned) idleVerify else { ...t, pc: "attached" }),
+      locks' = if (rows.banned) release(locks, g) else { ...locks, account: g },
+      seen' = { ...seen, banRefusedVerify: seen.banRefusedVerify or rows.banned },
+      rows' = rows, accept' = accept, ban' = ban, tokens' = tokens, web' = web,
     }
   }
 
@@ -633,7 +662,7 @@ module account_link {
 
   // authVerify: the audit row, ReserveTenantPlayerSlot (no session), and the
   // commit. Before LINK_ONLY_NEW_ACCOUNT no statement of the request read the
-  // ban. With it, attachBanCheck is the only one.
+  // ban. With it, attachBanCheck and attachLinkedBanCheck read it.
   action verifyCommit(g: int): bool = {
     val t = verifies.get(g)
     val stamp = banStamp(rows.banned, t.banAtStart)
@@ -1029,7 +1058,7 @@ module account_link {
         mint(g), anonymous(g), login(g),
         verifyCredentials(g), verifyDelete(g), verifyWrite(g),
         attachReadLink(g), attachReadPassword(g), attachClaim(g), attachFind(g), attachBind(g),
-        attachBanCheck(g), verifyCommit(g), verifyAbort(g),
+        attachBanCheck(g), attachLinkedBanCheck(g), verifyCommit(g), verifyAbort(g),
         acceptLookup(g),
       }
     },
