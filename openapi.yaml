@@ -6080,7 +6080,7 @@ paths:
       tags:
         - Player Profiles
     patch:
-      description: "Setting display_name requires a linked GG Scale account; an empty string clears it. A new email changes nothing at once: a verification code goes to the new address (202), and the profile keeps the current email until POST /v1/auth/verify gets that code with X-Session-Token and the current password. The player must have a password (409 if not), and an email another player has is a 409."
+      description: "Setting display_name requires a linked GG Scale account; an empty string clears it. A new email changes nothing at once: a verification code goes to the new address (202), and the profile keeps the current email until POST /v1/auth/verify gets that code with X-Session-Token and the current password. The player must have a password (409 if not), and an email another player has is a 409. A request that has an email counts against the hourly limit of code mails for the source address, together with signup, email link, password reset and verify resend. Over that limit the answer is 429 with Retry-After in seconds."
       operationId: patchProfile
       requestBody:
         content:

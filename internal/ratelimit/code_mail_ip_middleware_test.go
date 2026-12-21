@@ -118,3 +118,77 @@ func TestCodeMailIPLimiter_should_answer_with_the_auth_429_and_count_the_code_ma
 ggscale_ratelimit_ip_throttled_total{route_class="code_mail"} 1
 `), "ggscale_ratelimit_ip_throttled_total"))
 }
+
+func TestAllowCodeMail_should_share_one_bucket_with_the_middleware(t *testing.T) {
+	// Arrange
+	store := memory.New()
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	lim := ratelimit.NewCacheLimiter(store)
+	key := publishableKey(7, tenant.Tier0)
+	ctx := tenant.WithAPIKey(context.Background(), key)
+	h := ratelimit.NewCodeMailIPLimiter(lim, 2, nil, prometheus.NewRegistry())(nopHandler())
+
+	// Act
+	first := statuses(h, tokenReq("203.0.113.7:50000", key))
+	second, err := ratelimit.AllowCodeMail(ctx, lim, 2, "203.0.113.7")
+	third := statuses(h, tokenReq("203.0.113.7:50001", key))
+	fourth, _ := ratelimit.AllowCodeMail(ctx, lim, 2, "203.0.113.7")
+
+	// Assert
+	assert.NoError(t, err)
+	assert.Equal(t, []any{[]int{http.StatusOK}, true, []int{http.StatusTooManyRequests}, false},
+		[]any{first, second.Allowed, third, fourth.Allowed})
+}
+
+func TestAllowCodeMail_should_take_no_token(t *testing.T) {
+	tests := []struct {
+		name       string
+		key        tenant.APIKey
+		maxPerHour int
+	}{
+		{"for_a_secret_key", secretKey, 1},
+		{"when_the_setting_is_zero", publishableKey(7, tenant.Tier0), 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lim := &captureLimiter{decision: ratelimit.Decision{Allowed: false, RetryAfter: time.Minute}}
+
+			decision, err := ratelimit.AllowCodeMail(tenant.WithAPIKey(context.Background(), tc.key), lim, tc.maxPerHour, "203.0.113.7")
+
+			assert.Equal(t, []any{true, nil, 0}, []any{decision.Allowed, err, len(lim.keys)})
+		})
+	}
+}
+
+func TestAllowCodeMail_should_return_an_error_without_an_api_key(t *testing.T) {
+	lim := &captureLimiter{decision: ratelimit.Decision{Allowed: true}}
+
+	decision, err := ratelimit.AllowCodeMail(context.Background(), lim, 1, "203.0.113.7")
+
+	assert.Equal(t, []any{false, true, 0}, []any{decision.Allowed, err != nil, len(lim.keys)})
+}
+
+func TestAllowCodeMail_should_use_one_bucket_for_each_address_group(t *testing.T) {
+	tests := []struct {
+		name string
+		ips  []string
+		want []string
+	}{
+		{"one_ipv6_64", []string{"2001:db8:1:2::1", "2001:db8:1:2:ffff::9"},
+			[]string{"ratelimit:ip:code_mail:2001:db8:1:2::/64", "ratelimit:ip:code_mail:2001:db8:1:2::/64"}},
+		// No address is not a pass: such requests share one bucket.
+		{"no_address", []string{"", ""}, []string{"ratelimit:ip:code_mail:", "ratelimit:ip:code_mail:"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lim := &captureLimiter{decision: ratelimit.Decision{Allowed: true}}
+			ctx := tenant.WithAPIKey(context.Background(), publishableKey(7, tenant.Tier0))
+
+			for _, ip := range tc.ips {
+				_, _ = ratelimit.AllowCodeMail(ctx, lim, 1, ip)
+			}
+
+			assert.Equal(t, tc.want, lim.keys)
+		})
+	}
+}

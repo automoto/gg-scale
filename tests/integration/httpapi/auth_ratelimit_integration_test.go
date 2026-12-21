@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -249,9 +250,14 @@ func newCodeMailServer(t *testing.T, c *cluster, maxPerHour int) (*httptest.Serv
 	})
 }
 
-// codeMailOps are the four operations that can mail a code. Each sends an
-// empty body, so no mail goes out and only a limiter can answer 429.
+// codeMailOps are the operations that can mail a code. Each sends a request
+// that mails nothing, so only a limiter can answer 429. An empty profile
+// change has no email and takes no token, so that one has an email: with the
+// session of a player that has no password, the answer is 409.
 var codeMailOps = map[string]func(t *testing.T, srvURL, apiKey, session string) int{
+	"profile_email": func(t *testing.T, srvURL, apiKey, session string) int {
+		return patchEmail(t, srvURL, apiKey, session, "new@example.com")
+	},
 	"signup": func(t *testing.T, srvURL, apiKey, _ string) int {
 		resp, _ := doJSON(t, http.MethodPost, srvURL+"/v1/auth/signup", apiKey, map[string]string{})
 		return resp.StatusCode
@@ -309,7 +315,7 @@ func TestAuthCodeMail_should_not_refuse_a_login_from_an_address_over_the_limit(t
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(body))
 }
 
-func TestAuthCodeMail_should_share_one_bucket_between_the_four_operations(t *testing.T) {
+func TestAuthCodeMail_should_share_one_bucket_between_the_operations_that_can_mail_a_code(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "code-mail-shared")
 	// Each operation is refused after another operation used the one token.
@@ -318,6 +324,8 @@ func TestAuthCodeMail_should_share_one_bucket_between_the_four_operations(t *tes
 		{"signup", "password_reset"},
 		{"signup", "verify_resend"},
 		{"signup", "link"},
+		{"signup", "profile_email"},
+		{"profile_email", "signup"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.second+"_after_"+tc.first, func(t *testing.T) {
@@ -347,4 +355,100 @@ func TestAuthCodeMail_should_not_limit_a_secret_key(t *testing.T) {
 
 	// Assert
 	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted}, []int{first, second})
+}
+
+// passwordPlayers makes n players that have a password and returns their
+// sessions. It uses its own server, which has no code-mail limit, so the
+// setup takes no token from the server of the test.
+func passwordPlayers(t *testing.T, c *cluster, apiKey string, n int) []string {
+	t.Helper()
+	srv, rec := newFullStackServer(t, c)
+	sessions := make([]string, 0, n)
+	for i := range n {
+		email := fmt.Sprintf("player-%d@example.com", i)
+		sessions = append(sessions, signupVerifiedPlayer(t, srv.URL, apiKey, rec, email, "some-password-1").AccessToken)
+	}
+	return sessions
+}
+
+func TestAuthCodeMail_should_refuse_a_profile_email_change_over_the_limit_and_mail_nothing_for_it(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "code-mail-profile")
+	players := passwordPlayers(t, c, "code-mail-profile", 3)
+	srv, rec := newCodeMailServer(t, c, 2)
+	first := patchEmail(t, srv.URL, "code-mail-profile", players[0], "new-0@example.com")
+	second := patchEmail(t, srv.URL, "code-mail-profile", players[1], "new-1@example.com")
+
+	// Act
+	third := patchEmail(t, srv.URL, "code-mail-profile", players[2], "new-2@example.com")
+
+	// Assert
+	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted, http.StatusTooManyRequests, 2},
+		[]int{first, second, third, len(rec.Sent)})
+}
+
+func TestAuthCodeMail_should_not_count_a_profile_change_that_has_no_email(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "code-mail-name")
+	srv, rec := newCodeMailServer(t, c, 1)
+	session, playerID := anonymousLoginWithID(t, srv.URL, "code-mail-name")
+	linkPlayerAccount(t, c, playerID)
+	first, _ := patchDisplayName(t, srv.URL, "code-mail-name", session, "Nova Fox")
+	second, _ := patchDisplayName(t, srv.URL, "code-mail-name", session, "Nova Wolf")
+
+	// Act
+	signup := signupStatus(t, srv.URL, "code-mail-name", "one@example.com")
+
+	// Assert
+	assert.Equal(t, []int{http.StatusNoContent, http.StatusNoContent, http.StatusAccepted, 1},
+		[]int{first.StatusCode, second.StatusCode, signup, len(rec.Sent)})
+}
+
+func TestAuthCodeMail_should_count_a_profile_email_change_in_the_bucket_of_signup(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "code-mail-both")
+	players := passwordPlayers(t, c, "code-mail-both", 1)
+	srv, _ := newCodeMailServer(t, c, 2)
+	signup := signupStatus(t, srv.URL, "code-mail-both", "one@example.com")
+	change := patchEmail(t, srv.URL, "code-mail-both", players[0], "new@example.com")
+
+	// Act
+	last := signupStatus(t, srv.URL, "code-mail-both", "two@example.com")
+
+	// Assert
+	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted, http.StatusTooManyRequests},
+		[]int{signup, change, last})
+}
+
+func TestAuthCodeMail_should_not_limit_a_profile_email_change_when_the_setting_is_zero(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "code-mail-zero")
+	players := passwordPlayers(t, c, "code-mail-zero", 2)
+	srv, rec := newCodeMailServer(t, c, 0)
+	first := patchEmail(t, srv.URL, "code-mail-zero", players[0], "new-0@example.com")
+
+	// Act
+	second := patchEmail(t, srv.URL, "code-mail-zero", players[1], "new-1@example.com")
+
+	// Assert
+	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted, 2}, []int{first, second, len(rec.Sent)})
+}
+
+func TestAuthCodeMail_should_not_limit_a_profile_email_change_with_a_secret_key(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "code-mail-profile-secret")
+	srv, _ := newCodeMailServer(t, c, 1)
+	session := anonymousLogin(t, srv.URL, "code-mail-profile-secret")
+	first := codeMailOps["profile_email"](t, srv.URL, "code-mail-profile-secret", session)
+
+	// Act
+	second := codeMailOps["profile_email"](t, srv.URL, "code-mail-profile-secret", session)
+
+	// Assert: 409, because the player has no password.
+	assert.Equal(t, []int{http.StatusConflict, http.StatusConflict}, []int{first, second})
 }

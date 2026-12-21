@@ -93,8 +93,8 @@ type Deps struct {
 	// for the token auth routes; nil uses ratelimit.TokenIPLimitsForTier.
 	TokenIPLimits func(tenant.Tier) ratelimit.Limits
 	// CodeMailIPMaxPerHour limits the requests that can mail a code (signup,
-	// email link, password reset request, verify resend) for each source
-	// address. 0 means no limit.
+	// email link, password reset request, verify resend, an email change in
+	// a profile) for each source address. 0 means no limit.
 	CodeMailIPMaxPerHour int
 	// AnonymousIPLimits is the bucket of anonymous sign-in for each tenant
 	// and source address, on top of the token limiter. A rate of 0 means no
@@ -499,9 +499,10 @@ func NewRouter(d Deps) http.Handler {
 				// keys — see ratelimit.NewTokenIPLimiter for the threat
 				// model and the secret-key exemption.
 				authIPLimit := ratelimit.NewIPLimiter(d.Limiter, ratelimit.AuthIPRate, ratelimit.AuthIPBurst, d.ProxyTrust, reg)
-				// The four operations that can mail a code share one hourly
-				// bucket for each source address, after the caps that they
-				// have for other reasons.
+				// The four operations where each request can mail a code
+				// share one hourly bucket for each source address, after the
+				// caps that they have for other reasons. An email change in
+				// a profile takes from the same bucket in its handler.
 				codeMailLimit := ratelimit.NewCodeMailIPLimiter(d.Limiter, d.CodeMailIPMaxPerHour, d.ProxyTrust, reg)
 				r.Group(func(r chi.Router) {
 					r.Use(authIPLimit)

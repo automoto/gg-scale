@@ -363,8 +363,8 @@ type Config struct {
 	PlayerDeleteGracePeriod time.Duration `env:"PLAYER_DELETE_GRACE_PERIOD" envDefault:"720h"`
 	// AuthCodeMailIPMaxPerHour limits, for each source address, the game API
 	// requests that can mail a code: signup, email link, password reset
-	// request and verify resend, for all games together. A request with a
-	// secret key does not count. 0 is no limit.
+	// request, verify resend and an email change in a profile, for all games
+	// together. A request with a secret key does not count. 0 is no limit.
 	AuthCodeMailIPMaxPerHour int `env:"AUTH_CODE_MAIL_IP_MAX_PER_HOUR" envDefault:"60"`
 	// AuthAnonymousIPPerMinute / AuthAnonymousIPBurst limit anonymous sign-in
 	// for each tenant and source address, on top of the limit of the other
