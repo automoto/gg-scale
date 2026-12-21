@@ -179,7 +179,6 @@ func changeEmailAndVerify(t *testing.T, g linkGame, email, password string) []st
 // studio gets one code for the address of that person typed. The game client
 // must not get a session that reads the friend list of that account.
 func TestAccountLink_a_code_typed_in_a_game_should_not_open_an_account_that_exists(t *testing.T) {
-	t.Skip("known gap: a verify in a game links its player to the player account that the address had before, so the game client reads the friend list of that account. See specs/quint/README.md.")
 	flows := map[string]linkFlow{
 		"sign_up":      signUpAndVerify,
 		"link_email":   linkAndVerify,
@@ -277,7 +276,6 @@ func holdTenantRow(t *testing.T, c *cluster, tenantID int64) pgx.Tx {
 // new address. The second request waits for the account row that the first
 // request inserted. It must not link its player to that account.
 func TestAccountLink_two_verifies_at_the_same_time_should_not_share_one_new_account(t *testing.T) {
-	t.Skip("known gap: the second of two verifies of one new address links its player to the account that the first one made. See specs/quint/README.md.")
 	c := startCluster(t)
 	firstTenant, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "first-studio")
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "second-studio")
@@ -352,7 +350,6 @@ func playersUnderBan(t *testing.T, c *cluster, tenantID, firstPlayer int64, emai
 // person then proves the address in another game of the tenant. The tenant
 // must get no other player with that address or with the link to that account.
 func TestAccountLink_a_banned_person_should_get_no_other_player_of_the_tenant(t *testing.T) {
-	t.Skip("known gap: verify reads no ban, so a banned person proves the address in another game of the tenant and gets a player with the link to the banned account. See specs/quint/README.md.")
 	flows := map[string]linkFlow{
 		"sign_up":    signUpAndVerify,
 		"link_email": linkAndVerify,
@@ -455,7 +452,6 @@ func TestAccountLink_a_ban_that_arrives_during_an_invite_accept_should_stop_the_
 // that time a verify in the second game commits a link for a player that has
 // a session. After the ban, that session must get no answer.
 func TestAccountLink_a_ban_should_end_the_session_of_a_player_that_got_its_link_while_the_ban_ran(t *testing.T) {
-	t.Skip("known gap: the ban raises the session epoch of the players that have the link when its statement starts, so a link that commits while the ban runs keeps its session. See specs/quint/README.md.")
 	c := startCluster(t)
 	tenantID, firstProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "first-game")
 	seedProjectWithAPIKey(t, c, tenantID, "second-game")
@@ -520,7 +516,6 @@ func TestAccountLink_a_ban_should_stop_each_player_of_the_tenant_that_has_the_ad
 // and then waits for the row at its second statement. The game verify
 // commits, and the website verify continues.
 func TestAccountLink_a_website_verify_should_give_no_session_after_a_game_verify_claimed_the_row(t *testing.T) {
-	t.Skip("known gap: the verify of the player website reads the code of the row and then marks the row with no guard, so it gives a session for a row that a game verify claimed between the two statements. See specs/quint/README.md.")
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "some-game")
 	srv, rec := newControlPanelAndPlayerServer(t, c)

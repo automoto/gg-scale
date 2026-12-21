@@ -161,7 +161,11 @@ SET email_verification_lifetime_attempts = 0,
     email_verification_locked_until      = NULL
 WHERE id = sqlc.arg(id);
 
--- name: MarkPlayerAccountVerified :exec
+-- name: MarkPlayerAccountVerified :execrows
+-- Only a row that nobody verified. The caller read the code of the row in an
+-- earlier statement, and a verify in a game can claim the row between that
+-- read and this write. Zero rows means that the row is verified already: the
+-- caller must not give a session for it.
 UPDATE player_accounts
 SET email_verified_at            = now(),
     email_verification_code_hash = NULL,
@@ -169,7 +173,8 @@ SET email_verified_at            = now(),
     email_verification_expires_at = NULL,
     email_verification_attempts  = 0,
     updated_at                   = now()
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id)
+  AND email_verified_at IS NULL;
 
 -- name: CreatePlayerAccountPasswordReset :exec
 INSERT INTO player_account_password_resets (player_account_id, token_hash, expires_at)

@@ -943,7 +943,15 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 			bad = true
 			return nil
 		}
-		return q.MarkPlayerAccountVerified(ctx, accountID)
+		rows, merr := q.MarkPlayerAccountVerified(ctx, accountID)
+		if merr != nil {
+			return merr
+		}
+		if rows == 0 {
+			// A verify in a game claimed the row after the read above.
+			return errAlreadyVerified
+		}
+		return nil
 	})
 	if err != nil {
 		return err

@@ -623,7 +623,7 @@ func (q *Queries) LockPlayerAccountVerification(ctx context.Context, arg LockPla
 	return err
 }
 
-const markPlayerAccountVerified = `-- name: MarkPlayerAccountVerified :exec
+const markPlayerAccountVerified = `-- name: MarkPlayerAccountVerified :execrows
 UPDATE player_accounts
 SET email_verified_at            = now(),
     email_verification_code_hash = NULL,
@@ -632,11 +632,19 @@ SET email_verified_at            = now(),
     email_verification_attempts  = 0,
     updated_at                   = now()
 WHERE id = $1
+  AND email_verified_at IS NULL
 `
 
-func (q *Queries) MarkPlayerAccountVerified(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, markPlayerAccountVerified, id)
-	return err
+// Only a row that nobody verified. The caller read the code of the row in an
+// earlier statement, and a verify in a game can claim the row between that
+// read and this write. Zero rows means that the row is verified already: the
+// caller must not give a session for it.
+func (q *Queries) MarkPlayerAccountVerified(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, markPlayerAccountVerified, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const peekPlayerAccountPasswordReset = `-- name: PeekPlayerAccountPasswordReset :one
