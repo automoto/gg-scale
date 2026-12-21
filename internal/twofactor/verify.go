@@ -40,6 +40,10 @@ type Store interface {
 	ReserveAttempt(ctx context.Context) error
 	// ResetAttempts clears the attempt counter and any lockout.
 	ResetAttempts(ctx context.Context) error
+	// ClearEndedLock clears the attempt counter and the lockout only when
+	// the stored lockout ended at or before now. Requests that read the same
+	// ended lockout then share one attempt budget.
+	ClearEndedLock(ctx context.Context, now time.Time) error
 	// SetLastUsedStep advances the replay guard to step; rows==0 means the
 	// step was already consumed (a replay), which is the atomic, race-free
 	// arbiter of code reuse.
@@ -70,8 +74,10 @@ func Verify(ctx context.Context, cipher *Cipher, s Store, code string, now time.
 		if now.Before(cred.LockedUntil) {
 			return "", ErrLocked
 		}
-		// Lockout has lapsed: clear it so the attempt budget starts fresh.
-		if err := s.ResetAttempts(ctx); err != nil {
+		// The lockout has ended, so the attempt budget starts again. The
+		// store clears it only while that lockout is still stored: a second
+		// request that read the same row cannot clear the attempts made since.
+		if err := s.ClearEndedLock(ctx, now); err != nil {
 			return "", err
 		}
 	}

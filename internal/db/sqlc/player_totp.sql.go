@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearEndedPlayerAccountTOTPLock = `-- name: ClearEndedPlayerAccountTOTPLock :exec
+UPDATE player_account_totp
+SET attempts = 0,
+    locked_until = NULL
+WHERE player_account_id = $1
+  AND locked_until <= $2::timestamptz
+`
+
+type ClearEndedPlayerAccountTOTPLockParams struct {
+	PlayerAccountID pgtype.UUID
+	Now             pgtype.Timestamptz
+}
+
+func (q *Queries) ClearEndedPlayerAccountTOTPLock(ctx context.Context, arg ClearEndedPlayerAccountTOTPLockParams) error {
+	_, err := q.db.Exec(ctx, clearEndedPlayerAccountTOTPLock, arg.PlayerAccountID, arg.Now)
+	return err
+}
+
 const confirmPlayerAccountTOTP = `-- name: ConfirmPlayerAccountTOTP :execrows
 UPDATE player_account_totp
 SET confirmed_at = now(),

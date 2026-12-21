@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -247,6 +248,15 @@ func (s accountTOTPStore) ReserveAttempt(ctx context.Context) error {
 
 func (s accountTOTPStore) ResetAttempts(ctx context.Context) error {
 	return s.h.resetAccountTOTPAttempts(ctx, s.accountID)
+}
+
+func (s accountTOTPStore) ClearEndedLock(ctx context.Context, now time.Time) error {
+	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ClearEndedPlayerAccountTOTPLock(ctx, sqlcgen.ClearEndedPlayerAccountTOTPLockParams{
+			PlayerAccountID: s.accountID,
+			Now:             pgtype.Timestamptz{Time: now, Valid: true},
+		})
+	})
 }
 
 func (s accountTOTPStore) SetLastUsedStep(ctx context.Context, step int64) (int64, error) {

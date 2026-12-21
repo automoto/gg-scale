@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -279,6 +280,15 @@ func (s controlPanelTOTPStore) ReserveAttempt(ctx context.Context) error {
 
 func (s controlPanelTOTPStore) ResetAttempts(ctx context.Context) error {
 	return s.h.resetTOTPAttempts(ctx, s.userID)
+}
+
+func (s controlPanelTOTPStore) ClearEndedLock(ctx context.Context, now time.Time) error {
+	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ClearEndedControlPanelTOTPLock(ctx, sqlcgen.ClearEndedControlPanelTOTPLockParams{
+			ControlPanelUserID: s.userID,
+			Now:                pgtype.Timestamptz{Time: now, Valid: true},
+		})
+	})
 }
 
 func (s controlPanelTOTPStore) SetLastUsedStep(ctx context.Context, step int64) (int64, error) {

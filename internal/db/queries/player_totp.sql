@@ -49,6 +49,13 @@ SET attempts = 0,
     locked_until = NULL
 WHERE player_account_id = sqlc.arg(player_account_id);
 
+-- name: ClearEndedPlayerAccountTOTPLock :exec
+UPDATE player_account_totp
+SET attempts = 0,
+    locked_until = NULL
+WHERE player_account_id = sqlc.arg(player_account_id)
+  AND locked_until <= sqlc.arg(now)::timestamptz;
+
 -- name: SetPlayerAccountTOTPLastUsedStep :execrows
 UPDATE player_account_totp
 SET last_used_step = sqlc.arg(last_used_step)::bigint

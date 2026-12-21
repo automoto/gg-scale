@@ -55,6 +55,16 @@ SET attempts = 0,
     locked_until = NULL
 WHERE control_panel_user_id = sqlc.arg(control_panel_user_id);
 
+-- name: ClearEndedControlPanelTOTPLock :exec
+-- A lock that has ended restarts the attempt budget. The guard in the WHERE
+-- lets only one of the requests that read the same ended lock clear it. The
+-- others match no row, so they cannot clear the attempts made after it.
+UPDATE control_panel_user_totp
+SET attempts = 0,
+    locked_until = NULL
+WHERE control_panel_user_id = sqlc.arg(control_panel_user_id)
+  AND locked_until <= sqlc.arg(now)::timestamptz;
+
 -- name: SetControlPanelTOTPLastUsedStep :execrows
 -- The monotonic guard in the WHERE makes replay detection atomic: 0 rows
 -- means another request already consumed this timestep.
