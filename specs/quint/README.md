@@ -20,6 +20,7 @@ is a small model to start from.
 | `credential_budget.qnt` | `internal/tenant/middleware.go`, `cache.go`, `internal/ratelimit/badkey.go`, `internal/httpapi/realtime_ticket.go` | The budget of one source address for API keys and realtime tickets that do not exist, with requests at the same time. |
 | `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
 | `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
+| `email_code_attempts.qnt` | `internal/controlpanel/verify.go`, `internal/players/account.go`, `internal/httpapi/auth.go`, `auth_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `player_accounts.sql`, `email_challenges.sql`, `auth.sql` | The attempt counters of one email code (control panel, player website, game API, password reset), with requests at the same time, the end of a lock and a request for a new code. |
 
 ## Run
 
@@ -322,6 +323,39 @@ once, also the token of the caller, and the sweep closes open connections.
 Test: `TestChangePassword_full_flow` (integration). Before the fix, the
 access token of the caller still answered 200 after the change.
 
+### 12. Fixed: two requests at the same time used more attempts of an email code than the code has
+
+The verify of an email code on the control panel and on the player website
+read the counters of the row with a plain read, compared the typed code in
+Go, and then wrote the counters. A second request could read the same
+counters in between. Three orders broke the rule of the model:
+
+- Two verify requests with wrong guesses read one count, so the server
+  compared one code more times than its attempts (`comparesPerCodeBounded`
+  fails for `email_code_attempts_before`).
+- A verify request that read the row while a lock was in force wrote the
+  clear of the count after the lock ended, so the guesses of the lock period
+  did not count toward the lifetime limit (`comparesPerPeriodBounded` fails
+  for `email_code_attempts_before`).
+- Two requests for a new code read one cooldown and each mailed a code
+  (`newCodeWaitsForCooldown` fails for `email_code_attempts_before`).
+
+Fix (`VERIFY_IN_ONE_TRANSACTION`, `READ_LOCKS_ROW`): each verify request and
+each request for a new code runs in one transaction from its first read to
+its last write. The first read (`GetControlPanelUserVerificationState`,
+`GetPlayerAccountVerificationState`) locks the row with
+`FOR NO KEY UPDATE`, so a second request waits until the first one commits
+and then reads its counters. The mail goes out after the commit.
+`email_code_attempts_before` and `email_code_attempts_player_account_before`
+are the code before the fix.
+
+Tests (integration, for the control panel and for the player website):
+`Test{ControlPanel,PlayerAccount}Verify_should_compare_one_code_no_more_times_than_its_attempts`,
+`..._should_keep_the_lifetime_limit_when_a_lock_ends`,
+`..._should_mail_one_code_for_two_requests_at_the_same_time`. Before the fix
+they failed with 6 compares for a code with 5 attempts, 38 compares for a
+lifetime limit of 20, and 2 mails for two requests.
+
 ## Design decisions that the models record
 
 - An established connection is never dropped to repair the count, so after a
@@ -338,6 +372,11 @@ access token of the caller still answered 200 after the change.
 TLC visits every reachable state of each model (up to 1.5 million states)
 and finds no violation of these properties in the current code:
 
+- Email codes: on the control panel and on the player website, two
+  requests at the same time never compare one code more times than its
+  attempts, the lifetime limit holds when a lock ends, and two requests
+  for a new code mail one code (`email_code_attempts_current`,
+  `email_code_attempts_player_account_current`).
 - Connection cap: with no store fault, the region never admits more than the
   ceiling; `localGrantValidity` always ends before the store lease
   (`leaseCoversLocalGrant`, once finding 1 is fixed); emergency admissions
