@@ -214,7 +214,10 @@ In the same pull request as the Go change:
 1. Remove the `t.Skip` line from the test. The test must pass.
 2. Set the flag of the fix to `true` in the `_current` module.
 3. Change the line in `check.sh` from `violation` to `ok`.
-4. Move the finding in `README.md` to the properties that hold.
+4. Keep the code before the fix: a module with the flag `false`, for example
+   `<name>_before`, and its `violation` line in `check.sh`.
+5. In `README.md`, mark the finding as fixed and say how. Add the property
+   to the properties that hold.
 
 ## Keep the models correct
 

@@ -23,7 +23,8 @@
 // change of the sign-in methods.
 //
 // Writers of attempts, locked_until and last_used_step of a confirmed row:
-// the Reserve, Reset and SetLastUsedStep statements. They are in the model.
+// the Reserve, Reset, ClearEnded, Release and SetLastUsedStep statements.
+// They are in the model.
 // Left out: the Upsert and Confirm statements write only a row that is not
 // confirmed. The Delete statement (disable) and the delete of the account
 // remove the row, and disable needs a correct code first.
@@ -52,6 +53,14 @@ module two_factor_lock {
   const REPLAY: bool
   // The rule lets a correct code clear the count of wrong codes.
   const PASS_CLEARS: bool
+  // At the end of a lock, s.ClearEndedLock clears the count only while the
+  // ended lock is still stored. false: s.ResetAttempts clears it with no
+  // condition.
+  const CLEAR_ONLY_ENDED_LOCK: bool
+  // A code that was used before gives back only the attempt of its own
+  // request (s.ReleaseAttempt). false: s.ResetAttempts clears the full count
+  // and the lock.
+  const RELEASE_OWN_ATTEMPT: bool
 
   pure val SLOTS = 1.to(REQUESTS)
   // locked_until IS NULL, and "no code was used".
@@ -147,16 +156,22 @@ module two_factor_lock {
     }
   }
 
-  // Verify in internal/twofactor/verify.go, s.ResetAttempts after a lock
-  // that has ended (ResetControlPanelTOTPAttempts,
-  // ResetPlayerAccountTOTPAttempts). The
-  // UPDATE has no condition on the row that it finds.
+  // Verify in internal/twofactor/verify.go, s.ClearEndedLock after a lock
+  // that has ended (ClearEndedControlPanelTOTPLock,
+  // ClearEndedPlayerAccountTOTPLock). The UPDATE has locked_until <= now in
+  // its WHERE clause, with the time that the handler gave to Verify. A
+  // request that read the same ended lock after another request cleared it
+  // matches no row. With CLEAR_ONLY_ENDED_LOCK = false, the step is
+  // s.ResetAttempts (ResetControlPanelTOTPAttempts,
+  // ResetPlayerAccountTOTPAttempts): the UPDATE has no condition on the row
+  // that it finds.
   action resetEnded(i: int): bool = {
     val r = reqs.get(i)
+    val clears = not(CLEAR_ONLY_ENDED_LOCK) or (lockedUntil != NONE and lockedUntil <= r.now0)
     all {
       r.pc == "reset",
-      attempts' = 0,
-      lockedUntil' = NONE,
+      attempts' = if (clears) 0 else attempts,
+      lockedUntil' = if (clears) NONE else lockedUntil,
       reqs' = disturb(reqs, i).set(i, { ...r, pc: "reserve" }),
       lastStep' = lastStep, now' = now,
       periodGuesses' = periodGuesses, lockEnd' = lockEnd, overrun' = overrun,
@@ -209,19 +224,24 @@ module two_factor_lock {
     }
   }
 
-  // verifyTOTP in internal/twofactor/verify.go, s.ResetAttempts after a
-  // correct code, and after a code that was used before ("release the
-  // reserved attempt"). It is the UPDATE of resetEnded: it clears the full
-  // count and the lock.
+  // verifyTOTP in internal/twofactor/verify.go. After a correct code,
+  // s.ResetAttempts (ResetControlPanelTOTPAttempts,
+  // ResetPlayerAccountTOTPAttempts) clears the full count and the lock. After
+  // a code that was used before, s.ReleaseAttempt
+  // (ReleaseControlPanelTOTPAttempt, ReleasePlayerAccountTOTPAttempt) sets
+  // attempts to attempts - 1 and not below 0, and clears the lock only when
+  // the count is at MAX_ATTEMPTS. With RELEASE_OWN_ATTEMPT = false, the used
+  // code also does s.ResetAttempts.
   action resetAfterCode(i: int): bool = {
     val r = reqs.get(i)
     val pass = r.pc == "passReset"
+    val release = not(pass) and RELEASE_OWN_ATTEMPT
     val cleared = pass and PASS_CLEARS
     val ownLockRuns = r.ownLock != NONE and lockEnd == r.ownLock
     all {
       r.pc == "passReset" or r.pc == "replayReset",
-      attempts' = 0,
-      lockedUntil' = NONE,
+      attempts' = if (release and attempts > 0) attempts - 1 else 0,
+      lockedUntil' = if (release and attempts != MAX_ATTEMPTS) lockedUntil else NONE,
       reqs' = disturb(reqs, i).set(i, idle),
       periodGuesses' = if (cleared) 0 else periodGuesses,
       lockEnd' = if (cleared or ownLockRuns) NONE else lockEnd,
@@ -289,49 +309,77 @@ module two_factor_lock {
 // The Go code as it is: two open requests, and the owner.
 module two_factor_lock_current {
   import two_factor_lock(
-    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 2, OWNER = true, REPLAY = false, PASS_CLEARS = true
-  ).*
-}
-
-// The Go code as it is, with one request at a time.
-module two_factor_lock_one_request {
-  import two_factor_lock(
-    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 1, OWNER = true, REPLAY = false, PASS_CLEARS = true
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 2, OWNER = true, REPLAY = false, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = true, RELEASE_OWN_ATTEMPT = true
   ).*
 }
 
 // The Go code as it is, with a clock that does not move: no lock can end.
 module two_factor_lock_no_lapse {
   import two_factor_lock(
-    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 0, REQUESTS = 3, OWNER = true, REPLAY = false, PASS_CLEARS = true
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 0, REQUESTS = 3, OWNER = true, REPLAY = false, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = true, RELEASE_OWN_ATTEMPT = true
   ).*
 }
 
-// Two and three open requests with wrong codes only, for the number of the
-// worst case.
-module two_factor_lock_two_requests {
-  import two_factor_lock(
-    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 2, OWNER = false, REPLAY = false, PASS_CLEARS = true
-  ).*
-}
-
+// The Go code as it is, with three open requests and wrong codes only.
 module two_factor_lock_three_requests {
   import two_factor_lock(
-    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 3, OWNER = false, REPLAY = false, PASS_CLEARS = true
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 3, OWNER = false, REPLAY = false, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = true, RELEASE_OWN_ATTEMPT = true
   ).*
 }
 
-// One request at a time, and a person who has a code that the owner used.
+// The Go code as it is, with one request at a time, and a person who has a
+// code that the owner used. With two open requests, the rule of this model
+// keeps a lock that the attempt of a used code made early and that
+// s.ReleaseAttempt removed, so TLC reports the fifth wrong code as one too
+// many. That case is not checked.
 module two_factor_lock_replay {
   import two_factor_lock(
-    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 1, OWNER = true, REPLAY = true, PASS_CLEARS = true
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 1, OWNER = true, REPLAY = true, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = true, RELEASE_OWN_ATTEMPT = true
   ).*
 }
 
-// One request at a time, and the rule in its strict form: a correct code of
-// the owner does not clear the wrong codes of another person.
+// The Go code as it is, with one request at a time, and the rule in its
+// strict form: a correct code of the owner does not clear the wrong codes of
+// another person.
 module two_factor_lock_strict {
   import two_factor_lock(
-    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 1, OWNER = true, REPLAY = false, PASS_CLEARS = false
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 1, OWNER = true, REPLAY = false, PASS_CLEARS = false,
+    CLEAR_ONLY_ENDED_LOCK = true, RELEASE_OWN_ATTEMPT = true
+  ).*
+}
+
+// The code before the two fixes: two open requests, and the owner.
+module two_factor_lock_before {
+  import two_factor_lock(
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 2, OWNER = true, REPLAY = false, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = false, RELEASE_OWN_ATTEMPT = false
+  ).*
+}
+
+// The code before the two fixes, with two and three open requests and wrong
+// codes only, for the number of the worst case.
+module two_factor_lock_two_requests_before {
+  import two_factor_lock(
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 2, OWNER = false, REPLAY = false, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = false, RELEASE_OWN_ATTEMPT = false
+  ).*
+}
+
+module two_factor_lock_three_requests_before {
+  import two_factor_lock(
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 3, OWNER = false, REPLAY = false, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = false, RELEASE_OWN_ATTEMPT = false
+  ).*
+}
+
+// The code before the fix of the used code, with one request at a time.
+module two_factor_lock_replay_before {
+  import two_factor_lock(
+    MAX_ATTEMPTS = 5, LOCK = 2, MAX_TIME = 3, REQUESTS = 1, OWNER = true, REPLAY = true, PASS_CLEARS = true,
+    CLEAR_ONLY_ENDED_LOCK = true, RELEASE_OWN_ATTEMPT = false
   ).*
 }

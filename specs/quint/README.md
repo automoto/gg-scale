@@ -18,6 +18,8 @@ is a small model to start from.
 | `player_sessions.qnt` | `internal/httpapi/auth.go`, `auth_account.go`, `auth_password_reset.go`, `internal/db/queries/auth.sql` | Login, refresh-token rotation, logout and the paths that revoke every session, as interleaved READ COMMITTED transactions. |
 | `matchmaker.qnt` | `internal/matchmaker/worker.go`, `pgqueue.go`, `internal/db/queries/matchmaker.sql`, `internal/jobs/matchmaker_gc.go`, `matchmaker_resolutions.go` | Two workers claim tickets, start a server and commit a match, with cancel, the claim sweeper, crashes and the two cleanup jobs. |
 | `credential_budget.qnt` | `internal/tenant/middleware.go`, `cache.go`, `internal/ratelimit/badkey.go`, `internal/httpapi/realtime_ticket.go` | The budget of one source address for API keys and realtime tickets that do not exist, with requests at the same time. |
+| `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
+| `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
 
 ## Run
 
@@ -178,6 +180,91 @@ same check and charge, on the same bucket (`TICKET_HAS_GATE`).
 `credential_budget_open_tickets` is the code before. Test:
 `TestRealtimeTicket_should_limit_the_lookups_for_unknown_tickets_from_one_address`.
 
+### 6. Fixed: a session alone could turn on two-factor sign-in
+
+The session was the only check of setup and confirm. A person who had the
+session of an account (a stolen cookie) and did not know the password could:
+
+- start a setup and see the new secret, or send a wrong code to confirm and
+  see the pending secret of the owner again (status 422);
+- turn on two-factor sign-in with a secret that the owner does not have, and
+  see the new backup codes. The owner could then not sign in, and no step of
+  the model gives the access back (`lostAccessStaysLost`);
+- turn on two-factor sign-in for an account with no password, and turn it off
+  again, because disable has no password check for such an account;
+- send codes to confirm until one is correct (`GUESS`). Confirm counts no
+  wrong codes, and a pending secret has no end time.
+
+Fix (`SETUP_NEEDS_PASSWORD`): `setupPasswordConfirmed` and
+`accountSetupPasswordConfirmed` check the current password before setup, and
+in confirm before the read of the row. An account with no password must set
+one first. `two_factor_setup_before`, `two_factor_setup_no_password_before`,
+`two_factor_setup_no_password_thief_before` and
+`two_factor_setup_guess_before` are the code before the fix.
+
+Tests, for the control panel (`TestControlPanelTwoFactorSetup_...`) and the
+player website (`TestPlayerAccountTwoFactorSetup_...`):
+`should_show_no_secret_when_setup_has_a_session_and_no_password`,
+`should_show_no_secret_when_a_wrong_code_has_a_session_and_no_password`,
+`should_stay_off_when_setup_and_confirm_have_a_session_and_no_password`,
+`should_stay_off_when_the_account_has_no_password` and
+`should_stay_off_when_a_guessed_code_has_a_session_and_no_password`. Each
+failed on the code before the fix.
+
+### 7. Fixed: confirm turned on a secret that it did not check
+
+Confirm read the pending secret, compared the code with it, and then turned
+on the row with no condition on the secret. A second setup between the read
+and the write replaced the secret, and confirm turned on a secret that no
+code was compared with. The owner alone can do this with two browser tabs.
+Two-factor sign-in was then on with a secret that the owner possibly did not
+add to an authenticator.
+
+Fix (`CONFIRM_NAMES_SECRET`): `ConfirmControlPanelTOTP` and
+`ConfirmPlayerAccountTOTP` have `secret_enc` = the secret that confirm read
+in their `WHERE` clause. When the row has a different secret, nothing is
+turned on, and the response is a redirect. `two_factor_setup_owner_only_before`
+is the code before the fix.
+
+Tests: `TestControlPanelTwoFactorSetup_should_turn_on_only_the_secret_that_the_confirm_checked`,
+`TestPlayerAccountTwoFactorSetup_should_turn_on_only_the_secret_that_the_confirm_checked`.
+
+### 8. Fixed: a request at the end of a lock cleared a newer count
+
+Each request that read a lock that had ended reset the count with an
+`UPDATE` that had no condition. A request that read the row at the end of a
+lock and wrote later cleared the attempts and the new lock that other
+requests made in the meantime. With two requests open at the end of a lock,
+10 wrong codes were compared in one lock period, and with three requests 15
+(`worstCaseAtMost` holds and `worstCaseNotReached` fails in
+`two_factor_lock_two_requests_before` and
+`two_factor_lock_three_requests_before`).
+
+Fix (`CLEAR_ONLY_ENDED_LOCK`): `Verify` calls `ClearEndedLock` with the time
+of the request. `ClearEndedControlPanelTOTPLock` and
+`ClearEndedPlayerAccountTOTPLock` have `locked_until <= now` in their `WHERE`
+clause, so only the first request that read an ended lock clears it.
+`two_factor_lock_before` is the code before the fix.
+
+Tests: `TestControlPanelTwoFactorLock_should_compare_five_wrong_codes_at_most_when_a_request_is_open_at_the_end_of_a_lock`,
+`TestPlayerAccountTwoFactorLock_should_compare_five_wrong_codes_at_most_when_a_request_is_open_at_the_end_of_a_lock`.
+
+### 9. Fixed: a used code cleared the count of wrong codes
+
+A valid code that was used before gives back the attempt that its request
+took, so that a retry of the owner does not cause a lock. This used
+`ResetAttempts`, which cleared the full count. A person with the password
+and a used code could send wrong codes with no lock: four wrong codes, the
+used code, four wrong codes, and so on.
+
+Fix (`RELEASE_OWN_ATTEMPT`): `ReleaseAttempt` (`ReleaseControlPanelTOTPAttempt`,
+`ReleasePlayerAccountTOTPAttempt`) subtracts one attempt, and clears the lock
+only when the count is at the maximum. `two_factor_lock_replay_before` is the
+code before the fix.
+
+Tests: `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent`,
+`TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent`.
+
 ## Design decisions that the models record
 
 - `revokeAllEndsOlderAccessTokens` fails for `player_sessions_current`.
@@ -188,6 +275,11 @@ same check and charge, on the same bucket (`TICKET_HAS_GATE`).
 - An established connection is never dropped to repair the count, so after a
   store outage the region can be above the ceiling. `noFaultNoOverAdmission`
   therefore claims the ceiling only while no store call has failed.
+- `lockPeriodKeepsBudget` fails for `two_factor_lock_strict`. A correct code
+  clears the count of wrong codes (`ResetAttempts` in `verifyTOTP` and
+  `consumeBackup`), so each sign-in of the owner gives a person who guesses
+  five more wrong codes. `Verify` does this on purpose: only wrong codes
+  count toward the lock.
 
 ## What the models confirm
 
@@ -214,6 +306,19 @@ and finds no violation of these properties in the current code:
   most the budget of lookups and its refill, for API keys and realtime tickets
   together; the bucket never goes below zero; a valid key is not refused when
   its address sent no unknown credential.
+- Two-factor lock: with up to three requests at the same time, also at the
+  end of a lock, no more than five wrong codes are compared in one lock
+  period (finding 8). With one request at a time, a code that was used
+  before does not clear the wrong codes before it (finding 9). The count
+  never goes above the maximum, and a count at the maximum has a lock. A
+  correct code that has no other request at the same time gets through when
+  no lock runs.
+- Two-factor setup: a person who has only the session sees no secret and no
+  backup codes, and cannot turn two-factor sign-in on or off, also with a
+  correct guess of the code. An account with no password cannot turn it on
+  before it has a password. Confirm turns on only the secret that it checked.
+  While two-factor sign-in is on, the owner can sign in. The owner can turn
+  it on and off (findings 6 and 7).
 
 ## Limits
 
@@ -221,6 +326,8 @@ and finds no violation of these properties in the current code:
   small bounds (two processes, a ceiling of 4, three tickets). It does not
   prove the Go code. The replay tests are the link between the two.
 - Each model lists at its top what it leaves out.
+- `two_factor_lock.qnt` checks a code that was used before only with one
+  request at a time. The comment of `two_factor_lock_replay` says why.
 - When you change a function that a model names, change the model in the same
   pull request.
 - `quint run` (random simulation) found only the shortest counterexample.

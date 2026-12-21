@@ -233,8 +233,6 @@ func TestControlPanelTwoFactorSetup_should_turn_on_only_the_secret_that_the_conf
 }
 
 func TestControlPanelTwoFactorSetup_should_stay_off_when_a_guessed_code_has_a_session_and_no_password(t *testing.T) {
-	t.Skip("known gap: a person who has the session, did not give the password and did not see the secret turns two-factor sign-in on with a correct guess of the code. The confirm route has no limit of wrong codes. See specs/quint/README.md.")
-
 	// Arrange: the owner starts the setup and has not confirmed it.
 	const email = "guess@example.com"
 	srv, raw, cipher := startGatedControlPanel(t, newWriteGate(twoFactorTable))

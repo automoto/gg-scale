@@ -25,10 +25,11 @@
 //
 // Writers of the row of the secret: the Upsert statement (setup), the Confirm
 // statement (confirm) and the Delete statement (disable). They are in the
-// model. The Reserve, Reset and SetLastUsedStep statements write only the
-// lock columns: see two_factor_lock.qnt. Writers of the backup codes: the
-// replace in confirm and in "new backup codes". They are in the model. Left
-// out: Verify uses one backup code, and the model does not count the codes.
+// model. The Reserve, Reset, ClearEnded, Release and SetLastUsedStep
+// statements write only the lock columns: see two_factor_lock.qnt. Writers of
+// the backup codes: the replace in confirm and in "new backup codes". They are
+// in the model. Left out: Verify uses one backup code, and the model does not
+// count the codes.
 // Writers of the trusted devices: the sign-in challenge makes one, and
 // confirm, disable, a password change, a password reset and the sweep of
 // expired devices delete them. They are in the model. Left out: the delete of
@@ -47,6 +48,12 @@ module two_factor_setup {
   // The thief can send a correct code for a secret that the thief did not
   // see, by a guess.
   const GUESS: bool
+  // Setup and confirm check the current password, and refuse an account with
+  // no password. false: the session is the only check.
+  const SETUP_NEEDS_PASSWORD: bool
+  // The Confirm statement has the secret that confirm checked in its WHERE
+  // clause. false: it has no condition on the secret.
+  const CONFIRM_NAMES_SECRET: bool
   // The secrets that setup can make.
   const MAX_SECRETS: int
 
@@ -99,6 +106,12 @@ module two_factor_setup {
   // an account with no password skips the check.
   def passesPasswordCheck(a: Actor): bool = not(hasPassword) or a == Owner
 
+  // setupPasswordConfirmed in internal/controlpanel/twofactor.go and
+  // accountSetupPasswordConfirmed in internal/players/twofactor.go: an account
+  // with no password is refused, and the current password must be correct.
+  // With SETUP_NEEDS_PASSWORD = false, there is no such check.
+  def passesSetupCheck(a: Actor): bool = not(SETUP_NEEDS_PASSWORD) or (hasPassword and a == Owner)
+
   // The person can make a correct authenticator code for the row.
   def hasCode(a: Actor): bool = row.secret.in(seen.get(a))
 
@@ -127,13 +140,15 @@ module two_factor_setup {
   }
 
   // twoFactorSetup in internal/controlpanel/twofactor.go and
-  // accountTwoFactorSetup in internal/players/twofactor.go. The check is the
-  // session. One statement (UpsertControlPanelTOTPPending,
-  // UpsertPlayerAccountTOTPPending) writes a new secret when there is no row
-  // or the row is pending. The response shows the secret. For a confirmed row
-  // the statement writes nothing and the response has no secret.
+  // accountTwoFactorSetup in internal/players/twofactor.go. The checks are
+  // the session and passesSetupCheck. One statement
+  // (UpsertControlPanelTOTPPending, UpsertPlayerAccountTOTPPending) writes a
+  // new secret when there is no row or the row is pending. The response shows
+  // the secret. For a confirmed row the statement writes nothing and the
+  // response has no secret.
   action setup(a: Actor): bool = all {
     hasSession(a),
+    passesSetupCheck(a),
     row.state != Confirmed,
     secrets < MAX_SECRETS,
     row' = { state: Pending, secret: secrets + 1 },
@@ -148,17 +163,19 @@ module two_factor_setup {
 
   // twoFactorConfirm in internal/controlpanel/twofactor.go and
   // accountTwoFactorConfirm in internal/players/twofactor.go, first part. The
-  // check is the session. getTOTP reads the row, and ValidateCode compares
-  // the code with the pending secret. A person sends a correct code for a
-  // secret that this person saw. With GUESS, the thief can also send a
-  // correct code for a secret that the thief did not see (lucky): these
-  // routes have no limit of wrong codes, and a pending row has no end time.
+  // checks are the session and passesSetupCheck, before the read of the row,
+  // so a request that fails them sees no secret. getTOTP reads the row, and
+  // ValidateCode compares the code with the pending secret. A person sends a
+  // correct code for a secret that this person saw. With GUESS, the thief can
+  // also send a correct code for a secret that the thief did not see (lucky):
+  // these routes count no wrong codes, and a pending row has no end time.
   // After a wrong code, the response shows the pending secret again
   // (renderTwoFactorSetup, status 422).
   action confirmRead(a: Actor, lucky: bool): bool = {
     val correct = hasCode(a) or lucky
     all {
       hasSession(a),
+      passesSetupCheck(a),
       confirming.get(a) == NO_SECRET,
       row.state == Pending,
       lucky implies (GUESS and a == Thief and not(hasCode(a))),
@@ -174,11 +191,13 @@ module two_factor_setup {
 
   // twoFactorConfirm and accountTwoFactorConfirm, second part: one
   // transaction. ConfirmControlPanelTOTP and ConfirmPlayerAccountTOTP have
-  // the condition confirmed_at IS NULL, and no condition on the secret. 1
-  // row: new backup codes, delete of the trusted devices, revoke of the other
-  // sessions, and the response shows the backup codes. 0 rows: a redirect.
+  // the conditions confirmed_at IS NULL and secret_enc = the secret that the
+  // first part read. With CONFIRM_NAMES_SECRET = false, there is no condition
+  // on the secret. 1 row: new backup codes, delete of the trusted devices,
+  // revoke of the other sessions, and the response shows the backup codes. 0
+  // rows: a redirect.
   action confirmWrite(a: Actor): bool = {
-    val on = row.state == Pending
+    val on = row.state == Pending and (not(CONFIRM_NAMES_SECRET) or row.secret == confirming.get(a))
     all {
       confirming.get(a) != NO_SECRET,
       confirming' = confirming.set(a, NO_SECRET),
@@ -364,27 +383,86 @@ module two_factor_setup {
 // The Go code as it is: an account with a password, the owner and the thief.
 // Each person sends a correct code only for a secret that this person saw.
 module two_factor_setup_current {
-  import two_factor_setup(HAS_PASSWORD = true, THIEF = true, GUESS = false, MAX_SECRETS = 3).*
+  import two_factor_setup(
+    HAS_PASSWORD = true, THIEF = true, GUESS = false, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = true, CONFIRM_NAMES_SECRET = true
+  ).*
 }
 
 // The Go code as it is, with the owner only.
 module two_factor_setup_owner_only {
-  import two_factor_setup(HAS_PASSWORD = true, THIEF = false, GUESS = false, MAX_SECRETS = 3).*
+  import two_factor_setup(
+    HAS_PASSWORD = true, THIEF = false, GUESS = false, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = true, CONFIRM_NAMES_SECRET = true
+  ).*
 }
 
 // The Go code as it is, for an account with no password, with the owner only.
 module two_factor_setup_no_password {
-  import two_factor_setup(HAS_PASSWORD = false, THIEF = false, GUESS = false, MAX_SECRETS = 3).*
+  import two_factor_setup(
+    HAS_PASSWORD = false, THIEF = false, GUESS = false, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = true, CONFIRM_NAMES_SECRET = true
+  ).*
 }
 
 // The Go code as it is, for an account with no password, with the owner and
 // the thief.
 module two_factor_setup_no_password_thief {
-  import two_factor_setup(HAS_PASSWORD = false, THIEF = true, GUESS = false, MAX_SECRETS = 3).*
+  import two_factor_setup(
+    HAS_PASSWORD = false, THIEF = true, GUESS = false, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = true, CONFIRM_NAMES_SECRET = true
+  ).*
 }
 
 // The Go code as it is, with the owner and a thief who sends codes to the
 // confirm route until one is correct.
 module two_factor_setup_guess {
-  import two_factor_setup(HAS_PASSWORD = true, THIEF = true, GUESS = true, MAX_SECRETS = 3).*
+  import two_factor_setup(
+    HAS_PASSWORD = true, THIEF = true, GUESS = true, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = true, CONFIRM_NAMES_SECRET = true
+  ).*
+}
+
+// The code before the two fixes: the session was the only check of setup and
+// confirm, and confirm had no condition on the secret.
+module two_factor_setup_before {
+  import two_factor_setup(
+    HAS_PASSWORD = true, THIEF = true, GUESS = false, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = false, CONFIRM_NAMES_SECRET = false
+  ).*
+}
+
+// The code before confirm named its secret, with the owner only.
+module two_factor_setup_owner_only_before {
+  import two_factor_setup(
+    HAS_PASSWORD = true, THIEF = false, GUESS = false, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = true, CONFIRM_NAMES_SECRET = false
+  ).*
+}
+
+// The code before the two fixes, for an account with no password, with the
+// owner only.
+module two_factor_setup_no_password_before {
+  import two_factor_setup(
+    HAS_PASSWORD = false, THIEF = false, GUESS = false, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = false, CONFIRM_NAMES_SECRET = false
+  ).*
+}
+
+// The code before the two fixes, for an account with no password, with the
+// owner and the thief.
+module two_factor_setup_no_password_thief_before {
+  import two_factor_setup(
+    HAS_PASSWORD = false, THIEF = true, GUESS = false, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = false, CONFIRM_NAMES_SECRET = false
+  ).*
+}
+
+// The code before the two fixes, with a thief who sends codes to the confirm
+// route until one is correct.
+module two_factor_setup_guess_before {
+  import two_factor_setup(
+    HAS_PASSWORD = true, THIEF = true, GUESS = true, MAX_SECRETS = 3,
+    SETUP_NEEDS_PASSWORD = false, CONFIRM_NAMES_SECRET = false
+  ).*
 }
