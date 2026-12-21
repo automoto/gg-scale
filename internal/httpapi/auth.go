@@ -849,7 +849,9 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 			if err != nil {
 				return err
 			}
-			if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
+			// A player with no password (an invited player) costs one compare
+			// too, so the time does not show that the address is a player.
+			if !webutil.PasswordMatches(row.PasswordHash, dummyBcryptHash, in.Body.Password) {
 				return errBadCredentials
 			}
 			if err := playerBanCheck(ctx, q, row.ID); err != nil {
@@ -1283,8 +1285,9 @@ var (
 const sessionRevokedRotated = "rotated"
 
 // dummyBcryptHash is a valid bcryptCost=12 hash used to flatten login timing
-// when the email lookup misses. Without this, /v1/auth/login returns ~5ms on
-// unknown emails versus ~250ms on known emails, leaking enumeration.
+// when the email lookup misses or the player has no password. Without this,
+// /v1/auth/login returns ~5ms on unknown emails versus ~250ms on known
+// emails, leaking enumeration.
 var dummyBcryptHash = mustGenerateDummyHash()
 
 func mustGenerateDummyHash() []byte {

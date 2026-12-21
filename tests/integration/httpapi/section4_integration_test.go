@@ -311,6 +311,63 @@ func TestLogin_with_nonexistent_email_returns_401_with_bcrypt_timing(t *testing.
 		"login on missing email must run a dummy bcrypt to prevent enumeration")
 }
 
+// seedPlayerWithNoPassword makes a player that has a proven email and no
+// password, as an invite from the studio does.
+func seedPlayerWithNoPassword(t *testing.T, c *cluster, srvURL, apiKey, email string) {
+	t.Helper()
+	_, id := anonymousLoginWithID(t, srvURL, apiKey)
+	setPlayerEmail(t, c, id, email)
+}
+
+// A player with no password must cost one password compare, as an unknown
+// address does. An answer that comes at once shows that the address is a
+// player of the game. The test compares the two times: a fixed limit does
+// not show the difference when the machine is busy.
+func TestLogin_should_take_as_long_for_a_player_with_no_password_as_for_an_unknown_address(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newEmailServer(t, c)
+	seedPlayerWithNoPassword(t, c, srv.URL, "k", "no-password@example.com")
+	loginTime := func(email string) time.Duration {
+		start := time.Now()
+		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
+			map[string]string{"email": email, "password": "anything"})
+		elapsed := time.Since(start)
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		return elapsed
+	}
+
+	// The shortest of some tries, in turns: a busy machine makes a try
+	// longer, not shorter.
+	unknown, noPassword := time.Hour, time.Hour
+	for range 5 {
+		unknown = min(unknown, loginTime("unknown@example.com"))
+		noPassword = min(noPassword, loginTime("no-password@example.com"))
+	}
+
+	assert.Greater(t, noPassword, unknown/4)
+}
+
+// The answer of a refused login does not show what the address is.
+func TestLogin_should_give_the_same_answer_for_each_refused_address(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, rec := newFullStackServer(t, c)
+	signupVerifiedPlayer(t, srv.URL, "k", rec, "other-password@example.com", "the-right-password")
+	seedPlayerWithNoPassword(t, c, srv.URL, "k", "no-password@example.com")
+	answer := func(email string) string {
+		resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "k",
+			map[string]string{"email": email, "password": "not-the-password"})
+		return fmt.Sprintf("%d %s", resp.StatusCode, body)
+	}
+
+	unknown := answer("unknown@example.com")
+
+	assert.Contains(t, unknown, "401 ")
+	assert.Equal(t, []string{unknown, unknown},
+		[]string{answer("no-password@example.com"), answer("other-password@example.com")})
+}
+
 func TestCustomToken_mints_session_for_external_user(t *testing.T) {
 	c := startCluster(t)
 	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
