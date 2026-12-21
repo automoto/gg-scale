@@ -1732,12 +1732,19 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 				</form>
 			}
 		</section>
-		if vm.Player.AccountID != "" {
+		if vm.Player.AccountID != "" || vm.Player.BanAccountID != "" {
 			<section class="card">
 				<h2>GG Scale account</h2>
 				<dl class="kv">
 					<dt>Account</dt>
-					<dd><code>{ vm.Player.AccountID }</code></dd>
+					<dd>
+						if vm.Player.AccountID != "" {
+							<code>{ vm.Player.AccountID }</code>
+						} else {
+							<code>{ vm.Player.BanAccountID }</code>
+							<span class="badge">no link, same proven email</span>
+						}
+					</dd>
 					if len(vm.Player.RemoteAddrs) == 0 {
 						<dt>Remote addresses</dt>
 						<dd><span class="muted">—</span></dd>

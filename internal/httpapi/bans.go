@@ -58,9 +58,11 @@ func dropCachedEpochs(d Deps, playerIDs ...int64) {
 	}
 }
 
-// playerTenantBanned reports whether the player's linked account is banned
-// in its tenant. Runs in a tenant Pool.Q (project_players RLS-filtered). An
-// anonymous / unlinked player can't be tenant-banned, so it returns false.
+// playerTenantBanned reports whether a ban of the tenant applies to the
+// player: a ban of its linked account, or of the player account of its proven
+// address (IsPlayerBannedByTenant). Runs in a tenant Pool.Q (project_players
+// RLS-filtered). An anonymous player with no proven address can't be
+// tenant-banned, so it returns false.
 func playerTenantBanned(ctx context.Context, d Deps, playerID int64) (bool, error) {
 	var banned bool
 	err := d.Pool.Q(ctx, func(tx pgx.Tx) error {

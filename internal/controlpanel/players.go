@@ -46,7 +46,11 @@ type PlayerView struct {
 	DeleteRequestedByAdmin bool
 	// Account link + remote-address / ban fields. AccountID is empty for
 	// anonymous players.
-	AccountID    string
+	AccountID string
+	// BanAccountID is the player account that a ban from this page is for:
+	// AccountID, or for a player with no link the player account of its
+	// proven address. Empty when neither exists.
+	BanAccountID string
 	RemoteAddrs  []RemoteAddrView
 	TenantBanned bool
 	// InvitePending is true when an open "link player" invitation targets this
@@ -583,6 +587,9 @@ func playerViewFromDetail(row sqlcgen.GetPlayerForProjectRow) PlayerView {
 	if row.PlayerAccountID.Valid {
 		pv.AccountID = uuid.UUID(row.PlayerAccountID.Bytes).String()
 	}
+	if row.BanAccountID.Valid {
+		pv.BanAccountID = uuid.UUID(row.BanAccountID.Bytes).String()
+	}
 	set := remoteaddr.SetFromValues(row.RemoteAddrIpLan, row.RemoteAddrIpPublic, row.RemoteAddrDns, row.RemoteAddrIroh)
 	for _, a := range set.List() {
 		pv.RemoteAddrs = append(pv.RemoteAddrs, RemoteAddrView{
@@ -659,16 +666,10 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
-		acctID := row.PlayerAccountID
-		if !acctID.Valid && row.EmailVerifiedAt.Valid {
-			// A code typed in a game never links a player to an account
-			// that exists, so the account comes from the proven address.
-			acc, ferr := q.FindVerifiedAccountIDByEmail(ctx, row.Email)
-			if ferr != nil && !errors.Is(ferr, pgx.ErrNoRows) {
-				return ferr
-			}
-			acctID = acc
-		}
+		// A code typed in a game never links a player to an account that
+		// exists, so for a player with no link the account comes from its
+		// proven address.
+		acctID := row.BanAccountID
 		if !acctID.Valid {
 			return errPlayerNotLinked
 		}

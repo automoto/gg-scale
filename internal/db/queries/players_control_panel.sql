@@ -41,6 +41,15 @@ SELECT
     a.remote_addr_ip_public,
     a.remote_addr_dns,
     a.remote_addr_iroh,
+    -- The player account that a ban from the page of this player is for: the
+    -- link, or the player account of the proven address of the player.
+    COALESCE(u.player_account_id, (
+        SELECT va.id
+        FROM player_accounts va
+        WHERE va.email = u.email
+          AND va.email_verified_at IS NOT NULL
+          AND u.email_verified_at IS NOT NULL
+    )) AS ban_account_id,
     -- The same rule as IsPlayerBannedByTenant: the link, or the proven address.
     (EXISTS (
         SELECT 1

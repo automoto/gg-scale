@@ -583,6 +583,72 @@ func TestAccountLink_a_ban_should_stop_each_player_of_the_tenant_that_has_the_ad
 		"a banned person signed in to a player of the tenant that has the address of the banned account")
 }
 
+// noLinkPlayer is a tenant with two games. The person verified one address
+// in both games: the player of the first game has the link to the player
+// account, and the player of the second game has the proven address and no
+// link, because a code typed in a game never links a player to an account
+// that exists. The admin is signed in to the control panel.
+type noLinkPlayer struct {
+	url           string
+	cookie        *http.Cookie
+	csrf          string
+	tenantID      int64
+	secondProject int64
+	secondPlayer  int64
+}
+
+func seedNoLinkPlayer(t *testing.T) noLinkPlayer {
+	t.Helper()
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "first-game")
+	secondProject := seedProjectWithAPIKey(t, c, tenantID, "second-game")
+	adminID := seedControlPanelUser(t, c, "admin@example.test", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	signupVerifiedPlayer(t, srv.URL, "first-game", rec, linkOwnerMail, linkOwnerPW)
+	second := signupVerifiedPlayer(t, srv.URL, "second-game", rec, linkOwnerMail, linkClientPW)
+	require.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "first-game", linkOwnerMail, linkOwnerPW))
+	require.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "second-game", linkOwnerMail, linkClientPW))
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.test", "correct-horse-battery-staple")
+	return noLinkPlayer{
+		url: srv.URL, cookie: cookie, csrf: csrf,
+		tenantID: tenantID, secondProject: secondProject, secondPlayer: second.PlayerID,
+	}
+}
+
+// Rule 2, the ban button on the page of a player with no link. The ban is
+// for the player account of the proven address of the player, so it stops
+// each player of the tenant with the link or with the address.
+func TestAccountLink_a_ban_of_a_player_with_no_link_should_stop_each_player_with_the_address(t *testing.T) {
+	p := seedNoLinkPlayer(t)
+
+	banInControlPanel(t, p.url, p.cookie, p.csrf, p.tenantID, p.secondProject, p.secondPlayer)
+
+	assert.NotEqual(t, http.StatusOK, loginStatus(t, p.url, "first-game", linkOwnerMail, linkOwnerPW),
+		"after the ban, the player with the link signs in")
+	assert.NotEqual(t, http.StatusOK, loginStatus(t, p.url, "second-game", linkOwnerMail, linkClientPW),
+		"after the ban, the player with the address and no link signs in")
+}
+
+// Rule 2, the unban button on the page of a player with no link. The page
+// shows the ban of the player account of the proven address, so it offers to
+// lift the ban, and after the lift the person signs in again.
+func TestAccountLink_an_unban_of_a_player_with_no_link_should_let_the_person_sign_in_again(t *testing.T) {
+	p := seedNoLinkPlayer(t)
+	page := p.url + "/v1/control-panel" + playerDeleteBase(p.tenantID, p.secondProject, p.secondPlayer)
+	banInControlPanel(t, p.url, p.cookie, p.csrf, p.tenantID, p.secondProject, p.secondPlayer)
+	status, body := controlPanelGet(t, p.cookie, page)
+	require.Equal(t, http.StatusOK, status)
+	require.Contains(t, body, "Lift Account Tenant ban", "the page of the player must show the ban")
+
+	resp := postForm(t, noRedirectClient(), page+"/ban", url.Values{"_csrf": {p.csrf}, "ban": {"false"}}, p.cookie)
+	resp.Body.Close()
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+
+	assert.Equal(t, http.StatusOK, loginStatus(t, p.url, "second-game", linkOwnerMail, linkClientPW),
+		"after the lift of the ban, the person cannot sign in")
+}
+
 // After a game verify claimed a row of the player website, no verify on the
 // player website for that row ends with a session. The person signed up on
 // the player website and in a game with one address. The game verify stops
