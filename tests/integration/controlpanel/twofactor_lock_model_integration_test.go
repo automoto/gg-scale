@@ -1,0 +1,297 @@
+//go:build integration
+
+// e2e:bucket a
+
+package controlpanel_test
+
+// Replays of the counterexamples of specs/quint/two_factor_lock.qnt against
+// the sign-in challenge of the control panel.
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automoto/gg-scale/internal/controlpanel"
+	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/mailer"
+	"github.com/automoto/gg-scale/internal/twofactor"
+)
+
+const (
+	twoFactorTable = "control_panel_user_totp"
+	// heldRequestHeader marks the one request that a test holds.
+	heldRequestHeader = "X-Test-Hold"
+	// gateLimit ends the hold when a test does not open the gate, so that a
+	// server which lets no request pass a held one cannot stop the test.
+	gateLimit = 10 * time.Second
+)
+
+type heldRequestKey struct{}
+
+// writeGate is a pgx.QueryTracer. It stops the marked request after its
+// reads, before its first UPDATE of one table, until the test opens the gate.
+type writeGate struct {
+	table    string
+	hold     sync.Once
+	release  sync.Once
+	reached  chan struct{}
+	released chan struct{}
+}
+
+func newWriteGate(table string) *writeGate {
+	return &writeGate{table: table, reached: make(chan struct{}), released: make(chan struct{})}
+}
+
+func (g *writeGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(heldRequestKey{}) == nil || !strings.Contains(data.SQL, "UPDATE "+g.table) {
+		return ctx
+	}
+	g.hold.Do(func() {
+		close(g.reached)
+		select {
+		case <-g.released:
+		case <-time.After(gateLimit):
+		}
+	})
+	return ctx
+}
+
+func (g *writeGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (g *writeGate) open() {
+	g.release.Do(func() { close(g.released) })
+}
+
+// startGatedControlPanel starts the control panel on a pool that sends each
+// query through gate. A request with heldRequestHeader is the marked request.
+func startGatedControlPanel(t *testing.T, gate *writeGate) (*httptest.Server, *pgxpool.Pool, *twofactor.Cipher) {
+	t.Helper()
+	_, raw := startTwoFactorDB(t)
+	cfg := raw.Config()
+	cfg.ConnConfig.Tracer = gate
+	gated, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(gated.Close)
+	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
+	require.NoError(t, err)
+	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
+	require.NoError(t, err)
+
+	root := chi.NewRouter()
+	root.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(heldRequestHeader) != "" {
+				r = r.WithContext(context.WithValue(r.Context(), heldRequestKey{}, true))
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
+		Pool: db.NewPool(gated), Config: controlpanel.Config{Mount: true}, Mailer: noopMailer,
+		TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey),
+	}))
+	srv := httptest.NewServer(root)
+	t.Cleanup(srv.Close)
+	t.Cleanup(gate.open)
+	return srv, raw, cipher
+}
+
+// enrollTwoFactor stores a confirmed two-factor secret for the user and
+// returns the secret.
+func enrollTwoFactor(t *testing.T, raw *pgxpool.Pool, cipher *twofactor.Cipher, userID int64, email string) string {
+	t.Helper()
+	key, err := twofactor.GenerateKey(twoFactorIssuer, email)
+	require.NoError(t, err)
+	enc, err := cipher.Encrypt([]byte(key.Secret()))
+	require.NoError(t, err)
+	_, err = raw.Exec(context.Background(),
+		`INSERT INTO control_panel_user_totp (control_panel_user_id, secret_enc, confirmed_at) VALUES ($1, $2, now())`,
+		userID, enc)
+	require.NoError(t, err)
+	return key.Secret()
+}
+
+// wrongTOTPCode returns a six-digit code that the secret does not accept in
+// the minutes around now.
+func wrongTOTPCode(t *testing.T, secret string) string {
+	t.Helper()
+	valid := map[string]bool{}
+	for _, seconds := range []int{-60, -30, 0, 30, 60} {
+		code, err := totp.GenerateCodeCustom(secret, time.Now().Add(time.Duration(seconds)*time.Second), totp.ValidateOpts{
+			Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
+		})
+		require.NoError(t, err)
+		valid[code] = true
+	}
+	for i := range len(valid) + 1 {
+		if code := fmt.Sprintf("%06d", i); !valid[code] {
+			return code
+		}
+	}
+	require.FailNow(t, "no wrong code found")
+	return ""
+}
+
+// nextStepCode returns the code of the next 30-second step. The server
+// accepts it now, and it stays a valid code for 60 seconds or more.
+func nextStepCode(t *testing.T, secret string) string {
+	t.Helper()
+	code, err := totp.GenerateCodeCustom(secret, time.Now().Add(30*time.Second), totp.ValidateOpts{
+		Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+	return code
+}
+
+// challengeBrowser signs in with the password and stops at the two-factor
+// challenge.
+func challengeBrowser(t *testing.T, base, email string) *http.Client {
+	t.Helper()
+	c := newBrowser(t)
+	resp, _ := tfPostForm(t, c, base+tfLoginPath, loginForm(email))
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	require.Equal(t, tfChallenge, resp.Header.Get("Location"))
+	return c
+}
+
+// postCode sends one code to the challenge and returns the status.
+func postCode(c *http.Client, base, code string, hold bool) (int, error) {
+	req, err := http.NewRequest(http.MethodPost, base+tfChallenge, strings.NewReader(url.Values{"code": {code}}.Encode()))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if hold {
+		req.Header.Set(heldRequestHeader, "1")
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, resp.Body.Close()
+}
+
+// comparedWrongCodes sends a wrong code until the challenge answers that the
+// account is locked. It returns the number of codes that the server compared.
+func comparedWrongCodes(t *testing.T, c *http.Client, base, code string) int {
+	t.Helper()
+	compared := 0
+	for range 2*twofactor.MaxAttempts + 2 {
+		status, err := postCode(c, base, code, false)
+		require.NoError(t, err)
+		if status == http.StatusTooManyRequests {
+			break
+		}
+		require.Equal(t, http.StatusUnauthorized, status)
+		compared++
+	}
+	return compared
+}
+
+func TestControlPanelTwoFactorLock_should_compare_five_wrong_codes_at_most_when_a_request_is_open_at_the_end_of_a_lock(t *testing.T) {
+	t.Skip("known gap: a request that read the row at the end of a lock clears a newer count and a newer lock, so 10 wrong codes are compared in one lock period. See specs/quint/README.md.")
+
+	// Arrange
+	gate := newWriteGate(twoFactorTable)
+	srv, raw, cipher := startGatedControlPanel(t, gate)
+	userID := createVerifiedUser(t, raw, "lock-end@example.com")
+	wrong := wrongTOTPCode(t, enrollTwoFactor(t, raw, cipher, userID, "lock-end@example.com"))
+	held := challengeBrowser(t, srv.URL, "lock-end@example.com")
+	free := challengeBrowser(t, srv.URL, "lock-end@example.com")
+	require.Equal(t, twofactor.MaxAttempts, comparedWrongCodes(t, free, srv.URL, wrong), "the account must lock first")
+	_, err := raw.Exec(context.Background(),
+		`UPDATE control_panel_user_totp SET locked_until = $1 WHERE control_panel_user_id = $2`,
+		time.Now().Add(-time.Second), userID)
+	require.NoError(t, err)
+
+	// Act: one request reads the row when the lock has ended, and stops before
+	// its first write. Other requests use the new lock period. Then the held
+	// request continues.
+	type answer struct {
+		status int
+		err    error
+	}
+	heldAnswer := make(chan answer, 1)
+	go func() {
+		status, err := postCode(held, srv.URL, wrong, true)
+		heldAnswer <- answer{status, err}
+	}()
+	var early *answer
+	select {
+	case <-gate.reached:
+		t.Log("the held request stopped before its first write")
+	case a := <-heldAnswer:
+		early = &a
+		t.Log("the held request ended and did not stop before a write")
+	}
+	compared := comparedWrongCodes(t, free, srv.URL, wrong)
+	gate.open()
+	last := early
+	if last == nil {
+		a := <-heldAnswer
+		last = &a
+	}
+	require.NoError(t, last.err)
+	if last.status == http.StatusUnauthorized {
+		compared++
+	}
+	compared += comparedWrongCodes(t, free, srv.URL, wrong)
+
+	// Assert
+	assert.LessOrEqual(t, compared, twofactor.MaxAttempts, "wrong codes that the server compared in one lock period")
+}
+
+func TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent(t *testing.T) {
+	t.Skip("known gap: a code that was used before clears the count of wrong codes, so no lock occurs. See specs/quint/README.md.")
+
+	// Arrange: the owner signs in with a correct code. Another person saw that
+	// code and has the password.
+	srv, raw, cipher := startGatedControlPanel(t, newWriteGate(twoFactorTable))
+	userID := createVerifiedUser(t, raw, "used-code@example.com")
+	secret := enrollTwoFactor(t, raw, cipher, userID, "used-code@example.com")
+	wrong := wrongTOTPCode(t, secret)
+	used := nextStepCode(t, secret)
+	owner := challengeBrowser(t, srv.URL, "used-code@example.com")
+	status, err := postCode(owner, srv.URL, used, false)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSeeOther, status, "the owner must get through with the code")
+	other := challengeBrowser(t, srv.URL, "used-code@example.com")
+
+	// Act: wrong codes, with the used code before each fifth wrong code.
+	compared := 0
+	for i := range 2 * twofactor.MaxAttempts {
+		if i > 0 && i%(twofactor.MaxAttempts-1) == 0 {
+			_, err := postCode(other, srv.URL, used, false)
+			require.NoError(t, err)
+		}
+		status, err := postCode(other, srv.URL, wrong, false)
+		require.NoError(t, err)
+		if status == http.StatusUnauthorized {
+			compared++
+		}
+	}
+	_, inWindow := twofactor.ValidateCode(secret, used, time.Now())
+	require.True(t, inWindow, "the used code must stay a valid code to the end of the test")
+
+	// Assert
+	assert.LessOrEqual(t, compared, twofactor.MaxAttempts, "wrong codes that the server compared before the lock")
+}
