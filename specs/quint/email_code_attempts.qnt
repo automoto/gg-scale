@@ -3,8 +3,10 @@
 // Model of the attempt counters of an email code, for one target: one
 // control panel user, one player account, one pending address of a game, or
 // one player who resets a password. The code has four copies of the
-// counters. The base module follows the control panel copy, which has the
-// weakest shape. A constant gives each difference of the other copies.
+// counters. The base module has the weakest shape: each statement of a
+// request is its own transaction (the control panel copy before the row
+// lock of the first read). A constant gives each difference of the other
+// shapes.
 // Sources: internal/controlpanel/verify.go and
 // internal/db/queries/control_panel_users.sql (control panel);
 // internal/players/account.go and internal/db/queries/player_accounts.sql
@@ -21,8 +23,8 @@
 //
 // Transactions run at READ COMMITTED. A plain read takes no lock. The first
 // write of a transaction locks the row until the commit, so the statements
-// after it are one step for all other requests. In the control panel copy
-// each statement is its own transaction, so each statement is one step.
+// after it are one step for all other requests. In the weakest shape each
+// statement is its own transaction, so each statement is one step.
 // The compare of the typed code with the stored hash is Go code. It uses the
 // code of the first read of the request.
 //
@@ -40,16 +42,16 @@
 //   first mail failed. A new sign-up then makes a row with new counters.
 // - What follows a correct code. A password reset then starts a new budget
 //   for the player, on purpose (comment of CompletePlayerPasswordReset).
-// - A database error. In the control panel copy an error of the lock
-//   statement leaves the lifetime count at the limit with no lock.
+// - A database error. It rolls back the transaction of the request.
 // - The 15 minutes that a code lives. An expired code only ends guesses.
 // - The length of the code. A guess is correct or wrong.
 module email_code_attempts {
   // false: each statement of a verify request is its own transaction
-  // (control panel). true: one transaction (player account, game API).
+  // (control panel before the row lock). true: one transaction.
   const VERIFY_IN_ONE_TRANSACTION: bool
   // true: the first read of a request locks the row, so the request is one
-  // step (password reset: GetPlayerPasswordResetState ... FOR NO KEY UPDATE).
+  // step (... FOR NO KEY UPDATE in GetControlPanelUserVerificationState,
+  // GetPlayerAccountVerificationState and GetPlayerPasswordResetState).
   const READ_LOCKS_ROW: bool
   // true: the clear has "locked_until <= now" in its WHERE
   // (ClearEmailChallengeLock). false: it has no condition.
@@ -183,9 +185,8 @@ module email_code_attempts {
     rightRefused' = false,
   }
 
-  // confirmVerification, confirmAccountCode, authVerify:
-  // GetControlPanelUserVerificationState, GetPlayerAccountVerificationState,
-  // GetEmailChallenge. A plain read.
+  // authVerify: GetEmailChallenge. A plain read. The control panel copy and
+  // the player account copy had a plain read before the row lock.
   action verifyRead(v: int, right: bool): bool = all {
     not(READ_LOCKS_ROW),
     canRead(v),
@@ -211,21 +212,24 @@ module email_code_attempts {
     }
   }
 
-  // confirmAccountCode, authVerify: the transaction after its read.
+  // authVerify (and confirmAccountCode before the row lock): the
+  // transaction after its read.
   action verifyRest(v: int): bool = all {
     verifies.get(v).pc == "rest",
     applyRest(v, verifies.get(v)),
   }
 
-  // resetConfirm: the read locks the row, so the request is one step.
+  // confirmVerification, confirmAccountCode, resetConfirm: the read locks
+  // the row, so the request is one step.
   action verifyLocked(v: int, right: bool): bool = all {
     READ_LOCKS_ROW,
     canRead(v),
     applyRest(v, snapshot(right)),
   }
 
-  // confirmVerification: ClearControlPanelUserVerificationLock. It runs when
-  // the read saw a lock that had ended.
+  // confirmVerification before the row lock:
+  // ClearControlPanelUserVerificationLock. It runs when the read saw a lock
+  // that had ended.
   action verifyClear(v: int): bool = {
     val q = verifies.get(v)
     all {
@@ -239,8 +243,9 @@ module email_code_attempts {
     }
   }
 
-  // confirmVerification: ReserveControlPanelVerifyAttempt, then the checks in
-  // Go: the lifetime limit, and the compare with the code of the read.
+  // confirmVerification before the row lock:
+  // ReserveControlPanelVerifyAttempt, then the checks in Go: the lifetime
+  // limit, and the compare with the code of the read.
   action verifyReserve(v: int): bool = {
     val q = verifies.get(v)
     val res = reserveEffect(row)
@@ -260,7 +265,8 @@ module email_code_attempts {
     }
   }
 
-  // confirmVerification: LockControlPanelUserVerification.
+  // confirmVerification before the row lock:
+  // LockControlPanelUserVerification.
   action verifyLock(v: int): bool = all {
     verifies.get(v).pc == "lock",
     row' = { ...row, lock: ended + 1 },
@@ -270,7 +276,7 @@ module email_code_attempts {
     activeLockErased' = activeLockErased, earlyNewCode' = earlyNewCode, rightRefused' = rightRefused,
   }
 
-  // confirmVerification: MarkControlPanelUserVerified.
+  // confirmVerification before the row lock: MarkControlPanelUserVerified.
   action verifyAccept(v: int): bool = {
     val q = verifies.get(v)
     val allowed = acceptAllowed(row, q)
@@ -288,8 +294,8 @@ module email_code_attempts {
   def mayWriteNewCode: bool = row.mayResend and not(lockActive(row, ended))
   def openResends: int = RESEND_SLOTS.filter(s => resends.get(s) == "set").size()
 
-  // startVerification, startAccountVerification: the read and the checks in
-  // Go (no lock in force, the cooldown is over).
+  // startVerification, startAccountVerification before the row lock: the
+  // read and the checks in Go (no lock in force, the cooldown is over).
   action resendRead(s: int): bool = all {
     not(NEW_CODE_HAS_GUARD), not(READ_LOCKS_ROW),
     resends.get(s) == "idle", canStart,
@@ -301,7 +307,7 @@ module email_code_attempts {
     activeLockErased' = activeLockErased, earlyNewCode' = earlyNewCode, rightRefused' = rightRefused,
   }
 
-  // startVerification, startAccountVerification:
+  // startVerification, startAccountVerification before the row lock:
   // SetControlPanelUserVerificationCode, SetPlayerAccountVerificationCode.
   action resendSet(s: int): bool = all {
     resends.get(s) == "set",
@@ -315,8 +321,8 @@ module email_code_attempts {
   }
 
   // resendVerify: ResendEmailChallenge (one statement with its conditions).
-  // resetRequest: the read locks the row, then
-  // SetPlayerPasswordResetChallenge, in one transaction.
+  // startVerification, startAccountVerification, resetRequest: the read
+  // locks the row, then the write of the code, in one transaction.
   action resendGuarded(s: int): bool = all {
     NEW_CODE_HAS_GUARD or READ_LOCKS_ROW,
     resends.get(s) == "idle", canStart,
@@ -434,8 +440,21 @@ module email_code_attempts {
   val neverLocked = row.lock == 0
 }
 
-// The Go code as it is, control panel: each statement is a transaction.
+// The control panel copy and the player account copy as they are: each
+// request is one transaction, and its first read locks the row. So each
+// request is one step, and requests in flight are the same as requests one
+// after the other. The two copies have the shape of the password reset copy.
 module email_code_attempts_current {
+  import email_code_attempts(
+    VERIFY_IN_ONE_TRANSACTION = true, READ_LOCKS_ROW = true, CLEAR_HAS_GUARD = false,
+    ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,
+    VERIFIERS = 1, RESENDERS = 1, OVERLAP = false, MAX_LIFETIME = 4, MAX_CODES = 5, LOCK_ENDS = 1
+  ).*
+}
+
+// The control panel code before the row lock: each statement was a
+// transaction.
+module email_code_attempts_before {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = false, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
     ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,
@@ -443,10 +462,10 @@ module email_code_attempts_current {
   ).*
 }
 
-// The control panel code when no lock ends, with two requests for a new
-// code in flight, and with a lifetime limit that is more than one above
-// the limit of one code.
-module email_code_attempts_no_lock_end {
+// The control panel code before the row lock, when no lock ends, with two
+// requests for a new code in flight, and with a lifetime limit that is more
+// than one above the limit of one code.
+module email_code_attempts_before_no_lock_end {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = false, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
     ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,
@@ -454,8 +473,8 @@ module email_code_attempts_no_lock_end {
   ).*
 }
 
-// The control panel code with one request at a time.
-module email_code_attempts_serial {
+// The control panel code before the row lock, with one request at a time.
+module email_code_attempts_before_serial {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = false, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
     ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,
@@ -463,10 +482,10 @@ module email_code_attempts_serial {
   ).*
 }
 
-// The player account copy (player website): the verify request is one
-// transaction, with a plain read. Two requests for a new code are in
-// flight.
-module email_code_attempts_player_account {
+// The player account copy (player website) before the row lock: the verify
+// request was one transaction, with a plain read. Two requests for a new
+// code are in flight.
+module email_code_attempts_player_account_before {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = true, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
     ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,
@@ -474,8 +493,8 @@ module email_code_attempts_player_account {
   ).*
 }
 
-// The player account copy with one request at a time.
-module email_code_attempts_player_account_serial {
+// The player account copy before the row lock, with one request at a time.
+module email_code_attempts_player_account_before_serial {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = true, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
     ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,

@@ -47,12 +47,16 @@ type statementHold struct {
 	statement string
 	reached   chan struct{}
 	release   chan struct{}
+	once      sync.Once
 }
 
-// statementGate is the tracer of the pool that the player website uses. A
-// verify request is one transaction. The stop is after its first read and
-// before its first write, so the transaction has no row lock, and at READ
-// COMMITTED the write sees the rows that other requests committed.
+// end lets the held request go on. It can run more than once.
+func (h *statementHold) end() { h.once.Do(func() { close(h.release) }) }
+
+// statementGate is the tracer of the pool that the player website uses. Each
+// request is one transaction, and its first read locks the row. The stop is
+// before the statement, inside that transaction, so a request at its stop
+// keeps the row lock.
 type statementGate struct {
 	mu    sync.Mutex
 	holds map[string]*statementHold
@@ -178,6 +182,44 @@ func (e *codeAttempts) startHeld(h *statementHold, send func() int) <-chan int {
 	return done
 }
 
+// whileHeld sends a request while the held request is at its stop, and
+// returns the status of its answer. When the request waits for a lock, the
+// stop ends, so the held request ends first. The order of a counterexample
+// needs the request to end while the held request is at its stop.
+func (e *codeAttempts) whileHeld(h *statementHold, send func() int) int {
+	e.t.Helper()
+	done := make(chan int, 1)
+	go func() { done <- send() }()
+	limit := time.After(codeHoldLimit)
+	for !e.waitsForLock() {
+		select {
+		case status := <-done:
+			return status
+		case <-limit:
+			require.FailNow(e.t, "the request did not end and did not wait for a lock")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	e.t.Log("the request waits for a lock, so the held request ends first")
+	h.end()
+	select {
+	case status := <-done:
+		return status
+	case <-time.After(codeHoldLimit):
+		require.FailNow(e.t, "the request did not end after the stop ended")
+		return 0
+	}
+}
+
+// waitsForLock reports whether a database session waits for a lock.
+func (e *codeAttempts) waitsForLock() bool {
+	e.t.Helper()
+	var n int
+	require.NoError(e.t, e.raw.QueryRow(context.Background(),
+		`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n))
+	return n > 0
+}
+
 // code is the code of the last mail.
 func (e *codeAttempts) code() string {
 	e.t.Helper()
@@ -258,44 +300,64 @@ func (e *codeAttempts) guessUntilLocked() int {
 	return compared
 }
 
-// Counterexample of comparesPerCodeBounded and replacedCodeIsDead. A verify
-// request reads the code. The code gets all its wrong guesses, and a new code
-// replaces it. Then the request compares its guess with the code that it read.
-func TestPlayerAccountVerify_should_refuse_a_code_that_had_all_its_wrong_guesses(t *testing.T) {
-	t.Skip("known gap: a verify request that read a code is still accepted after the code had all its wrong guesses and a new code replaced it. See specs/quint/README.md.")
+// Counterexample of comparesPerCodeBounded. A verify request reads the code.
+// The code gets all its wrong guesses, and a new code replaces it. Then the
+// request compares its guess with the code that it read, so the code gets
+// one compare more than its attempts. The row lock of the first read makes
+// the guesses wait until the request ends.
+func TestPlayerAccountVerify_should_compare_one_code_no_more_times_than_its_attempts(t *testing.T) {
 	e := newCodeAttempts(t)
 	first := e.code()
+	heldGuess := e.wrongGuess(first)
+	guesses := make([]string, verifycode.MaxAttempts)
+	for i := range guesses {
+		guesses[i] = e.wrongGuess(first)
+	}
+	compared := 0
+	count := func(status int) {
+		if status == http.StatusUnauthorized {
+			compared++
+		}
+	}
 	held := e.gate.hold("ReservePlayerAccountVerifyAttempt")
-	done := e.startHeld(held, func() int { return e.verify(codeRequestHeld, first) })
-	for range verifycode.MaxAttempts {
-		e.verify("", e.wrongGuess(first))
+	done := e.startHeld(held, func() int { return e.verify(codeRequestHeld, heldGuess) })
+	count(e.whileHeld(held, func() int { return e.verify("", guesses[0]) }))
+	for _, guess := range guesses[1:] {
+		count(e.verify("", guess))
 	}
 	e.endCooldown()
 	e.resend("")
 
-	close(held.release)
-	<-done
+	held.end()
+	count(<-done)
 
-	assert.False(t, e.verified())
+	assert.LessOrEqual(t, compared, verifycode.MaxAttempts)
 }
 
 // Counterexample of comparesPerPeriodBounded, noCompareForgotten and
 // activeLockStays. Two verify requests read a lock that has ended. The first
 // one starts the lifetime count again. The guesses after it set a new lock.
-// Then the second one starts the count again and removes the new lock.
+// Then the second one starts the count again and removes the new lock. The
+// row lock of the first read makes the other requests wait until the second
+// one ends.
 func TestPlayerAccountVerify_should_keep_the_lifetime_limit_when_a_lock_ends(t *testing.T) {
-	t.Skip("known gap: a verify request that read an ended lock starts the lifetime count again and removes a new lock, so wrong guesses are forgotten. See specs/quint/README.md.")
 	e := newCodeAttempts(t)
 	e.guessUntilLocked()
 	e.endLock()
 	e.endCooldown()
 	e.resend("")
-	guess := e.wrongGuess(e.code())
+	code := e.code()
+	heldGuess := e.wrongGuess(code)
+	firstGuess := e.wrongGuess(code)
 	held := e.gate.hold("ClearPlayerAccountVerificationLock")
-	done := e.startHeld(held, func() int { return e.verify(codeRequestHeld, guess) })
-	compared := e.guessUntilLocked()
+	done := e.startHeld(held, func() int { return e.verify(codeRequestHeld, heldGuess) })
+	compared := 0
+	if e.whileHeld(held, func() int { return e.verify("", firstGuess) }) == http.StatusUnauthorized {
+		compared++
+	}
+	compared += e.guessUntilLocked()
 
-	close(held.release)
+	held.end()
 	if <-done == http.StatusUnauthorized {
 		compared++
 	}
@@ -305,17 +367,18 @@ func TestPlayerAccountVerify_should_keep_the_lifetime_limit_when_a_lock_ends(t *
 }
 
 // Counterexample of newCodeWaitsForCooldown. Two requests for a new code read
-// the row when the cooldown is over. Each one writes a code and mails it.
+// the row when the cooldown is over. Each one writes a code and mails it. The
+// row lock of the first read makes the second request wait, and then it reads
+// the new cooldown.
 func TestPlayerAccountVerify_should_mail_one_code_for_two_requests_at_the_same_time(t *testing.T) {
-	t.Skip("known gap: two requests for a new code that read the row before one of them writes each write and mail a code. See specs/quint/README.md.")
 	e := newCodeAttempts(t)
 	before := len(e.mail.Snapshot())
 	e.endCooldown()
 	held := e.gate.hold("SetPlayerAccountVerificationCode")
 	done := e.startHeld(held, func() int { return e.resend(codeRequestHeld) })
 
-	e.resend("")
-	close(held.release)
+	e.whileHeld(held, func() int { return e.resend("") })
+	held.end()
 	<-done
 
 	assert.Equal(t, 1, len(e.mail.Snapshot())-before)

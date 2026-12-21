@@ -825,23 +825,6 @@ func (h *Handler) accountLogout(w http.ResponseWriter, r *http.Request) {
 // --- verification helpers (mirror players/control-panel) -----------------------
 
 func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype.UUID, email string) error {
-	var state sqlcgen.GetPlayerAccountVerificationStateRow
-	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var qerr error
-		state, qerr = sqlcgen.New(tx).GetPlayerAccountVerificationState(ctx, accountID)
-		return qerr
-	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // decoy / unknown account: silent no-op, send no email
-		}
-		return err
-	}
-	if state.EmailVerificationLockedUntil.Valid && verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
-		return errVerifyAccountLocked
-	}
-	if !verifycode.CanResend(state.EmailVerificationLastSentAt.Time, h.now()) {
-		return errAccountVerifyResendTooSoon
-	}
 	code, err := verifycode.GenerateCode()
 	if err != nil {
 		return err
@@ -851,14 +834,33 @@ func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype
 		return err
 	}
 	codeHash := verifycode.HashCode(h.verifySigningKey, salt, code)
-	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).SetPlayerAccountVerificationCode(ctx, sqlcgen.SetPlayerAccountVerificationCodeParams{
+	// One transaction from the locked read to the write, so two requests
+	// cannot both pass the cooldown check.
+	var state sqlcgen.GetPlayerAccountVerificationStateRow
+	err = h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		var qerr error
+		state, qerr = q.GetPlayerAccountVerificationState(ctx, accountID)
+		if qerr != nil {
+			return qerr
+		}
+		if state.EmailVerificationLockedUntil.Valid && verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
+			return errVerifyAccountLocked
+		}
+		if !verifycode.CanResend(state.EmailVerificationLastSentAt.Time, h.now()) {
+			return errAccountVerifyResendTooSoon
+		}
+		return q.SetPlayerAccountVerificationCode(ctx, sqlcgen.SetPlayerAccountVerificationCodeParams{
 			ID:        accountID,
 			CodeHash:  codeHash,
 			CodeSalt:  salt,
 			ExpiresAt: pgtype.Timestamptz{Time: h.now().Add(verifycode.CodeTTL), Valid: true},
 		})
-	}); err != nil {
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // decoy / unknown account: silent no-op, send no email
+	}
+	if err != nil {
 		return err
 	}
 	if sendErr := h.sendAccountVerifyEmail(ctx, email, code); sendErr != nil {

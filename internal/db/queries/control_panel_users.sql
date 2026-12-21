@@ -40,6 +40,11 @@ FROM control_panel_users
 WHERE email = sqlc.arg(email);
 
 -- name: GetControlPanelUserVerificationState :one
+-- Row lock: a verify request and a request for a new code each run in one
+-- transaction from this read to their last write, so no other request
+-- changes the counters between the read and the write. NO KEY: it blocks
+-- every UPDATE of the row but not the foreign-key lock of a row that points
+-- at this one.
 SELECT
     id,
     email::text AS email,
@@ -52,7 +57,8 @@ SELECT
     email_verification_locked_until,
     email_verification_last_sent_at
 FROM control_panel_users
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id)
+FOR NO KEY UPDATE;
 
 -- name: LockControlPanelUserVerification :exec
 -- Set the lockout window on an account that just tipped over

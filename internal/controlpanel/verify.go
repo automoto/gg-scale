@@ -139,18 +139,6 @@ func decodeVerifyCookie(raw string, key []byte) (verifyPendingPayload, bool) {
 // startVerification mints a fresh 8-digit code, persists it, and emails
 // it. Caller has already validated the user's password.
 func (h *Handler) startVerification(ctx context.Context, userID int64, email string) error {
-	state, err := h.fetchControlPanelVerifyState(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if state.EmailVerificationLockedUntil.Valid && verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
-		// Lifetime lockout blocks resend too — otherwise an attacker
-		// loops fresh codes around the per-code attempts cap forever.
-		return errVerifyAccountLocked
-	}
-	if !verifycode.CanResend(state.EmailVerificationLastSentAt.Time, h.now()) {
-		return errVerifyResendTooSoon
-	}
 	code, err := verifycode.GenerateCode()
 	if err != nil {
 		return fmt.Errorf("verify code: %w", err)
@@ -160,13 +148,29 @@ func (h *Handler) startVerification(ctx context.Context, userID int64, email str
 		return fmt.Errorf("verify salt: %w", err)
 	}
 	codeHash := verifycode.HashCode(h.verifySigningKey, salt, code)
-	expiresAt := h.now().Add(verifycode.CodeTTL)
+	// One transaction from the locked read to the write, so two requests
+	// cannot both pass the cooldown check.
+	var state sqlcgen.GetControlPanelUserVerificationStateRow
 	err = h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).SetControlPanelUserVerificationCode(ctx, sqlcgen.SetControlPanelUserVerificationCodeParams{
+		q := sqlcgen.New(tx)
+		var qerr error
+		state, qerr = q.GetControlPanelUserVerificationState(ctx, userID)
+		if qerr != nil {
+			return qerr
+		}
+		if state.EmailVerificationLockedUntil.Valid && verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
+			// Lifetime lockout blocks resend too — otherwise an attacker
+			// loops fresh codes around the per-code attempts cap forever.
+			return errVerifyAccountLocked
+		}
+		if !verifycode.CanResend(state.EmailVerificationLastSentAt.Time, h.now()) {
+			return errVerifyResendTooSoon
+		}
+		return q.SetControlPanelUserVerificationCode(ctx, sqlcgen.SetControlPanelUserVerificationCodeParams{
 			ID:        userID,
 			CodeHash:  codeHash,
 			CodeSalt:  salt,
-			ExpiresAt: pgtype.Timestamptz{Time: expiresAt, Valid: true},
+			ExpiresAt: pgtype.Timestamptz{Time: h.now().Add(verifycode.CodeTTL), Valid: true},
 		})
 	})
 	if err != nil {
@@ -208,80 +212,79 @@ func verificationDeliveryUnavailable(w http.ResponseWriter) {
 	http.Error(w, "verification email is temporarily unavailable; try again", http.StatusServiceUnavailable)
 }
 
-func (h *Handler) fetchControlPanelVerifyState(ctx context.Context, userID int64) (sqlcgen.GetControlPanelUserVerificationStateRow, error) {
-	var row sqlcgen.GetControlPanelUserVerificationStateRow
-	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var err error
-		row, err = sqlcgen.New(tx).GetControlPanelUserVerificationState(ctx, userID)
-		return err
-	})
-	return row, err
-}
-
+// confirmVerification is one transaction from the locked read to the last
+// write, so the compare always uses the code and the counters that the
+// reserve changed.
 func (h *Handler) confirmVerification(ctx context.Context, userID int64, code string) error {
-	state, err := h.fetchControlPanelVerifyState(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if state.EmailVerifiedAt.Valid {
-		return errAlreadyVerified
-	}
-	if state.EmailVerificationLockedUntil.Valid && verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
-		return errVerifyAccountLocked
-	}
-	if verifycode.Expired(state.EmailVerificationExpiresAt.Time, h.now()) {
-		return errVerifyExpired
-	}
-	if len(state.EmailVerificationSalt) == 0 || len(state.EmailVerificationCodeHash) == 0 {
-		return errVerifyExpired
-	}
-	if state.EmailVerificationLockedUntil.Valid {
-		// The lock has ended: restart the lifetime budget, or the reserve
-		// below sets the lock again on the old count.
-		if cerr := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-			return sqlcgen.New(tx).ClearControlPanelUserVerificationLock(ctx, userID)
-		}); cerr != nil {
-			return cerr
+	var locked, bad bool
+	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		state, err := q.GetControlPanelUserVerificationState(ctx, userID)
+		if err != nil {
+			return err
 		}
-	}
-	// Reserve the attempt atomically. Two parallel wrong codes used to both
-	// read attempts < cap and both proceed; this query folds the check into
-	// the same UPDATE so only one passes when the cap would otherwise be
-	// crossed. Zero rows → already at cap.
-	var reserved sqlcgen.ReserveControlPanelVerifyAttemptRow
-	resErr := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var qerr error
-		reserved, qerr = sqlcgen.New(tx).ReserveControlPanelVerifyAttempt(ctx, sqlcgen.ReserveControlPanelVerifyAttemptParams{
+		if state.EmailVerifiedAt.Valid {
+			return errAlreadyVerified
+		}
+		if state.EmailVerificationLockedUntil.Valid {
+			if verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
+				return errVerifyAccountLocked
+			}
+			// The lock has ended: restart the lifetime budget, or the
+			// reserve below sets the lock again on the old count.
+			if cerr := q.ClearControlPanelUserVerificationLock(ctx, userID); cerr != nil {
+				return cerr
+			}
+		}
+		if verifycode.Expired(state.EmailVerificationExpiresAt.Time, h.now()) {
+			return errVerifyExpired
+		}
+		if len(state.EmailVerificationSalt) == 0 || len(state.EmailVerificationCodeHash) == 0 {
+			return errVerifyExpired
+		}
+		// The check "attempts < cap" and the increment are one UPDATE.
+		// Zero rows: the code has no attempt left.
+		reserved, rerr := q.ReserveControlPanelVerifyAttempt(ctx, sqlcgen.ReserveControlPanelVerifyAttemptParams{
 			ID:          userID,
 			MaxAttempts: int32(verifycode.MaxAttempts),
 		})
-		return qerr
+		if errors.Is(rerr, pgx.ErrNoRows) {
+			return errVerifyLocked
+		}
+		if rerr != nil {
+			return rerr
+		}
+		// Lifetime cap survives /resend (which only resets the per-code
+		// counter). Reaching it locks the account for LockoutDuration so an
+		// attacker can't loop resend → 5 attempts → resend → … forever.
+		if verifycode.LifetimeExhausted(int(reserved.EmailVerificationLifetimeAttempts)) {
+			if lerr := q.LockControlPanelUserVerification(ctx, sqlcgen.LockControlPanelUserVerificationParams{
+				ID:          userID,
+				LockedUntil: pgtype.Timestamptz{Time: h.now().Add(verifycode.LockoutDuration), Valid: true},
+			}); lerr != nil {
+				return lerr
+			}
+			locked = true
+			return nil
+		}
+		expected := verifycode.HashCode(h.verifySigningKey, state.EmailVerificationSalt, code)
+		if subtle.ConstantTimeCompare(expected, state.EmailVerificationCodeHash) != 1 {
+			// Commit so the reserved attempt counts.
+			bad = true
+			return nil
+		}
+		return q.MarkControlPanelUserVerified(ctx, userID)
 	})
-	if errors.Is(resErr, pgx.ErrNoRows) {
-		return errVerifyLocked
+	if err != nil {
+		return err
 	}
-	if resErr != nil {
-		return resErr
-	}
-	// Lifetime cap survives /resend (which only resets the per-code
-	// counter). Reaching it locks the account for LockoutDuration so an
-	// attacker can't loop resend → 5 attempts → resend → … forever.
-	if verifycode.LifetimeExhausted(int(reserved.EmailVerificationLifetimeAttempts)) {
-		lockedUntil := pgtype.Timestamptz{Time: h.now().Add(verifycode.LockoutDuration), Valid: true}
-		_ = h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-			return sqlcgen.New(tx).LockControlPanelUserVerification(ctx, sqlcgen.LockControlPanelUserVerificationParams{
-				ID: userID, LockedUntil: lockedUntil,
-			})
-		})
+	if locked {
 		return errVerifyAccountLocked
 	}
-	expected := verifycode.HashCode(h.verifySigningKey, state.EmailVerificationSalt, code)
-	if subtle.ConstantTimeCompare(expected, state.EmailVerificationCodeHash) != 1 {
+	if bad {
 		return errBadVerifyCode
 	}
-	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).MarkControlPanelUserVerified(ctx, userID)
-	})
+	return nil
 }
 
 func (h *Handler) verifyPage(w http.ResponseWriter, r *http.Request) {
