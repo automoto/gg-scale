@@ -32,8 +32,14 @@
 //   RestorePlayerAccountVerificationCode (after a mail failure). They write
 //   the attempts of their first read back, so they can forget guesses for the
 //   code that they put back. The lifetime count keeps these guesses.
-// - ClaimVerifiedPlayerAccount and DeleteUndeliveredPlayerAccount. They end
-//   the target and give no guess.
+// - MintEmailChallenge (sign-up, link and email change in the game API). Its
+//   condition is stricter than the condition of ResendEmailChallenge: the
+//   code is expired and no lock is in force.
+// - ClaimVerifiedPlayerAccount. It ends the target and gives no guess.
+// - DeleteUndeliveredPlayerAccount. It removes a new player account when the
+//   first mail failed. A new sign-up then makes a row with new counters.
+// - What follows a correct code. A password reset then starts a new budget
+//   for the player, on purpose (comment of CompletePlayerPasswordReset).
 // - A database error. In the control panel copy an error of the lock
 //   statement leaves the lifetime count at the limit with no lock.
 // - The 15 minutes that a code lives. An expired code only ends guesses.
@@ -96,7 +102,8 @@ module email_code_attempts {
   // "idle", or "set": the request did its read and its checks.
   var resends: int -> str
   // History variables. They are not in the real code. A property reads them.
-  // For each code: the compares that could accept it.
+  // For each code: the compares that could accept it, while the target is
+  // not verified.
   var compares: int -> int
   // The compares since the last lock ended.
   var periodCompares: int
@@ -191,11 +198,12 @@ module email_code_attempts {
   // The effect of rest() on the state. q is the request, with its read.
   action applyRest(v: int, q: Verify): bool = {
     val r = rest(row, ended, q)
+    val counted = r.compared and not(row.verified)
     all {
       row' = r.row,
       verifies' = verifies.set(v, idle),
-      compares' = if (r.compared) compares.set(q.code, compares.get(q.code) + 1) else compares,
-      periodCompares' = if (r.compared) periodCompares + 1 else periodCompares,
+      compares' = if (counted) compares.set(q.code, compares.get(q.code) + 1) else compares,
+      periodCompares' = if (counted) periodCompares + 1 else periodCompares,
       staleAccept' = (staleAccept or r.stale),
       activeLockErased' = (activeLockErased or r.erased),
       rightRefused' = (rightRefused or (r.refused and q.right and q.inBound)),
@@ -238,13 +246,14 @@ module email_code_attempts {
     val res = reserveEffect(row)
     val locks = res.reserved and res.row.lifetime >= MAX_LIFETIME
     val compared = res.reserved and not(locks)
+    val counted = compared and acceptAllowed(row, q) and not(row.verified)
     all {
       q.pc == "reserve",
       row' = res.row,
       verifies' = verifies.set(v,
         if (locks) { ...q, pc: "lock" } else if (compared and q.right) { ...q, pc: "accept" } else idle),
-      compares' = if (compared and acceptAllowed(row, q)) compares.set(q.code, compares.get(q.code) + 1) else compares,
-      periodCompares' = if (compared and acceptAllowed(row, q)) periodCompares + 1 else periodCompares,
+      compares' = if (counted) compares.set(q.code, compares.get(q.code) + 1) else compares,
+      periodCompares' = if (counted) periodCompares + 1 else periodCompares,
       rightRefused' = (rightRefused or (not(compared) and q.right and q.inBound)),
       ended' = ended, nextCode' = nextCode, resends' = resends, staleAccept' = staleAccept,
       activeLockErased' = activeLockErased, earlyNewCode' = earlyNewCode,
@@ -298,7 +307,7 @@ module email_code_attempts {
     resends.get(s) == "set",
     row' = { ...row, code: nextCode, attempts: 0, mayResend: false },
     nextCode' = nextCode + 1,
-    earlyNewCode' = (earlyNewCode or not(mayWriteNewCode)),
+    earlyNewCode' = (earlyNewCode or not(row.mayResend)),
     resends' = resends.set(s, "idle"),
     ended' = ended, verifies' = verifies, compares' = compares,
     periodCompares' = periodCompares, staleAccept' = staleAccept,
@@ -374,17 +383,21 @@ module email_code_attempts {
   // Only time ends a lock.
   val activeLockStays = not(activeLockErased)
 
-  // A new code waits for the cooldown and for the end of the lock.
+  // A new code waits for the cooldown.
   val newCodeWaitsForCooldown = not(earlyNewCode)
 
   // A person who types the correct code inside the bound gets through. The
   // model checks this for one request at a time.
   val rightCodeGetsThrough = not(rightRefused)
 
-  // What the code gives for one code: the guesses of the code, and one more
-  // for each verify request that is open when a new code replaces it.
-  val comparesPerCodeInFlightBound =
-    1.to(MAX_CODES).forall(c => compares.get(c) <= MAX_ATTEMPTS + VERIFIERS)
+  // What the code gives for one code. While it is the current code, it gets
+  // MaxAttempts guesses. Each new code after it gives MaxAttempts attempts
+  // more, and a verify request that read the old code can use one of them
+  // for a guess at the old code.
+  val comparesPerCodeInFlightBound = 1.to(MAX_CODES).forall(c => and {
+    compares.get(c) <= MAX_ATTEMPTS + VERIFIERS,
+    c >= nextCode or compares.get(c) <= MAX_ATTEMPTS * (nextCode - c),
+  })
 
   // Not a property. A violation shows that the guesses reach that bound.
   val codeInFlightBoundNotReached =
@@ -402,8 +415,20 @@ module email_code_attempts {
   // Not a property. A violation shows that the guesses reach that bound.
   val periodInFlightBoundNotReached = periodCompares < VERIFIERS * (MAX_LIFETIME - 1)
 
+  // Not a property. A violation shows that the guesses reach the limit of
+  // one code.
+  val codeBoundNotReached = 1.to(MAX_CODES).forall(c => compares.get(c) < MAX_ATTEMPTS)
+
+  // Not a property. A violation shows a lock, its end, and then guesses up to
+  // the limit of the new period.
+  val periodLimitNotReachedAfterLockEnd = not(ended > 0 and periodCompares >= MAX_LIFETIME - 1)
+
   // Not a property. A violation shows that a correct code gets through.
   val noCodeAccepted = not(row.verified)
+
+  // Not a property. A violation shows that a correct code gets through after
+  // a lock ended.
+  val noCodeAcceptedAfterLockEnd = not(ended > 0 and row.verified)
 
   // Not a property. A violation shows that the lifetime limit sets a lock.
   val neverLocked = row.lock == 0
@@ -414,17 +439,18 @@ module email_code_attempts_current {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = false, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
     ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,
-    VERIFIERS = 2, RESENDERS = 2, OVERLAP = true, MAX_LIFETIME = 3, MAX_CODES = 4, LOCK_ENDS = 1
+    VERIFIERS = 2, RESENDERS = 1, OVERLAP = true, MAX_LIFETIME = 3, MAX_CODES = 4, LOCK_ENDS = 1
   ).*
 }
 
-// The control panel code when no lock ends, with a lifetime limit that is
-// more than one above the limit of one code.
+// The control panel code when no lock ends, with two requests for a new
+// code in flight, and with a lifetime limit that is more than one above
+// the limit of one code.
 module email_code_attempts_no_lock_end {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = false, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
     ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,
-    VERIFIERS = 2, RESENDERS = 1, OVERLAP = true, MAX_LIFETIME = 4, MAX_CODES = 3, LOCK_ENDS = 0
+    VERIFIERS = 2, RESENDERS = 2, OVERLAP = true, MAX_LIFETIME = 4, MAX_CODES = 3, LOCK_ENDS = 0
   ).*
 }
 
@@ -438,7 +464,8 @@ module email_code_attempts_serial {
 }
 
 // The player account copy (player website): the verify request is one
-// transaction, with a plain read.
+// transaction, with a plain read. Two requests for a new code are in
+// flight.
 module email_code_attempts_player_account {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = true, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
@@ -447,21 +474,42 @@ module email_code_attempts_player_account {
   ).*
 }
 
+// The player account copy with one request at a time.
+module email_code_attempts_player_account_serial {
+  import email_code_attempts(
+    VERIFY_IN_ONE_TRANSACTION = true, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = false,
+    ACCEPT_HAS_CODE = false, NEW_CODE_HAS_GUARD = false,
+    VERIFIERS = 1, RESENDERS = 1, OVERLAP = false, MAX_LIFETIME = 4, MAX_CODES = 5, LOCK_ENDS = 1
+  ).*
+}
+
 // The game API copy (email_challenges): one transaction, and each write has
-// its condition in the statement.
+// its condition in the statement. A request for a new code is one
+// statement, so one slot gives each order of two such requests.
 module email_code_attempts_game_api {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = true, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = true,
     ACCEPT_HAS_CODE = true, NEW_CODE_HAS_GUARD = true,
-    VERIFIERS = 2, RESENDERS = 2, OVERLAP = true, MAX_LIFETIME = 4, MAX_CODES = 5, LOCK_ENDS = 1
+    VERIFIERS = 2, RESENDERS = 1, OVERLAP = true, MAX_LIFETIME = 3, MAX_CODES = 4, LOCK_ENDS = 1
   ).*
 }
 
-// The password reset copy (project_players): the first read locks the row.
+// The game API copy with one request at a time.
+module email_code_attempts_game_api_serial {
+  import email_code_attempts(
+    VERIFY_IN_ONE_TRANSACTION = true, READ_LOCKS_ROW = false, CLEAR_HAS_GUARD = true,
+    ACCEPT_HAS_CODE = true, NEW_CODE_HAS_GUARD = true,
+    VERIFIERS = 1, RESENDERS = 1, OVERLAP = false, MAX_LIFETIME = 4, MAX_CODES = 5, LOCK_ENDS = 1
+  ).*
+}
+
+// The password reset copy (project_players): the first read of a request
+// locks the row, so each request is one step. Requests in flight are thus
+// the same as requests one after the other.
 module email_code_attempts_password_reset {
   import email_code_attempts(
     VERIFY_IN_ONE_TRANSACTION = true, READ_LOCKS_ROW = true, CLEAR_HAS_GUARD = false,
     ACCEPT_HAS_CODE = true, NEW_CODE_HAS_GUARD = false,
-    VERIFIERS = 2, RESENDERS = 2, OVERLAP = true, MAX_LIFETIME = 4, MAX_CODES = 5, LOCK_ENDS = 1
+    VERIFIERS = 1, RESENDERS = 1, OVERLAP = false, MAX_LIFETIME = 4, MAX_CODES = 5, LOCK_ENDS = 1
   ).*
 }
