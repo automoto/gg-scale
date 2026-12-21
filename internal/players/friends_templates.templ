@@ -3,7 +3,8 @@ package players
 // Player-site friends UI (global account). Plain forms + redirects, matching
 // the rest of the player site.
 
-// FriendRow is one account shown in a friends group.
+// FriendRow is one account shown in a friends group. Email is empty for a sent
+// request and a blocked account.
 type FriendRow struct {
 	AccountID   string
 	Email       string
@@ -21,6 +22,8 @@ type FriendsView struct {
 	Blocked         []FriendRow
 }
 
+// friendLabel is the label of an accepted friend or of an incoming request.
+// That person chose to be a friend or to ask, so the label can be the email.
 func friendLabel(f FriendRow) string {
 	if f.DisplayName != "" {
 		return f.DisplayName
@@ -28,11 +31,21 @@ func friendLabel(f FriendRow) string {
 	return f.Email
 }
 
+// labelWithoutEmail is the label of an account that got a sent request or a
+// block. A game client can send a request or a block to any player of its
+// game, so this label never shows the email of that account.
+func labelWithoutEmail(f FriendRow) string {
+	if f.DisplayName != "" {
+		return f.DisplayName
+	}
+	return "Player with no display name"
+}
+
 // friendName wraps the row label in Cloudflare's email_off escape so Email
 // Address Obfuscation (when enabled at the proxy) cannot rewrite addresses
 // into "[email protected]".
-templ friendName(f FriendRow) {
-	<span class="friend-name"><!--email_off-->{ friendLabel(f) }<!--/email_off--></span>
+templ friendName(label string) {
+	<span class="friend-name"><!--email_off-->{ label }<!--/email_off--></span>
 }
 
 templ FriendsPage(vm FriendsView) {
@@ -68,7 +81,7 @@ templ FriendsPage(vm FriendsView) {
 			<ul class="friends-list">
 				for _, f := range vm.Accepted {
 					<li>
-						@friendName(f)
+						@friendName(friendLabel(f))
 						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Remove", true)
 						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block", true)
 					</li>
@@ -84,7 +97,7 @@ templ FriendsPage(vm FriendsView) {
 			<ul class="friends-list">
 				for _, f := range vm.IncomingPending {
 					<li>
-						@friendName(f)
+						@friendName(friendLabel(f))
 						@friendButton(vm.CSRFToken, f.AccountID, "accept", "Accept", false)
 						@friendButton(vm.CSRFToken, f.AccountID, "reject", "Decline", false)
 						@friendButton(vm.CSRFToken, f.AccountID, "block", "Block", true)
@@ -101,7 +114,7 @@ templ FriendsPage(vm FriendsView) {
 			<ul class="friends-list">
 				for _, f := range vm.OutgoingPending {
 					<li>
-						@friendName(f)
+						@friendName(labelWithoutEmail(f))
 						@friendButton(vm.CSRFToken, f.AccountID, "unfriend", "Cancel", false)
 					</li>
 				}
@@ -116,7 +129,7 @@ templ FriendsPage(vm FriendsView) {
 			<ul class="friends-list">
 				for _, f := range vm.Blocked {
 					<li>
-						@friendName(f)
+						@friendName(labelWithoutEmail(f))
 						@friendButton(vm.CSRFToken, f.AccountID, "unblock", "Unblock", false)
 					</li>
 				}

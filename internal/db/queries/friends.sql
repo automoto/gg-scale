@@ -120,9 +120,11 @@ WHERE id = sqlc.arg(id)
 
 -- name: ResolvePlayersForAccountsInProject :many
 -- Tenant-scoped: maps a set of accounts back to their player in a specific
--- project, for presence sharing and JSON-API user_id mapping.
+-- project, for presence sharing and JSON-API user_id mapping. A disabled
+-- player (suspended, or with a delete request) is left out.
 SELECT id AS player_id, player_account_id
 FROM project_players
 WHERE project_id = sqlc.arg(project_id)
   AND player_account_id = ANY(sqlc.arg('account_ids')::uuid[])
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+  AND disabled_at IS NULL;

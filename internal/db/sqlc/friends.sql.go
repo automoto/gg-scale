@@ -365,6 +365,7 @@ FROM project_players
 WHERE project_id = $1
   AND player_account_id = ANY($2::uuid[])
   AND deleted_at IS NULL
+  AND disabled_at IS NULL
 `
 
 type ResolvePlayersForAccountsInProjectParams struct {
@@ -378,7 +379,8 @@ type ResolvePlayersForAccountsInProjectRow struct {
 }
 
 // Tenant-scoped: maps a set of accounts back to their player in a specific
-// project, for presence sharing and JSON-API user_id mapping.
+// project, for presence sharing and JSON-API user_id mapping. A disabled
+// player (suspended, or with a delete request) is left out.
 func (q *Queries) ResolvePlayersForAccountsInProject(ctx context.Context, arg ResolvePlayersForAccountsInProjectParams) ([]ResolvePlayersForAccountsInProjectRow, error) {
 	rows, err := q.db.Query(ctx, resolvePlayersForAccountsInProject, arg.ProjectID, arg.AccountIds)
 	if err != nil {
