@@ -3155,6 +3155,8 @@ components:
           examples:
             - correct-horse-battery-staple
           type: string
+      required:
+        - code
       type: object
     ResetRequestInputBody:
       additionalProperties: false

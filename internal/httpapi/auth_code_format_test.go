@@ -57,6 +57,20 @@ func TestEmailCode_should_be_refused_before_the_handler_when_it_is_not_8_digits(
 	}
 }
 
+func TestEmailCode_should_be_refused_before_the_handler_when_the_body_has_no_code(t *testing.T) {
+	bodies := map[string]struct{ path, body string }{
+		"verify":        {"/v1/auth/verify", `{"email":"p@example.com","password":"correct-horse-battery"}`},
+		"reset confirm": {"/v1/auth/password-reset/confirm", `{"email":"p@example.com","new_password":"correct-horse-battery"}`},
+	}
+	for route, tc := range bodies {
+		t.Run(route, func(t *testing.T) {
+			rec := postEmailCode(tc.path, tc.body)
+
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		})
+	}
+}
+
 func TestEmailCode_should_reach_the_handler_when_it_is_8_digits(t *testing.T) {
 	generated, err := verifycode.GenerateCode()
 	require.NoError(t, err)

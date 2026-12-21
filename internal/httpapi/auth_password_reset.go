@@ -32,8 +32,10 @@ type resetRequestInput struct {
 
 type resetConfirmInput struct {
 	Body struct {
-		Email       string `json:"email,omitempty" example:"player@example.com"`
-		Code        string `json:"code,omitempty" minLength:"8" maxLength:"8" pattern:"^[0-9]{8}$" example:"48392051"`
+		Email string `json:"email,omitempty" example:"player@example.com"`
+		// Not omitempty: the schema must refuse a body that has no code, or
+		// the empty code gets to the compare and spends an attempt.
+		Code        string `json:"code" minLength:"8" maxLength:"8" pattern:"^[0-9]{8}$" example:"48392051"`
 		NewPassword string `json:"new_password,omitempty" example:"correct-horse-battery-staple"`
 	}
 }
