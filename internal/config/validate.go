@@ -52,6 +52,7 @@ func (c *Config) Validate() error {
 		c.checkRelay,
 		c.checkDBPool,
 		c.checkMailProvider,
+		c.checkAuthLimits,
 		c.checkBilling,
 		c.checkSSO,
 		c.checkTurnstile,
@@ -201,6 +202,14 @@ func (c *Config) checkMailProvider() error {
 	default:
 		return fmt.Errorf("MAIL_PROVIDER must be one of smtp|noop (got %q)", c.MailProvider)
 	}
+}
+
+// checkAuthLimits refuses a negative sign-in limit. 0 turns a limit off.
+func (c *Config) checkAuthLimits() error {
+	if c.AuthCodeMailIPMaxPerHour < 0 {
+		return fmt.Errorf("AUTH_CODE_MAIL_IP_MAX_PER_HOUR %d: must be a non-negative integer", c.AuthCodeMailIPMaxPerHour)
+	}
+	return nil
 }
 
 // checkBilling validates the external-billing link-out settings: both URLs

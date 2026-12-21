@@ -260,6 +260,50 @@ func TestLoad_should_refuse_a_negative_game_session_size_limit(t *testing.T) {
 	}
 }
 
+func TestLoad_auth_limit_defaults(t *testing.T) {
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	assert.Equal(t, 60, cfg.AuthCodeMailIPMaxPerHour)
+}
+
+// authLimitVars are the limits that 0 turns off.
+var authLimitVars = map[string]func(*config.Config) int{
+	"AUTH_CODE_MAIL_IP_MAX_PER_HOUR": func(c *config.Config) int { return c.AuthCodeMailIPMaxPerHour },
+}
+
+func TestLoad_should_accept_zero_for_an_auth_limit(t *testing.T) {
+	for name, got := range authLimitVars {
+		t.Run(name, func(t *testing.T) {
+			devEnv(t)
+			t.Setenv("DATABASE_URL", "postgres://localhost/test")
+			t.Setenv(name, "0")
+
+			cfg, err := config.Load()
+			require.NoError(t, err)
+
+			assert.Zero(t, got(cfg))
+		})
+	}
+}
+
+func TestLoad_should_refuse_a_negative_auth_limit(t *testing.T) {
+	for name := range authLimitVars {
+		t.Run(name, func(t *testing.T) {
+			devEnv(t)
+			t.Setenv("DATABASE_URL", "postgres://localhost/test")
+			t.Setenv(name, "-1")
+
+			_, err := config.Load()
+
+			assert.ErrorContains(t, err, name+" -1: must be a non-negative integer")
+		})
+	}
+}
+
 func TestLoad_defaults_two_factor_key_to_empty(t *testing.T) {
 	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
@@ -645,6 +689,7 @@ func clearEnv(t *testing.T) {
 		"PARTY_ENQUEUE_ENABLED",
 		"PARTY_CODE_IP_MAX_FAILURES", "PARTY_CODE_PLAYER_MAX_FAILURES", "PARTY_CODE_COOLDOWN",
 		"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES",
+		"AUTH_CODE_MAIL_IP_MAX_PER_HOUR",
 		"JWT_SIGNING_KEY", "JWT_SIGNING_KEY_FILE",
 		"EMAIL_VERIFY_SIGNING_KEY", "EMAIL_VERIFY_SIGNING_KEY_FILE",
 		"TWO_FACTOR_ENC_KEY", "TWO_FACTOR_ENC_KEY_FILE",

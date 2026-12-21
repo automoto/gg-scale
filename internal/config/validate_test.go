@@ -92,6 +92,15 @@ func TestValidateRejectsNegativeMailSendCeiling(t *testing.T) {
 	assert.ErrorContains(t, err, "MAIL_SEND_MAX_PER_HOUR")
 }
 
+func TestValidate_should_refuse_a_negative_code_mail_limit_in_production(t *testing.T) {
+	c := baseProd()
+	c.AuthCodeMailIPMaxPerHour = -1
+
+	err := c.Validate()
+
+	assert.ErrorContains(t, err, "AUTH_CODE_MAIL_IP_MAX_PER_HOUR")
+}
+
 func TestValidateRequiresBothTurnstileKeys(t *testing.T) {
 	c := baseProd()
 	c.TurnstileSiteKey = "site"

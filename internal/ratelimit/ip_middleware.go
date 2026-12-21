@@ -162,6 +162,30 @@ func NewTokenIPLimiter(lim Limiter, limitsFor func(tenant.Tier) Limits, trust *P
 	if limitsFor == nil {
 		limitsFor = TokenIPLimitsForTier
 	}
+	return apiKeyIPLimiter(lim, "token", true, limitsFor, trust, reg)
+}
+
+// NewCodeMailIPLimiter limits the requests that can mail a code (signup,
+// email link, password reset request, verify resend) to maxPerHour for each
+// source address, with a burst of the same size. All tenants share the bucket
+// of an address. A request spends a token before its handler runs, also when
+// no mail goes out, so the answer does not show if an address has a player.
+// 0 means no limit. Secret keys and a missing API key are handled as in
+// NewTokenIPLimiter.
+func NewCodeMailIPLimiter(lim Limiter, maxPerHour int, trust *ProxyTrust, reg prometheus.Registerer) func(http.Handler) http.Handler {
+	if maxPerHour == 0 {
+		return unlimited
+	}
+	limits := Limits{RatePerSecond: float64(maxPerHour) / 3600, Burst: float64(maxPerHour)}
+	return apiKeyIPLimiter(lim, "code_mail", false, func(tenant.Tier) Limits { return limits }, trust, reg)
+}
+
+func unlimited(next http.Handler) http.Handler { return next }
+
+// apiKeyIPLimiter is the body of the per-IP limiters that run after the
+// tenant middleware. routeClass names the bucket and the metric label.
+// perTenant gives each tenant its own bucket for a source address.
+func apiKeyIPLimiter(lim Limiter, routeClass string, perTenant bool, limitsFor func(tenant.Tier) Limits, trust *ProxyTrust, reg prometheus.Registerer) func(http.Handler) http.Handler {
 	throttled := ipThrottledCounter(reg)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +199,11 @@ func NewTokenIPLimiter(lim Limiter, limitsFor func(tenant.Tier) Limits, trust *P
 				return
 			}
 			limits := limitsFor(key.Tier)
-			bucket := tenantIPBucketKey(key.TenantID, trust.ClientIP(r), "token")
+			ip := trust.ClientIP(r)
+			bucket := ipBucketKey(ip, routeClass)
+			if perTenant {
+				bucket = tenantIPBucketKey(key.TenantID, ip, routeClass)
+			}
 			decision, err := lim.Allow(r.Context(), bucket, limits.RatePerSecond, limits.Burst)
 			if err != nil {
 				http.Error(w, "internal error", http.StatusInternalServerError)
@@ -183,7 +211,7 @@ func NewTokenIPLimiter(lim Limiter, limitsFor func(tenant.Tier) Limits, trust *P
 			}
 			if !decision.Allowed {
 				writeRateLimited(w, decision)
-				throttled.WithLabelValues("token").Inc()
+				throttled.WithLabelValues(routeClass).Inc()
 				return
 			}
 			next.ServeHTTP(w, r)

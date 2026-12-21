@@ -617,6 +617,7 @@ func run() error {
 		MatchmakerTicketTTL:   cfg.MatchmakerTicketTTL,
 		PartyEnqueueEnabled:   cfg.PartyEnqueueEnabled,
 		PlayerSignupDisabled:  cfg.PlayerSignupDisabled,
+		CodeMailIPMaxPerHour:  cfg.AuthCodeMailIPMaxPerHour,
 		PartyCodeLimits: party.CodeLimits{
 			IPFailures:     cfg.PartyCodeIPMaxFailures,
 			PlayerFailures: cfg.PartyCodePlayerMaxFailures,

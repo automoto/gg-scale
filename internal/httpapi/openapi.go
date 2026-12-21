@@ -39,10 +39,10 @@ func OpenAPIDoc(version string) *huma.OpenAPI {
 // api.
 func registerDocOperations(api huma.API, d Deps) {
 	registerHealthz(api, d)
-	registerAuthPasswordRoutes(api, d)
+	registerAuthPasswordRoutes(api, api, d)
 	registerAuthVerifyRoute(api, d)
 	registerAuthTokenRoutes(api, d)
-	registerAuthLinkRoutes(api, d)
+	registerAuthLinkRoutes(api, api, d)
 	registerAuthAccountRoutes(api, d)
 	registerRemoteConfig(api, d)
 	registerPlayerSessionVerify(api, d)

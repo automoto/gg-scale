@@ -153,10 +153,12 @@ type customTokenInput struct {
 
 // registerAuthPasswordRoutes registers the bcrypt-heavy /v1/auth/*
 // operations (signup, login; verify is in registerAuthVerifyRoute); the
-// router mounts them behind the fixed per-IP limiter.
-func registerAuthPasswordRoutes(api huma.API, d Deps) {
-	registerAuthResetRoutes(api, d)
-	huma.Register(api, huma.Operation{
+// router mounts them behind the fixed per-IP limiter. The operations that
+// can mail a code go on codeMail, the API of the group that also has the
+// code-mail limit.
+func registerAuthPasswordRoutes(api, codeMail huma.API, d Deps) {
+	registerAuthResetRoutes(api, codeMail, d)
+	huma.Register(codeMail, huma.Operation{
 		OperationID: "authSignup",
 		Method:      http.MethodPost,
 		Path:        "/v1/auth/signup",
@@ -170,7 +172,7 @@ func registerAuthPasswordRoutes(api huma.API, d Deps) {
 		Tags:          []string{"Authentication"},
 		Security:      apiKeySecurity,
 		DefaultStatus: http.StatusAccepted,
-		Middlewares:   huma.Middlewares{refuseSignupWhenDisabled(api, d)},
+		Middlewares:   huma.Middlewares{refuseSignupWhenDisabled(codeMail, d)},
 	}, authSignup(d))
 
 	huma.Register(api, huma.Operation{

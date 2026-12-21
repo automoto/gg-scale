@@ -8,12 +8,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/cache/memory"
+	"github.com/automoto/gg-scale/internal/httpapi"
+	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/tenant"
 )
@@ -147,4 +151,117 @@ func TestAuthLink_should_throttle_above_ip_burst(t *testing.T) {
 	}
 
 	assert.Equal(t, http.StatusTooManyRequests, link())
+}
+
+// newCodeMailServer starts a server that lets one source address send
+// maxPerHour requests that can mail a code. It has its own limiter, so the
+// servers of one test do not share buckets.
+func newCodeMailServer(t *testing.T, c *cluster, maxPerHour int) (*httptest.Server, *mailer.Recorder) {
+	t.Helper()
+	store := memory.New()
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	return newFullStackServerWith(t, c, func(d *httpapi.Deps) {
+		d.Limiter = ratelimit.NewCacheLimiter(store)
+		d.CodeMailIPMaxPerHour = maxPerHour
+	})
+}
+
+// codeMailOps are the four operations that can mail a code. Each sends an
+// empty body, so no mail goes out and only a limiter can answer 429.
+var codeMailOps = map[string]func(t *testing.T, srvURL, apiKey, session string) int{
+	"signup": func(t *testing.T, srvURL, apiKey, _ string) int {
+		resp, _ := doJSON(t, http.MethodPost, srvURL+"/v1/auth/signup", apiKey, map[string]string{})
+		return resp.StatusCode
+	},
+	"password_reset": func(t *testing.T, srvURL, apiKey, _ string) int {
+		resp, _ := doJSON(t, http.MethodPost, srvURL+"/v1/auth/password-reset", apiKey, map[string]string{})
+		return resp.StatusCode
+	},
+	"verify_resend": func(t *testing.T, srvURL, apiKey, _ string) int {
+		resp, _ := doJSON(t, http.MethodPost, srvURL+"/v1/auth/verify/resend", apiKey, map[string]string{})
+		return resp.StatusCode
+	},
+	"link": func(t *testing.T, srvURL, apiKey, session string) int {
+		resp, _ := authedReq(t, http.MethodPost, srvURL+"/v1/auth/link", apiKey, session, map[string]string{})
+		return resp.StatusCode
+	},
+}
+
+func signupStatus(t *testing.T, srvURL, apiKey, email string) int {
+	t.Helper()
+	resp, _ := doJSON(t, http.MethodPost, srvURL+"/v1/auth/signup", apiKey,
+		map[string]string{"email": email, "password": "some-password-1"})
+	return resp.StatusCode
+}
+
+func TestAuthCodeMail_should_refuse_the_third_request_and_mail_nothing_when_the_limit_is_two(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "code-mail-two")
+	srv, rec := newCodeMailServer(t, c, 2)
+	first := signupStatus(t, srv.URL, "code-mail-two", "one@example.com")
+	second := signupStatus(t, srv.URL, "code-mail-two", "two@example.com")
+
+	// Act
+	third := signupStatus(t, srv.URL, "code-mail-two", "three@example.com")
+
+	// Assert
+	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted, http.StatusTooManyRequests, 2},
+		[]int{first, second, third, len(rec.Sent)})
+}
+
+func TestAuthCodeMail_should_not_refuse_a_login_from_an_address_over_the_limit(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "code-mail-login")
+	srv, _ := newCodeMailServer(t, c, 1)
+	codeMailOps["password_reset"](t, srv.URL, "code-mail-login", "")
+	require.Equal(t, http.StatusTooManyRequests, codeMailOps["password_reset"](t, srv.URL, "code-mail-login", ""))
+
+	// Act
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", "code-mail-login",
+		map[string]string{"email": "nobody@example.com", "password": "some-password-1"})
+
+	// Assert
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(body))
+}
+
+func TestAuthCodeMail_should_share_one_bucket_between_the_four_operations(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithPublishableKey(t, c.bootstrapPool, 0, "code-mail-shared")
+	// Each operation is refused after another operation used the one token.
+	tests := []struct{ first, second string }{
+		{"password_reset", "signup"},
+		{"signup", "password_reset"},
+		{"signup", "verify_resend"},
+		{"signup", "link"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.second+"_after_"+tc.first, func(t *testing.T) {
+			// Arrange
+			srv, _ := newCodeMailServer(t, c, 1)
+			session := anonymousLogin(t, srv.URL, "code-mail-shared")
+			require.NotEqual(t, http.StatusTooManyRequests, codeMailOps[tc.first](t, srv.URL, "code-mail-shared", session))
+
+			// Act
+			status := codeMailOps[tc.second](t, srv.URL, "code-mail-shared", session)
+
+			// Assert
+			assert.Equal(t, http.StatusTooManyRequests, status)
+		})
+	}
+}
+
+func TestAuthCodeMail_should_not_limit_a_secret_key(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "code-mail-secret")
+	srv, _ := newCodeMailServer(t, c, 1)
+	first := codeMailOps["password_reset"](t, srv.URL, "code-mail-secret", "")
+
+	// Act
+	second := codeMailOps["password_reset"](t, srv.URL, "code-mail-secret", "")
+
+	// Assert
+	assert.Equal(t, []int{http.StatusAccepted, http.StatusAccepted}, []int{first, second})
 }

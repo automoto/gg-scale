@@ -74,8 +74,11 @@ type linkSteamInput struct {
 	Body linkSteamRequest
 }
 
-func registerAuthLinkRoutes(api huma.API, d Deps) {
-	huma.Register(api, huma.Operation{
+// registerAuthLinkRoutes registers the two link operations. The email link
+// can mail a code, so it goes on codeMail, the API of the group that also has
+// the code-mail limit.
+func registerAuthLinkRoutes(api, codeMail huma.API, d Deps) {
+	huma.Register(codeMail, huma.Operation{
 		OperationID: "linkEmail",
 		Method:      http.MethodPost,
 		Path:        "/v1/auth/link",

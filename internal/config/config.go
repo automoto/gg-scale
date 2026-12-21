@@ -361,6 +361,11 @@ type Config struct {
 	// The sweep uses the current value, so shortening it also applies to
 	// deletions that are already pending.
 	PlayerDeleteGracePeriod time.Duration `env:"PLAYER_DELETE_GRACE_PERIOD" envDefault:"720h"`
+	// AuthCodeMailIPMaxPerHour limits, for each source address, the game API
+	// requests that can mail a code: signup, email link, password reset
+	// request and verify resend, for all games together. A request with a
+	// secret key does not count. 0 is no limit.
+	AuthCodeMailIPMaxPerHour int `env:"AUTH_CODE_MAIL_IP_MAX_PER_HOUR" envDefault:"60"`
 
 	// Single sign-on. Each surface has its own OAuth app for each provider.
 	// An empty client ID turns the provider off for that surface and its
