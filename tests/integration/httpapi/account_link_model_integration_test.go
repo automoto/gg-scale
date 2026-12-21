@@ -679,7 +679,6 @@ func websiteLogin(t *testing.T, base, email, password string) bool {
 // The game client holds the password of that sign-up. That password must not
 // open the player account of the address on the player website.
 func TestAccountLink_the_password_typed_in_a_game_should_not_open_the_player_website(t *testing.T) {
-	t.Skip("known gap: a verify in a game gives the new player account the password that the person typed in the game client, so that password opens the player website. See specs/quint/README.md.")
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "some-game")
 	srv, rec := newControlPanelAndPlayerServer(t, c)
@@ -693,4 +692,20 @@ func TestAccountLink_the_password_typed_in_a_game_should_not_open_the_player_web
 	opened := websiteLogin(t, base, linkOwnerMail, linkClientPW)
 
 	assert.False(t, opened, "the password that the person typed in the game opens the player website")
+}
+
+// A player account that a verify in a game makes has no password, not an
+// empty one, so the player website offers to set one.
+func TestAccountLink_a_player_account_that_a_game_verify_makes_should_have_no_password(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "some-game")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	signupVerifiedPlayer(t, srv.URL, "some-game", rec, linkOwnerMail, linkClientPW)
+
+	var noPassword bool
+	err := c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT password_hash IS NULL FROM player_accounts WHERE email = $1`, linkOwnerMail).Scan(&noPassword)
+
+	require.NoError(t, err)
+	assert.True(t, noPassword, "the player account that a game verify made has a password")
 }

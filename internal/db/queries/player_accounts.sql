@@ -19,9 +19,10 @@ RETURNING id, email::text AS email, created_at;
 -- Race-safe half of find-or-create for a proven email (the caller re-reads
 -- after this, so a concurrent creator's row is picked up); ON CONFLICT never
 -- aborts the surrounding transaction. An unverified row is claimed: whoever
--- created it never proved the email, so the proven owner's password replaces
--- theirs and the row's pending code and display name are cleared. A verified
--- row is left alone.
+-- created it never proved the email, so the password of the caller replaces
+-- theirs and the row's pending code and display name are cleared. A verify in
+-- a game gives a NULL password: the password typed in a game never opens the
+-- player website. A verified row is left alone.
 -- Returns 1 when it made the row or claimed an unverified row, and 0 when a
 -- verified player account exists. A verify in a game links the player only
 -- on 1.

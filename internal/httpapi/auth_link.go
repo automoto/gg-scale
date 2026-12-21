@@ -268,13 +268,15 @@ func attachVerifiedAccount(ctx context.Context, q *sqlcgen.Queries, tenantID, pr
 	if acc.Valid {
 		return nil
 	}
-	row, err := q.GetPlayerByEmail(ctx, sqlcgen.GetPlayerByEmailParams{ProjectID: projectID, Email: &email})
-	if err != nil {
+	// The read fails for a player that is disabled or that left the project,
+	// so such a player gets no player account.
+	if _, err := q.GetPlayerByEmail(ctx, sqlcgen.GetPlayerByEmailParams{ProjectID: projectID, Email: &email}); err != nil {
 		return err
 	}
-	made, err := q.ClaimVerifiedPlayerAccount(ctx, sqlcgen.ClaimVerifiedPlayerAccountParams{
-		Email: email, PasswordHash: row.PasswordHash,
-	})
+	// No password: the game client knows the password of the player, and it
+	// must not open the player website. The person sets a password with the
+	// forgot-password mail of the player website.
+	made, err := q.ClaimVerifiedPlayerAccount(ctx, sqlcgen.ClaimVerifiedPlayerAccountParams{Email: email})
 	if err != nil {
 		return err
 	}

@@ -366,12 +366,15 @@ func TestAuthVerify_proven_email_should_take_over_unverified_squatter_account(t 
 		map[string]string{"email": "victim@example.com", "code": code, "password": "supersecret"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
-	var sameHash bool
+	// The claim removes the password and the display name of the squatter.
+	// The account gets no password: the password typed in a game never opens
+	// the player website.
+	var claimed bool
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
-		`SELECT a.password_hash = p.password_hash AND a.email_verified_at IS NOT NULL AND a.display_name IS NULL
+		`SELECT a.password_hash IS NULL AND a.email_verified_at IS NOT NULL AND a.display_name IS NULL
 		   FROM project_players p JOIN player_accounts a ON a.id = p.player_account_id
-		  WHERE p.id = $1`, anonID).Scan(&sameHash))
-	assert.True(t, sameHash, "the proven owner's password must replace the squatter's, and the account must be verified")
+		  WHERE p.id = $1`, anonID).Scan(&claimed))
+	assert.True(t, claimed, "the claim must remove the squatter's password and display name, and the account must be verified")
 }
 
 // ── steam linking ───────────────────────────────────────────────────────────
