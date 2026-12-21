@@ -88,11 +88,18 @@ func registerRealtimeTicket(api huma.API, d Deps) {
 // session checks as the header path (tenant.Admit, playerauth.Admit). So a
 // key revoked, a tenant disabled, or a player banned after the ticket was
 // made is still refused.
-func realtimeTicketAuth(d Deps) func(http.Handler) http.Handler {
+//
+// A wrong ticket counts as a failure of its source address. When an address
+// is over its budget, failures writes the response and no ticket lookup
+// runs. A nil failures means no limit.
+func realtimeTicketAuth(d Deps, failures tenant.FailureLimiter) func(http.Handler) http.Handler {
 	validator := sessionEpochValidator(d)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
+			if failures != nil && !failures.Allow(w, r) {
+				return
+			}
 			sum := sha256.Sum256([]byte(r.URL.Query().Get("ticket")))
 			var row sqlcgen.RedeemRealtimeTicketRow
 			err := d.Pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
@@ -101,6 +108,9 @@ func realtimeTicketAuth(d Deps) func(http.Handler) http.Handler {
 				return err
 			})
 			if errors.Is(err, pgx.ErrNoRows) {
+				if failures != nil {
+					failures.Fail(r)
+				}
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -135,15 +145,17 @@ func realtimeTicketAuth(d Deps) func(http.Handler) http.Handler {
 // sends the Authorization and X-Session-Token headers; a browser sends a
 // ticket. The header path keeps the middleware order of the other player
 // routes. The ticket path authenticates first, then runs the same two
-// limiters (per API key, then per player).
+// limiters (per API key, then per player). Unknown API keys and wrong
+// tickets spend the same budget of a source address.
 func realtimeRoute(d Deps, ws http.Handler, reg prometheus.Registerer) http.HandlerFunc {
 	limited := ratelimit.New(d.Limiter, d.RateLimitOverrides, reg)(
 		ratelimit.NewPlayerLimiter(d.Limiter, ratelimit.PlayerRate, ratelimit.PlayerBurst, reg)(ws))
-	byHeaders := tenant.NewLimited(d.Lookup, ratelimit.NewBadKeyLimiter(d.Limiter, d.ProxyTrust, reg))(
+	failures := ratelimit.NewBadKeyLimiter(d.Limiter, d.ProxyTrust, reg)
+	byHeaders := tenant.NewLimited(d.Lookup, failures)(
 		ratelimit.New(d.Limiter, d.RateLimitOverrides, reg)(
 			playerauth.New(d.Signer, sessionEpochValidator(d))(
 				ratelimit.NewPlayerLimiter(d.Limiter, ratelimit.PlayerRate, ratelimit.PlayerBurst, reg)(ws))))
-	byTicket := realtimeTicketAuth(d)(limited)
+	byTicket := realtimeTicketAuth(d, failures)(limited)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" && r.URL.Query().Has("ticket") {
 			byTicket.ServeHTTP(w, r)
