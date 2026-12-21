@@ -69,7 +69,27 @@ func (c *Config) Validate() error {
 	c.warnRequestTimeout()
 	c.warnSharedProbeToken()
 	c.warnAgonesProjectIsolation()
+	c.warnTrustedProxy()
 	return nil
+}
+
+// warnTrustedProxy says at start when no forwarded header is read. The rate
+// limits then key on the TCP peer address, and behind a reverse proxy every
+// client has the address of the proxy. A half-set pair only warns, so that
+// a deploy that ran before keeps running.
+func (c *Config) warnTrustedProxy() {
+	header, cidrs := c.TrustedProxyHeader != "", len(c.TrustedProxyCIDRs) > 0
+	var msg string
+	switch {
+	case header && cidrs:
+		return
+	case header || cidrs:
+		msg = "only one of TRUSTED_PROXY_HEADER and TRUSTED_PROXY_CIDRS is set"
+	default:
+		msg = "TRUSTED_PROXY_HEADER and TRUSTED_PROXY_CIDRS are not set"
+	}
+	slog.Warn(msg+"; rate limits use the TCP peer address of each request",
+		"hint", "behind a reverse proxy or load balancer, set both settings, or all clients share the limits of the proxy address")
 }
 
 // serverWriteTimeout mirrors the http.Server WriteTimeout in
