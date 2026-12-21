@@ -775,3 +775,33 @@ func TestAccountLink_a_player_account_that_a_game_verify_makes_should_have_no_pa
 	require.NoError(t, err)
 	assert.True(t, noPassword, "the player account that a game verify made has a password")
 }
+
+// A person whose player account a verify in a game made sets a password with
+// the forgot-password mail of the player website, and then signs in there.
+func TestAccountLink_a_player_account_that_a_game_verify_makes_should_get_a_password_from_the_reset_mail(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "some-game")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	base := srv.URL + "/v1/players/account"
+	signupVerifiedPlayer(t, srv.URL, "some-game", rec, linkOwnerMail, linkClientPW)
+	before := len(rec.Snapshot())
+	browser := jarClient(t)
+	resp, err := browser.PostForm(base+"/forgot-password", url.Values{
+		"_csrf": {getPlayerCSRF(t, browser, base+"/forgot-password")}, "email": {linkOwnerMail},
+	})
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	sent := rec.Snapshot()
+	require.Len(t, sent, before+1, "the forgot-password request sent no mail")
+	link := resetLinkFromBody(t, sent[before].Body, "/v1/players/account/reset-password")
+	resp, err = browser.PostForm(base+"/reset-password", url.Values{
+		"_csrf": {getPlayerCSRF(t, browser, srv.URL+link)}, "token": {tokenFromLink(t, link)}, "password": {linkOwnerPW},
+	})
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	opened := websiteLogin(t, base, linkOwnerMail, linkOwnerPW)
+
+	assert.True(t, opened, "the password from the reset mail does not open the player website")
+}
