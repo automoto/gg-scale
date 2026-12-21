@@ -214,6 +214,52 @@ func TestLoad_party_code_limits_default(t *testing.T) {
 		[]any{cfg.PartyCodeIPMaxFailures, cfg.PartyCodePlayerMaxFailures, cfg.PartyCodeCooldown})
 }
 
+func TestLoad_should_default_the_game_session_size_limits(t *testing.T) {
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	assert.Equal(t, []int{16384, 4096}, []int{cfg.GameSessionMaxPropsBytes, cfg.GameSessionMaxQoSBytes})
+}
+
+func TestLoad_should_accept_a_game_session_size_limit_of_zero(t *testing.T) {
+	cases := []struct {
+		envVar string
+		got    func(*config.Config) int
+	}{
+		{"GAME_SESSION_MAX_PROPS_BYTES", func(c *config.Config) int { return c.GameSessionMaxPropsBytes }},
+		{"GAME_SESSION_MAX_QOS_BYTES", func(c *config.Config) int { return c.GameSessionMaxQoSBytes }},
+	}
+	for _, c := range cases {
+		t.Run(c.envVar, func(t *testing.T) {
+			devEnv(t)
+			t.Setenv("DATABASE_URL", "postgres://localhost/test")
+			t.Setenv(c.envVar, "0")
+
+			cfg, err := config.Load()
+			require.NoError(t, err)
+
+			assert.Zero(t, c.got(cfg))
+		})
+	}
+}
+
+func TestLoad_should_refuse_a_negative_game_session_size_limit(t *testing.T) {
+	for _, envVar := range []string{"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES"} {
+		t.Run(envVar, func(t *testing.T) {
+			devEnv(t)
+			t.Setenv("DATABASE_URL", "postgres://localhost/test")
+			t.Setenv(envVar, "-1")
+
+			_, err := config.Load()
+
+			assert.ErrorContains(t, err, envVar)
+		})
+	}
+}
+
 func TestLoad_defaults_two_factor_key_to_empty(t *testing.T) {
 	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
@@ -598,6 +644,7 @@ func clearEnv(t *testing.T) {
 		"DATABASE_URL", "DATABASE_URL_FILE", "HTTP_ADDR", "APP_REGION", "LOG_LEVEL", "ENV",
 		"PARTY_ENQUEUE_ENABLED",
 		"PARTY_CODE_IP_MAX_FAILURES", "PARTY_CODE_PLAYER_MAX_FAILURES", "PARTY_CODE_COOLDOWN",
+		"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES",
 		"JWT_SIGNING_KEY", "JWT_SIGNING_KEY_FILE",
 		"EMAIL_VERIFY_SIGNING_KEY", "EMAIL_VERIFY_SIGNING_KEY_FILE",
 		"TWO_FACTOR_ENC_KEY", "TWO_FACTOR_ENC_KEY_FILE",

@@ -531,7 +531,9 @@ func run() error {
 	} else {
 		logger.Warn("matchmaker fleet allocation disabled: no fleet backend configured")
 	}
-	gameSessions := gamesession.NewService(appPool)
+	gameSessions := gamesession.NewService(appPool).
+		WithMaxPropsBytes(cfg.GameSessionMaxPropsBytes).
+		WithMaxQoSBytes(cfg.GameSessionMaxQoSBytes)
 	worker := matchmaker.NewWorker(mmQueue, mmAlloc, hub, matchmaker.WorkerConfig{
 		RelaxAfter:            cfg.MatchmakerRelaxAfter,
 		RegionRelaxAfter:      cfg.MatchmakerRegionRelaxAfter,

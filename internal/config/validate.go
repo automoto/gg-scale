@@ -532,6 +532,8 @@ func (c *Config) checkFields() error {
 	}{
 		{"REALTIME_MAX_PER_TENANT", c.RealtimeMaxPerTenant},
 		{"REALTIME_MAX_PER_PLAYER", c.RealtimeMaxPerPlayer},
+		{"GAME_SESSION_MAX_PROPS_BYTES", int64(c.GameSessionMaxPropsBytes)},
+		{"GAME_SESSION_MAX_QOS_BYTES", int64(c.GameSessionMaxQoSBytes)},
 		{"DB_MIN_CONNS", int64(c.DBMinConns)},
 	} {
 		if n.val < 0 {

@@ -26,7 +26,7 @@ var (
 )
 
 type gameSessionAddr struct {
-	IP   string `json:"ip" example:"203.0.113.10"`
+	IP   string `json:"ip" maxLength:"255" example:"203.0.113.10"`
 	Port int    `json:"port" example:"7777"`
 }
 
@@ -37,9 +37,9 @@ func (a gameSessionAddr) valid() bool {
 // Request fields are schema-optional so the handlers keep ownership of their
 // (cross-field) validation → 400, matching the pre-migration wire.
 type gameSessionCreateRequest struct {
-	TitleID    string          `json:"title_id,omitempty" example:"my-game"`
+	TitleID    string          `json:"title_id,omitempty" maxLength:"128" example:"my-game"`
 	PublicAddr gameSessionAddr `json:"public_addr,omitempty"`
-	Props      json.RawMessage `json:"props,omitempty" example:"{\"map\":\"arena-2\"}"`
+	Props      json.RawMessage `json:"props,omitempty" doc:"The server refuses props over its size limit (default 16384 bytes) with 422." example:"{\"map\":\"arena-2\"}"`
 	MaxPlayers int             `json:"max_players,omitempty" example:"8"`
 	Private    bool            `json:"private,omitempty" example:"false"`
 }
@@ -49,7 +49,7 @@ type gameSessionJoinRequest struct {
 }
 
 type gameSessionHeartbeatRequest struct {
-	QoS *json.RawMessage `json:"qos,omitempty" example:"{\"rtt_ms\":48}"`
+	QoS *json.RawMessage `json:"qos,omitempty" doc:"The server refuses a qos over its size limit (default 4096 bytes) with 422." example:"{\"rtt_ms\":48}"`
 }
 
 type peerEntry struct {
@@ -294,7 +294,10 @@ func gameSessionCreate(d Deps) func(context.Context, *gameSessionCreateInput) (*
 				},
 			}},
 		})
+		var tooLarge *gamesession.TooLargeError
 		switch {
+		case errors.As(err, &tooLarge):
+			return nil, huma.Error422UnprocessableEntity(tooLarge.Error())
 		case errors.Is(err, gamesession.ErrProjectCapped):
 			var qe *quota.ErrQuotaExceeded
 			if errors.As(err, &qe) {
@@ -613,6 +616,12 @@ func gameSessionHeartbeat(d Deps) func(context.Context, *gameSessionHeartbeatInp
 		var qos []byte
 		if req.QoS != nil {
 			qos = []byte(*req.QoS)
+		}
+		if d.GameSessions == nil {
+			return nil, huma.Error503ServiceUnavailable("game sessions unavailable")
+		}
+		if err := d.GameSessions.CheckQoS(qos); err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
 
 		var (

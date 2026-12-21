@@ -237,6 +237,12 @@ type Config struct {
 	// MatchmakerTicketTTL is how long a queued ticket lives before the
 	// sweeper fails it. 0 disables expiry. Default 10m.
 	MatchmakerTicketTTL time.Duration `env:"MATCHMAKER_TICKET_TTL" envDefault:"10m"`
+	// GameSessionMaxPropsBytes is the largest props that a game session can
+	// store, in bytes. 0 means no limit. Default 16384.
+	GameSessionMaxPropsBytes int `env:"GAME_SESSION_MAX_PROPS_BYTES" envDefault:"16384"`
+	// GameSessionMaxQoSBytes is the largest qos that a game session peer can
+	// store with a heartbeat, in bytes. 0 means no limit. Default 4096.
+	GameSessionMaxQoSBytes int `env:"GAME_SESSION_MAX_QOS_BYTES" envDefault:"4096"`
 
 	// TURN relay tunables. The relay is disabled unless RelayPublicIP and
 	// RelaySharedSecret are both set.

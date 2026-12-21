@@ -45,6 +45,12 @@ const (
 	SessionsHardCap = 10_000
 	// MaxPlayersLimit caps a single session's roster size.
 	MaxPlayersLimit = 64
+	// DefaultMaxPropsBytes is the props size limit of a Service that gets no
+	// setting. GAME_SESSION_MAX_PROPS_BYTES has the same default.
+	DefaultMaxPropsBytes = 16384
+	// DefaultMaxQoSBytes is the qos size limit of a Service that gets no
+	// setting. GAME_SESSION_MAX_QOS_BYTES has the same default.
+	DefaultMaxQoSBytes = 4096
 )
 
 // ErrProjectCapped is returned by Create when the project is at its
@@ -52,6 +58,25 @@ const (
 // tenants. The quota case additionally wraps *quota.ErrQuotaExceeded so
 // callers can label the rejection metric.
 var ErrProjectCapped = errors.New("game session: project cap reached")
+
+// TooLargeError reports a props or qos value that is over its size limit.
+type TooLargeError struct {
+	Field string
+	Limit int
+}
+
+func (e *TooLargeError) Error() string {
+	return fmt.Sprintf("%s must not exceed %d bytes", e.Field, e.Limit)
+}
+
+// checkSize refuses a value that is over limit bytes. A limit of 0 or less
+// means no limit.
+func checkSize(field string, value []byte, limit int) error {
+	if limit > 0 && len(value) > limit {
+		return &TooLargeError{Field: field, Limit: limit}
+	}
+	return nil
+}
 
 // Addr is a peer's announced public endpoint.
 type Addr struct {
@@ -90,12 +115,35 @@ type Created struct {
 
 // Service creates game sessions inside the caller's tenant scope.
 type Service struct {
-	pool *db.Pool
+	pool          *db.Pool
+	maxPropsBytes int
+	maxQoSBytes   int
 }
 
-// NewService returns a Service bound to the app pool.
+// NewService returns a Service bound to the app pool, with the default size
+// limits.
 func NewService(pool *db.Pool) *Service {
-	return &Service{pool: pool}
+	return &Service{pool: pool, maxPropsBytes: DefaultMaxPropsBytes, maxQoSBytes: DefaultMaxQoSBytes}
+}
+
+// WithMaxPropsBytes sets the largest props that a session can store. 0 means
+// no limit. Returns the service for chaining.
+func (s *Service) WithMaxPropsBytes(n int) *Service {
+	s.maxPropsBytes = n
+	return s
+}
+
+// WithMaxQoSBytes sets the largest qos that a peer can store. 0 means no
+// limit. Returns the service for chaining.
+func (s *Service) WithMaxQoSBytes(n int) *Service {
+	s.maxQoSBytes = n
+	return s
+}
+
+// CheckQoS refuses a qos value that is over the size limit. Call it before
+// each write of a peer's qos.
+func (s *Service) CheckQoS(qos []byte) error {
+	return checkSize("qos", qos, s.maxQoSBytes)
 }
 
 // Create mints a session with a unique join code, enforcing the per-project
@@ -107,6 +155,9 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Created, error) 
 	}
 	if p.MaxPlayers > MaxPlayersLimit {
 		return nil, fmt.Errorf("game session: max_players %d exceeds limit %d", p.MaxPlayers, MaxPlayersLimit)
+	}
+	if err := checkSize("props", p.Props, s.maxPropsBytes); err != nil {
+		return nil, err
 	}
 	if p.TTL <= 0 {
 		p.TTL = DefaultTTL

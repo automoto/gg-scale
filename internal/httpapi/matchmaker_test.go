@@ -178,6 +178,45 @@ func TestMatchmakerCreate_should_validate_counts_and_mode(t *testing.T) {
 	}
 }
 
+func TestMatchmakerCreate_should_limit_region_and_game_mode_length(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"should_accept_region_of_64_characters", `{"region":"` + strings.Repeat("r", 64) + `"}`, http.StatusCreated},
+		{"should_refuse_region_of_65_characters", `{"region":"` + strings.Repeat("r", 65) + `"}`, http.StatusUnprocessableEntity},
+		{"should_accept_game_mode_of_64_characters", `{"game_mode":"` + strings.Repeat("g", 64) + `"}`, http.StatusCreated},
+		{"should_refuse_game_mode_of_65_characters", `{"game_mode":"` + strings.Repeat("g", 65) + `"}`, http.StatusUnprocessableEntity},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := matchmakerTestDeps(t)
+			key := tenant.APIKey{TenantID: 1, Scopes: []string{tenant.ScopeMatchmaker}}
+			h := matchmakerTestRouter(t, d, key)
+
+			rec := postTicket(t, h, c.body)
+
+			assert.Equal(t, c.want, rec.Code, rec.Body.String())
+		})
+	}
+}
+
+// A party takes the same settings as a ticket, so it has the same limits.
+func TestPartyCreate_should_limit_region_and_game_mode_length(t *testing.T) {
+	cases := map[string]string{
+		"should_refuse_region_of_65_characters":    `{"settings":{"region":"` + strings.Repeat("r", 65) + `"}}`,
+		"should_refuse_game_mode_of_65_characters": `{"settings":{"game_mode":"` + strings.Repeat("g", 65) + `"}}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec := postEnvelope(t, registerPartyRoutes, http.MethodPost, "/v1/parties", body)
+
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		})
+	}
+}
+
 func TestMatchmakerCreate_should_409_when_player_already_has_active_ticket(t *testing.T) {
 	d := matchmakerTestDeps(t)
 	key := tenant.APIKey{TenantID: 1, Scopes: []string{tenant.ScopeMatchmaker}}

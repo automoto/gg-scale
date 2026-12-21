@@ -37,9 +37,9 @@ type matchmakerTicketRequest struct {
 	// absent → match_only.
 	Mode              string             `json:"mode,omitempty" example:"game_session"`
 	Fleet             string             `json:"fleet,omitempty" example:"default"`
-	Region            string             `json:"region,omitempty" example:"us-east-1"`
+	Region            string             `json:"region,omitempty" maxLength:"64" example:"us-east-1"`
 	AllowCrossRegion  *bool              `json:"allow_cross_region,omitempty" example:"true"`
-	GameMode          string             `json:"game_mode,omitempty" example:"ctf"`
+	GameMode          string             `json:"game_mode,omitempty" maxLength:"64" example:"ctf"`
 	MinCount          int                `json:"min_count,omitempty" example:"2"`
 	MaxCount          int                `json:"max_count,omitempty" example:"4"`
 	CountMultiple     int                `json:"count_multiple,omitempty" example:"2"`
