@@ -15,11 +15,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/cache/memory"
 	"github.com/automoto/gg-scale/internal/controlpanel"
 	"github.com/automoto/gg-scale/internal/mailer"
+	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/sso"
 	"github.com/automoto/gg-scale/internal/sso/ssotest"
 	"github.com/automoto/gg-scale/internal/twofactor"
@@ -48,6 +51,12 @@ type ssoPanel struct {
 // two connections.
 func startSSOPanel(t *testing.T) ssoPanel {
 	t.Helper()
+	return startSSOPanelWith(t, func(*controlpanel.Deps) {})
+}
+
+// startSSOPanelWith is startSSOPanel with a change to the Deps of the panel.
+func startSSOPanelWith(t *testing.T, mutate func(*controlpanel.Deps)) ssoPanel {
+	t.Helper()
 	pool, raw := startTwoFactorDB(t)
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
 	require.NoError(t, err)
@@ -71,16 +80,56 @@ func startSSOPanel(t *testing.T) ssoPanel {
 		p.ProfileURL = fake.ProfileURL()
 		providers[name] = p
 	}
-	root := chi.NewRouter()
-	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
+	deps := controlpanel.Deps{
 		Pool:             pool,
 		Config:           controlpanel.Config{Mount: true, SSOProviders: providers},
 		Mailer:           noopMailer,
 		TwoFactor:        cipher,
 		VerifySigningKey: []byte(testEmailVerifySigningKey),
-	}))
+	}
+	mutate(&deps)
+	root := chi.NewRouter()
+	root.Mount(pathControlPanel, controlpanel.New(deps))
 	handler = root
 	return ssoPanel{url: srv.URL, raw: raw, fake: fake, providers: providers}
+}
+
+// spendAuthBudget uses up the auth budget that lim holds for the address of
+// the test client.
+func spendAuthBudget(lim ratelimit.Limiter) {
+	spend := ratelimit.NewIPLimiter(lim, ratelimit.AuthIPRate, ratelimit.AuthIPBurst, nil, prometheus.NewRegistry())(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	for range int(ratelimit.AuthIPBurst) {
+		spend.ServeHTTP(httptest.NewRecorder(), req)
+	}
+}
+
+// Link and unlink compare the account password, so a signed-in browser gets
+// the same per-IP limit there as on the other credential checks.
+func TestControlPanelSSO_should_refuse_link_and_unlink_with_429_when_the_address_is_over_the_auth_budget(t *testing.T) {
+	// Arrange
+	store := memory.New()
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	lim := ratelimit.NewCacheLimiter(store)
+	s := startSSOPanelWith(t, func(d *controlpanel.Deps) {
+		d.Limiter = lim
+		d.Registry = prometheus.NewRegistry()
+	})
+	userID := createVerifiedUser(t, s.raw, "limited@example.com")
+	c, csrf := s.passwordSession(t, "limited@example.com", userID)
+	spendAuthBudget(lim)
+
+	// Act
+	got := map[string]int{}
+	for _, action := range []string{"link", "unlink"} {
+		resp, _ := tfPostForm(t, c, s.url+accountSSOPath+"/google/"+action, url.Values{"_csrf": {csrf}})
+		got[action] = resp.StatusCode
+	}
+
+	// Assert
+	assert.Equal(t, map[string]int{"link": http.StatusTooManyRequests, "unlink": http.StatusTooManyRequests}, got)
 }
 
 func (s ssoPanel) setGoogleUser(subject, email string) {
