@@ -29,6 +29,58 @@ func TestStoreSweep_removes_expired_live_slot_counters(t *testing.T) {
 	assert.False(t, exists)
 }
 
+// spendCodeMailBucket empties a bucket shaped like the code-mail limit: 60
+// tokens that refill at one a minute.
+func spendCodeMailBucket(t *testing.T, store *Store, key string) {
+	t.Helper()
+	for range 60 {
+		ok, _, err := store.TokenBucket(context.Background(), key, 60, 60.0/3600, 1)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+}
+
+func TestStoreSweep_should_not_refill_a_slow_bucket_early(t *testing.T) {
+	// Arrange
+	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
+	store := New()
+	t.Cleanup(func() { require.NoError(t, store.Close(context.Background())) })
+	store.now = func() time.Time { return now }
+	spendCodeMailBucket(t, store, "mail")
+	now = now.Add(11*time.Minute + 30*time.Second)
+	store.sweep()
+
+	// Act
+	allowed := 0
+	for range 60 {
+		ok, _, err := store.TokenBucket(context.Background(), "mail", 60, 60.0/3600, 1)
+		require.NoError(t, err)
+		if ok {
+			allowed++
+		}
+	}
+
+	// Assert: 11.5 idle minutes give back 11 tokens, not a new bucket of 60.
+	assert.Equal(t, 11, allowed)
+}
+
+func TestStoreSweep_should_remove_an_idle_bucket_that_is_full_again(t *testing.T) {
+	// Arrange
+	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
+	store := New()
+	t.Cleanup(func() { require.NoError(t, store.Close(context.Background())) })
+	store.now = func() time.Time { return now }
+	spendCodeMailBucket(t, store, "mail")
+	now = now.Add(61 * time.Minute)
+
+	// Act
+	store.sweep()
+
+	// Assert
+	_, exists := store.shardFor("mail").buckets["mail"]
+	assert.False(t, exists)
+}
+
 func TestStoreConcurrentTokenBucket_never_spends_past_capacity(t *testing.T) {
 	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
 	store := New()

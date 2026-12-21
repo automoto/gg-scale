@@ -11,9 +11,13 @@ import (
 	"github.com/automoto/gg-scale/internal/cache"
 )
 
+// bucket keeps the capacity and the refill rate of the last call, so that
+// sweep can tell when the bucket is full again.
 type bucket struct {
-	tokens float64
-	last   time.Time
+	tokens   float64
+	last     time.Time
+	capacity float64
+	rate     float64
 }
 
 type slot struct {
@@ -88,8 +92,10 @@ func (s *Store) janitor(interval time.Duration) {
 // sweep removes:
 //   - kv entries past their expiry
 //   - slot entries past their expiry (a live holder refreshes before expiry)
-//   - buckets at full capacity that haven't been touched in 10× the
-//     sweep interval (idle bucket: the next request rebuilds it)
+//   - buckets that were not touched in 10× the sweep interval and that are
+//     full again by now. The next request makes a new full bucket, so a
+//     bucket that is not full yet must stay: a slow bucket (one token a
+//     minute) would otherwise come back full after 10 idle minutes.
 func (s *Store) sweep() {
 	now := s.now()
 	idleCutoff := now.Add(-10 * sweepInterval)
@@ -108,7 +114,7 @@ func (s *Store) sweep() {
 			}
 		}
 		for k, b := range sh.buckets {
-			if b.last.Before(idleCutoff) {
+			if b.last.Before(idleCutoff) && b.tokens+now.Sub(b.last).Seconds()*b.rate >= b.capacity {
 				delete(sh.buckets, k)
 			}
 		}
@@ -137,6 +143,7 @@ func (s *Store) TokenBucket(_ context.Context, key string, capacity, refillPerSe
 		b.tokens = min(capacity, b.tokens+elapsed*refillPerSec)
 	}
 	b.last = now
+	b.capacity, b.rate = capacity, refillPerSec
 
 	if b.tokens < cost {
 		missing := cost - b.tokens
