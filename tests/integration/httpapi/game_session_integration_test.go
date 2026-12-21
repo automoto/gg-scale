@@ -891,7 +891,7 @@ func TestFriends_empty_returns_array_not_null(t *testing.T) {
 }
 
 // TestFriends_unlinked_player_gets_403 proves an anonymous / unlinked player
-// is told to ask the studio for an invite before using friends.
+// is told how a player gets the account link before using friends.
 func TestFriends_unlinked_player_gets_403(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")

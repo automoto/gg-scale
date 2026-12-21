@@ -30,7 +30,9 @@ var (
 	errFriendSelf              = errors.New("friend: cannot friend self")
 )
 
-const linkAccountMsg = "this player has no GG Scale account link: ask the studio of this game for an invite"
+// A player gets the link in two ways: its own verify of an address that has
+// no player account, or an invite from the studio for an account that exists.
+const linkAccountMsg = "this player has no GG Scale account link: verify an email address that has no GG Scale account, or ask the studio of this game for an invite"
 
 type friendPresence struct {
 	Status    string  `json:"status" example:"online"`

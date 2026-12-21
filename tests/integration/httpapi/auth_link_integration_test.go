@@ -149,7 +149,7 @@ func TestAuthLink_invalid_input_is_400(t *testing.T) {
 // account that exists.
 
 const (
-	noAccountLinkText = "this player has no GG Scale account link: ask the studio of this game for an invite"
+	noAccountLinkText = "this player has no GG Scale account link: verify an email address that has no GG Scale account, or ask the studio of this game for an invite"
 	linkMail          = "ann@example.com"
 	linkGamePW        = "game-password-1"
 	linkWebsitePW     = "website-password-1"

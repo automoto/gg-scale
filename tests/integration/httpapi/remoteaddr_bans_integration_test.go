@@ -71,7 +71,7 @@ func TestRemoteAddr_owner_and_friend_acl(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &got))
 	assert.Equal(t, want, got.Addresses)
 
-	// A player with no link (anonymous) is told to ask the studio for an invite.
+	// A player with no link (anonymous) is told how a player gets the link.
 	tokC, _ := anonymousLoginWithID(t, srv.URL, "k")
 	resp, body = authedReq(t, http.MethodGet, srv.URL+"/v1/account/remote-addrs", "k", tokC, nil)
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
