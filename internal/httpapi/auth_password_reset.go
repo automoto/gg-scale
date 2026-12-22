@@ -16,12 +16,13 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/observability"
+	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/verifycode"
 )
 
 const (
 	mailerResetSubject  = "Reset your GG Scale password"
-	mailerResetBodyTmpl = `Your GG Scale password reset code is %s (valid 15 minutes). Type it only in the game "%s". Do not type it in another game or on a website, and do not give it to anyone.`
+	mailerResetBodyTmpl = "Your GG Scale password reset code is %s (valid 15 minutes). Type it only in %s. Do not type it anywhere else, and do not give it to anyone."
 )
 
 type resetRequestInput struct {
@@ -100,8 +101,8 @@ func registerAuthResetRoutes(api, codeMail huma.API, d Deps) {
 // locked, inside the cooldown, ineligible) returns (false, nil), and the
 // endpoint's response is identical either way. A send that fails changes
 // nothing: the caller asks again (resend) after the cooldown. The mail names
-// the game of projectID (bodyTmpl takes the code, then the game), so that a
-// person can tell it from the code mail of another game or of a website.
+// the game of projectID (bodyTmpl takes the code, then codeMailPlace), so
+// that a person can tell it from the code mail of another game or a website.
 func mintAndSendCode(ctx context.Context, d Deps, projectID int64, email, subject, bodyTmpl string,
 	prepare func(q *sqlcgen.Queries, codeHash, salt []byte) (bool, error)) error {
 	code, err := verifycode.GenerateCode()
@@ -113,7 +114,7 @@ func mintAndSendCode(ctx context.Context, d Deps, projectID int64, email, subjec
 		return fmt.Errorf("mint salt: %w", err)
 	}
 	send := false
-	game := ""
+	place := ""
 	err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		var perr error
@@ -121,7 +122,8 @@ func mintAndSendCode(ctx context.Context, d Deps, projectID int64, email, subjec
 		if perr != nil || !send {
 			return perr
 		}
-		game, perr = q.GetProjectName(ctx, projectID)
+		name, perr := q.GetProjectName(ctx, projectID)
+		place = codeMailPlace(name)
 		return perr
 	})
 	if err != nil {
@@ -131,10 +133,22 @@ func mintAndSendCode(ctx context.Context, d Deps, projectID int64, email, subjec
 		_ = d.Mailer.Send(ctx, mailer.Message{
 			From: d.MailFrom, To: []string{email},
 			Subject: subject,
-			Body:    fmt.Sprintf(bodyTmpl, code, game),
+			Body:    fmt.Sprintf(bodyTmpl, code, place),
 		})
 	}
 	return nil
+}
+
+// codeMailPlace is where a code mail of the game API says to type the code:
+// the game by its name, when the name fits in a mail by the rule of the
+// invite mail. A studio writes the name, and a code mail can go to any
+// address, so a name with a line break or a control character, or a long
+// one, stays out of the mail.
+func codeMailPlace(name string) string {
+	if safe := projectadmin.HeaderSafeName(name, ""); safe != "" {
+		return `the game "` + safe + `"`
+	}
+	return "the game that asked for it"
 }
 
 func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, error) {

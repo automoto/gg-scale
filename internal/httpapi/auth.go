@@ -42,7 +42,7 @@ const (
 	signupNoticeCooldown = 15 * time.Minute
 	maxPasswordBytes     = 72
 	mailerVerifySubject  = "Verify your GG Scale email"
-	mailerVerifyBodyTmpl = `Your GG Scale verification code is %s (valid 15 minutes). Type it only in the game "%s". Do not type it in another game or on a website, and do not give it to anyone.`
+	mailerVerifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes). Type it only in %s. Do not type it anywhere else, and do not give it to anyone."
 )
 
 func apiNow(d Deps) time.Time {
