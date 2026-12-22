@@ -185,6 +185,55 @@ func TestPlayerSite_should_set_retry_after_on_throttled_credential_post(t *testi
 	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
 }
 
+// ssoChangePaths are the routes that link and unlink a sign-in provider. Both
+// compare the account password.
+var ssoChangePaths = map[string]string{
+	"link":   "/account/sso/google/link",
+	"unlink": "/account/sso/google/unlink",
+}
+
+// csrfPost sends a signed-out POST with a CSRF cookie and a form field that
+// agree.
+func csrfPost(h http.Handler, path string) *httptest.ResponseRecorder {
+	form := url.Values{webutil.CSRFFormField: {"tok"}}
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: webutil.CSRFCookieName, Value: "tok"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// A signed-out link or unlink stops at the session check, before any database
+// work, but it spends from the auth bucket first.
+func TestPlayerSite_should_throttle_sso_link_and_unlink_above_auth_ip_burst(t *testing.T) {
+	for name, path := range ssoChangePaths {
+		t.Run(name, func(t *testing.T) {
+			h := newRateLimitedPlayerSite()
+			for range int(ratelimit.AuthIPBurst) {
+				csrfPost(h, path)
+			}
+
+			rec := csrfPost(h, path)
+
+			assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+		})
+	}
+}
+
+func TestPlayerSite_should_refuse_sso_link_and_unlink_without_a_csrf_cookie(t *testing.T) {
+	for name, path := range ssoChangePaths {
+		t.Run(name, func(t *testing.T) {
+			h := newRateLimitedPlayerSite()
+			rec := httptest.NewRecorder()
+
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+
+			assert.Equal(t, "missing csrf cookie\n", rec.Body.String())
+		})
+	}
+}
+
 // TestPlayerSite_should_refuse_a_cross_site_write_on_every_route walks every
 // state-changing route, so a new route cannot miss the cross-origin check.
 func TestPlayerSite_should_refuse_a_cross_site_write_on_every_route(t *testing.T) {

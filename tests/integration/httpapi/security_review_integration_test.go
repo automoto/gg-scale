@@ -70,6 +70,78 @@ func TestAccountSignup_duplicate_email_indistinguishable(t *testing.T) {
 	assert.Equal(t, loc, newLoc)
 }
 
+// A signup with the address of a verified player account mails its owner
+// once in a cooldown, so repeated signups cannot flood the inbox.
+func TestAccountSignup_should_send_one_notice_for_two_signups_with_a_verified_address(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	seedVerifiedPlayerAccount(t, c, "owner@example.com", "owner-password-1")
+	accountSignup(t, srv.URL, "owner@example.com", "someone-else-1")
+
+	// Act
+	accountSignup(t, srv.URL, "owner@example.com", "someone-else-2")
+
+	// Assert
+	assert.Len(t, rec.Snapshot(), 1)
+}
+
+// Inside the cooldown no notice goes out, and the answer is still the answer
+// to a new address, so it does not show that the address has an account.
+func TestAccountSignup_should_answer_in_the_notice_cooldown_like_a_new_address(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	srv, _ := newControlPanelAndPlayerServer(t, c)
+	seedVerifiedPlayerAccount(t, c, "owner@example.com", "owner-password-1")
+	accountSignup(t, srv.URL, "owner@example.com", "someone-else-1")
+	freshStatus, freshLocation := accountSignup(t, srv.URL, "fresh@example.com", "hunter2hunter2")
+
+	// Act
+	status, location := accountSignup(t, srv.URL, "owner@example.com", "someone-else-2")
+
+	// Assert
+	assert.Equal(t, []any{freshStatus, freshLocation}, []any{status, location})
+}
+
+// The first signup makes an unverified account and mails its code. Later
+// signups in the code cooldown mail nothing, so they cannot flood the inbox.
+func TestAccountSignup_should_send_only_the_code_for_three_signups_with_one_new_address(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	accountSignup(t, srv.URL, "new@example.com", "first-password-1")
+	accountSignup(t, srv.URL, "new@example.com", "second-password-1")
+
+	// Act
+	accountSignup(t, srv.URL, "new@example.com", "third-password-1")
+
+	// Assert
+	assert.Len(t, rec.Snapshot(), 1)
+}
+
+// A locked unverified account gets no new code, and its owner gets at most
+// one notice in a cooldown.
+func TestAccountSignup_should_send_one_notice_for_two_signups_with_a_locked_address(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	accountSignup(t, srv.URL, "locked@example.com", "first-password-1")
+	_, err := c.bootstrapPool.Exec(context.Background(), `
+		UPDATE player_accounts
+		SET email_verification_locked_until = now() + interval '1 hour',
+		    email_verification_last_sent_at = now() - interval '2 minutes'
+		WHERE email = $1`, "locked@example.com")
+	require.NoError(t, err)
+	before := len(rec.Snapshot())
+	accountSignup(t, srv.URL, "locked@example.com", "second-password-1")
+
+	// Act
+	accountSignup(t, srv.URL, "locked@example.com", "third-password-1")
+
+	// Assert
+	assert.Len(t, rec.Snapshot()[before:], 1)
+}
+
 // seedProjectWithAPIKey adds a second project + project-pinned api key under an
 // existing tenant, so a test can exercise cross-project isolation within one
 // tenant.

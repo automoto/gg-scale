@@ -92,6 +92,14 @@ type Deps struct {
 	// TokenIPLimits (may be nil) overrides the tier→per-IP bucket derivation
 	// for the token auth routes; nil uses ratelimit.TokenIPLimitsForTier.
 	TokenIPLimits func(tenant.Tier) ratelimit.Limits
+	// CodeMailIPMaxPerHour limits the requests that can mail a code (signup,
+	// email link, password reset request, verify resend, an email change in
+	// a profile) for each source address. 0 means no limit.
+	CodeMailIPMaxPerHour int
+	// AnonymousIPLimits is the bucket of anonymous sign-in for each tenant
+	// and source address, on top of the token limiter. A rate of 0 means no
+	// limit.
+	AnonymousIPLimits ratelimit.Limits
 	// StorageMaxValueBytes is the platform default cap on a storage object's
 	// value; 0 uses the compiled fallback (1 MiB).
 	StorageMaxValueBytes int64
@@ -491,9 +499,14 @@ func NewRouter(d Deps) http.Handler {
 				// keys — see ratelimit.NewTokenIPLimiter for the threat
 				// model and the secret-key exemption.
 				authIPLimit := ratelimit.NewIPLimiter(d.Limiter, ratelimit.AuthIPRate, ratelimit.AuthIPBurst, d.ProxyTrust, reg)
+				// The four operations where each request can mail a code
+				// share one hourly bucket for each source address, after the
+				// caps that they have for other reasons. An email change in
+				// a profile takes from the same bucket in its handler.
+				codeMailLimit := ratelimit.NewCodeMailIPLimiter(d.Limiter, d.CodeMailIPMaxPerHour, d.ProxyTrust, reg)
 				r.Group(func(r chi.Router) {
 					r.Use(authIPLimit)
-					registerAuthPasswordRoutes(groupAPI(r, humaCfg), d)
+					registerAuthPasswordRoutes(groupAPI(r, humaCfg), groupAPI(r.With(codeMailLimit), humaCfg), d)
 					// Verify works with or without a session. A session
 					// header that is not valid is refused, never ignored.
 					r.Group(func(r chi.Router) {
@@ -503,7 +516,10 @@ func NewRouter(d Deps) http.Handler {
 				})
 				r.Group(func(r chi.Router) {
 					r.Use(ratelimit.NewTokenIPLimiter(d.Limiter, d.TokenIPLimits, d.ProxyTrust, reg))
-					registerAuthTokenRoutes(groupAPI(r, humaCfg), d)
+					// Anonymous sign-in makes a new player with no proof, so
+					// it has its own bucket after the token bucket.
+					anonymousLimit := ratelimit.NewAnonymousIPLimiter(d.Limiter, d.AnonymousIPLimits, d.ProxyTrust, reg)
+					registerAuthTokenRoutes(groupAPI(r, humaCfg), groupAPI(r.With(anonymousLimit), humaCfg), d)
 				})
 
 				r.Group(func(r chi.Router) {
@@ -581,7 +597,7 @@ func NewRouter(d Deps) http.Handler {
 					r.Group(func(r chi.Router) {
 						r.Use(authIPLimit)
 						bcryptAPI := groupAPI(r, humaCfg)
-						registerAuthLinkRoutes(bcryptAPI, d)
+						registerAuthLinkRoutes(bcryptAPI, groupAPI(r.With(codeMailLimit), humaCfg), d)
 						registerAuthAccountRoutes(bcryptAPI, d)
 					})
 					registerPresence(papi, d)

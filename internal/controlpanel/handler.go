@@ -209,13 +209,13 @@ func New(d Deps) http.Handler {
 			if d.Limiter != nil {
 				r.Use(ratelimit.NewIPLimiter(d.Limiter, ratelimit.AuthIPRate, ratelimit.AuthIPBurst, d.ProxyTrust, d.Registry))
 			}
+			r.Post("/account/sso/{provider}/link", h.ssoLinkStart)
+			r.Post("/account/sso/{provider}/unlink", h.ssoUnlink)
 			r.Post("/account/password", h.updatePassword)
 			r.Post("/account/2fa/confirm", h.twoFactorConfirm)
 			r.Post("/account/2fa/disable", h.twoFactorDisable)
 			r.Post("/account/2fa/backup-codes", h.twoFactorRegenerateBackupCodes)
 		})
-		r.Post("/account/sso/{provider}/link", h.ssoLinkStart)
-		r.Post("/account/sso/{provider}/unlink", h.ssoUnlink)
 		r.Route("/tenants/{tenantID}", func(r chi.Router) {
 			r.Use(h.requireTenantAccess(roleAdmin))
 			r.Use(h.loadPageScope)

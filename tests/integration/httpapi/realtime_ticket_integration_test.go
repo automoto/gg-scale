@@ -10,12 +10,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automoto/gg-scale/internal/ratelimit"
 )
 
 func realtimeTicket(t *testing.T, srvURL, apiKey, sessionToken string) string {
@@ -122,6 +125,128 @@ func TestRealtimeTicket_is_refused_after_session_epoch_bump(t *testing.T) {
 	status := dialWithTicket(t, srv.URL, ticket)
 
 	assert.Equal(t, http.StatusUnauthorized, status)
+}
+
+// frozenLimiter is a token bucket that does not refill, so a test of a
+// budget does not depend on the clock.
+type frozenLimiter struct {
+	mu    sync.Mutex
+	spent map[string]float64
+}
+
+func newFrozenLimiter() *frozenLimiter {
+	return &frozenLimiter{spent: map[string]float64{}}
+}
+
+func (l *frozenLimiter) Allow(_ context.Context, key string, _, burst float64) (ratelimit.Decision, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.spent[key]+1 > burst {
+		return ratelimit.Decision{RetryAfter: time.Second}, nil
+	}
+	l.spent[key]++
+	return ratelimit.Decision{Allowed: true}, nil
+}
+
+func (l *frozenLimiter) Refund(_ context.Context, key string, _, _ float64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.spent[key]--
+	return nil
+}
+
+// sendWrongTickets sends n wrong tickets from the address of the test
+// client. The server must refuse each one with a 401.
+func sendWrongTickets(t *testing.T, srvURL string, n int) {
+	t.Helper()
+	for range n {
+		require.Equal(t, http.StatusUnauthorized, dialWithTicket(t, srvURL, "not-a-ticket"))
+	}
+}
+
+func TestRealtimeTicket_should_refuse_a_wrong_ticket_with_429_after_the_unknown_key_budget_is_used(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	srv := newRealtimeServerWithLimiter(t, c, newFrozenLimiter())
+	sendWrongTickets(t, srv.URL, int(ratelimit.BadKeyBurst))
+
+	// Act
+	status := dialWithTicket(t, srv.URL, "not-a-ticket")
+
+	// Assert
+	assert.Equal(t, http.StatusTooManyRequests, status)
+}
+
+// No lookup runs for an address over its budget, so a valid ticket stays in
+// the table for a later try.
+func TestRealtimeTicket_should_not_look_up_a_ticket_when_the_address_is_over_the_budget(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-ticket-budget")
+	srv := newRealtimeServerWithLimiter(t, c, newFrozenLimiter())
+	tok, _ := anonymousLoginWithID(t, srv.URL, "key-ticket-budget")
+	ticket := realtimeTicket(t, srv.URL, "key-ticket-budget", tok)
+	sendWrongTickets(t, srv.URL, int(ratelimit.BadKeyBurst))
+
+	// Act
+	status := dialWithTicket(t, srv.URL, ticket)
+
+	// Assert
+	var left int
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(), `SELECT count(*) FROM realtime_tickets`).Scan(&left))
+	assert.Equal(t, []int{http.StatusTooManyRequests, 1}, []int{status, left})
+}
+
+func TestRealtimeTicket_should_share_one_budget_with_unknown_api_keys(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	srv := newRealtimeServerWithLimiter(t, c, newFrozenLimiter())
+	for range int(ratelimit.BadKeyBurst) {
+		resp, _ := doJSON(t, http.MethodGet, srv.URL+"/v1/ws", "not-an-api-key", nil)
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	}
+
+	// Act
+	status := dialWithTicket(t, srv.URL, "not-a-ticket")
+
+	// Assert
+	assert.Equal(t, http.StatusTooManyRequests, status)
+}
+
+// One token of the budget is left before the valid ticket. The wrong ticket
+// after it gets a 401, not a 429, so the valid ticket spent nothing.
+func TestRealtimeTicket_should_not_charge_a_valid_ticket_to_the_unknown_key_budget(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-ticket-free")
+	srv := newRealtimeServerWithLimiter(t, c, newFrozenLimiter())
+	tok, _ := anonymousLoginWithID(t, srv.URL, "key-ticket-free")
+	ticket := realtimeTicket(t, srv.URL, "key-ticket-free", tok)
+	sendWrongTickets(t, srv.URL, int(ratelimit.BadKeyBurst)-1)
+	require.Equal(t, http.StatusSwitchingProtocols, dialWithTicket(t, srv.URL, ticket))
+
+	// Act
+	status := dialWithTicket(t, srv.URL, "not-a-ticket")
+
+	// Assert
+	assert.Equal(t, http.StatusUnauthorized, status)
+}
+
+// A limiter that cannot give a token back gives no unknown-key budget.
+func TestRealtimeTicket_should_open_a_socket_when_the_limiter_cannot_refund(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-ticket-norefund")
+	lim := struct{ ratelimit.Limiter }{ratelimit.NewCacheLimiter(c.cache)}
+	srv := newRealtimeServerWithLimiter(t, c, lim)
+	tok, _ := anonymousLoginWithID(t, srv.URL, "key-ticket-norefund")
+	ticket := realtimeTicket(t, srv.URL, "key-ticket-norefund", tok)
+
+	// Act
+	status := dialWithTicket(t, srv.URL, ticket)
+
+	// Assert
+	assert.Equal(t, http.StatusSwitchingProtocols, status)
 }
 
 func TestRealtimeTicket_requires_player_session(t *testing.T) {

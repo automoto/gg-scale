@@ -1,9 +1,12 @@
 package ratelimit
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -49,6 +52,10 @@ func NewProxyTrust(header string, cidrs []string) *ProxyTrust {
 // CIDR. Walking right-to-left and discarding trusted hops means a client can't
 // forge its bucket by prepending a value — anything it sends sits to the left
 // of the trusted edge and is skipped.
+//
+// All lines of the header are read as one list, because a proxy can add its
+// own line after the line that the client sent (HAProxy option forwardfor).
+// An entry can have a port, because some proxies add one.
 func (p *ProxyTrust) ClientIP(r *http.Request) string {
 	host := clientIP(r.RemoteAddr)
 	if p == nil {
@@ -58,15 +65,29 @@ func (p *ProxyTrust) ClientIP(r *http.Request) string {
 	if peer == nil || !ipInAnyNet(peer, p.networks) {
 		return host
 	}
-	parts := strings.Split(r.Header.Get(p.header), ",")
+	parts := strings.Split(strings.Join(r.Header.Values(p.header), ","), ",")
 	for i := len(parts) - 1; i >= 0; i-- {
-		ip := net.ParseIP(strings.TrimSpace(parts[i]))
+		ip := forwardedIP(strings.TrimSpace(parts[i]))
 		if ip == nil || ipInAnyNet(ip, p.networks) {
 			continue // malformed, or another trusted hop
 		}
 		return ip.String()
 	}
 	return host
+}
+
+// forwardedIP parses one entry of a forwarded header: an address, or an
+// address with a port ("203.0.113.7:4711", "[2001:db8::7]:443"). It returns
+// nil for an entry that is not an address.
+func forwardedIP(entry string) net.IP {
+	if ip := net.ParseIP(entry); ip != nil {
+		return ip
+	}
+	host, _, err := net.SplitHostPort(entry)
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host)
 }
 
 func ipInAnyNet(ip net.IP, networks []*net.IPNet) bool {
@@ -161,6 +182,75 @@ func NewTokenIPLimiter(lim Limiter, limitsFor func(tenant.Tier) Limits, trust *P
 	if limitsFor == nil {
 		limitsFor = TokenIPLimitsForTier
 	}
+	return apiKeyIPLimiter(lim, "token", limitsFor, trust, reg)
+}
+
+// NewCodeMailIPLimiter is the code-mail limit of AllowCodeMail as a
+// middleware, for the routes where each request can mail a code (signup,
+// email link, password reset request, verify resend). A request spends a
+// token before its handler runs, also when no mail goes out, so the answer
+// does not show if an address has a player.
+func NewCodeMailIPLimiter(lim Limiter, maxPerHour int, trust *ProxyTrust, reg prometheus.Registerer) func(http.Handler) http.Handler {
+	throttled := ipThrottledCounter(reg)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			decision, err := AllowCodeMail(r.Context(), lim, maxPerHour, trust.ClientIP(r))
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			if !decision.Allowed {
+				writeRateLimited(w, decision)
+				throttled.WithLabelValues("code_mail").Inc()
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// AllowCodeMail takes one token from the code-mail budget of the source
+// address ip: maxPerHour for each address group, with a burst of the same
+// size. All tenants share the bucket of an address. A maxPerHour of 0 means
+// no limit, and a secret key takes no token. ctx holds the API key of the
+// request; a missing key is a wiring bug and gives an error.
+//
+// This is the one definition of the bucket and of its limits.
+// NewCodeMailIPLimiter calls it for the routes where each request can mail a
+// code. A handler calls it when only some of its requests can mail one (an
+// email change in a profile).
+func AllowCodeMail(ctx context.Context, lim Limiter, maxPerHour int, ip string) (Decision, error) {
+	if maxPerHour == 0 {
+		return Decision{Allowed: true}, nil
+	}
+	key, ok := tenant.APIKeyFromContext(ctx)
+	if !ok {
+		return Decision{}, errors.New("ratelimit: no api key in the request context")
+	}
+	if key.Type == tenant.KeyTypeSecret {
+		return Decision{Allowed: true}, nil
+	}
+	perHour := float64(maxPerHour)
+	return lim.Allow(ctx, ipBucketKey(ip, "code_mail"), perHour/3600, perHour)
+}
+
+// NewAnonymousIPLimiter limits anonymous sign-in for each tenant and source
+// address. An anonymous sign-in makes a new player with no proof, so it has
+// its own budget on top of the token limiter. A rate of 0 means no limit.
+// Secret keys and a missing API key are handled as in NewTokenIPLimiter.
+func NewAnonymousIPLimiter(lim Limiter, limits Limits, trust *ProxyTrust, reg prometheus.Registerer) func(http.Handler) http.Handler {
+	if limits.RatePerSecond == 0 {
+		return unlimited
+	}
+	return apiKeyIPLimiter(lim, "anonymous", func(tenant.Tier) Limits { return limits }, trust, reg)
+}
+
+func unlimited(next http.Handler) http.Handler { return next }
+
+// apiKeyIPLimiter is the body of the per-IP limiters that have a bucket for
+// each tenant and source address. They run after the tenant middleware.
+// routeClass names the bucket and the metric label.
+func apiKeyIPLimiter(lim Limiter, routeClass string, limitsFor func(tenant.Tier) Limits, trust *ProxyTrust, reg prometheus.Registerer) func(http.Handler) http.Handler {
 	throttled := ipThrottledCounter(reg)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +264,7 @@ func NewTokenIPLimiter(lim Limiter, limitsFor func(tenant.Tier) Limits, trust *P
 				return
 			}
 			limits := limitsFor(key.Tier)
-			bucket := tenantIPBucketKey(key.TenantID, trust.ClientIP(r), "token")
+			bucket := tenantIPBucketKey(key.TenantID, trust.ClientIP(r), routeClass)
 			decision, err := lim.Allow(r.Context(), bucket, limits.RatePerSecond, limits.Burst)
 			if err != nil {
 				http.Error(w, "internal error", http.StatusInternalServerError)
@@ -182,7 +272,7 @@ func NewTokenIPLimiter(lim Limiter, limitsFor func(tenant.Tier) Limits, trust *P
 			}
 			if !decision.Allowed {
 				writeRateLimited(w, decision)
-				throttled.WithLabelValues("token").Inc()
+				throttled.WithLabelValues(routeClass).Inc()
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -221,13 +311,29 @@ func clientIP(remoteAddr string) string {
 	return host
 }
 
+// AddressGroup returns the value that a limiter key or a failure count uses
+// for a source address. An IPv4 address is its own group. An IPv6 address
+// gives its /64 network, because one host can use every address in its /64.
+// Text that is not an address comes back unchanged.
+func AddressGroup(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
 func ipBucketKey(ip, routeClass string) string {
-	return fmt.Sprintf("ratelimit:ip:%s:%s", routeClass, ip)
+	return fmt.Sprintf("ratelimit:ip:%s:%s", routeClass, AddressGroup(ip))
 }
 
 // tenantIPBucketKey scopes an IP bucket to a tenant so shared NAT/CGNAT
 // addresses never cross-contaminate tenants (and tier-dependent limits
 // stay coherent on one bucket).
 func tenantIPBucketKey(tenantID int64, ip, routeClass string) string {
-	return fmt.Sprintf("ratelimit:ip:%s:%d:%s", routeClass, tenantID, ip)
+	return fmt.Sprintf("ratelimit:ip:%s:%d:%s", routeClass, tenantID, AddressGroup(ip))
 }

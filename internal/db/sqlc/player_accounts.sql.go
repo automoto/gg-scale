@@ -668,6 +668,27 @@ func (q *Queries) PlayerLinkTargetExists(ctx context.Context, id int64) (bool, e
 	return row_exists, err
 }
 
+const releasePlayerAccountExistsNotice = `-- name: ReleasePlayerAccountExistsNotice :exec
+UPDATE player_accounts
+SET email_verification_last_sent_at = NULL
+WHERE id = $1
+  AND email_verification_last_sent_at = $2::timestamptz
+`
+
+type ReleasePlayerAccountExistsNoticeParams struct {
+	ID        pgtype.UUID
+	StampedAt pgtype.Timestamptz
+}
+
+// Give back the notice slot when its mail failed, so the next signup tries
+// again and answers like a new address. Before the stamp the value was empty
+// or older than the cooldown, so empty gives each reader the same answer. A
+// newer stamp is kept.
+func (q *Queries) ReleasePlayerAccountExistsNotice(ctx context.Context, arg ReleasePlayerAccountExistsNoticeParams) error {
+	_, err := q.db.Exec(ctx, releasePlayerAccountExistsNotice, arg.ID, arg.StampedAt)
+	return err
+}
+
 const reservePlayerAccountVerifyAttempt = `-- name: ReservePlayerAccountVerifyAttempt :one
 UPDATE player_accounts
 SET email_verification_attempts          = email_verification_attempts + 1,
@@ -932,6 +953,33 @@ func (q *Queries) SetPlayerAccountVerificationCode(ctx context.Context, arg SetP
 		arg.ID,
 	)
 	return err
+}
+
+const stampPlayerAccountExistsNotice = `-- name: StampPlayerAccountExistsNotice :execrows
+UPDATE player_accounts
+SET email_verification_last_sent_at = $1::timestamptz
+WHERE id = $2
+  AND (email_verification_last_sent_at IS NULL
+       OR email_verification_last_sent_at <= $3::timestamptz)
+`
+
+type StampPlayerAccountExistsNoticeParams struct {
+	Now        pgtype.Timestamptz
+	ID         pgtype.UUID
+	SentBefore pgtype.Timestamptz
+}
+
+// One "account exists" notice for each account in a cooldown. A signup with
+// the address of an account can mail its owner, so without it repeated
+// signups flood the inbox. The column also starts the resend cooldown of the
+// verify code, so an account whose code went out less than a cooldown ago gets
+// no notice. 0 rows: inside the cooldown.
+func (q *Queries) StampPlayerAccountExistsNotice(ctx context.Context, arg StampPlayerAccountExistsNoticeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, stampPlayerAccountExistsNotice, arg.Now, arg.ID, arg.SentBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const unlinkPlayerFromAccount = `-- name: UnlinkPlayerFromAccount :execrows

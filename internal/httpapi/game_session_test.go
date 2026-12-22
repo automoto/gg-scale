@@ -29,6 +29,34 @@ func TestValidateXUID(t *testing.T) {
 	}
 }
 
+// The schema refuses long text before the handler runs. A request that passes
+// the schema gets another status here, because the test has no session.
+func TestGameSession_schema_should_limit_text_length(t *testing.T) {
+	ip := func(n int) string {
+		return `{"public_addr":{"ip":"` + strings.Repeat("a", n) + `","port":7777}}`
+	}
+	cases := []struct {
+		name    string
+		path    string
+		body    string
+		refused bool
+	}{
+		{"should_accept_title_id_of_128_characters", "/v1/game-session", `{"title_id":"` + strings.Repeat("a", 128) + `"}`, false},
+		{"should_refuse_title_id_of_129_characters", "/v1/game-session", `{"title_id":"` + strings.Repeat("a", 129) + `"}`, true},
+		{"should_accept_create_ip_of_255_characters", "/v1/game-session", ip(255), false},
+		{"should_refuse_create_ip_of_256_characters", "/v1/game-session", ip(256), true},
+		{"should_accept_join_ip_of_255_characters", "/v1/game-session/gs_1/join", ip(255), false},
+		{"should_refuse_join_ip_of_256_characters", "/v1/game-session/gs_1/join", ip(256), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postEnvelope(t, registerGameSessionRoutes, http.MethodPost, tc.path, tc.body)
+
+			assert.Equal(t, tc.refused, rec.Code == http.StatusUnprocessableEntity, rec.Body.String())
+		})
+	}
+}
+
 // The 1..32-rune bound is enforced by the presence schema (huma counts runes).
 // These are the rejection cases (→ 422). The accepted 32-rune multibyte case —
 // the one that proves runes, not bytes — is asserted end-to-end in the

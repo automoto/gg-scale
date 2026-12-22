@@ -11,7 +11,6 @@ import (
 	"github.com/automoto/gg-scale/internal/matchmaker"
 	"github.com/automoto/gg-scale/internal/party"
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 )
 
 type partyVersion struct {
@@ -78,7 +77,6 @@ type partyRematchInput struct {
 		LastMatchID     string `json:"last_match_id" minLength:"1"`
 	}
 }
-type partyIPKey struct{}
 
 func partyError(err error, cooldown time.Duration) error {
 	if err == nil {
@@ -125,10 +123,7 @@ var partyDescriptions = map[string]string{
 
 func registerPartyOperation[I, O any](api huma.API, d Deps, id, method, path, summary string, fn func(context.Context, *party.Store, matchmakerContext, *I) (O, error)) {
 	huma.Register(api, huma.Operation{OperationID: id, Method: method, Path: path, Summary: summary, Description: partyDescriptions[id], Tags: []string{"Parties"}, Security: playerSecurity, MaxBodyBytes: 65536,
-		Middlewares: huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
-			req, _ := humachi.Unwrap(ctx)
-			next(huma.WithValue(ctx, partyIPKey{}, d.ProxyTrust.ClientIP(req)))
-		}},
+		Middlewares: huma.Middlewares{withClientIP(d)},
 	}, func(ctx context.Context, in *I) (*partyOutput[O], error) {
 		mc, err := resolveMatchmakerContext(ctx)
 		if err != nil {
@@ -243,8 +238,7 @@ func registerPartyRoutes(api huma.API, d Deps) {
 		return s.RevokeCode(ctx, mc.projectID, in.ID, mc.playerID, in.Body.ExpectedVersion, in.CodeID)
 	})
 	registerPartyOperation(api, d, "joinPartyCode", http.MethodPost, "/v1/parties/join", "Join a party by invite code", func(ctx context.Context, s *party.Store, mc matchmakerContext, in *partyJoinInput) (*party.Party, error) {
-		ip, _ := ctx.Value(partyIPKey{}).(string)
-		return s.JoinCode(ctx, mc.projectID, mc.playerID, in.Body.Code, ip)
+		return s.JoinCode(ctx, mc.projectID, mc.playerID, in.Body.Code, clientIPFromContext(ctx))
 	})
 	registerPartyOperation(api, d, "queueParty", http.MethodPost, "/v1/parties/{id}/queue", "Queue the ready party", func(ctx context.Context, s *party.Store, mc matchmakerContext, in *partyQueueInput) (*party.Party, error) {
 		if !d.PartyEnqueueEnabled {

@@ -192,6 +192,9 @@ func TestControlPanel_should_rate_limit_signed_in_credential_checks(t *testing.T
 		"/account/2fa/confirm":      true,
 		"/account/2fa/disable":      true,
 		"/account/2fa/backup-codes": true,
+		// Link and unlink compare the account password.
+		"/account/sso/{provider}/link":   true,
+		"/account/sso/{provider}/unlink": true,
 	}
 	// The session routes need a database to sign in, so compare middleware
 	// counts: the limited routes carry exactly one more than /account/2fa/setup.

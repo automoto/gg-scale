@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/automoto/gg-scale/internal/ratelimit"
 )
 
 // Code is returned once. Only its SHA-256 hash is stored.
@@ -84,10 +86,11 @@ func join(ctx context.Context, tx pgx.Tx, w *writes, p *Party, player int64) err
 // JoinCode checks durable player and IP failure windows before redemption.
 // The IP budget is per project: codes only resolve inside one project, so a
 // wider budget adds no protection and lets one project lock out another.
+// An IPv6 /64 network has one budget.
 func (s *Store) JoinCode(ctx context.Context, project, player int64, code, ip string) (*Party, error) {
 	var out *Party
 	var verdict error
-	ipKey := fmt.Sprintf("%d:%s", project, ip)
+	ipKey := fmt.Sprintf("%d:%s", project, ratelimit.AddressGroup(ip))
 	cooldown := int64(s.limits.Cooldown / time.Second)
 	err := s.write(ctx, false, func(tx pgx.Tx, w *writes) error {
 		var blocked bool

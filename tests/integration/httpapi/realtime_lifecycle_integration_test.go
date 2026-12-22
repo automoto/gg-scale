@@ -28,6 +28,12 @@ import (
 // heartbeat so lifecycle revalidation fires within the test's patience.
 func newRealtimeServer(t *testing.T, c *cluster) *httptest.Server {
 	t.Helper()
+	return newRealtimeServerWithLimiter(t, c, ratelimit.NewCacheLimiter(c.cache))
+}
+
+// newRealtimeServerWithLimiter is newRealtimeServer with the given limiter.
+func newRealtimeServerWithLimiter(t *testing.T, c *cluster, lim ratelimit.Limiter) *httptest.Server {
+	t.Helper()
 	signer, err := auth.NewSigner([]byte(testSignerKey))
 	require.NoError(t, err)
 	pool := db.NewPool(c.appPool)
@@ -39,7 +45,7 @@ func newRealtimeServer(t *testing.T, c *cluster) *httptest.Server {
 		Version: "v1", Commit: "test",
 		Pool:              pool,
 		Lookup:            tenant.NewSQLLookup(c.appPool),
-		Limiter:           ratelimit.NewCacheLimiter(c.cache),
+		Limiter:           lim,
 		Signer:            signer,
 		Cache:             c.cache,
 		RBAC:              authorizer,

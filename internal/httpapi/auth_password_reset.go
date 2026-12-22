@@ -47,9 +47,10 @@ type resendVerifyInput struct {
 // registerAuthResetRoutes registers the email-taking, code-sending endpoints.
 // Called from registerAuthPasswordRoutes so they share the fixed per-IP
 // limiter with signup/login. Every response is opaque: the same status
-// whether or not the email exists.
-func registerAuthResetRoutes(api huma.API, d Deps) {
-	huma.Register(api, huma.Operation{
+// whether or not the email exists. The two operations that can mail a code
+// go on codeMail.
+func registerAuthResetRoutes(api, codeMail huma.API, d Deps) {
+	huma.Register(codeMail, huma.Operation{
 		OperationID: "requestPasswordReset",
 		Method:      http.MethodPost,
 		Path:        "/v1/auth/password-reset",
@@ -77,7 +78,7 @@ func registerAuthResetRoutes(api huma.API, d Deps) {
 		DefaultStatus: http.StatusNoContent,
 	}, resetConfirm(d))
 
-	huma.Register(api, huma.Operation{
+	huma.Register(codeMail, huma.Operation{
 		OperationID: "resendVerification",
 		Method:      http.MethodPost,
 		Path:        "/v1/auth/verify/resend",

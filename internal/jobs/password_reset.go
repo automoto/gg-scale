@@ -19,9 +19,10 @@ import (
 )
 
 // PasswordResetEmailKind is the River job kind for durable forgot-password
-// delivery. The HTTP handler inserts one job per valid-looking request —
-// constant work whether or not the account exists — and the worker does the
-// account lookup, token mint, and SMTP send. Durability means a deploy
+// delivery. The HTTP handler inserts one job per valid-looking request (River
+// drops a repeat, see InsertOpts) — constant work whether or not the account
+// exists — and the worker does the account lookup, token mint, and SMTP
+// send. Durability means a deploy
 // between "success page rendered" and "email sent" cannot lose the link.
 const PasswordResetEmailKind = "password_reset_email"
 
@@ -39,6 +40,14 @@ type PasswordResetEmailArgs struct {
 
 // Kind implements river.JobArgs.
 func (PasswordResetEmailArgs) Kind() string { return PasswordResetEmailKind }
+
+// InsertOpts implements river.JobArgsWithInsertOpts. One surface and one
+// address get at most one job in each clock minute, so repeated requests
+// cannot mail one inbox again and again. River skips a duplicate insert with
+// no error, so the handler gives the same answer.
+func (PasswordResetEmailArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{UniqueOpts: river.UniqueOpts{ByArgs: true, ByPeriod: time.Minute}}
+}
 
 // PasswordResetEmailWorker delivers forgot-password emails for both stacks.
 type PasswordResetEmailWorker struct {

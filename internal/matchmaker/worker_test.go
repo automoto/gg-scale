@@ -748,6 +748,38 @@ func TestWorkerShortCommitDeallocatesFleetAllocation(t *testing.T) {
 	require.Len(t, alloc.Deallocated(), 1, "the orphan allocation is reclaimed on a short commit")
 }
 
+// lostCommitResponseQueue commits the tickets and then returns an error, as a
+// commit whose response does not arrive.
+type lostCommitResponseQueue struct {
+	*matchmaker.MemQueue
+}
+
+func (q *lostCommitResponseQueue) CommitTickets(ctx context.Context, claim *matchmaker.Claim, ids []int64, matchID, addr, proto string) (int64, error) {
+	if _, err := q.MemQueue.CommitTickets(ctx, claim, ids, matchID, addr, proto); err != nil {
+		return 0, err
+	}
+	return 0, errors.New("response lost after commit")
+}
+
+// A counterexample from the Quint model in specs/quint/matchmaker.qnt.
+func TestWorkerKeepsFleetAllocationWhenCommitResponseIsLost(t *testing.T) {
+	t.Skip("known gap: when the match commits and the worker gets an error, the worker " +
+		"deallocates the server that the matched tickets point to. See specs/quint/README.md.")
+
+	mq := matchmaker.NewMemQueue()
+	first := enqueue(t, mq, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: 61, Mode: matchmaker.ModeFleetAllocation, Region: "us-east-1", GameMode: "1v1", MinCount: 2, MaxCount: 2})
+	enqueue(t, mq, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: 62, Mode: matchmaker.ModeFleetAllocation, Region: "us-east-1", GameMode: "1v1", MinCount: 2, MaxCount: 2})
+	alloc := &fakeAllocator{address: "10.0.0.9:7777"}
+	w := matchmaker.NewWorker(&lostCommitResponseQueue{MemQueue: mq}, alloc, &fakeNotifier{}, matchmaker.WorkerConfig{})
+
+	require.NoError(t, w.Tick(context.Background()))
+
+	ticket, err := mq.Get(db.WithTenant(context.Background(), 1), first.ID, 61)
+	require.NoError(t, err)
+	require.Equal(t, matchmaker.StatusMatched, ticket.Status)
+	assert.Empty(t, alloc.Deallocated(), "the matched tickets point to this server")
+}
+
 type fakeSessionCreator struct {
 	mu      sync.Mutex
 	calls   []fakeSessionCall

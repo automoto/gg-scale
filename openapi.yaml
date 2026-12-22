@@ -431,6 +431,7 @@ components:
         ip:
           examples:
             - 203.0.113.10
+          maxLength: 255
           type: string
         port:
           examples:
@@ -454,6 +455,7 @@ components:
             - false
           type: boolean
         props:
+          description: The server refuses props over its size limit (default 16384 bytes) with 422.
           examples:
             - map: arena-2
         public_addr:
@@ -461,12 +463,14 @@ components:
         title_id:
           examples:
             - my-game
+          maxLength: 128
           type: string
       type: object
     GameSessionHeartbeatRequest:
       additionalProperties: false
       properties:
         qos:
+          description: The server refuses a qos over its size limit (default 4096 bytes) with 422.
           examples:
             - rtt_ms: 48
       type: object
@@ -1053,6 +1057,7 @@ components:
         game_mode:
           examples:
             - ctf
+          maxLength: 64
           type: string
         max_count:
           examples:
@@ -1080,6 +1085,7 @@ components:
         region:
           examples:
             - us-east-1
+          maxLength: 64
           type: string
         string_properties:
           additionalProperties:
@@ -6074,7 +6080,7 @@ paths:
       tags:
         - Player Profiles
     patch:
-      description: "Setting display_name requires a linked GG Scale account; an empty string clears it. A new email changes nothing at once: a verification code goes to the new address (202), and the profile keeps the current email until POST /v1/auth/verify gets that code with X-Session-Token and the current password. The player must have a password (409 if not), and an email another player has is a 409."
+      description: "Setting display_name requires a linked GG Scale account; an empty string clears it. A new email changes nothing at once: a verification code goes to the new address (202), and the profile keeps the current email until POST /v1/auth/verify gets that code with X-Session-Token and the current password. The player must have a password (409 if not), and an email another player has is a 409. A request that has an email counts against the hourly limit of code mails for the source address, together with signup, email link, password reset and verify resend. Over that limit the answer is 429 with Retry-After in seconds."
       operationId: patchProfile
       requestBody:
         content:

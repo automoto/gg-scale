@@ -251,8 +251,26 @@ ggscale_mail_sends_total{result="ok"} 0
 	duplicateStatus, duplicateLocation = accountSignup(t, srv.URL, "player@example.test", "hunter2hunter2")
 	assert.Equal(t, retryStatus, duplicateStatus)
 	assert.Equal(t, retryLocation, duplicateLocation)
-	require.Len(t, testMailer.messages(), 2)
-	assert.Equal(t, "GG Scale account", testMailer.messages()[1].Subject)
+	assert.Len(t, testMailer.messages(), 1, "a signup in the code cooldown sends no notice")
+}
+
+// While mail fails, a signup with the address of a verified account answers
+// 503 each time, as a new address does: a notice that was not sent gives its
+// cooldown back.
+func TestPlayerSignup_should_answer_503_again_for_a_verified_address_while_mail_fails(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	testMailer := &switchableMailer{err: errSMTPRejected}
+	srv, _ := newVerificationDeliveryServer(t, c, controlpanel.DisabledBootstrap(), testMailer)
+	seedVerifiedPlayerAccount(t, c, "owner@example.test", "owner-password-1")
+	firstStatus, _ := accountSignup(t, srv.URL, "owner@example.test", "someone-else-1")
+	require.Equal(t, http.StatusServiceUnavailable, firstStatus)
+
+	// Act
+	status, _ := accountSignup(t, srv.URL, "owner@example.test", "someone-else-2")
+
+	// Assert
+	assert.Equal(t, http.StatusServiceUnavailable, status)
 }
 
 func TestPlayerResend_SMTPRejectionRestoresPreviousCodeAndAllowsRetry(t *testing.T) {

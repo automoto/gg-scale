@@ -92,6 +92,15 @@ func TestValidateRejectsNegativeMailSendCeiling(t *testing.T) {
 	assert.ErrorContains(t, err, "MAIL_SEND_MAX_PER_HOUR")
 }
 
+func TestValidate_should_refuse_a_negative_code_mail_limit_in_production(t *testing.T) {
+	c := baseProd()
+	c.AuthCodeMailIPMaxPerHour = -1
+
+	err := c.Validate()
+
+	assert.ErrorContains(t, err, "AUTH_CODE_MAIL_IP_MAX_PER_HOUR")
+}
+
 func TestValidateRequiresBothTurnstileKeys(t *testing.T) {
 	c := baseProd()
 	c.TurnstileSiteKey = "site"
@@ -449,6 +458,45 @@ func TestValidate_should_not_warn_when_probe_token_differs(t *testing.T) {
 	require.NoError(t, c.Validate())
 
 	assert.NotContains(t, logs.String(), "RELAY_PROBE_TOKEN equals")
+}
+
+func TestValidate_trusted_proxy_warning(t *testing.T) {
+	cases := []struct {
+		name   string
+		header string
+		cidrs  []string
+		want   string
+	}{
+		{"should_warn_and_start_when_no_proxy_is_trusted", "", nil,
+			"TRUSTED_PROXY_HEADER and TRUSTED_PROXY_CIDRS are not set; rate limits use the TCP peer address"},
+		{"should_warn_and_start_when_only_the_header_is_set", "CF-Connecting-IP", nil,
+			"only one of TRUSTED_PROXY_HEADER and TRUSTED_PROXY_CIDRS is set; rate limits use the TCP peer address"},
+		{"should_warn_and_start_when_only_the_cidrs_are_set", "", []string{"10.0.0.0/8"},
+			"only one of TRUSTED_PROXY_HEADER and TRUSTED_PROXY_CIDRS is set; rate limits use the TCP peer address"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureDefaultLog(t)
+			c := baseProd()
+			c.TrustedProxyHeader = tc.header
+			c.TrustedProxyCIDRs = tc.cidrs
+
+			require.NoError(t, c.Validate())
+
+			assert.Contains(t, logs.String(), tc.want)
+		})
+	}
+}
+
+func TestValidate_should_not_warn_when_a_proxy_is_trusted(t *testing.T) {
+	logs := captureDefaultLog(t)
+	c := baseProd()
+	c.TrustedProxyHeader = "CF-Connecting-IP"
+	c.TrustedProxyCIDRs = []string{"10.0.0.0/8"}
+
+	require.NoError(t, c.Validate())
+
+	assert.NotContains(t, logs.String(), "TRUSTED_PROXY")
 }
 
 func TestValidate_agones_project_isolation_warning(t *testing.T) {

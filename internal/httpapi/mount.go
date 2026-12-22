@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/realtime"
@@ -94,12 +95,14 @@ func realtimeHandler(d Deps) http.HandlerFunc {
 
 // passwordResetEnqueuer binds the shared durable-job insert hook to one auth
 // surface. Returns nil when no job queue is wired, which tells the web
-// handler to fall back to in-process delivery.
+// handler to fall back to in-process delivery. The job is unique by its
+// args, and the account lookup ignores letter case, so the address goes in
+// one form.
 func passwordResetEnqueuer(d Deps, surface string) func(context.Context, string) error {
 	if d.EnqueuePasswordReset == nil {
 		return nil
 	}
 	return func(ctx context.Context, email string) error {
-		return d.EnqueuePasswordReset(ctx, surface, email)
+		return d.EnqueuePasswordReset(ctx, surface, strings.ToLower(strings.TrimSpace(email)))
 	}
 }

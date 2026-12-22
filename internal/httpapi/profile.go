@@ -16,6 +16,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/playerauth"
+	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/verifycode"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
@@ -91,10 +92,15 @@ func registerProfileRoutes(api huma.API, d Deps) {
 			"verification code goes to the new address (202), and the profile " +
 			"keeps the current email until POST /v1/auth/verify gets that code " +
 			"with X-Session-Token and the current password. The player must have " +
-			"a password (409 if not), and an email another player has is a 409.",
+			"a password (409 if not), and an email another player has is a 409. " +
+			"A request that has an email counts against the hourly limit of code " +
+			"mails for the source address, together with signup, email link, " +
+			"password reset and verify resend. Over that limit the answer is 429 " +
+			"with Retry-After in seconds.",
 		Tags:          []string{"Player Profiles"},
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusAccepted,
+		Middlewares:   huma.Middlewares{withClientIP(d)},
 	}, profilePatch(d))
 }
 
@@ -198,6 +204,20 @@ func mintProfileEmail(ctx context.Context, tx pgx.Tx, projectID, me int64, email
 	return true, sp.Commit(ctx)
 }
 
+// allowCodeMail takes one token from the code-mail budget of the source
+// address of the request. Over the budget it returns a 429 with Retry-After.
+// The operation must have the withClientIP middleware.
+func allowCodeMail(ctx context.Context, d Deps) error {
+	decision, err := ratelimit.AllowCodeMail(ctx, d.Limiter, d.CodeMailIPMaxPerHour, clientIPFromContext(ctx))
+	if err != nil {
+		return serverError(ctx, "code mail limit", err)
+	}
+	if !decision.Allowed {
+		return tooManyRequests("rate_limit_exceeded", decision.RetryAfter)
+	}
+	return nil
+}
+
 // normalizedDisplayName trims and validates a display_name patch value. Both
 // an absent field and an empty (post-trim) string return nil — the caller
 // distinguishes "skip" from "clear" by whether the field was present.
@@ -243,6 +263,14 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		me, ok := playerauth.IDFromContext(ctx)
 		if !ok {
 			return nil, huma.Error401Unauthorized("no player")
+		}
+		// An email change can mail a code to a typed address. It takes its
+		// token before the fields are checked, as the code-mail middleware
+		// does for signup.
+		if req.Email != nil {
+			if err := allowCodeMail(ctx, d); err != nil {
+				return nil, err
+			}
 		}
 
 		namePtr, err := normalizedDisplayName(req.DisplayName)

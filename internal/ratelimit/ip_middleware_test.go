@@ -1,6 +1,7 @@
 package ratelimit_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/cache/memory"
 	"github.com/automoto/gg-scale/internal/ratelimit"
 )
 
@@ -90,7 +92,50 @@ func TestIPLimiter_handles_ipv6_remote_addr(t *testing.T) {
 	mw(nopHandler()).ServeHTTP(rr, ipReq("[2001:db8::1]:50000"))
 
 	require.Len(t, lim.keys, 1)
-	assert.Contains(t, lim.keys[0], "2001:db8::1")
+	assert.Contains(t, lim.keys[0], "2001:db8::/64")
+}
+
+func TestIPLimiter_should_refuse_a_second_address_in_the_same_ipv6_64(t *testing.T) {
+	// Arrange
+	store := memory.New()
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	h := ratelimit.NewIPLimiter(ratelimit.NewCacheLimiter(store), ratelimit.AuthIPRate, 1, nil, prometheus.NewRegistry())(nopHandler())
+	h.ServeHTTP(httptest.NewRecorder(), ipReq("[2001:db8:1:2::1]:50000"))
+	rr := httptest.NewRecorder()
+
+	// Act
+	h.ServeHTTP(rr, ipReq("[2001:db8:1:2::2]:50000"))
+
+	// Assert
+	assert.Equal(t, http.StatusTooManyRequests, rr.Code)
+}
+
+func TestAddressGroup(t *testing.T) {
+	tests := []struct {
+		name string
+		ip   string
+		want string
+	}{
+		{"should_keep_an_ipv4_address", "203.0.113.7", "203.0.113.7"},
+		{"should_return_the_ipv4_address_of_an_ipv4_mapped_address", "::ffff:203.0.113.7", "203.0.113.7"},
+		{"should_return_the_64_network_of_an_ipv6_address", "2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"},
+		{"should_drop_a_zone", "fe80::1%en0", "fe80::/64"},
+		{"should_keep_text_that_is_not_an_address", "not-an-address", "not-an-address"},
+		{"should_keep_empty_text", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ratelimit.AddressGroup(tc.ip))
+		})
+	}
+}
+
+func TestAddressGroup_should_be_equal_for_two_addresses_in_one_ipv6_64(t *testing.T) {
+	assert.Equal(t, ratelimit.AddressGroup("2001:db8:1:2::1"), ratelimit.AddressGroup("2001:db8:1:2:ffff:ffff:ffff:ffff"))
+}
+
+func TestAddressGroup_should_differ_for_two_ipv6_64_networks(t *testing.T) {
+	assert.NotEqual(t, ratelimit.AddressGroup("2001:db8:1:2::1"), ratelimit.AddressGroup("2001:db8:1:3::1"))
 }
 
 func TestIPLimiter_returns_500_on_limiter_error(t *testing.T) {
@@ -170,6 +215,40 @@ func TestProxyTrust_single_value_header(t *testing.T) {
 	r := ipReq("10.1.2.3:40000")
 	r.Header.Set("CF-Connecting-IP", "198.51.100.99")
 	assert.Equal(t, "198.51.100.99", pt.ClientIP(r))
+}
+
+func TestProxyTrust_ClientIP(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+		lines  []string
+		want   string
+	}{
+		{"should_read_one_value", "CF-Connecting-IP", []string{"203.0.113.7"}, "203.0.113.7"},
+		{"should_skip_a_trusted_proxy_in_a_list", "X-Forwarded-For", []string{"203.0.113.7, 198.51.100.2"}, "203.0.113.7"},
+		{"should_read_a_list_split_over_two_lines", "X-Forwarded-For", []string{"203.0.113.7", "198.51.100.2"}, "203.0.113.7"},
+		{"should_read_the_line_that_the_proxy_added_after_the_line_of_the_client", "X-Forwarded-For", []string{"192.0.2.66", "203.0.113.7"}, "203.0.113.7"},
+		{"should_accept_an_address_with_a_port", "X-Forwarded-For", []string{"203.0.113.7:4711"}, "203.0.113.7"},
+		{"should_accept_an_ipv6_address_with_a_port", "X-Forwarded-For", []string{"[2001:db8::7]:443"}, "2001:db8::7"},
+		{"should_not_use_the_value_left_of_an_address_with_a_port", "X-Forwarded-For", []string{"192.0.2.66, 203.0.113.7:4711"}, "203.0.113.7"},
+		{"should_skip_an_entry_that_is_not_an_address", "X-Forwarded-For", []string{"203.0.113.7, not-an-address"}, "203.0.113.7"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange: the TCP peer and 198.51.100.2 are trusted proxies.
+			pt := ratelimit.NewProxyTrust(tc.header, []string{"10.0.0.0/8", "198.51.100.2/32"})
+			r := ipReq("10.1.2.3:40000")
+			for _, line := range tc.lines {
+				r.Header.Add(tc.header, line)
+			}
+
+			// Act
+			got := pt.ClientIP(r)
+
+			// Assert
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestNewProxyTrust_nil_when_unconfigured(t *testing.T) {

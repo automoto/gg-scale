@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/gamesession"
+	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/quota"
 	"github.com/automoto/gg-scale/internal/tenant"
 )
@@ -555,6 +556,165 @@ func TestGameSession_quota_ignored_for_unenforced_tenant(t *testing.T) {
 	resp, body := authedReq(t, http.MethodPost, srv.URL+"/v1/game-session", "k", tok,
 		map[string]any{"public_addr": addr("1.2.3.4", 9000)})
 	assert.Equal(t, http.StatusCreated, resp.StatusCode, string(body))
+}
+
+// ── size limits ─────────────────────────────────────────────────────────────
+
+// jsonOfSize returns a JSON object of exactly n bytes. It has ASCII letters
+// only, so the request encoder does not change its size.
+func jsonOfSize(n int) json.RawMessage {
+	const frame = `{"k":""}`
+	return json.RawMessage(`{"k":"` + strings.Repeat("a", n-len(frame)) + `"}`)
+}
+
+func heartbeatWithQoS(t *testing.T, baseURL, apiKey, token, sessionID string, size int) (*http.Response, []byte) {
+	t.Helper()
+	return authedReq(t, http.MethodPost,
+		fmt.Sprintf("%s/v1/game-session/%s/heartbeat", baseURL, sessionID), apiKey, token,
+		map[string]any{"qos": jsonOfSize(size)})
+}
+
+func problemDetail(t *testing.T, body []byte) string {
+	t.Helper()
+	var problem struct {
+		Detail string `json:"detail"`
+	}
+	require.NoError(t, json.Unmarshal(body, &problem), string(body))
+	return problem.Detail
+}
+
+func TestGameSession_create_should_limit_props_size(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newServerForCluster(t, c)
+	tok, _ := anonymousLoginWithID(t, srv.URL, "k")
+
+	cases := []struct {
+		name string
+		size int
+		want int
+	}{
+		{"should_accept_props_at_the_limit", gamesession.DefaultMaxPropsBytes, http.StatusCreated},
+		{"should_refuse_props_one_byte_over_the_limit", gamesession.DefaultMaxPropsBytes + 1, http.StatusUnprocessableEntity},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := authedReq(t, http.MethodPost, srv.URL+"/v1/game-session", "k", tok,
+				map[string]any{"public_addr": addr("1.2.3.4", 9000), "props": jsonOfSize(tc.size)})
+
+			assert.Equal(t, tc.want, resp.StatusCode, string(body))
+		})
+	}
+}
+
+func TestGameSession_create_should_name_props_and_the_limit_when_props_are_too_large(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newServerForCluster(t, c)
+	tok, _ := anonymousLoginWithID(t, srv.URL, "k")
+
+	_, body := authedReq(t, http.MethodPost, srv.URL+"/v1/game-session", "k", tok,
+		map[string]any{"public_addr": addr("1.2.3.4", 9000), "props": jsonOfSize(gamesession.DefaultMaxPropsBytes + 1)})
+
+	assert.Equal(t, fmt.Sprintf("props must not exceed %d bytes", gamesession.DefaultMaxPropsBytes), problemDetail(t, body))
+}
+
+func TestGameSession_heartbeat_should_limit_qos_size(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newServerForCluster(t, c)
+	tok, _ := anonymousLoginWithID(t, srv.URL, "k")
+	sess := createSession(t, srv.URL, "k", tok, 2)
+
+	cases := []struct {
+		name string
+		size int
+		want int
+	}{
+		{"should_accept_qos_at_the_limit", gamesession.DefaultMaxQoSBytes, http.StatusOK},
+		{"should_refuse_qos_one_byte_over_the_limit", gamesession.DefaultMaxQoSBytes + 1, http.StatusUnprocessableEntity},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := heartbeatWithQoS(t, srv.URL, "k", tok, sess.SessionID, tc.size)
+
+			assert.Equal(t, tc.want, resp.StatusCode, string(body))
+		})
+	}
+}
+
+func TestGameSession_heartbeat_should_name_qos_and_the_limit_when_qos_is_too_large(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newServerForCluster(t, c)
+	tok, _ := anonymousLoginWithID(t, srv.URL, "k")
+	sess := createSession(t, srv.URL, "k", tok, 2)
+
+	_, body := heartbeatWithQoS(t, srv.URL, "k", tok, sess.SessionID, gamesession.DefaultMaxQoSBytes+1)
+
+	assert.Equal(t, fmt.Sprintf("qos must not exceed %d bytes", gamesession.DefaultMaxQoSBytes), problemDetail(t, body))
+}
+
+func TestGameSession_heartbeat_should_keep_the_stored_qos_when_qos_is_too_large(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newServerForCluster(t, c)
+	tok, playerID := anonymousLoginWithID(t, srv.URL, "k")
+	sess := createSession(t, srv.URL, "k", tok, 2)
+
+	heartbeatWithQoS(t, srv.URL, "k", tok, sess.SessionID, gamesession.DefaultMaxQoSBytes+1)
+
+	var stored string
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT qos::text FROM game_session_peer WHERE session_id = $1 AND player_id = $2`,
+		sess.SessionID, playerID).Scan(&stored))
+	assert.Equal(t, "{}", stored)
+}
+
+func TestGameSession_create_should_limit_title_id_length(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newServerForCluster(t, c)
+	tok, _ := anonymousLoginWithID(t, srv.URL, "k")
+
+	cases := []struct {
+		name   string
+		length int
+		want   int
+	}{
+		{"should_accept_title_id_of_128_characters", 128, http.StatusCreated},
+		{"should_refuse_title_id_of_129_characters", 129, http.StatusUnprocessableEntity},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := authedReq(t, http.MethodPost, srv.URL+"/v1/game-session", "k", tok,
+				map[string]any{"public_addr": addr("1.2.3.4", 9000), "title_id": strings.Repeat("t", tc.length)})
+
+			assert.Equal(t, tc.want, resp.StatusCode, string(body))
+		})
+	}
+}
+
+func TestGameSession_size_limits_of_zero_should_accept_larger_values(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newFullStackServerWith(t, c, func(d *httpapi.Deps) {
+		d.GameSessions = gamesession.NewService(d.Pool).WithMaxPropsBytes(0).WithMaxQoSBytes(0)
+	})
+	tok, _ := anonymousLoginWithID(t, srv.URL, "k")
+	sess := createSession(t, srv.URL, "k", tok, 2)
+
+	t.Run("should_accept_props_over_the_default_limit", func(t *testing.T) {
+		resp, body := authedReq(t, http.MethodPost, srv.URL+"/v1/game-session", "k", tok,
+			map[string]any{"public_addr": addr("1.2.3.4", 9000), "props": jsonOfSize(gamesession.DefaultMaxPropsBytes + 1)})
+
+		assert.Equal(t, http.StatusCreated, resp.StatusCode, string(body))
+	})
+	t.Run("should_accept_qos_over_the_default_limit", func(t *testing.T) {
+		resp, body := heartbeatWithQoS(t, srv.URL, "k", tok, sess.SessionID, gamesession.DefaultMaxQoSBytes+1)
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	})
 }
 
 // ── presence ────────────────────────────────────────────────────────────────

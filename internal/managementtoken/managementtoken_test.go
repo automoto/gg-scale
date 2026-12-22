@@ -207,6 +207,25 @@ func TestMiddleware_should_send_bearer_challenge_when_header_is_missing(t *testi
 	assert.Equal(t, []any{http.StatusUnauthorized, "Bearer"}, []any{rec.Code, rec.Header().Get("WWW-Authenticate")})
 }
 
+func TestMiddleware_should_count_failures_of_one_ipv6_64_in_one_bucket(t *testing.T) {
+	// Arrange
+	store := memory.New()
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	h := Middleware(Deps{Limiter: ratelimit.NewCacheLimiter(store), AuthFailuresPerMinute: 1, AuthFailureBurst: 1}, "api")(http.NotFoundHandler())
+	first := httptest.NewRequest(http.MethodGet, "/", nil)
+	first.RemoteAddr = "[2001:db8:1:2::1]:50000"
+	h.ServeHTTP(httptest.NewRecorder(), first)
+	second := httptest.NewRequest(http.MethodGet, "/", nil)
+	second.RemoteAddr = "[2001:db8:1:2::2]:50000"
+	rec := httptest.NewRecorder()
+
+	// Act
+	h.ServeHTTP(rec, second)
+
+	// Assert
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+}
+
 func TestScopes_should_each_belong_to_a_resource_row(t *testing.T) {
 	for _, s := range Scopes {
 		ok := slices.ContainsFunc(Resources, func(r Resource) bool { return r.Name == s.Resource })

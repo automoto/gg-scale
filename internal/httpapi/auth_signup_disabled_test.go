@@ -13,7 +13,8 @@ import (
 func newSignupRouter(d Deps) http.Handler {
 	r := chi.NewRouter()
 	r.Route("/v1", func(r chi.Router) {
-		registerAuthPasswordRoutes(groupAPI(r, newHumaConfig("test")), d)
+		api := groupAPI(r, newHumaConfig("test"))
+		registerAuthPasswordRoutes(api, api, d)
 	})
 	return r
 }

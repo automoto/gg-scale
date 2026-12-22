@@ -186,6 +186,25 @@ func groupAPI(r chi.Router, cfg huma.Config) huma.API {
 	return huma.NewAPI(cfg, groupAdapter{router: r})
 }
 
+type clientIPKey struct{}
+
+// withClientIP is an operation middleware for a handler that has a limit for
+// each source address. It puts the source address of the request into the
+// context of the handler.
+func withClientIP(d Deps) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		req, _ := humachi.Unwrap(ctx)
+		next(huma.WithValue(ctx, clientIPKey{}, d.ProxyTrust.ClientIP(req)))
+	}
+}
+
+// clientIPFromContext returns the address that withClientIP stored. It is
+// empty for an operation that does not have that middleware.
+func clientIPFromContext(ctx context.Context) string {
+	ip, _ := ctx.Value(clientIPKey{}).(string)
+	return ip
+}
+
 // serverError logs err (so an operator can locate the fault) and returns a
 // generic problem+json 500 that leaks no internals — the huma equivalent of
 // webutil.InternalError. Postgres rejects a NUL byte in a text value with

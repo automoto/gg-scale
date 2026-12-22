@@ -52,6 +52,7 @@ func (c *Config) Validate() error {
 		c.checkRelay,
 		c.checkDBPool,
 		c.checkMailProvider,
+		c.checkAuthLimits,
 		c.checkBilling,
 		c.checkSSO,
 		c.checkTurnstile,
@@ -68,7 +69,27 @@ func (c *Config) Validate() error {
 	c.warnRequestTimeout()
 	c.warnSharedProbeToken()
 	c.warnAgonesProjectIsolation()
+	c.warnTrustedProxy()
 	return nil
+}
+
+// warnTrustedProxy says at start when no forwarded header is read. The rate
+// limits then key on the TCP peer address, and behind a reverse proxy every
+// client has the address of the proxy. A half-set pair only warns, so that
+// a deploy that ran before keeps running.
+func (c *Config) warnTrustedProxy() {
+	header, cidrs := c.TrustedProxyHeader != "", len(c.TrustedProxyCIDRs) > 0
+	var msg string
+	switch {
+	case header && cidrs:
+		return
+	case header || cidrs:
+		msg = "only one of TRUSTED_PROXY_HEADER and TRUSTED_PROXY_CIDRS is set"
+	default:
+		msg = "TRUSTED_PROXY_HEADER and TRUSTED_PROXY_CIDRS are not set"
+	}
+	slog.Warn(msg+"; rate limits use the TCP peer address of each request",
+		"hint", "behind a reverse proxy or load balancer, set both settings, or all clients share the limits of the proxy address")
 }
 
 // serverWriteTimeout mirrors the http.Server WriteTimeout in
@@ -201,6 +222,27 @@ func (c *Config) checkMailProvider() error {
 	default:
 		return fmt.Errorf("MAIL_PROVIDER must be one of smtp|noop (got %q)", c.MailProvider)
 	}
+}
+
+// checkAuthLimits refuses a negative sign-in limit. 0 turns a limit off.
+func (c *Config) checkAuthLimits() error {
+	for _, n := range []struct {
+		name string
+		val  int
+	}{
+		{"AUTH_CODE_MAIL_IP_MAX_PER_HOUR", c.AuthCodeMailIPMaxPerHour},
+		{"AUTH_ANONYMOUS_IP_PER_MINUTE", c.AuthAnonymousIPPerMinute},
+		{"AUTH_ANONYMOUS_IP_BURST", c.AuthAnonymousIPBurst},
+	} {
+		if n.val < 0 {
+			return fmt.Errorf("%s %d: must be a non-negative integer", n.name, n.val)
+		}
+	}
+	// A bucket with no burst refuses every request.
+	if c.AuthAnonymousIPPerMinute > 0 && c.AuthAnonymousIPBurst == 0 {
+		return fmt.Errorf("AUTH_ANONYMOUS_IP_BURST must be 1 or more while AUTH_ANONYMOUS_IP_PER_MINUTE is not 0")
+	}
+	return nil
 }
 
 // checkBilling validates the external-billing link-out settings: both URLs
@@ -532,6 +574,8 @@ func (c *Config) checkFields() error {
 	}{
 		{"REALTIME_MAX_PER_TENANT", c.RealtimeMaxPerTenant},
 		{"REALTIME_MAX_PER_PLAYER", c.RealtimeMaxPerPlayer},
+		{"GAME_SESSION_MAX_PROPS_BYTES", int64(c.GameSessionMaxPropsBytes)},
+		{"GAME_SESSION_MAX_QOS_BYTES", int64(c.GameSessionMaxQoSBytes)},
 		{"DB_MIN_CONNS", int64(c.DBMinConns)},
 	} {
 		if n.val < 0 {

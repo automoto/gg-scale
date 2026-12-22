@@ -11,11 +11,18 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/controlpanel"
+	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/httpapi"
+	"github.com/automoto/gg-scale/internal/jobs"
 	"github.com/automoto/gg-scale/internal/mailer"
 )
 
@@ -311,4 +318,127 @@ func TestForgotPassword_player_account_full_flow(t *testing.T) {
 	status, _ = postAccountForm(t, account, srv.URL+"/v1/players/account/reset-password",
 		url.Values{"_csrf": {resetCSRF}, "token": {tokenFromLink(t, linkOne)}, "password": {"attacker-pass-99"}})
 	assert.Equal(t, http.StatusGone, status, "outstanding links must be invalidated by a reset")
+}
+
+// riverClockAt is a River clock that stays at one time, so the requests of a
+// test fall in one unique period of the job.
+type riverClockAt time.Time
+
+func (c riverClockAt) Now() time.Time { return time.Time(c) }
+
+func (c riverClockAt) NowOrNil() *time.Time {
+	t := time.Time(c)
+	return &t
+}
+
+// passwordResetQueue sends forgot-password mail through River, as
+// cmd/ggscale-server does.
+type passwordResetQueue struct {
+	client *river.Client[pgx.Tx]
+	events <-chan *river.Event
+}
+
+func startPasswordResetQueue(t *testing.T, c *cluster, m mailer.Mailer, baseURL string) *passwordResetQueue {
+	t.Helper()
+	workers := river.NewWorkers()
+	river.AddWorker(workers, jobs.NewPasswordResetEmailWorker(jobs.PasswordResetDeps{
+		Pool:     db.NewPool(c.appPool),
+		Mailer:   m,
+		MailFrom: "no-reply@example.test",
+		BaseURL:  baseURL,
+	}))
+	client, err := river.NewClient(riverpgxv5.New(c.appPool), &river.Config{
+		TestOnly: true,
+		Test:     river.TestConfig{Time: riverClockAt(time.Now())},
+		Workers:  workers,
+		Queues:   map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 1}},
+	})
+	require.NoError(t, err)
+	events, cancel := client.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
+	t.Cleanup(cancel)
+	require.NoError(t, client.Start(context.Background()))
+	t.Cleanup(func() {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		_ = client.Stop(stopCtx)
+	})
+	return &passwordResetQueue{client: client, events: events}
+}
+
+// enqueue inserts the job as the server does.
+func (q *passwordResetQueue) enqueue(ctx context.Context, surface, email string) error {
+	_, err := q.client.Insert(ctx, jobs.PasswordResetEmailArgs{Surface: surface, Email: email}, nil)
+	return err
+}
+
+// waitForJobs waits until each forgot-password job in the table has run.
+func (q *passwordResetQueue) waitForJobs(t *testing.T, c *cluster) {
+	t.Helper()
+	var n int
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM river_job WHERE kind = $1`, jobs.PasswordResetEmailKind).Scan(&n))
+	for range n {
+		select {
+		case ev := <-q.events:
+			require.Equal(t, river.EventKindJobCompleted, ev.Kind, "state=%s errors=%v", ev.Job.State, ev.Job.Errors)
+		case <-time.After(15 * time.Second):
+			t.Fatal("timed out waiting for a forgot-password job")
+		}
+	}
+}
+
+// newPasswordResetQueueServer starts the control panel and the player site
+// with forgot-password mail sent through River.
+func newPasswordResetQueueServer(t *testing.T, c *cluster) (string, *mailer.Recorder, *passwordResetQueue) {
+	t.Helper()
+	cfg := controlpanel.Config{Mount: true, BaseURL: "http://app.example.test", MailFrom: "no-reply@example.test"}
+	var queue *passwordResetQueue
+	srv, rec := newControlPanelAndPlayerServerWithDeps(t, c, cfg, branchAllowAllLimiter{}, func(d *httpapi.Deps) {
+		queue = startPasswordResetQueue(t, c, d.Mailer, cfg.BaseURL)
+		d.EnqueuePasswordReset = queue.enqueue
+	})
+	return srv.URL, rec, queue
+}
+
+// One address gets one forgot-password mail in a minute, also when a request
+// writes the address in other letter case.
+func TestForgotPassword_should_mail_a_control_panel_user_once_for_two_requests_in_a_minute(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedControlPanelUser(t, c, "cp-flood@example.com", "old-password-123", false)
+	baseURL, rec, queue := newPasswordResetQueueServer(t, c)
+
+	// Act
+	for _, email := range []string{"cp-flood@example.com", "CP-Flood@Example.com"} {
+		resp, err := http.PostForm(baseURL+"/v1/control-panel/forgot-password", url.Values{"email": {email}})
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+	queue.waitForJobs(t, c)
+
+	// Assert
+	assert.Len(t, rec.Snapshot(), 1)
+}
+
+func TestForgotPassword_should_mail_a_player_account_once_for_two_requests_in_a_minute(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedVerifiedPlayerAccount(t, c, "player-flood@example.com", "old-account-pass1")
+	baseURL, rec, queue := newPasswordResetQueueServer(t, c)
+	client := jarClient(t)
+	status, page := getPage(t, client, baseURL+"/v1/players/account/forgot-password")
+	require.Equal(t, http.StatusOK, status)
+	csrf := extractCSRFFromForm(t, page)
+
+	// Act
+	for _, email := range []string{"player-flood@example.com", "Player-Flood@Example.com"} {
+		status, body := postAccountForm(t, client, baseURL+"/v1/players/account/forgot-password",
+			url.Values{"_csrf": {csrf}, "email": {email}})
+		require.Equal(t, http.StatusOK, status, body)
+	}
+	queue.waitForJobs(t, c)
+
+	// Assert
+	assert.Len(t, rec.Snapshot(), 1)
 }

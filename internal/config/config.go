@@ -237,6 +237,12 @@ type Config struct {
 	// MatchmakerTicketTTL is how long a queued ticket lives before the
 	// sweeper fails it. 0 disables expiry. Default 10m.
 	MatchmakerTicketTTL time.Duration `env:"MATCHMAKER_TICKET_TTL" envDefault:"10m"`
+	// GameSessionMaxPropsBytes is the largest props that a game session can
+	// store, in bytes. 0 means no limit. Default 16384.
+	GameSessionMaxPropsBytes int `env:"GAME_SESSION_MAX_PROPS_BYTES" envDefault:"16384"`
+	// GameSessionMaxQoSBytes is the largest qos that a game session peer can
+	// store with a heartbeat, in bytes. 0 means no limit. Default 4096.
+	GameSessionMaxQoSBytes int `env:"GAME_SESSION_MAX_QOS_BYTES" envDefault:"4096"`
 
 	// TURN relay tunables. The relay is disabled unless RelayPublicIP and
 	// RelaySharedSecret are both set.
@@ -355,6 +361,17 @@ type Config struct {
 	// The sweep uses the current value, so shortening it also applies to
 	// deletions that are already pending.
 	PlayerDeleteGracePeriod time.Duration `env:"PLAYER_DELETE_GRACE_PERIOD" envDefault:"720h"`
+	// AuthCodeMailIPMaxPerHour limits, for each source address, the game API
+	// requests that can mail a code: signup, email link, password reset
+	// request, verify resend and an email change in a profile, for all games
+	// together. A request with a secret key does not count. 0 is no limit.
+	AuthCodeMailIPMaxPerHour int `env:"AUTH_CODE_MAIL_IP_MAX_PER_HOUR" envDefault:"60"`
+	// AuthAnonymousIPPerMinute / AuthAnonymousIPBurst limit anonymous sign-in
+	// for each tenant and source address, on top of the limit of the other
+	// token routes. A request with a secret key does not count. A rate of 0
+	// is no limit.
+	AuthAnonymousIPPerMinute int `env:"AUTH_ANONYMOUS_IP_PER_MINUTE" envDefault:"120"`
+	AuthAnonymousIPBurst     int `env:"AUTH_ANONYMOUS_IP_BURST" envDefault:"50"`
 
 	// Single sign-on. Each surface has its own OAuth app for each provider.
 	// An empty client ID turns the provider off for that surface and its
