@@ -302,8 +302,10 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		}
 
 		// emailSent records whether the email branch actually re-issued a code,
-		// so the post-commit mail send happens only when it did.
+		// so the post-commit mail send happens only when it did. game is the
+		// name that the mail gives as the one place to type the code.
 		emailSent := false
+		game := ""
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			// The mint is the first write: verify takes the challenge and then
@@ -311,6 +313,12 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 			if req.Email != nil {
 				var qerr error
 				if emailSent, qerr = mintProfileEmail(ctx, tx, projectID, me, *req.Email, codeHash, salt, now); qerr != nil {
+					return qerr
+				}
+			}
+			if emailSent {
+				var qerr error
+				if game, qerr = q.GetProjectName(ctx, projectID); qerr != nil {
 					return qerr
 				}
 			}
@@ -362,7 +370,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 			_ = d.Mailer.Send(ctx, mailer.Message{
 				From: d.MailFrom, To: []string{*req.Email},
 				Subject: mailerVerifySubject,
-				Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
+				Body:    fmt.Sprintf(mailerVerifyBodyTmpl, code, game),
 			})
 		}
 		return &profilePatchOutput{Status: http.StatusAccepted}, nil

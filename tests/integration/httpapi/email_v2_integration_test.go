@@ -1253,3 +1253,27 @@ func TestAuth_a_credential_should_open_only_a_player_of_its_own_kind(t *testing.
 		}
 	}
 }
+
+// A code mail of the game API names its game and says where to type the code,
+// so that a person can tell it from the code mail of another game or of the
+// player website. The signup mail and the mail of an email change in the
+// profile both come from the game "project-k".
+func TestEmailV2_a_code_mail_should_name_the_game_that_sent_it(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, rec := newEmailServer(t, c)
+	ann := signupVerifiedPlayer(t, srv.URL, "k", rec, annMail, annPW)
+
+	// Act
+	status := patchEmail(t, srv.URL, "k", ann.AccessToken, bobMail)
+
+	// Assert
+	var named []bool
+	for _, m := range rec.Snapshot() {
+		if strings.Contains(m.Body, "code is ") {
+			named = append(named, strings.Contains(m.Body, `Type it only in the game "project-k".`))
+		}
+	}
+	assert.Equal(t, []any{http.StatusAccepted, []bool{true, true}}, []any{status, named})
+}

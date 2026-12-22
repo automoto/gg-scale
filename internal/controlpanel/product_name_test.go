@@ -3,6 +3,7 @@ package controlpanel
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -42,6 +43,8 @@ func TestControlPanelMail_should_use_the_product_name(t *testing.T) {
 	assert.Equal(t, "About your GG Scale Account Tenant request", recorder.Sent[1].Subject)
 	assert.Contains(t, recorder.Sent[1].Body, "interest in GG Scale.")
 	assert.Equal(t, "Your GG Scale verification code", verifyCodeSubject)
+	assert.Equal(t, "Your GG Scale verification code is 00012345 (valid 15 minutes). Type it only in the GG Scale control panel. Do not type it in a game, and do not give it to anyone.",
+		fmt.Sprintf(verifyCodeBodyTmpl, "00012345"))
 	assert.Equal(t, "You've been invited to GG Scale", inviteEmailSubjectControlPanel)
 	assert.Equal(t, "You've been invited as a GG Scale platform admin", inviteEmailSubjectPlatform)
 }

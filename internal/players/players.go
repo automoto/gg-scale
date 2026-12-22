@@ -33,10 +33,13 @@ import (
 )
 
 const (
-	sessionTTL              = 30 * 24 * time.Hour
-	sessionCookieName       = "ggscale_player_session"
-	verifyCookieName        = "ggscale_player_verify"
-	verifySubject           = "Your GG Scale verification code"
+	sessionTTL        = 30 * 24 * time.Hour
+	sessionCookieName = "ggscale_player_session"
+	verifyCookieName  = "ggscale_player_verify"
+	verifySubject     = "Your GG Scale verification code"
+	// verifyBodyTmpl says where to type the code, so that a person can tell it
+	// from the code mail of a game.
+	verifyBodyTmpl          = "Your GG Scale verification code is %s (valid 15 minutes). Type it only on the GG Scale player website. Do not type it in a game, and do not give it to anyone."
 	minPlayerPasswordLength = 8
 	maxPlayerPasswordBytes  = 72
 )

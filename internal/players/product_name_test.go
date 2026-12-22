@@ -22,6 +22,6 @@ func TestAccountMail_should_use_the_product_name(t *testing.T) {
 	require.Len(t, rec.Sent, 2)
 
 	assert.Equal(t, "Your GG Scale verification code", rec.Sent[0].Subject)
-	assert.Equal(t, "Your GG Scale verification code is 00012345 (valid 15 minutes).", rec.Sent[0].Body)
+	assert.Equal(t, "Your GG Scale verification code is 00012345 (valid 15 minutes). Type it only on the GG Scale player website. Do not type it in a game, and do not give it to anyone.", rec.Sent[0].Body)
 	assert.Equal(t, "GG Scale account", rec.Sent[1].Subject)
 }

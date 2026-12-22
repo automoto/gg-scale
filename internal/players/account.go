@@ -981,7 +981,7 @@ func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, code string
 		From:    h.mailFrom,
 		To:      []string{email},
 		Subject: verifySubject,
-		Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
+		Body:    fmt.Sprintf(verifyBodyTmpl, code),
 	}); err != nil {
 		return fmt.Errorf("%w: %v", errAccountVerificationDelivery, err)
 	}

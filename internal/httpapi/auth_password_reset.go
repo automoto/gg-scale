@@ -21,7 +21,7 @@ import (
 
 const (
 	mailerResetSubject  = "Reset your GG Scale password"
-	mailerResetBodyTmpl = "Your GG Scale password reset code is %s (valid 15 minutes)."
+	mailerResetBodyTmpl = `Your GG Scale password reset code is %s (valid 15 minutes). Type it only in the game "%s". Do not type it in another game or on a website, and do not give it to anyone.`
 )
 
 type resetRequestInput struct {
@@ -99,8 +99,10 @@ func registerAuthResetRoutes(api, codeMail huma.API, d Deps) {
 // The opaque contract lives in prepare: every silent case (unknown email,
 // locked, inside the cooldown, ineligible) returns (false, nil), and the
 // endpoint's response is identical either way. A send that fails changes
-// nothing: the caller asks again (resend) after the cooldown.
-func mintAndSendCode(ctx context.Context, d Deps, email, subject, bodyTmpl string,
+// nothing: the caller asks again (resend) after the cooldown. The mail names
+// the game of projectID (bodyTmpl takes the code, then the game), so that a
+// person can tell it from the code mail of another game or of a website.
+func mintAndSendCode(ctx context.Context, d Deps, projectID int64, email, subject, bodyTmpl string,
 	prepare func(q *sqlcgen.Queries, codeHash, salt []byte) (bool, error)) error {
 	code, err := verifycode.GenerateCode()
 	if err != nil {
@@ -111,9 +113,15 @@ func mintAndSendCode(ctx context.Context, d Deps, email, subject, bodyTmpl strin
 		return fmt.Errorf("mint salt: %w", err)
 	}
 	send := false
+	game := ""
 	err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
 		var perr error
-		send, perr = prepare(sqlcgen.New(tx), verifycode.HashCode(d.EmailVerifySigningKey, salt, code), salt)
+		send, perr = prepare(q, verifycode.HashCode(d.EmailVerifySigningKey, salt, code), salt)
+		if perr != nil || !send {
+			return perr
+		}
+		game, perr = q.GetProjectName(ctx, projectID)
 		return perr
 	})
 	if err != nil {
@@ -123,7 +131,7 @@ func mintAndSendCode(ctx context.Context, d Deps, email, subject, bodyTmpl strin
 		_ = d.Mailer.Send(ctx, mailer.Message{
 			From: d.MailFrom, To: []string{email},
 			Subject: subject,
-			Body:    fmt.Sprintf(bodyTmpl, code),
+			Body:    fmt.Sprintf(bodyTmpl, code, game),
 		})
 	}
 	return nil
@@ -142,7 +150,7 @@ func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, 
 		now := apiNow(d)
 		email := in.Body.Email
 
-		err = mintAndSendCode(ctx, d, email, mailerResetSubject, mailerResetBodyTmpl,
+		err = mintAndSendCode(ctx, d, projectID, email, mailerResetSubject, mailerResetBodyTmpl,
 			func(q *sqlcgen.Queries, codeHash, salt []byte) (bool, error) {
 				row, qerr := q.GetPlayerPasswordResetState(ctx, sqlcgen.GetPlayerPasswordResetStateParams{
 					ProjectID: projectID, Email: &email,
@@ -298,7 +306,7 @@ func resendVerify(d Deps) func(context.Context, *resendVerifyInput) (*struct{}, 
 		email := in.Body.Email
 
 		// Unknown, locked, and inside-cooldown all stay silent.
-		err = mintAndSendCode(ctx, d, email, mailerVerifySubject, mailerVerifyBodyTmpl,
+		err = mintAndSendCode(ctx, d, projectID, email, mailerVerifySubject, mailerVerifyBodyTmpl,
 			func(q *sqlcgen.Queries, codeHash, salt []byte) (bool, error) {
 				n, qerr := q.ResendEmailChallenge(ctx, sqlcgen.ResendEmailChallengeParams{
 					ProjectID:  projectID,

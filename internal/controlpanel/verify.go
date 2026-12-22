@@ -26,6 +26,9 @@ const (
 	verifyPendingCookieName = "ggscale_control_panel_verify"
 	verifyPendingTTL        = 30 * time.Minute
 	verifyCodeSubject       = "Your GG Scale verification code"
+	// verifyCodeBodyTmpl says where to type the code, so that a person can
+	// tell it from the code mail of a game.
+	verifyCodeBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes). Type it only in the GG Scale control panel. Do not type it in a game, and do not give it to anyone."
 )
 
 var (
@@ -181,7 +184,7 @@ func (h *Handler) startVerification(ctx context.Context, userID int64, email str
 			From:    h.cfg.MailFrom,
 			To:      []string{email},
 			Subject: verifyCodeSubject,
-			Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
+			Body:    fmt.Sprintf(verifyCodeBodyTmpl, code),
 		}); sendErr != nil {
 			restoreErr := h.restoreControlPanelVerification(ctx, state, codeHash)
 			deliveryErr := fmt.Errorf("%w: %v", errVerificationDelivery, sendErr)
