@@ -627,10 +627,11 @@ func remoteAddrScopeLabel(s remoteaddr.Scope) string {
 	}
 }
 
-// playerToggleBanHandler bans / unbans the player account of a player across
-// the tenant. The account is the link of the player, or the verified account
-// of its proven email. Bumps session_epoch on every player of the account in
-// this tenant so live JWTs die immediately.
+// playerToggleBanHandler bans or unbans the player accounts of a player across
+// the tenant: its link, and the verified account of its proven email when that
+// is another account (playerBanAccounts). For each account whose ban changes,
+// it bumps session_epoch on every player of the account in this tenant so
+// live JWTs die immediately.
 func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request) {
 	tenantID, ok := parsePathID(w, r, "tenantID")
 	if !ok {

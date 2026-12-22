@@ -625,10 +625,10 @@ func TestAccountLink_a_ban_of_a_player_with_no_link_should_stop_each_player_with
 
 	banInControlPanel(t, p.url, p.cookie, p.csrf, p.tenantID, p.secondProject, p.secondPlayer)
 
-	assert.NotEqual(t, http.StatusOK, loginStatus(t, p.url, "first-game", linkOwnerMail, linkOwnerPW),
-		"after the ban, the player with the link signs in")
-	assert.NotEqual(t, http.StatusOK, loginStatus(t, p.url, "second-game", linkOwnerMail, linkClientPW),
-		"after the ban, the player with the address and no link signs in")
+	assert.Equal(t, http.StatusForbidden, loginStatus(t, p.url, "first-game", linkOwnerMail, linkOwnerPW),
+		"after the ban, the player with the link is not refused as banned")
+	assert.Equal(t, http.StatusForbidden, loginStatus(t, p.url, "second-game", linkOwnerMail, linkClientPW),
+		"after the ban, the player with the address and no link is not refused as banned")
 }
 
 // Rule 2, the unban button on the page of a player with no link. The page
@@ -708,8 +708,8 @@ func TestAccountLink_a_ban_of_a_player_with_two_accounts_should_stop_the_player_
 
 	banInControlPanel(t, p.url, p.cookie, p.csrf, p.tenantID, p.secondProject, p.linkedOther)
 
-	assert.NotEqual(t, http.StatusOK, loginStatus(t, p.url, "first-game", linkFriendMail, linkOwnerPW),
-		"after the ban, the player of the account of the proven address signs in")
+	assert.Equal(t, http.StatusForbidden, loginStatus(t, p.url, "first-game", linkFriendMail, linkOwnerPW),
+		"after the ban, the player of the account of the proven address is not refused as banned")
 }
 
 // Rule 2, a player with two accounts. Its page shows the ban of the account

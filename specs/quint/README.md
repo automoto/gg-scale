@@ -490,11 +490,12 @@ The player in the game keeps its own password. The accept of an
 invite still gives the password that the person typed on the player
 website. `verifiedAccountHasAPassword` fails on purpose in the code as
 built: it shows the accounts with no password. Migration 0070 clears the
-password of each player account that an older release made this way, when
-the account still has the copy of the hash of a game player with the same
-address, and ends its sessions on the player website. An account whose game
-player changed its password after the copy keeps the copy: no row records
-it.
+password of each player account that an older release made this way, when a
+game player still has the same hash (a bcrypt salt is random, so equal
+hashes are a copy; the match does not use the address, because a player
+keeps its hash when it changes its email), and ends its sessions on the
+player website. An account whose game player changed its password or was
+purged after the copy keeps the copy: no row records it.
 
 Code before: `account_link_before_verify` breaks
 `accountPasswordIsNeverAGamePassword`.

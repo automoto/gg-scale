@@ -877,15 +877,12 @@ func TestPlayerDetail_should_show_the_ban_form_for_a_player_with_no_link_and_an_
 }
 
 func TestPlayerDetail_should_show_the_account_of_the_proven_email_next_to_the_link(t *testing.T) {
+	const link, address = "9f1c2d3e-0000-0000-0000-000000000001", "9f1c2d3e-0000-0000-0000-000000000002"
 	html := renderToString(t, PlayerDetailPage(PlayerDetailView{
-		Player: PlayerView{
-			ID:               3,
-			AccountID:        "9f1c2d3e-0000-0000-0000-000000000001",
-			AddressAccountID: "9f1c2d3e-0000-0000-0000-000000000002",
-		},
+		Player: PlayerView{ID: 3, AccountID: link, AddressAccountID: address},
 	}))
 
-	assert.Contains(t, html, "9f1c2d3e-0000-0000-0000-000000000002")
+	assert.Equal(t, []bool{true, true}, []bool{strings.Contains(html, link), strings.Contains(html, address)})
 }
 
 func TestPlayerDetail_should_show_no_ban_form_for_a_player_with_no_account(t *testing.T) {

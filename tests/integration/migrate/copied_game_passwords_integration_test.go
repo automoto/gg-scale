@@ -14,8 +14,9 @@ import (
 )
 
 // Migration 0070 clears the password of a player account that still has the
-// copy of the password hash of a game player with the same address, and ends
-// its sessions on the player website. Any other password stays.
+// copy of the password hash of a game player, also when that player changed
+// its email after the copy, and ends its sessions on the player website. Any
+// other password stays.
 func TestCopiedGamePasswords_should_clear_only_the_copy_of_the_hash_of_a_game_player(t *testing.T) {
 	// Arrange: the newest schema, and accounts in the shape that the previous
 	// release left.
@@ -32,23 +33,24 @@ func TestCopiedGamePasswords_should_clear_only_the_copy_of_the_hash_of_a_game_pl
 	cases := []struct {
 		email       string
 		accountHash string
-		playerHash  string // "" when no game player has the address
+		playerEmail string // the email of the game player now; "" when there is no game player
+		playerHash  string
 		cleared     bool
 	}{
-		{"copied@example.test", "hash-a", "hash-a", true},
-		{"Copied-Case@example.test", "hash-b", "hash-b", true},
-		{"own@example.test", "hash-c", "hash-d", false},
-		{"website-only@example.test", "hash-e", "", false},
+		{"copied@example.test", "hash-a", "copied@example.test", "hash-a", true},
+		{"moved@example.test", "hash-b", "new-address@example.test", "hash-b", true},
+		{"own@example.test", "hash-c", "own@example.test", "hash-d", false},
+		{"website-only@example.test", "hash-e", "", "", false},
 	}
 	for _, tc := range cases {
 		_, err := db.Exec(`INSERT INTO player_accounts (email, password_hash, email_verified_at) VALUES ($1, $2, now())`,
 			tc.email, []byte(tc.accountHash))
 		require.NoError(t, err)
-		if tc.playerHash == "" {
+		if tc.playerEmail == "" {
 			continue
 		}
 		_, err = db.Exec(`INSERT INTO project_players (tenant_id, project_id, external_id, email, password_hash, email_verified_at)
-			VALUES ($1, $2, $3, lower($3), $4, now())`, tenantID, projectID, tc.email, []byte(tc.playerHash))
+			VALUES ($1, $2, $3, $4, $5, now())`, tenantID, projectID, tc.playerEmail, tc.playerEmail, []byte(tc.playerHash))
 		require.NoError(t, err)
 	}
 
