@@ -32,6 +32,44 @@ func TestAccountTwoFactorSetupPage_preserves_qr_data_uri(t *testing.T) {
 	assert.NotContains(t, sb.String(), "about:invalid")
 }
 
+func renderPage(t *testing.T, c templ.Component) string {
+	t.Helper()
+	var sb strings.Builder
+	require.NoError(t, c.Render(context.Background(), &sb))
+	return sb.String()
+}
+
+func TestAccountPages_should_say_that_the_email_code_has_8_digits(t *testing.T) {
+	pages := map[string]struct{ html, want string }{
+		"signup": {renderPage(t, AccountSignupPage(AccountSignupView{})), "send an 8-digit code to verify your email."},
+		"verify": {renderPage(t, AccountVerifyPage(AccountVerifyView{Email: "p@example.com"})), "We sent an 8-digit code to"},
+	}
+	for name, page := range pages {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, page.html, page.want)
+		})
+	}
+}
+
+func TestAccountVerifyPage_should_take_8_digits_in_the_code_input(t *testing.T) {
+	html := renderPage(t, AccountVerifyPage(AccountVerifyView{Email: "p@example.com"}))
+
+	assert.Contains(t, html, `name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8"`)
+}
+
+// A code of an authenticator app has 6 digits. Only the email code has 8.
+func TestAccountTwoFactorPages_should_keep_the_6_digit_text_of_the_authenticator_code(t *testing.T) {
+	pages := map[string]string{
+		"challenge": renderPage(t, AccountTwoFactorChallengePage(AccountTwoFactorChallengeView{})),
+		"setup":     renderPage(t, AccountTwoFactorSetupPage(AccountTwoFactorSetupView{QRDataURI: "data:image/png;base64,AAAA"})),
+	}
+	for name, html := range pages {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, html, "6-digit code")
+		})
+	}
+}
+
 func TestFriendsPage_should_mark_friends_as_current(t *testing.T) {
 	var sb strings.Builder
 

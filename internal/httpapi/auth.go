@@ -42,7 +42,7 @@ const (
 	signupNoticeCooldown = 15 * time.Minute
 	maxPasswordBytes     = 72
 	mailerVerifySubject  = "Verify your GG Scale email"
-	mailerVerifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes)."
+	mailerVerifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes). Type it only in the game where you asked for it. Do not type it anywhere else, and do not give it to anyone."
 )
 
 func apiNow(d Deps) time.Time {
@@ -83,7 +83,7 @@ type signupRequest struct {
 
 type verifyRequest struct {
 	Email string `json:"email" minLength:"1" example:"player@example.com"`
-	Code  string `json:"code" minLength:"1" example:"482913"`
+	Code  string `json:"code" minLength:"8" maxLength:"8" pattern:"^[0-9]{8}$" example:"48291357"`
 	// Password becomes the password of a new player, or of a signed-in player
 	// that has none. A signed-in player that has a password sends that one.
 	Password string `json:"password" minLength:"1" example:"correct-horse-battery-staple"`
@@ -221,7 +221,12 @@ func registerAuthVerifyRoute(api huma.API, d Deps) {
 			"403 when it is for a different player). A session token that is " +
 			"not valid gets 401. A " +
 			"wrong code and a wrong password get the same 400, and both count " +
-			"against the attempt limit of the address.",
+			"against the attempt limit of the address. A proven email makes a " +
+			"GG Scale player account when the address has none, and links the " +
+			"player to it. When a player account exists for the address, the " +
+			"player is not linked: an invite from the studio links it. When " +
+			"that player account is banned in the tenant, the verify gets 403 " +
+			"and changes nothing.",
 		Tags:        []string{"Authentication"},
 		Security:    optionalPlayerSecurity,
 		Middlewares: huma.Middlewares{refuseSignupWhenDisabled(api, d)},
@@ -533,7 +538,7 @@ func checkCodeChallenge(ctx context.Context, key []byte, s challengeState, code 
 // 24h lock. Every refusal that is not a lock is the same 400.
 func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, error) {
 	return func(ctx context.Context, in *verifyInput) (*verifyOutput, error) {
-		projectID, _, err := pinnedProject(ctx)
+		projectID, tenantID, err := pinnedProject(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -579,7 +584,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			}
 			// A wrong code / lockout trip must COMMIT, not error out: an
 			// error would roll the attempt bump back with the rest of the
-			// tx, handing an attacker unlimited guesses at the 10^6 code
+			// tx, handing an attacker unlimited guesses at the 10^8 code
 			// space. The 400/429 is raised from the flags after commit.
 			// The challenge has no id: its key is the address.
 			var cerr error
@@ -651,10 +656,11 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			if err != nil {
 				return err
 			}
-			// A proven email also links the global account layer (display
-			// names, friends) — the in-client counterpart of the hosted
-			// invite-accept flow.
-			if err := attachVerifiedAccount(ctx, q, projectID, playerID, email); err != nil {
+			// A proven email makes a player account when the address has
+			// none, and links the player to it (display names, friends).
+			// When a player account exists, the player gets no link. A ban
+			// of that account is an error: the rollback makes no player.
+			if err := attachVerifiedAccount(ctx, q, tenantID, projectID, playerID, email); err != nil {
 				return err
 			}
 			if signedIn {
@@ -680,6 +686,8 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		case errors.As(err, &qe):
 			d.Metrics.QuotaRejection(qe.Axis)
 			return nil, huma.Error403Forbidden("player registration is disabled: the tenant has reached its registered-player limit")
+		case errors.Is(err, errPlayerBanned):
+			return nil, huma.Error403Forbidden("account banned")
 		case err != nil:
 			return nil, serverError(ctx, "verify: tx", err)
 		}
@@ -841,7 +849,9 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 			if err != nil {
 				return err
 			}
-			if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
+			// A player with no password (an invited player) costs one compare
+			// too, so the time does not show that the address is a player.
+			if !webutil.PasswordMatches(row.PasswordHash, dummyBcryptHash, in.Body.Password) {
 				return errBadCredentials
 			}
 			if err := playerBanCheck(ctx, q, row.ID); err != nil {
@@ -908,35 +918,19 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 				return err
 			}
 			if row.RevokedAt.Valid {
-				// Replaying a token revoked by *rotation* means it was
-				// captured — the legitimate client already rotated past it.
-				// Treat it as theft: revoke every live session for the player
-				// and bump the epoch so outstanding access tokens die at the
-				// gate immediately. (A client that lost the rotation response
-				// and retries the old token trips this too and must re-auth —
-				// the accepted cost of reuse detection.) A token revoked by
-				// logout is a benign stale retry and falls through to the plain
-				// 401 below. The mitigation must COMMIT, so we set a flag and
-				// return nil (an error would roll it back) and surface the
-				// opaque 401 after.
-				if row.RevokedReason != nil && *row.RevokedReason == sessionRevokedRotated {
-					if _, err := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
-						ProjectID: row.ProjectID,
-						PlayerID:  row.PlayerID,
-					}); err != nil {
-						return err
-					}
-					if err := q.BumpPlayerSessionEpoch(ctx, row.PlayerID); err != nil {
-						return err
-					}
-					if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, row.PlayerID); err != nil {
-						return err
-					}
-					playerID = row.PlayerID
-					reuseDetected = true
-					return auditlog.Write(ctx, tx, row.PlayerID, "auth.refresh_reuse", "", nil)
+				// The reuse response must commit. A reused token returns nil
+				// here, and the handler answers 401 after the commit. A token
+				// that a logout revoked is a stale retry and gets only the 401.
+				reused, err := endSessionsOnTokenReuse(ctx, tx, row)
+				if err != nil {
+					return err
 				}
-				return errSessionRevoked
+				if !reused {
+					return errSessionRevoked
+				}
+				playerID = row.PlayerID
+				reuseDetected = true
+				return nil
 			}
 			if row.ExpiresAt.Time.Before(now) {
 				return errSessionRevoked
@@ -980,28 +974,90 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 	}
 }
 
+// authLogout ends the session of a refresh token in the project of the API
+// key. The answer is 204 for each state of the token, so the answer does not
+// show that state.
 func authLogout(d Deps) func(context.Context, *logoutInput) (*struct{}, error) {
 	return func(ctx context.Context, in *logoutInput) (*struct{}, error) {
+		projectID, _, err := pinnedProject(ctx)
+		if err != nil {
+			return nil, err
+		}
 		hash := sha256.Sum256([]byte(in.Body.RefreshToken))
-		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
+
+		var reusePlayerID int64
+		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			playerID, err := q.RevokeSessionByRefreshHash(ctx, hash[:])
-			if err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					// Unknown or already-revoked refresh token. Treat the
-					// logout as a no-op rather than 500 — the client's
-					// goal (no live session for this token) is satisfied.
-					return nil
-				}
+			playerID, err := q.RevokeSessionByRefreshHash(ctx, sqlcgen.RevokeSessionByRefreshHashParams{
+				ProjectID:   projectID,
+				RefreshHash: hash[:],
+			})
+			if err == nil {
+				return auditlog.Write(ctx, tx, playerID, "auth.logout", "", nil)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			return auditlog.Write(ctx, tx, playerID, "auth.logout", "", nil)
+			// No live session of this project has the token. The revoke
+			// waits for a refresh that rotates the token at the same time,
+			// so this read sees that rotation.
+			row, err := q.GetSessionByRefreshHash(ctx, sqlcgen.GetSessionByRefreshHashParams{
+				ProjectID:   projectID,
+				RefreshHash: hash[:],
+			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			reused, err := endSessionsOnTokenReuse(ctx, tx, row)
+			if reused {
+				reusePlayerID = row.PlayerID
+			}
+			return err
 		})
 		if err != nil {
 			return nil, serverError(ctx, "logout: tx", err)
 		}
+		if reusePlayerID != 0 {
+			dropCachedEpochs(d, reusePlayerID)
+		}
 		return nil, nil
 	}
+}
+
+// endSessionsOnTokenReuse is the response to a refresh token that a rotation
+// replaced and that a client sends again. The client that rotated it holds the
+// newer token, so a second holder has the old one. The response ends each
+// session of the player in the project and makes its access tokens stale. A
+// client that lost the answer of a rotation and sends the old token gets the
+// same response and must sign in again.
+//
+// The function reports false and changes nothing for a token in another
+// state. After a true result, the caller commits and then calls
+// dropCachedEpochs.
+func endSessionsOnTokenReuse(ctx context.Context, tx pgx.Tx, row sqlcgen.GetSessionByRefreshHashRow) (bool, error) {
+	if row.RevokedReason == nil || *row.RevokedReason != sessionRevokedRotated {
+		return false, nil
+	}
+	q := sqlcgen.New(tx)
+	if _, err := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
+		ProjectID: row.ProjectID,
+		PlayerID:  row.PlayerID,
+	}); err != nil {
+		return false, err
+	}
+	if err := q.BumpPlayerSessionEpoch(ctx, row.PlayerID); err != nil {
+		return false, err
+	}
+	if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, row.PlayerID); err != nil {
+		return false, err
+	}
+	if err := auditlog.Write(ctx, tx, row.PlayerID, "auth.refresh_reuse", "", nil); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // authCustomToken accepts a tenant-signed JWT carrying an external_id; ggscale
@@ -1222,15 +1278,16 @@ var (
 )
 
 // sessionRevokedRotated is the sessions.revoked_reason value auth.sql writes
-// when a refresh token is superseded by rotation (RevokeSession). authRefresh
-// reads it to tell a replayed rotated token (reuse/theft) from a logged-out
-// one; the 'logout' and 'reuse_detected' values are only ever written in SQL,
-// never read here.
+// when a refresh token is superseded by rotation (RevokeSession).
+// endSessionsOnTokenReuse reads it for refresh and logout, to tell a rotated
+// token that comes back (reuse/theft) from a logged-out one. The 'logout' and
+// 'reuse_detected' values are only ever written in SQL, never read here.
 const sessionRevokedRotated = "rotated"
 
 // dummyBcryptHash is a valid bcryptCost=12 hash used to flatten login timing
-// when the email lookup misses. Without this, /v1/auth/login returns ~5ms on
-// unknown emails versus ~250ms on known emails, leaking enumeration.
+// when the email lookup misses or the player has no password. Without this,
+// /v1/auth/login returns ~5ms on unknown emails versus ~250ms on known
+// emails, leaking enumeration.
 var dummyBcryptHash = mustGenerateDummyHash()
 
 func mustGenerateDummyHash() []byte {

@@ -346,7 +346,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		case errors.Is(err, errEmailNeedsPassword):
 			return nil, huma.Error409Conflict("this player has no password, so it cannot verify a new email; a player with no email adds one with POST /v1/auth/link")
 		case errors.Is(err, errNoLinkedAccount):
-			return nil, huma.Error403Forbidden("link a GG Scale account to set a display name")
+			return nil, huma.Error403Forbidden(linkAccountMsg)
 		case errors.Is(err, errEmailTaken):
 			return nil, huma.Error409Conflict("email already in use")
 		case webutil.IsUniqueViolation(err):
@@ -362,7 +362,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 			_ = d.Mailer.Send(ctx, mailer.Message{
 				From: d.MailFrom, To: []string{*req.Email},
 				Subject: mailerVerifySubject,
-				Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
+				Body:    fmt.Sprintf(mailerVerifyBodyTmpl, code),
 			})
 		}
 		return &profilePatchOutput{Status: http.StatusAccepted}, nil

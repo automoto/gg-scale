@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -271,7 +273,9 @@ func (i *PlayerInviter) create(ctx context.Context, tenantID, projectID int64, e
 		if proj.TenantID != tenantID {
 			return ErrProjectNotInTenant
 		}
-		mail.gameName = HeaderSafeName(proj.Name, mailNameFallback)
+		if name := MailSafeName(proj.Name); name != "" {
+			mail.gameName = `"` + name + `" on GG Scale`
+		}
 		inviter, err := q.GetControlPanelUserByID(ctx, actor.authzUserID())
 		if err != nil {
 			return err
@@ -353,11 +357,11 @@ func (i *PlayerInviter) send(ctx context.Context, res PlayerInvite, m inviteMail
 	body := fmt.Sprintf(
 		"%s invited you to play %s.\n\n"+
 			"Accept the invite and set up your player account here:\n%s\n\n"+
-			"GG Scale is the player-account service %s uses for sign-in, saves, friends, and leaderboards. "+
+			"GG Scale is the player-account service that this game uses for sign-in, saves, friends, and leaderboards. "+
 			"One GG Scale account works across every game built on it.\n\n"+
 			"This invite expires %s.\n\n"+
 			"Don't want invite emails? Unsubscribe: %s",
-		m.inviterEmail, m.gameName, link, m.gameName,
+		m.inviterEmail, m.gameName, link,
 		res.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"), unsubscribe)
 	if err := i.Mailer.Send(ctx, mailer.Message{
 		From:            i.MailFrom,
@@ -371,16 +375,22 @@ func (i *PlayerInviter) send(ctx context.Context, res PlayerInvite, m inviteMail
 	}
 }
 
-// HeaderSafeName returns name when it can go into a mail subject: not empty,
-// at most 120 bytes, and with no control characters. Otherwise it returns
-// fallback.
-func HeaderSafeName(name, fallback string) string {
-	const maxNameBytes = 120
-	if name == "" || len(name) > maxNameBytes {
-		return fallback
+// MailSafeName returns name when an invite mail can show it, and "" when it
+// cannot. A studio wrote the name, and the mail goes from the GG Scale
+// sender to an address that the studio typed, so the name must hold no
+// link, domain or mail address: at most 40 characters, and only letters
+// (with their combining marks), digits, the space and - ' : ! & ,
+// Line breaks stay out of the subject too.
+func MailSafeName(name string) string {
+	const maxNameRunes = 40
+	if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > maxNameRunes {
+		return ""
 	}
-	if _, err := webutil.SanitizeHeader(name); err != nil {
-		return fallback
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.In(r, unicode.Mn, unicode.Mc) || strings.ContainsRune(" -':!&,", r) {
+			continue
+		}
+		return ""
 	}
 	return name
 }

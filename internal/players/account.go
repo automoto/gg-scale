@@ -717,9 +717,15 @@ func (h *Handler) accountLogin(w http.ResponseWriter, r *http.Request) {
 	h.finishAccountLogin(w, r, row.ID, email, row.SessionEpoch)
 }
 
+// renderAccountLoginError is the answer to each failed sign-in: a wrong
+// password, an address with no player account, and an account with no
+// password get the same text, so the text tells nothing about the address.
+// A player account that a game made has no password, so the text names the
+// way to set one.
 func (h *Handler) renderAccountLoginError(w http.ResponseWriter, r *http.Request, email string) {
 	h.metrics.Login(observability.SurfacePlayer, observability.LoginInvalid)
-	h.renderAccountLogin(w, r, http.StatusUnauthorized, email, "Invalid email or password.")
+	h.renderAccountLogin(w, r, http.StatusUnauthorized, email,
+		"Invalid email or password. If a game made your account or you have no password yet, use the forgot-password link below to set one.")
 }
 
 func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
@@ -733,8 +739,8 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	code := strings.TrimSpace(r.Form.Get("code"))
 	view := AccountVerifyView{Email: p.Email, CSRFToken: h.csrf(r)}
-	if len(code) != 6 {
-		view.Error = "Enter the 6-digit code from your email."
+	if !verifycode.ValidFormat(code) {
+		view.Error = "Enter the 8-digit code from your email."
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountVerifyPage(view))
 		return
 	}
@@ -825,23 +831,6 @@ func (h *Handler) accountLogout(w http.ResponseWriter, r *http.Request) {
 // --- verification helpers (mirror players/control-panel) -----------------------
 
 func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype.UUID, email string) error {
-	var state sqlcgen.GetPlayerAccountVerificationStateRow
-	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var qerr error
-		state, qerr = sqlcgen.New(tx).GetPlayerAccountVerificationState(ctx, accountID)
-		return qerr
-	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // decoy / unknown account: silent no-op, send no email
-		}
-		return err
-	}
-	if state.EmailVerificationLockedUntil.Valid && verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
-		return errVerifyAccountLocked
-	}
-	if !verifycode.CanResend(state.EmailVerificationLastSentAt.Time, h.now()) {
-		return errAccountVerifyResendTooSoon
-	}
 	code, err := verifycode.GenerateCode()
 	if err != nil {
 		return err
@@ -851,14 +840,33 @@ func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype
 		return err
 	}
 	codeHash := verifycode.HashCode(h.verifySigningKey, salt, code)
-	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).SetPlayerAccountVerificationCode(ctx, sqlcgen.SetPlayerAccountVerificationCodeParams{
+	// One transaction from the locked read to the write, so two requests
+	// cannot both pass the cooldown check.
+	var state sqlcgen.GetPlayerAccountVerificationStateRow
+	err = h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		var qerr error
+		state, qerr = q.GetPlayerAccountVerificationState(ctx, accountID)
+		if qerr != nil {
+			return qerr
+		}
+		if state.EmailVerificationLockedUntil.Valid && verifycode.AccountLocked(state.EmailVerificationLockedUntil.Time, h.now()) {
+			return errVerifyAccountLocked
+		}
+		if !verifycode.CanResend(state.EmailVerificationLastSentAt.Time, h.now()) {
+			return errAccountVerifyResendTooSoon
+		}
+		return q.SetPlayerAccountVerificationCode(ctx, sqlcgen.SetPlayerAccountVerificationCodeParams{
 			ID:        accountID,
 			CodeHash:  codeHash,
 			CodeSalt:  salt,
 			ExpiresAt: pgtype.Timestamptz{Time: h.now().Add(verifycode.CodeTTL), Valid: true},
 		})
-	}); err != nil {
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // decoy / unknown account: silent no-op, send no email
+	}
+	if err != nil {
 		return err
 	}
 	if sendErr := h.sendAccountVerifyEmail(ctx, email, code); sendErr != nil {
@@ -943,7 +951,15 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 			bad = true
 			return nil
 		}
-		return q.MarkPlayerAccountVerified(ctx, accountID)
+		rows, merr := q.MarkPlayerAccountVerified(ctx, accountID)
+		if merr != nil {
+			return merr
+		}
+		if rows == 0 {
+			// A verify in a game claimed the row after the read above.
+			return errAlreadyVerified
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -965,7 +981,7 @@ func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, code string
 		From:    h.mailFrom,
 		To:      []string{email},
 		Subject: verifySubject,
-		Body:    fmt.Sprintf("Your GG Scale verification code is %s (valid 15 minutes).", code),
+		Body:    fmt.Sprintf(verifyBodyTmpl, code),
 	}); err != nil {
 		return fmt.Errorf("%w: %v", errAccountVerificationDelivery, err)
 	}

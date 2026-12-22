@@ -166,6 +166,63 @@ func TestFriends_list_should_show_email_only_for_accepted_friends(t *testing.T) 
 	})
 }
 
+func TestFriends_list_should_show_email_only_for_friend_in_same_project(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "fc")
+	seedProjectWithAPIKey(t, c, tenantID, "fc-other")
+	srv := newServerForCluster(t, c)
+	tokMe, idMe := anonymousLoginWithID(t, srv.URL, "fc")
+	tokSame, idSame := linkedPlayerWithName(t, c, srv.URL, "fc", "Same Game")
+	makeFriends(t, c, srv.URL, "fc", idMe, tokMe, idSame, tokSame)
+	// The other friend has a player only in the second project. A friendship
+	// is between two player accounts, so it needs no shared project.
+	_, idOther := linkedPlayerWithName(t, c, srv.URL, "fc-other", "Other Game")
+	var edgeID int64
+	var otherAccount string
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`INSERT INTO friend_edges (from_account_id, to_account_id, status)
+		 SELECT me.player_account_id, other.player_account_id, 'accepted'
+		 FROM project_players me, project_players other
+		 WHERE me.id = $1 AND other.id = $2
+		 RETURNING id, to_account_id::text`, idMe, idOther).Scan(&edgeID, &otherAccount))
+
+	resp, body := authedReq(t, http.MethodGet, srv.URL+"/v1/friends", "fc", tokMe, nil)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	type friend struct {
+		ID          int64  `json:"id"`
+		AccountID   string `json:"account_id"`
+		Status      string `json:"status"`
+		Email       string `json:"email"`
+		DisplayName string `json:"display_name"`
+		CreatedAt   string `json:"created_at"`
+		UpdatedAt   string `json:"updated_at"`
+	}
+	var list struct {
+		Items []friend `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(body, &list))
+	require.Len(t, list.Items, 2)
+	same, other := list.Items[0], list.Items[1]
+	if same.AccountID == otherAccount {
+		same, other = other, same
+	}
+	t.Run("should_show_email_of_friend_with_player_in_same_project", func(t *testing.T) {
+		assert.Equal(t, fmt.Sprintf("linked-%d@example.com", idSame), same.Email)
+	})
+	t.Run("should_hide_email_of_friend_with_player_only_in_another_project", func(t *testing.T) {
+		assert.NotContains(t, string(body), fmt.Sprintf("linked-%d@example.com", idOther))
+	})
+	t.Run("should_keep_other_fields_of_friend_with_player_only_in_another_project", func(t *testing.T) {
+		assert.Equal(t, edgeID, other.ID)
+		assert.Equal(t, otherAccount, other.AccountID)
+		assert.Equal(t, "accepted", other.Status)
+		assert.Equal(t, "Other Game", other.DisplayName)
+		assert.NotEmpty(t, other.CreatedAt)
+		assert.NotEmpty(t, other.UpdatedAt)
+	})
+}
+
 func TestFriendCode_hidden_target_is_404(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "fc")

@@ -25,7 +25,8 @@ SET confirmed_at = now(),
     attempts = 0,
     locked_until = NULL
 WHERE player_account_id = sqlc.arg(player_account_id)
-  AND confirmed_at IS NULL;
+  AND confirmed_at IS NULL
+  AND secret_enc = sqlc.arg(secret_enc);
 
 -- name: DeletePlayerAccountTOTP :exec
 DELETE FROM player_account_totp
@@ -48,6 +49,22 @@ UPDATE player_account_totp
 SET attempts = 0,
     locked_until = NULL
 WHERE player_account_id = sqlc.arg(player_account_id);
+
+-- name: ReleasePlayerAccountTOTPAttempt :exec
+UPDATE player_account_totp
+SET attempts = GREATEST(attempts - 1, 0),
+    locked_until = CASE
+        WHEN attempts = sqlc.arg(max_attempts)::int THEN NULL
+        ELSE locked_until
+    END
+WHERE player_account_id = sqlc.arg(player_account_id);
+
+-- name: ClearEndedPlayerAccountTOTPLock :exec
+UPDATE player_account_totp
+SET attempts = 0,
+    locked_until = NULL
+WHERE player_account_id = sqlc.arg(player_account_id)
+  AND locked_until <= sqlc.arg(now)::timestamptz;
 
 -- name: SetPlayerAccountTOTPLastUsedStep :execrows
 UPDATE player_account_totp

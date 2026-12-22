@@ -49,7 +49,7 @@ func (q *Queries) BindPlayerLinkedEmail(ctx context.Context, arg BindPlayerLinke
 	return result.RowsAffected(), nil
 }
 
-const claimVerifiedPlayerAccount = `-- name: ClaimVerifiedPlayerAccount :exec
+const claimVerifiedPlayerAccount = `-- name: ClaimVerifiedPlayerAccount :execrows
 INSERT INTO player_accounts (email, password_hash, email_verified_at)
 VALUES ($1, $2, now())
 ON CONFLICT (email) DO UPDATE SET
@@ -72,12 +72,19 @@ type ClaimVerifiedPlayerAccountParams struct {
 // Race-safe half of find-or-create for a proven email (the caller re-reads
 // after this, so a concurrent creator's row is picked up); ON CONFLICT never
 // aborts the surrounding transaction. An unverified row is claimed: whoever
-// created it never proved the email, so the proven owner's password replaces
-// theirs and the row's pending code and display name are cleared. A verified
-// row is left alone.
-func (q *Queries) ClaimVerifiedPlayerAccount(ctx context.Context, arg ClaimVerifiedPlayerAccountParams) error {
-	_, err := q.db.Exec(ctx, claimVerifiedPlayerAccount, arg.Email, arg.PasswordHash)
-	return err
+// created it never proved the email, so the password of the caller replaces
+// theirs and the row's pending code and display name are cleared. A verify in
+// a game gives a NULL password: the password typed in a game never opens the
+// player website. A verified row is left alone.
+// Returns 1 when it made the row or claimed an unverified row, and 0 when a
+// verified player account exists. A verify in a game links the player only
+// on 1.
+func (q *Queries) ClaimVerifiedPlayerAccount(ctx context.Context, arg ClaimVerifiedPlayerAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimVerifiedPlayerAccount, arg.Email, arg.PasswordHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const clearPlayerAccountVerificationLock = `-- name: ClearPlayerAccountVerificationLock :exec
@@ -498,6 +505,7 @@ SELECT
     email_verification_last_sent_at
 FROM player_accounts
 WHERE id = $1
+FOR NO KEY UPDATE
 `
 
 type GetPlayerAccountVerificationStateRow struct {
@@ -513,6 +521,11 @@ type GetPlayerAccountVerificationStateRow struct {
 	EmailVerificationLastSentAt       pgtype.Timestamptz
 }
 
+// Row lock: a verify request and a request for a new code each run in one
+// transaction from this read to their last write, so no other request
+// changes the counters between the read and the write. NO KEY: it blocks
+// every UPDATE of the row but not the foreign-key lock of a row that points
+// at this one.
 func (q *Queries) GetPlayerAccountVerificationState(ctx context.Context, id pgtype.UUID) (GetPlayerAccountVerificationStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerAccountVerificationState, id)
 	var i GetPlayerAccountVerificationStateRow
@@ -617,7 +630,7 @@ func (q *Queries) LockPlayerAccountVerification(ctx context.Context, arg LockPla
 	return err
 }
 
-const markPlayerAccountVerified = `-- name: MarkPlayerAccountVerified :exec
+const markPlayerAccountVerified = `-- name: MarkPlayerAccountVerified :execrows
 UPDATE player_accounts
 SET email_verified_at            = now(),
     email_verification_code_hash = NULL,
@@ -626,11 +639,19 @@ SET email_verified_at            = now(),
     email_verification_attempts  = 0,
     updated_at                   = now()
 WHERE id = $1
+  AND email_verified_at IS NULL
 `
 
-func (q *Queries) MarkPlayerAccountVerified(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, markPlayerAccountVerified, id)
-	return err
+// Only a row that nobody verified. The caller read the code of the row in an
+// earlier statement, and a verify in a game can claim the row between that
+// read and this write. Zero rows means that the row is verified already: the
+// caller must not give a session for it.
+func (q *Queries) MarkPlayerAccountVerified(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, markPlayerAccountVerified, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const peekPlayerAccountPasswordReset = `-- name: PeekPlayerAccountPasswordReset :one

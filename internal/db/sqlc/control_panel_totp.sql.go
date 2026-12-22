@@ -11,6 +11,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearEndedControlPanelTOTPLock = `-- name: ClearEndedControlPanelTOTPLock :exec
+UPDATE control_panel_user_totp
+SET attempts = 0,
+    locked_until = NULL
+WHERE control_panel_user_id = $1
+  AND locked_until <= $2::timestamptz
+`
+
+type ClearEndedControlPanelTOTPLockParams struct {
+	ControlPanelUserID int64
+	Now                pgtype.Timestamptz
+}
+
+// A lock that has ended restarts the attempt budget. The guard in the WHERE
+// lets only one of the requests that read the same ended lock clear it. The
+// others match no row, so they cannot clear the attempts made after it.
+func (q *Queries) ClearEndedControlPanelTOTPLock(ctx context.Context, arg ClearEndedControlPanelTOTPLockParams) error {
+	_, err := q.db.Exec(ctx, clearEndedControlPanelTOTPLock, arg.ControlPanelUserID, arg.Now)
+	return err
+}
+
 const confirmControlPanelTOTP = `-- name: ConfirmControlPanelTOTP :execrows
 UPDATE control_panel_user_totp
 SET confirmed_at = now(),
@@ -19,17 +40,21 @@ SET confirmed_at = now(),
     locked_until = NULL
 WHERE control_panel_user_id = $2
   AND confirmed_at IS NULL
+  AND secret_enc = $3
 `
 
 type ConfirmControlPanelTOTPParams struct {
 	LastUsedStep       int64
 	ControlPanelUserID int64
+	SecretEnc          []byte
 }
 
 // last_used_step records the enrollment code's timestep so the same code
-// cannot be replayed at the first login challenge.
+// cannot be replayed at the first login challenge. secret_enc is the secret
+// that the caller read and checked the code against: when a later setup
+// replaced it, zero rows match, so only a checked secret is turned on.
 func (q *Queries) ConfirmControlPanelTOTP(ctx context.Context, arg ConfirmControlPanelTOTPParams) (int64, error) {
-	result, err := q.db.Exec(ctx, confirmControlPanelTOTP, arg.LastUsedStep, arg.ControlPanelUserID)
+	result, err := q.db.Exec(ctx, confirmControlPanelTOTP, arg.LastUsedStep, arg.ControlPanelUserID, arg.SecretEnc)
 	if err != nil {
 		return 0, err
 	}
@@ -201,6 +226,30 @@ func (q *Queries) GetControlPanelTrustedDevice(ctx context.Context, arg GetContr
 type InsertControlPanelTOTPBackupCodesParams struct {
 	ControlPanelUserID int64
 	CodeHash           []byte
+}
+
+const releaseControlPanelTOTPAttempt = `-- name: ReleaseControlPanelTOTPAttempt :exec
+UPDATE control_panel_user_totp
+SET attempts = GREATEST(attempts - 1, 0),
+    locked_until = CASE
+        WHEN attempts = $1::int THEN NULL
+        ELSE locked_until
+    END
+WHERE control_panel_user_id = $2
+`
+
+type ReleaseControlPanelTOTPAttemptParams struct {
+	MaxAttempts        int32
+	ControlPanelUserID int64
+}
+
+// Gives back one reserved attempt: a valid code that was already used is not
+// a guess. When that attempt reached the cap, the lockout that it set goes
+// with it. The attempts of other requests stay counted, so a used code
+// cannot clear the wrong codes that came before it.
+func (q *Queries) ReleaseControlPanelTOTPAttempt(ctx context.Context, arg ReleaseControlPanelTOTPAttemptParams) error {
+	_, err := q.db.Exec(ctx, releaseControlPanelTOTPAttempt, arg.MaxAttempts, arg.ControlPanelUserID)
+	return err
 }
 
 const reserveControlPanelTOTPAttempt = `-- name: ReserveControlPanelTOTPAttempt :one

@@ -15,13 +15,17 @@ VALUES (
 )
 RETURNING id, email::text AS email, created_at;
 
--- name: ClaimVerifiedPlayerAccount :exec
+-- name: ClaimVerifiedPlayerAccount :execrows
 -- Race-safe half of find-or-create for a proven email (the caller re-reads
 -- after this, so a concurrent creator's row is picked up); ON CONFLICT never
 -- aborts the surrounding transaction. An unverified row is claimed: whoever
--- created it never proved the email, so the proven owner's password replaces
--- theirs and the row's pending code and display name are cleared. A verified
--- row is left alone.
+-- created it never proved the email, so the password of the caller replaces
+-- theirs and the row's pending code and display name are cleared. A verify in
+-- a game gives a NULL password: the password typed in a game never opens the
+-- player website. A verified row is left alone.
+-- Returns 1 when it made the row or claimed an unverified row, and 0 when a
+-- verified player account exists. A verify in a game links the player only
+-- on 1.
 INSERT INTO player_accounts (email, password_hash, email_verified_at)
 VALUES (sqlc.arg(email), sqlc.arg(password_hash), now())
 ON CONFLICT (email) DO UPDATE SET
@@ -70,6 +74,11 @@ FROM player_accounts
 WHERE id = sqlc.arg(id);
 
 -- name: GetPlayerAccountVerificationState :one
+-- Row lock: a verify request and a request for a new code each run in one
+-- transaction from this read to their last write, so no other request
+-- changes the counters between the read and the write. NO KEY: it blocks
+-- every UPDATE of the row but not the foreign-key lock of a row that points
+-- at this one.
 SELECT
     id,
     email::text AS email,
@@ -82,7 +91,8 @@ SELECT
     email_verification_locked_until,
     email_verification_last_sent_at
 FROM player_accounts
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id)
+FOR NO KEY UPDATE;
 
 -- name: SetPlayerAccountVerificationCode :exec
 UPDATE player_accounts
@@ -158,7 +168,11 @@ SET email_verification_lifetime_attempts = 0,
     email_verification_locked_until      = NULL
 WHERE id = sqlc.arg(id);
 
--- name: MarkPlayerAccountVerified :exec
+-- name: MarkPlayerAccountVerified :execrows
+-- Only a row that nobody verified. The caller read the code of the row in an
+-- earlier statement, and a verify in a game can claim the row between that
+-- read and this write. Zero rows means that the row is verified already: the
+-- caller must not give a session for it.
 UPDATE player_accounts
 SET email_verified_at            = now(),
     email_verification_code_hash = NULL,
@@ -166,7 +180,8 @@ SET email_verified_at            = now(),
     email_verification_expires_at = NULL,
     email_verification_attempts  = 0,
     updated_at                   = now()
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id)
+  AND email_verified_at IS NULL;
 
 -- name: CreatePlayerAccountPasswordReset :exec
 INSERT INTO player_account_password_resets (player_account_id, token_hash, expires_at)

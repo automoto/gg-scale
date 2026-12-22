@@ -20,14 +20,17 @@ WHERE control_panel_user_id = sqlc.arg(control_panel_user_id);
 
 -- name: ConfirmControlPanelTOTP :execrows
 -- last_used_step records the enrollment code's timestep so the same code
--- cannot be replayed at the first login challenge.
+-- cannot be replayed at the first login challenge. secret_enc is the secret
+-- that the caller read and checked the code against: when a later setup
+-- replaced it, zero rows match, so only a checked secret is turned on.
 UPDATE control_panel_user_totp
 SET confirmed_at = now(),
     last_used_step = sqlc.arg(last_used_step),
     attempts = 0,
     locked_until = NULL
 WHERE control_panel_user_id = sqlc.arg(control_panel_user_id)
-  AND confirmed_at IS NULL;
+  AND confirmed_at IS NULL
+  AND secret_enc = sqlc.arg(secret_enc);
 
 -- name: DeleteControlPanelTOTP :exec
 -- Backup codes cascade with the credential row.
@@ -54,6 +57,29 @@ UPDATE control_panel_user_totp
 SET attempts = 0,
     locked_until = NULL
 WHERE control_panel_user_id = sqlc.arg(control_panel_user_id);
+
+-- name: ReleaseControlPanelTOTPAttempt :exec
+-- Gives back one reserved attempt: a valid code that was already used is not
+-- a guess. When that attempt reached the cap, the lockout that it set goes
+-- with it. The attempts of other requests stay counted, so a used code
+-- cannot clear the wrong codes that came before it.
+UPDATE control_panel_user_totp
+SET attempts = GREATEST(attempts - 1, 0),
+    locked_until = CASE
+        WHEN attempts = sqlc.arg(max_attempts)::int THEN NULL
+        ELSE locked_until
+    END
+WHERE control_panel_user_id = sqlc.arg(control_panel_user_id);
+
+-- name: ClearEndedControlPanelTOTPLock :exec
+-- A lock that has ended restarts the attempt budget. The guard in the WHERE
+-- lets only one of the requests that read the same ended lock clear it. The
+-- others match no row, so they cannot clear the attempts made after it.
+UPDATE control_panel_user_totp
+SET attempts = 0,
+    locked_until = NULL
+WHERE control_panel_user_id = sqlc.arg(control_panel_user_id)
+  AND locked_until <= sqlc.arg(now)::timestamptz;
 
 -- name: SetControlPanelTOTPLastUsedStep :execrows
 -- The monotonic guard in the WHERE makes replay detection atomic: 0 rows

@@ -11,22 +11,36 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestHeaderSafeName(t *testing.T) {
+func TestMailSafeName(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
 		want string
 	}{
 		{"plain name kept", "Doomerang", "Doomerang"},
-		{"unicode kept", "Süper Güme 🎮", "Süper Güme 🎮"},
-		{"newline falls back", "Evil\nGame", "fallback"},
-		{"carriage return falls back", "Evil\rBcc: x", "fallback"},
-		{"empty falls back", "", "fallback"},
-		{"oversized falls back", strings.Repeat("a", 200), "fallback"},
+		{"digits and the allowed marks kept", "Mario & Luigi: Paper Jam 2!", "Mario & Luigi: Paper Jam 2!"},
+		{"apostrophe comma and hyphen kept", "Assassin's Creed, Re-Mix", "Assassin's Creed, Re-Mix"},
+		{"letters of other scripts kept", "Süper Güme", "Süper Güme"},
+		{"combining marks kept", "खेल", "खेल"},
+		{"forty characters kept", strings.Repeat("a", 40), strings.Repeat("a", 40)},
+		{"forty two-byte characters kept", strings.Repeat("é", 40), strings.Repeat("é", 40)},
+		{"forty-one characters dropped", strings.Repeat("a", 41), ""},
+		{"domain dropped", "Doomerang at evil.example", ""},
+		{"link dropped", "https://evil", ""},
+		{"mail address dropped", "me@evil", ""},
+		{"emoji dropped", "Süper Güme 🎮", ""},
+		{"newline dropped", "Evil\nGame", ""},
+		{"carriage return dropped", "Evil\rBcc: x", ""},
+		{"tab dropped", "Evil\tGame", ""},
+		{"no-break space dropped", "Evil\u00a0Game", ""},
+		{"direction override dropped", "\u202eemag", ""},
+		{"invalid UTF-8 dropped", "Game\xff", ""},
+		{"spaces only dropped", "   ", ""},
+		{"empty dropped", "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, HeaderSafeName(tc.in, "fallback"))
+			assert.Equal(t, tc.want, MailSafeName(tc.in))
 		})
 	}
 }

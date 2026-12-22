@@ -111,7 +111,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 			if herr != nil {
 				return herr
 			}
-			if cerr := q.ClaimVerifiedPlayerAccount(r.Context(), sqlcgen.ClaimVerifiedPlayerAccountParams{
+			if _, cerr := q.ClaimVerifiedPlayerAccount(r.Context(), sqlcgen.ClaimVerifiedPlayerAccountParams{
 				Email:        row.Email,
 				PasswordHash: hash,
 			}); cerr != nil {
@@ -125,7 +125,11 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 			return aerr
 		}
 
-		// A tenant-banned account cannot be re-linked via invite.
+		// A tenant-banned account cannot be re-linked via invite. The row
+		// lock makes a ban of the account wait until this accept ends.
+		if err := q.LockPlayerAccount(r.Context(), accountID); err != nil {
+			return err
+		}
 		if _, berr := q.IsAccountBannedInTenant(r.Context(), sqlcgen.IsAccountBannedInTenantParams{
 			TenantID: row.TenantID, PlayerAccountID: accountID,
 		}); berr == nil {

@@ -158,6 +158,22 @@ func loginForm(email, csrf string) url.Values {
 	return url.Values{"email": {email}, "password": {tfTestPassword}, "_csrf": {csrf}}
 }
 
+const (
+	accountTOTPRows          = `SELECT count(*) FROM player_account_totp t JOIN player_accounts a ON a.id = t.player_account_id WHERE a.email = $1`
+	accountTOTPConfirmedRows = accountTOTPRows + ` AND t.confirmed_at IS NOT NULL`
+)
+
+// startTwoFactorSetup posts the setup form with the test password and
+// returns the secret as the setup page shows it, in groups.
+func startTwoFactorSetup(t *testing.T, c *http.Client, base, csrf string) string {
+	t.Helper()
+	resp, body := tfPostForm(t, c, base+accountTwoFactorPath+"/setup", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	shown := regexp.MustCompile(`<code>([A-Z2-7 ]+)</code>`).FindStringSubmatch(body)
+	require.Len(t, shown, 2, "setup page must show the manual secret")
+	return shown[1]
+}
+
 func TestPlayerAccountTwoFactor_fullFlow(t *testing.T) {
 	pool, raw := startPlayersDB(t)
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
@@ -183,14 +199,14 @@ func TestPlayerAccountTwoFactor_fullFlow(t *testing.T) {
 	require.NotNil(t, jarCookie(t, alice, srv.URL, accountSessionCookieName))
 
 	// Enroll via the security pages.
-	resp, body := tfPostForm(t, alice, srv.URL+accountTwoFactorPath+"/setup", url.Values{"_csrf": {csrf}})
+	resp, body := tfPostForm(t, alice, srv.URL+accountTwoFactorPath+"/setup", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	secretMatch := regexp.MustCompile(`<code>([A-Z2-7 ]+)</code>`).FindStringSubmatch(body)
 	require.Len(t, secretMatch, 2, "setup page must show the manual secret")
 	secret := strings.ReplaceAll(secretMatch[1], " ", "")
 
 	resp, body = tfPostForm(t, alice, srv.URL+accountTwoFactorPath+"/confirm",
-		url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
+		url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {totpNow(t, secret)}})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	backupMatches := regexp.MustCompile(`<code>([a-z2-7]{5}-[a-z2-7]{5})</code>`).FindAllStringSubmatch(body, -1)
 	require.Len(t, backupMatches, twofactor.BackupCodeCount)
@@ -263,15 +279,17 @@ func TestPlayerAccountTwoFactor_fullFlow(t *testing.T) {
 
 		salt, err := verifycode.NewSalt()
 		require.NoError(t, err)
+		code, err := verifycode.GenerateCode()
+		require.NoError(t, err)
 		_, err = raw.Exec(context.Background(),
 			`UPDATE player_accounts
 			 SET email_verification_code_hash = $1, email_verification_salt = $2,
 			     email_verification_expires_at = now() + interval '15 minutes'
-			 WHERE email = $3`, verifycode.HashCode([]byte(testEmailVerifySigningKey), salt, "123456"), salt, accountEmail)
+			 WHERE email = $3`, verifycode.HashCode([]byte(testEmailVerifySigningKey), salt, code), salt, accountEmail)
 		require.NoError(t, err)
 
 		resp, _ = tfPostForm(t, erin, srv.URL+accountBasePath+"/verify",
-			url.Values{"_csrf": {erinCSRF}, "code": {"123456"}})
+			url.Values{"_csrf": {erinCSRF}, "code": {code}})
 		require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 		assert.Equal(t, accountChallengePath, resp.Header.Get("Location"), "verified 2FA player must land on the challenge, not the account home")
 		assert.Nil(t, jarCookie(t, erin, srv.URL, accountSessionCookieName))
@@ -325,11 +343,12 @@ func TestPlayerAccountTwoFactor_fullFlow(t *testing.T) {
 	})
 }
 
-// TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock guards the fix for
-// the valid-code replay bug: resubmitting a cryptographically valid TOTP whose
-// timestep is already spent must be rejected as a bad code but must never
-// consume a lockout attempt. Only wrong codes count toward the lockout.
-func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
+// spentCodeChallenge turns on two-factor sign-in for one account, puts a
+// second browser at the challenge, and marks each code of the current window
+// as used. It returns that browser, its CSRF token, the challenge URL and the
+// secret.
+func spentCodeChallenge(t *testing.T) (bob *http.Client, bobCSRF, challengeURL, secret string) {
+	t.Helper()
 	pool, raw := startPlayersDB(t)
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
 	require.NoError(t, err)
@@ -339,29 +358,29 @@ func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
 	root := chi.NewRouter()
 	root.Mount("/v1/players", players.New(players.Deps{Pool: pool, Mailer: noopMailer, MailFrom: "noreply@test", Config: players.Config{Mount: true}, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
 	srv := httptest.NewServer(root)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	createVerifiedAccount(t, raw, "replay@example.com")
 	loginURL := srv.URL + accountBasePath + "/login"
-	challengeURL := srv.URL + accountChallengePath
+	challengeURL = srv.URL + accountChallengePath
 
 	// Enroll 2FA to obtain the shared secret.
 	alice := newBrowser(t)
 	csrf := primeCSRF(t, alice, srv.URL)
 	resp, _ := tfPostForm(t, alice, loginURL, loginForm("replay@example.com", csrf))
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-	resp, body := tfPostForm(t, alice, srv.URL+accountTwoFactorPath+"/setup", url.Values{"_csrf": {csrf}})
+	resp, body := tfPostForm(t, alice, srv.URL+accountTwoFactorPath+"/setup", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	secretMatch := regexp.MustCompile(`<code>([A-Z2-7 ]+)</code>`).FindStringSubmatch(body)
 	require.Len(t, secretMatch, 2)
-	secret := strings.ReplaceAll(secretMatch[1], " ", "")
+	secret = strings.ReplaceAll(secretMatch[1], " ", "")
 	resp, _ = tfPostForm(t, alice, srv.URL+accountTwoFactorPath+"/confirm",
-		url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
+		url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {totpNow(t, secret)}})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// A fresh browser parks at the challenge.
-	bob := newBrowser(t)
-	bobCSRF := primeCSRF(t, bob, srv.URL)
+	bob = newBrowser(t)
+	bobCSRF = primeCSRF(t, bob, srv.URL)
 	resp, _ = tfPostForm(t, bob, loginURL, loginForm("replay@example.com", bobCSRF))
 	require.Equal(t, accountChallengePath, resp.Header.Get("Location"))
 
@@ -372,15 +391,46 @@ func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
 		 WHERE player_account_id = (SELECT id FROM player_accounts WHERE email = $2)`,
 		time.Now().Unix()/30+10, "replay@example.com")
 	require.NoError(t, err)
+	return bob, bobCSRF, challengeURL, secret
+}
+
+// TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock guards the fix for
+// the valid-code replay bug: resubmitting a cryptographically valid TOTP whose
+// timestep is already spent must be rejected as a bad code but must never
+// consume a lockout attempt. Only wrong codes count toward the lockout.
+func TestPlayerAccountTwoFactor_replayedValidCodeDoesNotLock(t *testing.T) {
+	bob, bobCSRF, challengeURL, secret := spentCodeChallenge(t)
 
 	// Replaying the valid-but-spent code well past the lockout cap must keep
 	// returning 401 and never 429: a valid code releases its reserved attempt.
 	for i := range twofactor.MaxAttempts + 2 {
-		resp, _ = tfPostForm(t, bob, challengeURL,
+		resp, _ := tfPostForm(t, bob, challengeURL,
 			url.Values{"_csrf": {bobCSRF}, "code": {totpNow(t, secret)}})
 		require.Equal(t, http.StatusUnauthorized, resp.StatusCode,
 			"replay #%d must be rejected as a bad code, not locked out", i)
 	}
+}
+
+// A used code gives back only its own attempt. The wrong codes before it stay
+// counted, so the fifth wrong code is the last one before the lockout.
+func TestPlayerAccountTwoFactor_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent(t *testing.T) {
+	// Arrange
+	bob, bobCSRF, challengeURL, secret := spentCodeChallenge(t)
+	codes := []string{"000000", "000000", "000000", "000000", totpNow(t, secret), "000000", "000000"}
+	want := []int{
+		http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized,
+		http.StatusUnauthorized, http.StatusUnauthorized, http.StatusTooManyRequests,
+	}
+
+	// Act
+	got := make([]int, 0, len(codes))
+	for _, code := range codes {
+		resp, _ := tfPostForm(t, bob, challengeURL, url.Values{"_csrf": {bobCSRF}, "code": {code}})
+		got = append(got, resp.StatusCode)
+	}
+
+	// Assert
+	assert.Equal(t, want, got)
 }
 
 func TestPlayerAccountTwoFactor_secret_pages_should_send_no_store(t *testing.T) {
@@ -409,12 +459,12 @@ func TestPlayerAccountTwoFactor_secret_pages_should_send_no_store(t *testing.T) 
 	codesRe := regexp.MustCompile(`<code>[a-z2-7]{5}-[a-z2-7]{5}</code>`)
 
 	// Act
-	resp, body := tfPostForm(t, c, base+"/setup", url.Values{"_csrf": {csrf}})
+	resp, body := tfPostForm(t, c, base+"/setup", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}})
 	header("setup", resp, body, secretRe)
 	secret := strings.ReplaceAll(secretRe.FindStringSubmatch(body)[1], " ", "")
-	resp, body = tfPostForm(t, c, base+"/confirm", url.Values{"_csrf": {csrf}, "code": {"000000"}})
+	resp, body = tfPostForm(t, c, base+"/confirm", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {"000000"}})
 	header("setup after a wrong code", resp, body, secretRe)
-	resp, body = tfPostForm(t, c, base+"/confirm", url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
+	resp, body = tfPostForm(t, c, base+"/confirm", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {totpNow(t, secret)}})
 	header("backup codes after confirm", resp, body, codesRe)
 	resetAccountTOTPStep(t, raw, "nostore@example.com")
 	resp, body = tfPostForm(t, c, base+"/backup-codes", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {totpNow(t, secret)}})
@@ -425,4 +475,121 @@ func TestPlayerAccountTwoFactor_secret_pages_should_send_no_store(t *testing.T) 
 		"setup": "no-store", "setup after a wrong code": "no-store",
 		"backup codes after confirm": "no-store", "regenerated backup codes": "no-store",
 	}, got)
+}
+
+func TestPlayerAccountTwoFactor_setup_needs_the_current_password(t *testing.T) {
+	s := startSSOSite(t)
+	twoFactorURL := s.url + accountTwoFactorPath
+	confirmURL := twoFactorURL + "/confirm"
+	const setPasswordFirst = "Set a password first: use the forgot-password page, then come back."
+	// ssoSession signs in an account that has no password.
+	ssoSession := func(t *testing.T, email, subject string) (*http.Client, string) {
+		t.Helper()
+		s.createSSOOnlyAccount(t, email, subject)
+		s.setGoogleUser(subject, email, true)
+		c := newBrowser(t)
+		s.signIn(t, c)
+		return c, jarCookie(t, c, s.url, webutil.CSRFCookieName).Value
+	}
+
+	t.Run("should_refuse_setup", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			email string
+			form  url.Values
+		}{
+			{"without_the_password_field", "setup-no-field@example.com", url.Values{}},
+			{"with_a_wrong_password", "setup-wrong@example.com", url.Values{"current_password": {"not-the-password"}}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				createVerifiedAccount(t, s.raw, tt.email)
+				c, csrf := s.passwordSession(t, tt.email)
+				tt.form.Set("_csrf", csrf)
+
+				resp, body := tfPostForm(t, c, twoFactorURL+"/setup", tt.form)
+
+				assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+				assert.Contains(t, body, "Current password is incorrect")
+				assert.NotContains(t, body, "data:image/png")
+				assert.Equal(t, 0, s.count(t, accountTOTPRows, tt.email))
+			})
+		}
+	})
+
+	t.Run("should_refuse_an_account_with_no_password", func(t *testing.T) {
+		const email = "no-password@example.com"
+		c, csrf := ssoSession(t, email, "g-no-password")
+		for _, step := range []string{"setup", "confirm"} {
+			t.Run("at_"+step, func(t *testing.T) {
+				resp, body := tfPostForm(t, c, twoFactorURL+"/"+step, url.Values{"_csrf": {csrf}, "code": {"000000"}})
+
+				assert.Equal(t, http.StatusConflict, resp.StatusCode)
+				assert.Contains(t, body, setPasswordFirst)
+				assert.Equal(t, 0, s.count(t, accountTOTPRows, email))
+			})
+		}
+	})
+
+	t.Run("should_show_no_setup_form_to_an_account_with_no_password", func(t *testing.T) {
+		c, _ := ssoSession(t, "no-password-page@example.com", "g-no-password-page")
+
+		_, page := browserGet(t, c, twoFactorURL)
+
+		assert.Contains(t, page, setPasswordFirst)
+		assert.NotContains(t, page, accountTwoFactorPath+"/setup")
+	})
+
+	t.Run("should_not_enable_a_pending_secret_of_an_account_with_no_password", func(t *testing.T) {
+		const email = "no-password-pending@example.com"
+		c, csrf := ssoSession(t, email, "g-no-password-pending")
+		secret := s.seedTOTP(t, email, false)
+
+		resp, _ := tfPostForm(t, c, confirmURL, url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
+
+		assert.Equal(t, http.StatusConflict, resp.StatusCode)
+		assert.Equal(t, 0, s.count(t, accountTOTPConfirmedRows, email))
+	})
+
+	t.Run("should_refuse_confirm_with_a_wrong_password_and_not_show_the_secret", func(t *testing.T) {
+		const email = "confirm-wrong@example.com"
+		createVerifiedAccount(t, s.raw, email)
+		c, csrf := s.passwordSession(t, email)
+		shown := startTwoFactorSetup(t, c, s.url, csrf)
+		code := totpNow(t, strings.ReplaceAll(shown, " ", ""))
+
+		resp, body := tfPostForm(t, c, confirmURL, url.Values{"_csrf": {csrf}, "current_password": {"not-the-password"}, "code": {code}})
+
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.Contains(t, body, "Current password is incorrect")
+		assert.NotContains(t, body, shown)
+		assert.NotContains(t, body, "data:image/png")
+		assert.Equal(t, 0, s.count(t, accountTOTPConfirmedRows, email))
+	})
+
+	t.Run("should_show_the_secret_again_after_a_wrong_code", func(t *testing.T) {
+		const email = "confirm-wrong-code@example.com"
+		createVerifiedAccount(t, s.raw, email)
+		c, csrf := s.passwordSession(t, email)
+		shown := startTwoFactorSetup(t, c, s.url, csrf)
+
+		resp, body := tfPostForm(t, c, confirmURL, url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {"000000"}})
+
+		assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+		assert.Contains(t, body, shown)
+		assert.Contains(t, body, `name="current_password"`)
+	})
+
+	t.Run("should_enable_two_factor_with_the_password_and_the_code", func(t *testing.T) {
+		const email = "confirm-ok@example.com"
+		createVerifiedAccount(t, s.raw, email)
+		c, csrf := s.passwordSession(t, email)
+		shown := startTwoFactorSetup(t, c, s.url, csrf)
+		code := totpNow(t, strings.ReplaceAll(shown, " ", ""))
+
+		resp, body := tfPostForm(t, c, confirmURL, url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {code}})
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Equal(t, 1, s.count(t, accountTOTPConfirmedRows, email))
+	})
 }

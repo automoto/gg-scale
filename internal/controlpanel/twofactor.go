@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -35,6 +36,9 @@ const (
 	// msgTwoFactorBroken covers a secret that no configured key can open —
 	// the operator changed or removed key material after enrollments.
 	msgTwoFactorBroken = "Two-factor authentication is temporarily unavailable. Contact your operator."
+	// msgSetPasswordFirst refuses two-factor setup for a user with no
+	// password: setup must be confirmed with the current password.
+	msgSetPasswordFirst = "Set a password first: use the forgot-password page, then come back."
 )
 
 // These alias the shared twofactor verify sentinels so the challenge and
@@ -278,6 +282,24 @@ func (s controlPanelTOTPStore) ResetAttempts(ctx context.Context) error {
 	return s.h.resetTOTPAttempts(ctx, s.userID)
 }
 
+func (s controlPanelTOTPStore) ReleaseAttempt(ctx context.Context) error {
+	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ReleaseControlPanelTOTPAttempt(ctx, sqlcgen.ReleaseControlPanelTOTPAttemptParams{
+			ControlPanelUserID: s.userID,
+			MaxAttempts:        int32(twofactor.MaxAttempts),
+		})
+	})
+}
+
+func (s controlPanelTOTPStore) ClearEndedLock(ctx context.Context, now time.Time) error {
+	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ClearEndedControlPanelTOTPLock(ctx, sqlcgen.ClearEndedControlPanelTOTPLockParams{
+			ControlPanelUserID: s.userID,
+			Now:                pgtype.Timestamptz{Time: now, Valid: true},
+		})
+	})
+}
+
 func (s controlPanelTOTPStore) SetLastUsedStep(ctx context.Context, step int64) (int64, error) {
 	var rows int64
 	err := s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
@@ -414,8 +436,14 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, session 
 
 func (h *Handler) twoFactorSetup(w http.ResponseWriter, r *http.Request) {
 	session, _ := sessionFromContext(r.Context())
+	if !webutil.ParseForm(w, r) {
+		return
+	}
 	if h.twoFactor == nil {
 		h.renderAccount(w, r, session, http.StatusConflict, func(vm *AccountView) { vm.Error = msgTwoFactorUnavailable })
+		return
+	}
+	if !h.setupPasswordConfirmed(w, r, session) {
 		return
 	}
 	key, err := twofactor.GenerateKey(twoFactorIssuer, session.User.Email)
@@ -471,6 +499,11 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 		h.renderAccount(w, r, session, http.StatusConflict, func(vm *AccountView) { vm.Error = msgTwoFactorUnavailable })
 		return
 	}
+	// The password comes before the code: a wrong password must not show
+	// the pending secret again.
+	if !h.setupPasswordConfirmed(w, r, session) {
+		return
+	}
 	row, found, err := h.getTOTP(r.Context(), session.User.ID)
 	if err != nil {
 		http.Error(w, "two-factor lookup failed", http.StatusInternalServerError)
@@ -506,6 +539,7 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 		rows, qerr := q.ConfirmControlPanelTOTP(r.Context(), sqlcgen.ConfirmControlPanelTOTPParams{
 			ControlPanelUserID: session.User.ID,
 			LastUsedStep:       step,
+			SecretEnc:          row.SecretEnc,
 		})
 		if qerr != nil {
 			return qerr
@@ -604,6 +638,17 @@ func (h *Handler) passwordConfirmed(w http.ResponseWriter, r *http.Request, sess
 		return false
 	}
 	return true
+}
+
+// setupPasswordConfirmed checks the current password before each step of
+// two-factor setup, so a stolen session alone cannot turn it on. A user with
+// no password is refused. It returns false when it has written the response.
+func (h *Handler) setupPasswordConfirmed(w http.ResponseWriter, r *http.Request, session controlPanelSession) bool {
+	if !session.HasPassword {
+		h.renderAccount(w, r, session, http.StatusConflict, func(vm *AccountView) { vm.Error = msgSetPasswordFirst })
+		return false
+	}
+	return h.passwordConfirmed(w, r, session, "setup_password")
 }
 
 func (h *Handler) twoFactorDisable(w http.ResponseWriter, r *http.Request) {

@@ -18,6 +18,10 @@ is a small model to start from.
 | `player_sessions.qnt` | `internal/httpapi/auth.go`, `auth_account.go`, `auth_password_reset.go`, `internal/db/queries/auth.sql` | Login, refresh-token rotation, logout and the paths that revoke every session, as interleaved READ COMMITTED transactions. |
 | `matchmaker.qnt` | `internal/matchmaker/worker.go`, `pgqueue.go`, `internal/db/queries/matchmaker.sql`, `internal/jobs/matchmaker_gc.go`, `matchmaker_resolutions.go` | Two workers claim tickets, start a server and commit a match, with cancel, the claim sweeper, crashes and the two cleanup jobs. |
 | `credential_budget.qnt` | `internal/tenant/middleware.go`, `cache.go`, `internal/ratelimit/badkey.go`, `internal/httpapi/realtime_ticket.go` | The budget of one source address for API keys and realtime tickets that do not exist, with requests at the same time. |
+| `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
+| `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
+| `email_code_attempts.qnt` | `internal/controlpanel/verify.go`, `internal/players/account.go`, `internal/httpapi/auth.go`, `auth_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `player_accounts.sql`, `email_challenges.sql`, `auth.sql` | The attempt counters of one email code (control panel, player website, game API, password reset), with requests at the same time, the end of a lock and a request for a new code. |
+| `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `auth_password_reset.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
 
 ## Run
 
@@ -29,7 +33,8 @@ This runs `specs/quint/check.sh`. It needs Node.js and Java 21 or later. The
 first run downloads Quint 0.35.0 and the Apalache distribution, which contains
 the TLC model checker. `check.sh` runs four checks at the same time (set
 `JOBS` to change that), and `tlc.json` gives each check a heap of 2 GB and 2
-worker threads. A full run takes about 4 minutes on 8 cores.
+worker threads. A full run takes about 15 minutes on 8 cores;
+`account_link_current` alone takes about 7 minutes.
 `make quint-docker` runs the same checks in Docker, on a computer that has no
 Node.js and no Java.
 `./check.sh matchmaker` runs only the modules whose name contains that word.
@@ -37,8 +42,10 @@ Node.js and no Java.
 Each line of `check.sh` has an expected result. `ok` means that TLC visited
 every reachable state of the model and the invariants hold. `violation` means
 that TLC must find a counterexample: these lines record the open findings
-below. When a finding is fixed in Go, change the constant of the `_current`
-module and change the line to `ok`.
+below, the design decisions, the code before each fix, and the states that a
+model must reach. When a finding is fixed in Go, change the constant of the
+`_current` module and change the line to `ok`. Keep the code before the fix
+as a module with the constant off, with its `violation` line.
 
 To see a counterexample:
 
@@ -54,9 +61,11 @@ full state after each step.
 ## Findings
 
 Each finding has a test in Go that replays the counterexample against the
-real code. The tests fail today, so they are skipped with a `known gap`
-message. This is the same convention as the skipped tests for the open email
-takeover paths.
+real code, except finding 19. The tests of the open findings fail today, so they are skipped
+with a `known gap` message. This is the same convention as the skipped tests
+for the open email takeover paths. A fixed finding keeps its number and says
+how it was fixed. Its test runs, and a module with the constant of the fix
+off keeps the code before the fix.
 
 ### 1. A lost `Sync` response leaves the local allocation above the store row
 
@@ -105,21 +114,25 @@ did not return, call `Sync` with `Requested: 0` and take its result. The
 `partial` label of `ggscale_connection_cap_grant_sync_total` already counts
 this case.
 
-### 3. Logout with a rotated refresh token leaves the successor token live
+### 3. Fixed: logout with a rotated refresh token left the successor token live
 
 `RevokeSessionByRefreshHash` matches only a row with `revoked_at IS NULL`. For
-a token that rotation already revoked it changes 0 rows, and `authLogout`
-answers 204. The successor token stays usable. Refresh treats the same token
-as theft and revokes every session; logout does not. If a thief rotates a
-stolen token and the owner then logs out, the owner gets a success answer and
-the thief keeps a live session.
+a token that rotation already revoked it changed 0 rows, and `authLogout`
+answered 204. The successor token stayed usable. Refresh treats the same token
+as theft and revokes every session; logout did not. If a thief rotated a
+stolen token and the owner then logged out, the owner got a success answer and
+the thief kept a live session.
+
+Fix (`LOGOUT_OF_ROTATED_IS_REUSE`): when the revoke changes 0 rows,
+`authLogout` reads the session. For a token with `revoked_reason = 'rotated'`
+it runs `endSessionsOnTokenReuse`, the reuse path of refresh
+(`RevokeActivePlayerSessions` and the epoch bump). The answer is 204 for each
+state of the token. `player_sessions_logout_before` is the code before the
+fix.
 
 Test: `TestAuthLogout_should_end_the_session_when_the_token_was_rotated`
-(integration): the successor token still refreshes with 200.
-
-Proposed fix (`LOGOUT_OF_ROTATED_IS_REUSE`): when logout gets a token with
-`revoked_reason = 'rotated'`, run the reuse path of refresh
-(`RevokeActivePlayerSessions` and the epoch bump).
+(integration) runs. Before the fix, the successor token still refreshed with
+200.
 
 ### 4. A lost commit response makes the worker deallocate a live match server
 
@@ -170,29 +183,424 @@ same check and charge, on the same bucket (`TICKET_HAS_GATE`).
 `credential_budget_open_tickets` is the code before. Test:
 `TestRealtimeTicket_should_limit_the_lookups_for_unknown_tickets_from_one_address`.
 
+### 6. Fixed: a session alone could turn on two-factor sign-in
+
+The session was the only check of setup and confirm. A person who had the
+session of an account (a stolen cookie) and did not know the password could:
+
+- start a setup and see the new secret, or send a wrong code to confirm and
+  see the pending secret of the owner again (status 422);
+- turn on two-factor sign-in with a secret that the owner does not have, and
+  see the new backup codes. The owner could then not sign in, and no step of
+  the model gives the access back (`lostAccessStaysLost`);
+- turn on two-factor sign-in for an account with no password, and turn it off
+  again, because disable has no password check for such an account;
+- send codes to confirm until one is correct (`GUESS`). Confirm counts no
+  wrong codes, and a pending secret has no end time.
+
+Fix (`SETUP_NEEDS_PASSWORD`): `setupPasswordConfirmed` and
+`accountSetupPasswordConfirmed` check the current password before setup, and
+in confirm before the read of the row. An account with no password must set
+one first. `two_factor_setup_before`, `two_factor_setup_no_password_before`,
+`two_factor_setup_no_password_thief_before` and
+`two_factor_setup_guess_before` are the code before the fix.
+
+Tests, for the control panel (`TestControlPanelTwoFactorSetup_...`) and the
+player website (`TestPlayerAccountTwoFactorSetup_...`):
+`should_show_no_secret_when_setup_has_a_session_and_no_password`,
+`should_show_no_secret_when_a_wrong_code_has_a_session_and_no_password`,
+`should_stay_off_when_setup_and_confirm_have_a_session_and_no_password`,
+`should_stay_off_when_the_account_has_no_password` and
+`should_stay_off_when_a_guessed_code_has_a_session_and_no_password`. Each
+failed on the code before the fix.
+
+### 7. Fixed: confirm turned on a secret that it did not check
+
+Confirm read the pending secret, compared the code with it, and then turned
+on the row with no condition on the secret. A second setup between the read
+and the write replaced the secret, and confirm turned on a secret that no
+code was compared with. The owner alone can do this with two browser tabs.
+Two-factor sign-in was then on with a secret that the owner possibly did not
+add to an authenticator.
+
+Fix (`CONFIRM_NAMES_SECRET`): `ConfirmControlPanelTOTP` and
+`ConfirmPlayerAccountTOTP` have `secret_enc` = the secret that confirm read
+in their `WHERE` clause. When the row has a different secret, nothing is
+turned on, and the response is a redirect. `two_factor_setup_owner_only_before`
+is the code before the fix.
+
+Tests: `TestControlPanelTwoFactorSetup_should_turn_on_only_the_secret_that_the_confirm_checked`,
+`TestPlayerAccountTwoFactorSetup_should_turn_on_only_the_secret_that_the_confirm_checked`.
+
+### 8. Fixed: a request at the end of a lock cleared a newer count
+
+Each request that read a lock that had ended reset the count with an
+`UPDATE` that had no condition. A request that read the row at the end of a
+lock and wrote later cleared the attempts and the new lock that other
+requests made in the meantime. With two requests open at the end of a lock,
+10 wrong codes were compared in one lock period, and with three requests 15
+(`worstCaseAtMost` holds and `worstCaseNotReached` fails in
+`two_factor_lock_two_requests_before` and
+`two_factor_lock_three_requests_before`).
+
+Fix (`CLEAR_ONLY_ENDED_LOCK`): `Verify` calls `ClearEndedLock` with the time
+of the request. `ClearEndedControlPanelTOTPLock` and
+`ClearEndedPlayerAccountTOTPLock` have `locked_until <= now` in their `WHERE`
+clause, so only the first request that read an ended lock clears it.
+`two_factor_lock_before` is the code before the fix.
+
+Tests: `TestControlPanelTwoFactorLock_should_compare_five_wrong_codes_at_most_when_a_request_is_open_at_the_end_of_a_lock`,
+`TestPlayerAccountTwoFactorLock_should_compare_five_wrong_codes_at_most_when_a_request_is_open_at_the_end_of_a_lock`.
+
+### 9. Fixed: a used code cleared the count of wrong codes
+
+A valid code that was used before gives back the attempt that its request
+took, so that a retry of the owner does not cause a lock. This used
+`ResetAttempts`, which cleared the full count. A person with the password
+and a used code could send wrong codes with no lock: four wrong codes, the
+used code, four wrong codes, and so on.
+
+Fix (`RELEASE_OWN_ATTEMPT`): `ReleaseAttempt` (`ReleaseControlPanelTOTPAttempt`,
+`ReleasePlayerAccountTOTPAttempt`) subtracts one attempt, and clears the lock
+only when the count is at the maximum. `two_factor_lock_replay_before` is the
+code before the fix. The fix holds for one request at a time. Finding 10 is
+an order with two requests.
+
+Tests: `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent`,
+`TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent`.
+
+### 10. A used code can give back the attempt of a later wrong code
+
+`ReleaseAttempt` subtracts one attempt from the count that is in the row when
+it runs. That is not always the attempt of its own request. TLC finds this
+order in 11 steps (`releaseKeepsWrongCodes` fails in
+`two_factor_lock_replay_two`):
+
+1. The owner sends a correct code. Its request reserves an attempt and sets
+   the used step.
+2. A second request sends the same code and reserves an attempt. The count
+   is 2.
+3. The request of the owner calls `ResetAttempts`. The count is 0.
+4. A wrong code reserves an attempt and is compared. The count is 1.
+5. The second request finds the step used (0 rows) and calls
+   `ReleaseAttempt`. The count is 0, after one wrong code.
+
+Each step is a separate statement in its own transaction, so the real code
+can do this order. The tests stop the used code before its release. In that
+time the owner signs in with the next code, and the person sends wrong codes
+until the lock. When the release runs at the maximum, it also clears that
+lock. The server then compares 6 wrong codes after the sign-in of the owner.
+
+Effect: when a correct code of the owner arrives while used codes are
+between their reserve and their release, a person with the password gets one
+more wrong code for each of those used codes. That time is a few
+milliseconds. The used code can come from the person, who then must have a
+code that the owner used, or from a second send of the owner, for example a
+double click. A correct code clears the count on purpose (see the design
+decisions), so this adds to the 5 wrong codes that each correct code of the
+owner gives.
+
+Tests (skipped): `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_the_owner_signs_in_while_a_used_code_is_open`,
+`TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_the_owner_signs_in_while_a_used_code_is_open`.
+
+No fix is modelled yet.
+
+### 11. Fixed: change-password left the access tokens of the player valid
+
+Change-password revoked the refresh tokens but did not bump
+`session_epoch`. Each access token from before the change stayed valid until
+it expired (15 minutes), and an open realtime connection stayed open with no
+time limit, because the connection sweep closes a connection only when the
+epoch changes. A person who changed the password after a token was stolen
+did not end the session of the thief. Password reset and reuse detection
+bump the epoch.
+
+Fix (`CHANGE_PASSWORD_BUMPS_EPOCH`): `UpdatePlayerPassword` bumps
+`session_epoch` in the same statement as the new password, and
+`changePassword` sends the epoch notice in the same transaction and drops
+the cached epoch after the commit. Every access token of the player stops at
+once, also the token of the caller, and the sweep closes open connections.
+`player_sessions_password_change_before` is the code before the fix.
+
+Test: `TestChangePassword_full_flow` (integration). Before the fix, the
+access token of the caller still answered 200 after the change.
+
+### 12. Fixed: two requests at the same time used more attempts of an email code than the code has
+
+The verify of an email code on the control panel and on the player website
+read the counters of the row with a plain read, compared the typed code in
+Go, and then wrote the counters. A second request could read the same
+counters in between. Three orders broke the rule of the model:
+
+- Two verify requests with wrong guesses read one count, so the server
+  compared one code more times than its attempts (`comparesPerCodeBounded`
+  fails for `email_code_attempts_before`).
+- A verify request that read the row while a lock was in force wrote the
+  clear of the count after the lock ended, so the guesses of the lock period
+  did not count toward the lifetime limit (`comparesPerPeriodBounded` fails
+  for `email_code_attempts_before`).
+- Two requests for a new code read one cooldown and each mailed a code
+  (`newCodeWaitsForCooldown` fails for `email_code_attempts_before`).
+
+Fix (`VERIFY_IN_ONE_TRANSACTION`, `READ_LOCKS_ROW`): each verify request and
+each request for a new code runs in one transaction from its first read to
+its last write. The first read (`GetControlPanelUserVerificationState`,
+`GetPlayerAccountVerificationState`) locks the row with
+`FOR NO KEY UPDATE`, so a second request waits until the first one commits
+and then reads its counters. The mail goes out after the commit.
+`email_code_attempts_before` and `email_code_attempts_player_account_before`
+are the code before the fix.
+
+Tests (integration, for the control panel and for the player website):
+`Test{ControlPanel,PlayerAccount}Verify_should_compare_one_code_no_more_times_than_its_attempts`,
+`..._should_keep_the_lifetime_limit_when_a_lock_ends`,
+`..._should_mail_one_code_for_two_requests_at_the_same_time`. Before the fix
+they failed with 6 compares for a code with 5 attempts, 38 compares for a
+lifetime limit of 20, and 2 mails for two requests.
+
+### 13. Fixed: a code typed in a game linked a player to a player account that exists
+
+`attachVerifiedAccount` linked the player of the verify to the row that
+`ClaimVerifiedPlayerAccount` found, also to a row that was verified before
+the request. A game client that got one code for the address then read the
+friend list of that player account. The same occurred when another request
+made the row verified while the verify ran, and when the verifies of two
+games for one new address ran at the same time: the second verify linked
+its player to the account that the first one made.
+
+Fix (`LINK_ONLY_NEW_ACCOUNT`): the verify links the player only when the
+claim made or claimed a row (1 row). For 0 rows the player gets the proven
+address and no link. Only an invite from the studio links a player to a
+player account that exists.
+
+Code before: `account_link_before_verify` breaks
+`verifyNeverLinksAProvenAccount`, `verifyNeverLinksAnAccountProvenMeanwhile`
+and `twoVerifiesNeverShareOneNewAccount`. `account_link_before_invite`
+breaks `verifyNeverLinksAnAccountProvenMeanwhile` too.
+
+Tests (integration, `tests/integration/httpapi/account_link_model_integration_test.go`):
+`TestAccountLink_a_code_typed_in_a_game_should_not_open_an_account_that_exists`,
+`TestAccountLink_two_verifies_at_the_same_time_should_not_share_one_new_account`.
+
+### 14. Fixed: a verify read no ban
+
+No statement of a verify read the ban. A person whose player account was
+banned in a tenant proved the address in another game of the tenant, and got
+a player with the link to the banned account.
+
+Fix (`LINK_ONLY_NEW_ACCOUNT`, the same change): for 0 rows the verify reads
+the ban of that account in the tenant (`IsAccountBannedInTenant`). A ban
+fails the verify with 403, and the transaction rolls back. A row that the
+claim made or claimed has no ban.
+
+Code before: `account_link_before_ban` breaks `verifyNeverProvesUnderABan`,
+`verifyNeverLinksUnderABan` and `noSessionAfterALinkUnderABan`.
+
+Test: `TestAccountLink_a_banned_person_should_get_no_other_player_of_the_tenant`.
+
+### 15. Fixed: a ban applied only through the link
+
+`IsPlayerBannedByTenant` and `BumpAccountPlayerEpochsInTenant` read the link
+of the player. A player of the tenant that had the address of the banned
+account as a proven email and no link signed in, and kept its session. A
+row of an old release has that form. After the fix of finding 13, each
+verify for an address that has a player account makes that form too.
+
+Fix (`BAN_FOLLOWS_ADDRESS`): the ban applies to a player that has the link,
+or whose proven email is the proven address of the account. Sign-in,
+refresh, external sign-in, the session verify of game servers, the relay and
+the matchmaker read the ban with that query, and the bump of the ban raises
+the epoch of the same players. The ban handler acts on the account of the
+link and on the verified player account of the proven address, when that is
+another account (`address_account_id` of `GetPlayerForProject`,
+`playerBanAccounts`). The player page shows the Ban button for a player with
+no link that has such an account.
+
+Code before: `account_link_before` breaks `noLoginWithTheAddressWhileBanned`
+(a row of an old release). `account_link_old_ban`, the code after the fix of
+the verify and before the fix of the ban, breaks
+`noLoginWithTheAddressWhileBanned` and `noSessionWhileBanned`. The lock
+alone is not sufficient: `account_link_no_ban_address`, the code as built
+without this constant, breaks the same two properties.
+
+Tests: `TestAccountLink_a_ban_should_stop_each_player_of_the_tenant_that_has_the_address`,
+`TestAccountLink_a_ban_that_arrives_during_a_verify_should_stop_the_player_that_it_proves`,
+`TestAccountLink_a_ban_should_stop_a_player_that_verifies_the_address_while_the_ban_runs`,
+`TestAccountLink_a_ban_of_a_player_with_no_link_should_stop_each_player_with_the_address`,
+`TestAccountLink_an_unban_of_a_player_with_no_link_should_let_the_person_sign_in_again`.
+
+### 16. Fixed: a ban ran at the same time as a verify or an accept
+
+The ban took no lock. A ban that committed between the ban read and the
+commit of a verify or an accept did not stop its proof or its link. The bump
+of the ban changed only the rows that were committed when it ran, so a proof
+or a link that committed after the bump kept its session after the ban.
+
+Fix (`BAN_LOCKS_ACCOUNT`): the ban locks the account row
+(`LockPlayerAccount`) before it writes. The accept locks the row after it
+finds or claims the account and before it reads the ban. The verify holds
+the lock from `ClaimVerifiedPlayerAccount` to its commit (`ON CONFLICT DO
+UPDATE` locks the row also when its `WHERE` is false). So a ban, a verify
+and an accept of one account run one after the other. A request that locked
+the row first commits first, and the ban then applies to its player through
+the link or the address: `noSessionWhileBanned` holds for each order.
+
+Code before: `account_link_before_ban` breaks
+`verifyNeverProvesOrLinksWhenTheBanArrives`,
+`acceptNeverProvesOrLinksWhenTheBanArrives`,
+`noSessionAfterALinkWhenTheBanArrives`, `banEndsTheSessionsOfEachLinkedPlayer`
+and `noSessionWhileBanned`. `account_link_old_ban` breaks them too. The
+address alone is not sufficient: `account_link_no_ban_lock`, the code as
+built without this constant, breaks `noSessionWhileBanned`,
+`verifyNeverProvesOrLinksWhenTheBanArrives` and
+`acceptNeverProvesOrLinksWhenTheBanArrives`.
+
+Tests: `TestAccountLink_a_ban_that_arrives_during_a_verify_should_end_the_session_of_the_player`,
+`TestAccountLink_a_ban_that_arrives_during_an_invite_accept_should_end_the_sessions_of_the_player`.
+
+### 17. Fixed: a website verify gave a session for a row that a game verify claimed
+
+The verify of the player website read the code of the row, and then marked
+the row with no guard. A game verify that claimed the row between the two
+statements took the row, and the website verify still ended with a session.
+
+Fix (`MARK_HAS_GUARD`): `MarkPlayerAccountVerified` changes only a row that
+is not verified, and 0 rows ends the request with no session. The first read
+of the website verify also locks the row now (finding 12), so that order
+cannot occur in the code. The model keeps the plain read:
+`account_link_mark_guard`, the code as built with no guard, breaks
+`noWebsiteSessionAfterAClaim`.
+
+Code before: `account_link_before_verify` breaks `noWebsiteSessionAfterAClaim`.
+
+Test: `TestAccountLink_a_website_verify_should_give_no_session_after_a_game_verify_claimed_the_row`.
+
+### 18. Fixed: a player account that a game verify made had the password of the game
+
+`ClaimVerifiedPlayerAccount` gave the new or claimed player account the
+password hash of the player of the game. A game client keeps each password
+that a person types in it, so the game client could sign in to the player
+website as that person.
+
+Fix (`CLAIM_HAS_NO_PASSWORD`, decided by the owner): a verify in a game
+makes or claims the player account with no password. The person sets one
+with the forgot-password mail of the player website (`sendPlayerAccountPasswordReset`
+mails each player account that is not disabled, also one with no password).
+The player in the game keeps its own password. The accept of an
+invite still gives the password that the person typed on the player
+website. `verifiedAccountHasAPassword` fails on purpose in the code as
+built: it shows the accounts with no password. Migration 0070 clears the
+password of each player account that an older release made this way, when a
+game player still has the same hash (a bcrypt salt is random, so equal
+hashes are a copy; the match does not use the address, because a player
+keeps its hash when it changes its email), and ends its sessions on the
+player website. An account whose game player changed its password or was
+purged after the copy keeps the copy: no row records it.
+
+Code before: `account_link_before_verify` breaks
+`accountPasswordIsNeverAGamePassword`.
+
+Tests: `TestAccountLink_the_password_typed_in_a_game_should_not_open_the_player_website`,
+`TestAccountLink_a_player_account_that_a_game_verify_makes_should_have_no_password`,
+`TestAccountLink_a_player_account_that_a_game_verify_makes_should_get_a_password_from_the_reset_mail`,
+`TestCopiedGamePasswords_should_clear_only_the_copy_of_the_hash_of_a_game_player`.
+
+### 19. The accept of an invite can lose the password of its form
+
+The accept asks for a password when `FindVerifiedAccountIDByEmail` finds no
+verified row, and then runs `ClaimVerifiedPlayerAccount` with it. When
+another request makes the row verified between the two statements, the claim
+changes no row. The account keeps the password of that request (no password
+when that request was a game verify), and the accept still links the player
+and signs the person in. `account_link_current_invite` breaks
+`acceptNeverDropsThePasswordOfItsForm`, and the code before breaks it too.
+No replay test. The effect is small: the person who accepts has the mail of
+the invite, and gets a password with the forgot-password mail.
+
+### 20. Fixed: no sign-in of a game opened a player that an invite made
+
+When no player of the game has the address, the accept of an invite makes
+one with `CreateLinkedPlayer`: the proven address, the link, and no password.
+A sign-in in a game needs a password, and the reset in a game mailed no code
+to a player with no password. A sign-up with the address got only the notice
+that an account exists, and an email link from another player got 409. So no
+sign-in of a game opened that player.
+
+Fix (`RESET_GIVES_FIRST_PASSWORD`, the owner chose to fix it before the
+release): the reset in a game mails a code to a player with no password when
+an invite made it, and the confirm gives it its first password. The code
+tells such a player apart by the kind `generated` (read from the history for
+a row from before the column, as `GetPlayerAuthCredentials` reads it) and a
+`user_` id. An anonymous player has an `anon_` id: a link invite can give it
+an address, and a reset would end the sessions of the device that plays it,
+so it gets no code. A Steam or custom-token player keeps its own credential
+and gets no code. The model has no kinds and gives the reset to each player
+with the address and no password, so it has more runs than the code.
+
+Model: `account_link_before_reset` keeps `invitedPlayerNeverSignsIn` (the
+dead end, in each run of its actors), and `account_link_current_invite`
+breaks it (the reset opens the player). The ban and session properties of
+`account_link_current` and `account_link_current_ban` hold with the reset:
+`login` refuses a banned player that got its password this way.
+
+Tests: `TestPasswordReset_should_give_a_first_password_to_a_player_that_an_invite_made`
+(it failed on the code before at the reset mail),
+`TestPasswordReset_should_give_a_first_password_to_an_invited_player_from_before_the_kind_column`,
+`TestPasswordReset_should_mail_no_code_to_a_player_with_no_password_that_an_invite_did_not_make`.
+
+The confirm checks the same rule (`resetAllowed`), so a code that is stored
+on a refused player sets no password and keeps its session epoch (a review
+finding). Before the confirm had this check, only the request kept that rule.
+No writer makes an allowed player refused while its code is live, and the
+state read locks the row until the confirm commits, so this check is a second
+guard. Tests:
+`TestPasswordResetConfirm_should_refuse_a_player_with_no_password_that_an_invite_did_not_make`
+(each refused player got 204 on the code before),
+`TestPasswordResetConfirm_should_give_a_first_password_to_an_invited_player_from_before_the_kind_column`.
+
 ## Design decisions that the models record
 
-- `revokeAllEndsOlderAccessTokens` fails for `player_sessions_current`.
-  Change-password revokes refresh tokens but does not bump `session_epoch`,
-  so each access token from before the change stays valid for up to 15
-  minutes. `TestChangePassword_full_flow` requires this for the token of the
-  caller. Password reset and reuse detection do bump the epoch.
 - An established connection is never dropped to repair the count, so after a
   store outage the region can be above the ceiling. `noFaultNoOverAdmission`
   therefore claims the ceiling only while no store call has failed.
+- `lockPeriodKeepsBudget` fails for `two_factor_lock_strict`. A correct code
+  clears the count of wrong codes (`ResetAttempts` in `verifyTOTP` and
+  `consumeBackup`), so each sign-in of the owner gives a person who guesses
+  five more wrong codes. `Verify` does this on purpose: only wrong codes
+  count toward the lock.
 
 ## What the models confirm
 
-TLC visits every reachable state of each model (up to 1.5 million states)
+TLC visits every reachable state of each model (up to 2.5 million states)
 and finds no violation of these properties in the current code:
 
+- Email codes: on the control panel and on the player website, two
+  requests at the same time never compare one code more times than its
+  attempts, the lifetime limit holds when a lock ends, and two requests
+  for a new code mail one code (`email_code_attempts_current`,
+  `email_code_attempts_player_account_current`).
+- Account link: in the modules of the code as built, a code typed in a game
+  never links a player to a player account that exists, also when two
+  requests run at the same time. A banned person proves the address in no
+  game of the tenant and gets no linked player there. While a ban stands, no
+  player of the tenant that has the link or the proven address has a session
+  that passes the epoch check, and no sign-in with the address to a game of
+  the tenant is accepted, for each order of a ban, a verify and an accept.
+  The sign-up of another person on the player website gives that person no
+  access after the address is proven. After a game verify or an accept
+  claimed a row, no website verify of that row ends with a session. The
+  password of a player account is never a password that a game client held.
+  A person with a new address and no ban still gets a player and a new player
+  account (the module reaches that state) (findings 13 to 18).
 - Connection cap: with no store fault, the region never admits more than the
   ceiling; `localGrantValidity` always ends before the store lease
   (`leaseCoversLocalGrant`, once finding 1 is fixed); emergency admissions
   are bounded.
 - Sessions: after a revoke-all commits, no session from before it can refresh,
   for every interleaving of login, refresh and the revoke. Rotation keeps at
-  most one usable token for each login.
+  most one usable token for each login. After a logout returns success, no
+  refresh token of that login can refresh, also when the token was rotated
+  (finding 3).
   `player_sessions_no_generation` is the code before sessions stored
   `session_generation`: TLC finds that race in 6 steps.
 - Matchmaker: a match commits for its whole group or not at all; a matched
@@ -204,6 +612,19 @@ and finds no violation of these properties in the current code:
   most the budget of lookups and its refill, for API keys and realtime tickets
   together; the bucket never goes below zero; a valid key is not refused when
   its address sent no unknown credential.
+- Two-factor lock: with up to three requests at the same time, also at the
+  end of a lock, no more than five wrong codes are compared in one lock
+  period (finding 8). With one request at a time, a code that was used
+  before gives back only the attempt of its own request (finding 9). The count
+  never goes above the maximum, and a count at the maximum has a lock. A
+  correct code that has no other request at the same time gets through when
+  no lock runs.
+- Two-factor setup: a person who has only the session sees no secret and no
+  backup codes, and cannot turn two-factor sign-in on or off, also with a
+  correct guess of the code. An account with no password cannot turn it on
+  before it has a password. Confirm turns on only the secret that it checked.
+  While two-factor sign-in is on, the owner can sign in. The owner can turn
+  it on and off (findings 6 and 7).
 
 ## Limits
 
@@ -211,6 +632,32 @@ and finds no violation of these properties in the current code:
   small bounds (two processes, a ceiling of 4, three tickets). It does not
   prove the Go code. The replay tests are the link between the two.
 - Each model lists at its top what it leaves out.
+- With two requests and a code that was used before,
+  `two_factor_lock_replay_two` checks only `releaseKeepsWrongCodes`, not
+  `lockPeriodKeepsBudget`. The comment of the module says why.
+- `account_link.qnt` has one address and one player account. A player that
+  has a link and a password can prove a second address
+  (`ChangePlayerProvenEmail` has no guard on the link).
+  `attachVerifiedAccount` then makes no link, but it locks the account of
+  the second address and reads its ban, and the Ban and Lift buttons of the
+  player page act on both accounts. The model does not check that case;
+  integration tests do:
+  `TestAccountLink_a_linked_player_should_get_403_when_it_proves_the_address_of_a_banned_account`,
+  `TestAccountLink_a_ban_of_a_player_with_two_accounts_should_stop_the_player_of_the_second_account`,
+  `TestAccountLink_a_lift_for_a_player_with_two_accounts_should_lift_the_ban_of_the_second_account`.
+- In `account_link.qnt` the bump of a ban is one step: it takes its rows when
+  none of them is locked. Postgres takes them from the snapshot of the
+  statement. With the account lock of the ban, no row starts to match while
+  the bump waits, so the two give the same result for the code as built.
+- The first read of the website verify locks the row in the code.
+  `account_link.qnt` keeps a plain read, so it has more orders than the code.
+- `email_code_attempts.qnt` leaves out the two other writers of the cooldown
+  of a player account: `StampPlayerAccountExistsNotice` and
+  `ReleasePlayerAccountExistsNotice` (the "account exists" mail of a website
+  sign-up). The stamp only moves the cooldown later and mails no code. The
+  release clears the column only when it still holds its own stamp, and
+  before the stamp the value was empty or older than the cooldown, so the
+  cooldown check gives the same answer as before the stamp.
 - When you change a function that a model names, change the model in the same
   pull request.
 - `quint run` (random simulation) found only the shortest counterexample.

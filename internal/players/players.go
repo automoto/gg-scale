@@ -33,10 +33,13 @@ import (
 )
 
 const (
-	sessionTTL              = 30 * 24 * time.Hour
-	sessionCookieName       = "ggscale_player_session"
-	verifyCookieName        = "ggscale_player_verify"
-	verifySubject           = "Your GG Scale verification code"
+	sessionTTL        = 30 * 24 * time.Hour
+	sessionCookieName = "ggscale_player_session"
+	verifyCookieName  = "ggscale_player_verify"
+	verifySubject     = "Your GG Scale verification code"
+	// verifyBodyTmpl says where to type the code, so that a person can tell it
+	// from the code mail of a game.
+	verifyBodyTmpl          = "Your GG Scale verification code is %s (valid 15 minutes). Type it only on the GG Scale player website. Do not type it in a game, and do not give it to anyone."
 	minPlayerPasswordLength = 8
 	maxPlayerPasswordBytes  = 72
 )
@@ -156,6 +159,7 @@ func New(d Deps) http.Handler {
 			r.Post("/sso/{provider}/link", h.accountSSOLink)
 			r.Post("/sso/{provider}/unlink", h.accountSSOUnlink)
 			r.With(humanCheck).Get("/sso/{provider}/callback", h.accountSSOCallback)
+			r.Post("/2fa/setup", h.accountTwoFactorSetup)
 			r.Post("/2fa/confirm", h.accountTwoFactorConfirm)
 			r.Post("/2fa/disable", h.accountTwoFactorDisable)
 			r.Post("/2fa/backup-codes", h.accountTwoFactorBackupCodes)
@@ -185,7 +189,6 @@ func New(d Deps) http.Handler {
 		r.Get("/reset-password", h.accountResetPasswordPage)
 		r.Get("/login/2fa", h.accountTwoFactorChallengePage)
 		r.Get("/2fa", h.accountTwoFactorPage)
-		r.Post("/2fa/setup", h.accountTwoFactorSetup)
 		r.With(humanCheck).Get("/signup", h.accountSignupPage)
 		r.Get("/verify", h.accountVerifyPage)
 		r.Post("/logout", h.accountLogout)
@@ -249,7 +252,7 @@ func (h *Handler) csrf(r *http.Request) string {
 }
 
 // verifyCookiePayload is the user ID + project ID + email parked while
-// the player types the 6-digit code. Signed with the shared email-verification
+// the player types the 8-digit code. Signed with the shared email-verification
 // key so an attacker can't forge a payload for another user / project.
 // ExpiresAt is a server-checked Unix-seconds expiry — the cookie MaxAge
 // is client-controlled and not trusted.

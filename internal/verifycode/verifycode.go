@@ -1,10 +1,10 @@
-// Package verifycode provides the shared primitives for 6-digit email
+// Package verifycode provides the shared primitives for 8-digit email
 // verification codes used by both the operator control panel and the
 // player-facing player flow:
 //
-//   - 6-digit numeric code generation
+//   - 8-digit numeric code generation
 //   - per-user salt + HMAC-SHA256 under a server key (a database read
-//     alone does not give the code from the small 10^6 code space)
+//     alone does not give the code from the small 10^8 code space)
 //   - expiry / attempt / resend-cooldown checks
 //
 // Invite-link codes use a longer URL-safe random value and an unkeyed
@@ -18,11 +18,15 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 )
 
 const (
-	// CodeTTL is the lifetime of a 6-digit verification code.
+	// CodeLength is the number of digits in an email code.
+	CodeLength = 8
+
+	// CodeTTL is the lifetime of an email code.
 	CodeTTL = 15 * time.Minute
 
 	// InviteTTL is the lifetime of an invitation link's URL-safe code.
@@ -50,18 +54,24 @@ const (
 	inviteCodeBytes = 24
 )
 
-// codeSpace is the upper bound (exclusive) for the 6-digit code.
-var codeSpace = big.NewInt(1_000_000)
+// codeSpace is the number of email codes: 10 to the power of CodeLength.
+var codeSpace = new(big.Int).Exp(big.NewInt(10), big.NewInt(CodeLength), nil)
 
-// GenerateCode returns a fresh 6-digit numeric code as a string with
-// leading zeros preserved. Uses crypto/rand.Int to avoid modulo bias
-// (2^32 is not a multiple of 10^6).
+// GenerateCode returns a new email code: CodeLength digits, with leading
+// zeros. rand.Int gives each of the 100,000,000 values the same chance.
 func GenerateCode() (string, error) {
 	n, err := rand.Int(rand.Reader, codeSpace)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%06d", n.Int64()), nil
+	return fmt.Sprintf("%0*d", CodeLength, n), nil
+}
+
+// ValidFormat reports whether code has the form of an email code: exactly
+// CodeLength ASCII digits. A code in another form cannot be correct, so the
+// caller refuses it and spends no attempt.
+func ValidFormat(code string) bool {
+	return len(code) == CodeLength && strings.Trim(code, "0123456789") == ""
 }
 
 // GenerateInviteCode returns a URL-safe random string suitable for an
@@ -92,8 +102,8 @@ func HashToken(token string) []byte {
 }
 
 // HashCode returns HMAC-SHA256(salt || ":" || code) under a key derived from
-// the email verification signing key. A 6-digit code has only 10^6 values, so
-// an unkeyed hash in a stored row gives the code at once. With the key, a
+// the email verification signing key. An 8-digit code has only 10^8 values, so
+// an unkeyed hash in a stored row gives the code in seconds. With the key, a
 // database read alone does not.
 func HashCode(signingKey, salt []byte, code string) []byte {
 	derive := hmac.New(sha256.New, signingKey)

@@ -59,8 +59,8 @@ func TestInviteEmails_name_the_tenant_and_game_and_unsubscribe_suppresses(t *tes
 	sent := rec.Snapshot()
 	require.Len(t, sent, 1)
 	playerMail := sent[0]
-	assert.Equal(t, "You're invited to play Doomerang", playerMail.Subject)
-	assert.Contains(t, playerMail.Body, "inviter@example.com invited you to play Doomerang")
+	assert.Equal(t, `You're invited to play "Doomerang" on GG Scale`, playerMail.Subject)
+	assert.Contains(t, playerMail.Body, `inviter@example.com invited you to play "Doomerang" on GG Scale.`)
 	assert.Contains(t, playerMail.Body, "GG Scale is the player-account service")
 	assert.Contains(t, playerMail.Body, "This invite expires")
 	assert.NotEmpty(t, playerMail.ListUnsubscribe)
@@ -82,8 +82,8 @@ func TestInviteEmails_name_the_tenant_and_game_and_unsubscribe_suppresses(t *tes
 	sent = rec.Snapshot()
 	require.Len(t, sent, 2)
 	teamMail := sent[1]
-	assert.Equal(t, "You've been invited to Acme Games on GG Scale", teamMail.Subject)
-	assert.Contains(t, teamMail.Body, "You were invited to join Acme Games on GG Scale")
+	assert.Equal(t, `You've been invited to "Acme Games" on GG Scale`, teamMail.Subject)
+	assert.Contains(t, teamMail.Body, `You were invited to join "Acme Games" on GG Scale`)
 	assert.Contains(t, teamMail.Body, "cannot open Account Tenant pages")
 	assert.NotEmpty(t, teamMail.ListUnsubscribe)
 
@@ -161,6 +161,46 @@ func TestUnsubscribe_post_is_rate_limited_per_ip(t *testing.T) {
 		}
 	}
 	assert.True(t, got429, "unlimited replay against the public unsubscribe write must be throttled")
+}
+
+// The invites of a studio go from the GG Scale sender to addresses that the
+// studio typed, so a name with a domain must not reach the mail.
+func TestInviteEmails_should_not_show_a_name_with_a_domain(t *testing.T) {
+	c := startCluster(t)
+	ctx := context.Background()
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-domain")
+	adminID := seedControlPanelUser(t, c, "inviter@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "owner")
+	_, err := c.bootstrapPool.Exec(ctx, `UPDATE tenants SET name = 'Acme at evil.example' WHERE id = $1`, tenantID)
+	require.NoError(t, err)
+	_, err = c.bootstrapPool.Exec(ctx, `UPDATE projects SET name = 'Doomerang at evil.example' WHERE id = $1`, projectID)
+	require.NoError(t, err)
+	srv, rec := newControlPanelAndPlayerServerWithLimiter(t, c, controlpanel.Config{
+		Mount:    true,
+		BaseURL:  "http://app.example.test",
+		MailFrom: "no-reply@example.test",
+	}, branchAllowAllLimiter{})
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "inviter@example.com", "correct-horse-battery-staple")
+	sendPlayerInvite(t, srv, rec, cookie, csrf, tenantID, projectID, "target@example.com")
+	form := url.Values{"_csrf": {csrf}, "email": {"teammate@example.com"}, "role": {"tenant_member"}}
+	req, err := http.NewRequest(http.MethodPost,
+		srv.URL+"/v1/control-panel/tenants/"+itoa64(tenantID)+"/team/invite", strings.NewReader(form.Encode()))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	resp, err := noRedirectClient().Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+
+	sent := rec.Snapshot()
+
+	require.Len(t, sent, 2)
+	var texts []string
+	for _, m := range sent {
+		texts = append(texts, m.Subject, m.Body)
+	}
+	assert.NotContains(t, strings.Join(texts, "\n"), "evil.example")
 }
 
 func TestPlayerInvite_survives_header_hostile_project_name(t *testing.T) {

@@ -157,7 +157,7 @@ type AccountSignupView struct {
 templ AccountSignupPage(vm AccountSignupView) {
 	@playerAuthLayout("Sign up") {
 		<h1>Create your GG Scale account</h1>
-		<p class="subtitle">We'll send a 6-digit code to verify your email.</p>
+		<p class="subtitle">We'll send an 8-digit code to verify your email.</p>
 		if vm.Error != "" {
 			<p role="alert">{ vm.Error }</p>
 		}
@@ -198,7 +198,7 @@ type AccountVerifyView struct {
 templ AccountVerifyPage(vm AccountVerifyView) {
 	@playerAuthLayout("Verify email") {
 		<h1>Verify your email</h1>
-		<p class="subtitle">We sent a 6-digit code to <!--email_off-->
+		<p class="subtitle">We sent an 8-digit code to <!--email_off-->
 <code>{ vm.Email }</code><!--/email_off-->
 .</p>
 		if vm.Error != "" {
@@ -208,7 +208,7 @@ templ AccountVerifyPage(vm AccountVerifyView) {
 			<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 			<label>
 				Verification code
-				<input name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus/>
+				<input name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required autofocus/>
 			</label>
 			<button type="submit">Verify</button>
 		</form>
@@ -253,7 +253,8 @@ type AccountTwoFactorView struct {
 	Enabled              bool
 	BackupCodesRemaining int
 	// HasPassword is false for an account that signs in only through a
-	// provider; the forms then ask for the authenticator code alone.
+	// provider. The page then does not offer setup, and the other forms ask
+	// for the authenticator code alone.
 	HasPassword bool
 	Message     string
 	Error       string
@@ -281,10 +282,24 @@ templ AccountTwoFactorPage(vm AccountTwoFactorView) {
 			<section class="card">
 				<h2>Authenticator app</h2>
 				<p class="card-subtitle">Add a second sign-in step with an authenticator app such as Google Authenticator.</p>
-				<form method="post" action={ templ.URL("/v1/players/account/2fa/setup") }>
-					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
-					<button type="submit" class="btn-inline">Enable two-factor authentication</button>
-				</form>
+				if vm.HasPassword {
+					<form method="post" action={ templ.URL("/v1/players/account/2fa/setup") }>
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<label>
+							Current password
+							<input name="current_password" type="password" autocomplete="current-password" required/>
+							if msg, ok := vm.FieldErrors["setup_password"]; ok {
+								<small class="field-error">{ msg }</small>
+							}
+						</label>
+						<div class="form-actions">
+							<button type="submit" class="btn-inline">Enable two-factor authentication</button>
+						</div>
+					</form>
+				} else {
+					<p>{ msgSetPasswordFirst }</p>
+					<p><a href={ templ.URL("/v1/players/account/forgot-password") }>Set a password</a></p>
+				}
 			</section>
 		} else {
 			<section class="card">
@@ -373,6 +388,10 @@ templ AccountTwoFactorSetupPage(vm AccountTwoFactorSetupView) {
 			<p><code>{ vm.Secret }</code></p>
 			<form method="post" action={ templ.URL("/v1/players/account/2fa/confirm") }>
 				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+				<label>
+					Current password
+					<input name="current_password" type="password" autocomplete="current-password" required/>
+				</label>
 				<label>
 					6-digit code
 					<input name="code" type="text" class="code-input" inputmode="numeric" autocomplete="one-time-code" required/>

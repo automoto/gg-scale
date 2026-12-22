@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearEndedPlayerAccountTOTPLock = `-- name: ClearEndedPlayerAccountTOTPLock :exec
+UPDATE player_account_totp
+SET attempts = 0,
+    locked_until = NULL
+WHERE player_account_id = $1
+  AND locked_until <= $2::timestamptz
+`
+
+type ClearEndedPlayerAccountTOTPLockParams struct {
+	PlayerAccountID pgtype.UUID
+	Now             pgtype.Timestamptz
+}
+
+func (q *Queries) ClearEndedPlayerAccountTOTPLock(ctx context.Context, arg ClearEndedPlayerAccountTOTPLockParams) error {
+	_, err := q.db.Exec(ctx, clearEndedPlayerAccountTOTPLock, arg.PlayerAccountID, arg.Now)
+	return err
+}
+
 const confirmPlayerAccountTOTP = `-- name: ConfirmPlayerAccountTOTP :execrows
 UPDATE player_account_totp
 SET confirmed_at = now(),
@@ -19,15 +37,17 @@ SET confirmed_at = now(),
     locked_until = NULL
 WHERE player_account_id = $2
   AND confirmed_at IS NULL
+  AND secret_enc = $3
 `
 
 type ConfirmPlayerAccountTOTPParams struct {
 	LastUsedStep    int64
 	PlayerAccountID pgtype.UUID
+	SecretEnc       []byte
 }
 
 func (q *Queries) ConfirmPlayerAccountTOTP(ctx context.Context, arg ConfirmPlayerAccountTOTPParams) (int64, error) {
-	result, err := q.db.Exec(ctx, confirmPlayerAccountTOTP, arg.LastUsedStep, arg.PlayerAccountID)
+	result, err := q.db.Exec(ctx, confirmPlayerAccountTOTP, arg.LastUsedStep, arg.PlayerAccountID, arg.SecretEnc)
 	if err != nil {
 		return 0, err
 	}
@@ -180,6 +200,26 @@ func (q *Queries) GetPlayerAccountTrustedDevice(ctx context.Context, arg GetPlay
 type InsertPlayerAccountTOTPBackupCodesParams struct {
 	PlayerAccountID pgtype.UUID
 	CodeHash        []byte
+}
+
+const releasePlayerAccountTOTPAttempt = `-- name: ReleasePlayerAccountTOTPAttempt :exec
+UPDATE player_account_totp
+SET attempts = GREATEST(attempts - 1, 0),
+    locked_until = CASE
+        WHEN attempts = $1::int THEN NULL
+        ELSE locked_until
+    END
+WHERE player_account_id = $2
+`
+
+type ReleasePlayerAccountTOTPAttemptParams struct {
+	MaxAttempts     int32
+	PlayerAccountID pgtype.UUID
+}
+
+func (q *Queries) ReleasePlayerAccountTOTPAttempt(ctx context.Context, arg ReleasePlayerAccountTOTPAttemptParams) error {
+	_, err := q.db.Exec(ctx, releasePlayerAccountTOTPAttempt, arg.MaxAttempts, arg.PlayerAccountID)
+	return err
 }
 
 const reservePlayerAccountTOTPAttempt = `-- name: ReservePlayerAccountTOTPAttempt :one

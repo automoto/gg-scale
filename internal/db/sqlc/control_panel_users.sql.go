@@ -482,6 +482,7 @@ SELECT
     email_verification_last_sent_at
 FROM control_panel_users
 WHERE id = $1
+FOR NO KEY UPDATE
 `
 
 type GetControlPanelUserVerificationStateRow struct {
@@ -497,6 +498,11 @@ type GetControlPanelUserVerificationStateRow struct {
 	EmailVerificationLastSentAt       pgtype.Timestamptz
 }
 
+// Row lock: a verify request and a request for a new code each run in one
+// transaction from this read to their last write, so no other request
+// changes the counters between the read and the write. NO KEY: it blocks
+// every UPDATE of the row but not the foreign-key lock of a row that points
+// at this one.
 func (q *Queries) GetControlPanelUserVerificationState(ctx context.Context, id int64) (GetControlPanelUserVerificationStateRow, error) {
 	row := q.db.QueryRow(ctx, getControlPanelUserVerificationState, id)
 	var i GetControlPanelUserVerificationStateRow

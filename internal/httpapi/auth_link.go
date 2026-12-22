@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
@@ -87,8 +88,11 @@ func registerAuthLinkRoutes(api, codeMail huma.API, d Deps) {
 			"and every save, score, and friend stay untouched. A verification code " +
 			"is emailed and nothing else changes. POST /v1/auth/verify with the " +
 			"code, the password and this player's X-Session-Token then sets the " +
-			"email and the password, and links the global GG Scale account " +
-			"(unlocking display names and friends). A player that has an email, " +
+			"email and the password. When the address has no GG Scale player " +
+			"account, the verify makes one and links the player to it, and " +
+			"display names and friends then work. When a player account exists " +
+			"for the address, the player is not linked: an invite from the " +
+			"studio links it. A player that has an email, " +
 			"a password or an account is a 409, and so is an email another " +
 			"player in the project has.",
 		Tags:          []string{"Authentication"},
@@ -240,36 +244,86 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 	}
 }
 
-// attachVerifiedAccount links a just-verified player to the global account
-// layer: create or claim the player_accounts row for the proven email, then
-// bind it. An unverified row is claimed with the player's password, so a
-// portal signup that never proved the email cannot keep the account. Runs
-// inside the verify transaction. When the bind's own guards refuse (the row
-// is already linked to a different account), verification still succeeds —
-// the guards exist to protect that older link.
-func attachVerifiedAccount(ctx context.Context, q *sqlcgen.Queries, projectID, playerID int64, email string) error {
+// attachVerifiedAccount gives a player with a just-proven email its player
+// account. It runs inside the verify transaction.
+//
+// The address has no player account: it makes one and links the player to
+// it. The address has a row that was never verified: it claims the row with
+// no password and links the player, so a website signup that never proved
+// the email cannot keep the account.
+//
+// A verified player account exists for the address: the player gets no link.
+// A code that a person types in a game never links a player to a player
+// account that exists; an invite from the studio does that. A ban of that
+// account in the tenant still counts, also for a player that has a link:
+// errPlayerBanned stops the verify, so the banned person gets no player with
+// this address.
+//
+// When the guards of the bind refuse (the player got a link to a different
+// account in the meantime), the verify still succeeds: the guards protect
+// that older link.
+func attachVerifiedAccount(ctx context.Context, q *sqlcgen.Queries, tenantID, projectID, playerID int64, email string) error {
 	acc, err := q.GetPlayerLinkedAccountID(ctx, playerID)
 	if err != nil {
 		return err
 	}
 	if acc.Valid {
-		return nil
+		return refuseBannedAddress(ctx, q, tenantID, email)
 	}
-	row, err := q.GetPlayerByEmail(ctx, sqlcgen.GetPlayerByEmailParams{ProjectID: projectID, Email: &email})
-	if err != nil {
+	// The read fails for a player that is disabled or that left the project,
+	// so such a player gets no player account.
+	if _, err := q.GetPlayerByEmail(ctx, sqlcgen.GetPlayerByEmailParams{ProjectID: projectID, Email: &email}); err != nil {
 		return err
 	}
-	if err := q.ClaimVerifiedPlayerAccount(ctx, sqlcgen.ClaimVerifiedPlayerAccountParams{
-		Email: email, PasswordHash: row.PasswordHash,
-	}); err != nil {
+	// No password: the game client knows the password of the player, and it
+	// must not open the player website. The person sets a password with the
+	// forgot-password mail of the player website.
+	made, err := q.ClaimVerifiedPlayerAccount(ctx, sqlcgen.ClaimVerifiedPlayerAccountParams{Email: email})
+	if err != nil {
 		return err
 	}
 	accID, err := q.FindAccountIDByEmail(ctx, email)
 	if err != nil {
 		return err
 	}
+	if made == 0 {
+		return refuseBannedAccount(ctx, q, tenantID, accID)
+	}
 	_, err = q.BindPlayerLinkedEmail(ctx, sqlcgen.BindPlayerLinkedEmailParams{
 		Email: &email, PlayerAccountID: accID, ID: playerID,
 	})
 	return err
+}
+
+// refuseBannedAddress is the ban check for a player that has a link and
+// proves an address. The lock of the account row of the address makes a ban
+// of that account wait until this verify ends, so the bump of the ban then
+// sees the proven address of the player.
+func refuseBannedAddress(ctx context.Context, q *sqlcgen.Queries, tenantID int64, email string) error {
+	accID, err := q.FindVerifiedAccountIDByEmail(ctx, email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := q.LockPlayerAccount(ctx, accID); err != nil {
+		return err
+	}
+	return refuseBannedAccount(ctx, q, tenantID, accID)
+}
+
+// refuseBannedAccount returns errPlayerBanned when the account is banned in
+// the tenant. A row from the query means a ban; no row means no ban.
+func refuseBannedAccount(ctx context.Context, q *sqlcgen.Queries, tenantID int64, accID pgtype.UUID) error {
+	_, err := q.IsAccountBannedInTenant(ctx, sqlcgen.IsAccountBannedInTenantParams{
+		TenantID: tenantID, PlayerAccountID: accID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errPlayerBanned
 }

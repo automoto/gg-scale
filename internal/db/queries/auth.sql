@@ -69,7 +69,8 @@ RETURNING id, created_at;
 -- name: GetSessionByRefreshHash :one
 -- Joined to project_players so refresh fails for disabled / deleted accounts
 -- even if the refresh token is still otherwise valid. revoked_reason lets the
--- refresh handler tell a replayed *rotated* token (theft) from a logged-out one.
+-- refresh and logout handlers tell a rotated token that comes back (theft)
+-- from a logged-out one.
 -- A session from an older generation reads as unknown. NULL is a session from
 -- a release that did not store the generation.
 SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
@@ -94,11 +95,14 @@ WHERE id = $1
   AND revoked_at IS NULL;
 
 -- name: RevokeSessionByRefreshHash :one
--- Logout path: a later replay of this hash is a benign stale-client retry, not
--- reuse, so it must NOT trip the family kill.
+-- Logout path. The project is the one of the API key, so the key of one game
+-- cannot end a session of another game. It has no player filter: a disabled
+-- player can still end its session. A later replay of this hash is a stale
+-- retry of the client, not reuse, so it does not end the other sessions.
 UPDATE sessions
 SET revoked_at = now(), revoked_reason = 'logout'
-WHERE refresh_hash = $1
+WHERE project_id = sqlc.arg(project_id)
+  AND refresh_hash = sqlc.arg(refresh_hash)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND revoked_at IS NULL
 RETURNING player_id;
@@ -236,10 +240,17 @@ RETURNING id, (xmax = 0) AS inserted, session_epoch, session_generation,
 -- never stored for an address it was not mailed to. NO KEY: it blocks every
 -- UPDATE of the row but not the foreign-key lock of a session insert, which
 -- would deadlock a refresh with reset confirm.
+-- external_id and identity_kind tell a player that an invite made (kind
+-- generated, a user_ id) from one that another credential opens; the kind
+-- is read as GetPlayerAuthCredentials reads it.
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
        password_reset_expires_at, password_reset_attempts,
        password_reset_lifetime_attempts, password_reset_locked_until,
-       password_reset_last_sent_at
+       password_reset_last_sent_at, external_id,
+       (CASE WHEN identity_kind IS NULL OR (external_id LIKE 'steam:%' AND identity_kind <> 'steam')
+             THEN player_identity_kind_from_history(tenant_id, id, external_id)
+             ELSE identity_kind
+        END)::text AS identity_kind
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -327,11 +338,14 @@ WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL;
 
+-- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: UpdatePlayerPassword :execrows
 -- 0 rows: the password is not the one the caller compared (a reset committed
--- after it).
+-- after it). The epoch bump ends every access token of the player, as a
+-- password reset does.
 UPDATE project_players
-SET password_hash = sqlc.arg(password_hash)
+SET password_hash = sqlc.arg(password_hash),
+    session_epoch = session_epoch + 1
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL

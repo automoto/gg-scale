@@ -9,9 +9,11 @@ import (
 
 func TestMailTemplates_should_use_the_product_name(t *testing.T) {
 	assert.Equal(t, "Verify your GG Scale email", mailerVerifySubject)
-	assert.Equal(t, "Your GG Scale verification code is 123456 (valid 15 minutes).", fmt.Sprintf(mailerVerifyBodyTmpl, "123456"))
+	assert.Equal(t, "Your GG Scale verification code is 00012345 (valid 15 minutes). Type it only in the game where you asked for it. Do not type it anywhere else, and do not give it to anyone.",
+		fmt.Sprintf(mailerVerifyBodyTmpl, "00012345"))
 	assert.Equal(t, "Reset your GG Scale password", mailerResetSubject)
-	assert.Equal(t, "Your GG Scale password reset code is 123456 (valid 15 minutes).", fmt.Sprintf(mailerResetBodyTmpl, "123456"))
+	assert.Equal(t, "Your GG Scale password reset code is 00012345 (valid 15 minutes). Type it only in the game where you asked for it. Do not type it anywhere else, and do not give it to anyone.",
+		fmt.Sprintf(mailerResetBodyTmpl, "00012345"))
 }
 
 func TestHumaConfig_should_title_the_spec_with_the_product_name(t *testing.T) {

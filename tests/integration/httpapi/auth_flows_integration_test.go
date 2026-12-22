@@ -22,6 +22,7 @@ import (
 
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
+	"github.com/automoto/gg-scale/internal/verifycode"
 )
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -116,7 +117,7 @@ func TestPasswordReset_wrong_codes_hit_attempt_cap(t *testing.T) {
 
 	for range 5 {
 		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "pw",
-			map[string]string{"email": "cap@example.com", "code": "000000", "new_password": "newpassword"})
+			map[string]string{"email": "cap@example.com", "code": wrongCode(code), "new_password": "newpassword"})
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	}
 	// The cap blocks even the correct code now.
@@ -216,6 +217,179 @@ func TestPasswordReset_request_cooldown_sends_one_mail(t *testing.T) {
 	}
 	assert.Equal(t, mailsBefore+1, len(rec.Sent),
 		"a second request inside the cooldown must stay opaque and send nothing")
+}
+
+// An invite accept with no player for the address makes a player with no
+// password. Game sign-in needs a password, so the reset in the game is the
+// only way in for that player.
+func TestPasswordReset_should_give_a_first_password_to_a_player_that_an_invite_made(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-a")
+	adminID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+	invitePlayerAndAccept(t, srv.URL, rec, cookie, csrf, tenantID, projectID, "invited@example.com", "websitepass1")
+	var invitedID int64
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT id FROM project_players WHERE email = 'invited@example.com'`).Scan(&invitedID))
+	mailsBefore := len(rec.Sent)
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "key-a",
+		map[string]string{"email": "invited@example.com"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	require.Len(t, rec.Sent, mailsBefore+1, "the invited player must get a reset code")
+	code := extractVerifyToken(t, rec.Sent[mailsBefore].Body)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "key-a",
+		map[string]string{"email": "invited@example.com", "code": code, "new_password": "gamepassword1"})
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(body))
+	sess := loginPlayer(t, srv.URL, "key-a", "invited@example.com", "gamepassword1")
+
+	assert.Equal(t, invitedID, sess.PlayerID)
+}
+
+// seedPlayerWithAddress makes a player with a proven address and no
+// password. An empty kind leaves identity_kind NULL, as on a row from before
+// the column.
+func seedPlayerWithAddress(t *testing.T, c *cluster, tenantID, projectID int64, externalID, kind, email string) int64 {
+	t.Helper()
+	var kindArg any
+	if kind != "" {
+		kindArg = kind
+	}
+	var id int64
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind, email, email_verified_at)
+		 VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`,
+		tenantID, projectID, externalID, kindArg, email).Scan(&id))
+	return id
+}
+
+// refusedResetPlayers have no password, and another credential opens them: a
+// Steam or custom-token player, or an anonymous player that a link invite gave
+// an address (a reset would end the sessions of the device that plays it).
+// Neither step of the reset gives them a password.
+var refusedResetPlayers = []struct {
+	name       string
+	externalID string
+	kind       string
+	customSeen bool
+}{
+	{"steam player", "steam:76561198000000001", "steam", false},
+	{"custom-token player", "studio-player-7", "custom", false},
+	{"custom-token player with an id like an invite", "user_0123456789abcdef0123456789abcdef", "custom", false},
+	{"anonymous player with a linked address", "anon_0123456789abcdef0123456789abcdef", "generated", false},
+	{"custom-token player from before the kind column", "user_fedcba9876543210fedcba9876543210", "", true},
+}
+
+// seedRefusedResetPlayer makes player i of refusedResetPlayers. A row from
+// before the kind column gets the custom-token event that its kind is read
+// from.
+func seedRefusedResetPlayer(t *testing.T, c *cluster, tenantID, projectID int64, i int, email string) int64 {
+	t.Helper()
+	tc := refusedResetPlayers[i]
+	id := seedPlayerWithAddress(t, c, tenantID, projectID, tc.externalID, tc.kind, email)
+	if !tc.customSeen {
+		return id
+	}
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`INSERT INTO audit_log (tenant_id, actor_user_id, action, occurred_at)
+		 SELECT tenant_id, id, 'auth.custom_token', created_at FROM project_players WHERE id = $1`, id)
+	require.NoError(t, err)
+	return id
+}
+
+// seedResetCode stores a live reset code on the player, as a request does,
+// and returns the code. The test servers have no signing key.
+func seedResetCode(t *testing.T, c *cluster, playerID int64) string {
+	t.Helper()
+	code := generatedCode(t)
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`UPDATE project_players SET password_reset_code_hash = $1, password_reset_salt = $2,
+		 password_reset_expires_at = now() + interval '15 minutes' WHERE id = $3`,
+		verifycode.HashCode(nil, challengeSalt, code), challengeSalt, playerID)
+	require.NoError(t, err)
+	return code
+}
+
+// A mailed code must not give a password to a player that another
+// credential opens.
+func TestPasswordReset_should_mail_no_code_to_a_player_with_no_password_that_an_invite_did_not_make(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, rec := newFullStackServer(t, c)
+	for i, tc := range refusedResetPlayers {
+		t.Run(tc.name, func(t *testing.T) {
+			email := fmt.Sprintf("player%d@example.com", i)
+			seedRefusedResetPlayer(t, c, tenantID, projectID, i, email)
+			mailsBefore := len(rec.Sent)
+
+			resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "pw",
+				map[string]string{"email": email})
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+			assert.Len(t, rec.Sent, mailsBefore)
+		})
+	}
+}
+
+// An invite made this player before the kind column, and the backfill has not
+// reached the row yet. Its history reads as generated, so it gets the code.
+func TestPasswordReset_should_give_a_first_password_to_an_invited_player_from_before_the_kind_column(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, rec := newFullStackServer(t, c)
+	seedPlayerWithAddress(t, c, tenantID, projectID, "user_00112233445566778899aabbccddeeff", "", "old-invited@example.com")
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "pw",
+		map[string]string{"email": "old-invited@example.com"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	assert.Len(t, rec.Sent, 1)
+}
+
+// The confirm checks the rule of the request too: a code that is stored on a
+// player that another credential opens sets no password and keeps its session
+// epoch.
+func TestPasswordResetConfirm_should_refuse_a_player_with_no_password_that_an_invite_did_not_make(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, _ := newFullStackServer(t, c)
+	for i, tc := range refusedResetPlayers {
+		t.Run(tc.name, func(t *testing.T) {
+			email := fmt.Sprintf("player%d@example.com", i)
+			id := seedRefusedResetPlayer(t, c, tenantID, projectID, i, email)
+			code := seedResetCode(t, c, id)
+			var epochBefore int64
+			require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+				`SELECT session_epoch FROM project_players WHERE id = $1`, id).Scan(&epochBefore))
+
+			resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "pw",
+				map[string]string{"email": email, "code": code, "new_password": "gamepassword1"})
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(body))
+
+			var unchanged bool
+			require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+				`SELECT password_hash IS NULL AND session_epoch = $2 FROM project_players WHERE id = $1`,
+				id, epochBefore).Scan(&unchanged))
+			assert.True(t, unchanged, "the confirm must set no password and keep the session epoch")
+		})
+	}
+}
+
+// An invite made this player before the kind column. Its history reads as
+// generated, so the confirm gives it its first password.
+func TestPasswordResetConfirm_should_give_a_first_password_to_an_invited_player_from_before_the_kind_column(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, _ := newFullStackServer(t, c)
+	id := seedPlayerWithAddress(t, c, tenantID, projectID, "user_00112233445566778899aabbccddeeff", "", "old-invited@example.com")
+	code := seedResetCode(t, c, id)
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "pw",
+		map[string]string{"email": "old-invited@example.com", "code": code, "new_password": "gamepassword1"})
+
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode, string(body))
 }
 
 // ── profile email change (verification-mail throttle) ───────────────────────
@@ -350,13 +524,14 @@ func TestChangePassword_full_flow(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, loginStatus(t, srv.URL, "pw", "change@example.com", "oldpassword"))
 	assert.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "pw", "change@example.com", "newpassword"))
 
-	// Refresh tokens are revoked; the current access token survives its TTL.
+	// Every session of the player ends, as after a password reset: the
+	// refresh token and the access token of the caller too.
 	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/refresh", "pw",
 		map[string]string{"refresh_token": sess.RefreshToken})
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	resp, _ = authedReq(t, http.MethodGet, srv.URL+"/v1/profile", "pw", sess.AccessToken, nil)
-	assert.Equal(t, http.StatusOK, resp.StatusCode,
-		"change-password must not kill the caller's live access token")
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode,
+		"after change-password, an access token from before it still works")
 }
 
 // A reset that commits between the compare and the write of change-password

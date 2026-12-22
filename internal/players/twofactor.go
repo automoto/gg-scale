@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,9 @@ const (
 	// msgTwoFactorBroken covers a secret that no configured key can open —
 	// the operator changed or removed key material after enrollments.
 	msgTwoFactorBroken = "Two-factor authentication is temporarily unavailable. Contact support."
+	// msgSetPasswordFirst refuses two-factor setup for an account with no
+	// password: setup must be confirmed with the current password.
+	msgSetPasswordFirst = "Set a password first: use the forgot-password page, then come back."
 )
 
 // These alias the shared twofactor verify sentinels so the challenge and
@@ -246,6 +250,24 @@ func (s accountTOTPStore) ResetAttempts(ctx context.Context) error {
 	return s.h.resetAccountTOTPAttempts(ctx, s.accountID)
 }
 
+func (s accountTOTPStore) ReleaseAttempt(ctx context.Context) error {
+	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ReleasePlayerAccountTOTPAttempt(ctx, sqlcgen.ReleasePlayerAccountTOTPAttemptParams{
+			PlayerAccountID: s.accountID,
+			MaxAttempts:     int32(twofactor.MaxAttempts),
+		})
+	})
+}
+
+func (s accountTOTPStore) ClearEndedLock(ctx context.Context, now time.Time) error {
+	return s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).ClearEndedPlayerAccountTOTPLock(ctx, sqlcgen.ClearEndedPlayerAccountTOTPLockParams{
+			PlayerAccountID: s.accountID,
+			Now:             pgtype.Timestamptz{Time: now, Valid: true},
+		})
+	})
+}
+
 func (s accountTOTPStore) SetLastUsedStep(ctx context.Context, step int64) (int64, error) {
 	var rows int64
 	err := s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
@@ -396,8 +418,14 @@ func (h *Handler) accountTwoFactorSetup(w http.ResponseWriter, r *http.Request) 
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
+	if !webutil.ParseForm(w, r) {
+		return
+	}
 	if h.twoFactor == nil {
 		h.renderAccountTwoFactor(w, r, sess, http.StatusConflict, func(vm *AccountTwoFactorView) { vm.Error = msgTwoFactorUnavailable })
+		return
+	}
+	if !h.accountSetupPasswordConfirmed(w, r, sess) {
 		return
 	}
 	key, err := twofactor.GenerateKey(playerTwoFactorIssuer, sess.Email)
@@ -457,6 +485,11 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 		h.renderAccountTwoFactor(w, r, sess, http.StatusConflict, func(vm *AccountTwoFactorView) { vm.Error = msgTwoFactorUnavailable })
 		return
 	}
+	// The password comes before the code: a wrong password must not show
+	// the pending secret again.
+	if !h.accountSetupPasswordConfirmed(w, r, sess) {
+		return
+	}
 	accountID := toPgUUID(sess.AccountID)
 	row, found, err := h.getAccountTOTP(r.Context(), accountID)
 	if err != nil {
@@ -493,6 +526,7 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 		rows, qerr := q.ConfirmPlayerAccountTOTP(r.Context(), sqlcgen.ConfirmPlayerAccountTOTPParams{
 			PlayerAccountID: accountID,
 			LastUsedStep:    step,
+			SecretEnc:       row.SecretEnc,
 		})
 		if qerr != nil {
 			return qerr
@@ -590,6 +624,18 @@ func (h *Handler) accountPasswordConfirmed(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	return true
+}
+
+// accountSetupPasswordConfirmed checks the current password before each
+// step of two-factor setup, so a stolen session alone cannot turn it on. An
+// account with no password is refused. It returns false when it has written
+// the response.
+func (h *Handler) accountSetupPasswordConfirmed(w http.ResponseWriter, r *http.Request, sess accountSession) bool {
+	if !sess.HasPassword {
+		h.renderAccountTwoFactor(w, r, sess, http.StatusConflict, func(vm *AccountTwoFactorView) { vm.Error = msgSetPasswordFirst })
+		return false
+	}
+	return h.accountPasswordConfirmed(w, r, sess, "setup_password")
 }
 
 func (h *Handler) accountTwoFactorDisable(w http.ResponseWriter, r *http.Request) {

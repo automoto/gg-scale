@@ -103,7 +103,7 @@ func (h *Handler) inviteTeammateHandler(w http.ResponseWriter, r *http.Request) 
 	tenantName := h.tenantDisplayName(r.Context(), tenantID)
 	subject := inviteEmailSubjectControlPanel
 	if tenantName != "" {
-		subject = fmt.Sprintf("You've been invited to %s on GG Scale", tenantName)
+		subject = fmt.Sprintf("You've been invited to \"%s\" on GG Scale", tenantName)
 	}
 	h.sendInviteEmail(r.Context(), res, subject, tenantName, h.roleExplanation(role))
 	redirectFlash(w, r, tenantTeamPath(tenantID), flashInviteSent)
@@ -450,7 +450,7 @@ func (h *Handler) sendInviteEmail(ctx context.Context, res inviteResult, subject
 	link := h.inviteAcceptURL(res.Code)
 	intro := "You were invited to GG Scale"
 	if tenantName != "" {
-		intro = fmt.Sprintf("You were invited to join %s on GG Scale", tenantName)
+		intro = fmt.Sprintf("You were invited to join \"%s\" on GG Scale", tenantName)
 	}
 	unsubscribe := webutil.EmailUnsubscribeURL(h.cfg.BaseURL, h.verifySigningKey, res.Email)
 	body := strings.TrimSpace(fmt.Sprintf(
@@ -469,8 +469,8 @@ func (h *Handler) sendInviteEmail(ctx context.Context, res inviteResult, subject
 }
 
 // tenantDisplayName resolves the tenant's name for invite copy; empty when
-// the lookup fails or the name is not header-safe (callers fall back to
-// generic wording).
+// the lookup fails or projectadmin.MailSafeName refuses the name (callers
+// fall back to generic wording).
 func (h *Handler) tenantDisplayName(ctx context.Context, tenantID int64) string {
 	var name string
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
@@ -484,7 +484,7 @@ func (h *Handler) tenantDisplayName(ctx context.Context, tenantID int64) string 
 	if err != nil {
 		return ""
 	}
-	return projectadmin.HeaderSafeName(name, "")
+	return projectadmin.MailSafeName(name)
 }
 
 func (h *Handler) inviteAcceptURL(code string) string {

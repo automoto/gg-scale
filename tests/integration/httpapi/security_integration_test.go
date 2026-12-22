@@ -129,10 +129,7 @@ func TestSignup_then_verify_with_wrong_code_then_correct_code(t *testing.T) {
 	correct := extractVerifyToken(t, rec.Sent[0].Body)
 
 	// One wrong attempt to exercise the increment path.
-	wrong := "000000"
-	if wrong == correct {
-		wrong = "999999"
-	}
+	wrong := wrongCode(correct)
 	resp, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",
 		map[string]string{"email": "uni@example.com", "code": wrong, "password": "supersecret"})
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
@@ -145,7 +142,7 @@ func TestSignup_then_verify_with_wrong_code_then_correct_code(t *testing.T) {
 // TestVerify_wrong_codes_burn_attempts_and_exhaust pins the per-code budget:
 // every wrong submission must persist its attempt bump even though the
 // request fails (a rolled-back counter would hand an attacker unlimited
-// guesses at the 10^6 code space), and the attempt after MaxAttempts must be
+// guesses at the 10^8 code space), and the attempt after MaxAttempts must be
 // throttled with 429 rather than granting more tries.
 func TestVerify_wrong_codes_burn_attempts_and_exhaust(t *testing.T) {
 	c := startCluster(t)
@@ -156,10 +153,7 @@ func TestVerify_wrong_codes_burn_attempts_and_exhaust(t *testing.T) {
 		map[string]string{"email": "burn@example.com", "password": "supersecret"})
 	require.Len(t, rec.Sent, 1)
 	correct := extractVerifyToken(t, rec.Sent[0].Body)
-	wrong := "000000"
-	if wrong == correct {
-		wrong = "999999"
-	}
+	wrong := wrongCode(correct)
 
 	for i := 0; i < verifycode.MaxAttempts; i++ {
 		resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "k",

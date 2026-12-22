@@ -61,9 +61,10 @@ func registerAuthAccountRoutes(api huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/v1/auth/password",
 		Summary:     "Change the calling player's password",
-		Description: "Requires the current password. Revokes every refresh token so " +
-			"other devices must sign in again; the caller's live access token " +
-			"keeps working until it expires.",
+		Description: "Requires the current password. Ends every session of the player " +
+			"at once, as a password reset does: each refresh token and each access " +
+			"token stops working, also those of the caller, and open realtime " +
+			"connections close. Every device signs in again with the new password.",
 		Tags:          []string{"Authentication"},
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusNoContent,
@@ -155,6 +156,9 @@ func changePassword(d Deps) func(context.Context, *changePasswordInput) (*struct
 			if n == 0 {
 				return errBadCredentials
 			}
+			if qerr := cacheinvalidation.NotifySessionEpochs(ctx, tx, me); qerr != nil {
+				return qerr
+			}
 			if _, qerr := q.RevokeActivePlayerSessions(ctx, sqlcgen.RevokeActivePlayerSessionsParams{
 				ProjectID: projectID, PlayerID: me,
 			}); qerr != nil {
@@ -168,6 +172,7 @@ func changePassword(d Deps) func(context.Context, *changePasswordInput) (*struct
 		if err != nil {
 			return nil, serverError(ctx, "change password: tx", err)
 		}
+		dropCachedEpochs(d, me)
 		return nil, nil
 	}
 }

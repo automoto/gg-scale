@@ -7,15 +7,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automoto/gg-scale/internal/verifycode"
 )
 
-func TestGenerateVerificationCode_six_digits(t *testing.T) {
+func TestGenerateVerificationCode_should_return_a_code_in_the_valid_format(t *testing.T) {
 	code, err := generateVerificationCode()
+
 	require.NoError(t, err)
-	assert.Len(t, code, 6, "code should be 6 chars")
-	for _, r := range code {
-		assert.True(t, r >= '0' && r <= '9', "code should be numeric, got %q", code)
-	}
+	assert.True(t, verifycode.ValidFormat(code), "code %q", code)
 }
 
 func TestGenerateVerificationCode_not_predictable(t *testing.T) {
@@ -25,7 +25,7 @@ func TestGenerateVerificationCode_not_predictable(t *testing.T) {
 		require.NoError(t, err)
 		seen[code] = struct{}{}
 	}
-	// 200 draws from 10^6 should yield very high uniqueness; allow some collisions
+	// 200 draws from 10^8 should yield very high uniqueness; allow some collisions
 	// but assert overwhelmingly distinct.
 	assert.Greater(t, len(seen), 190)
 }

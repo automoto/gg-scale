@@ -52,9 +52,28 @@ func TestAccountPage_TwoFactorCardStates(t *testing.T) {
 	}{
 		{
 			name:        "should_offer_enable_when_available_and_not_enrolled",
-			vm:          AccountView{TwoFactorAvailable: true},
+			vm:          AccountView{TwoFactorAvailable: true, HasPassword: true},
 			contains:    "/v1/control-panel/account/2fa/setup",
 			notContains: "/v1/control-panel/account/2fa/disable",
+		},
+		{
+			name:        "should_ask_for_the_current_password_before_setup",
+			vm:          AccountView{TwoFactorAvailable: true, HasPassword: true},
+			contains:    `<input id="setup_password" name="current_password" type="password" autocomplete="current-password" required aria-describedby="setup_password-error">`,
+			notContains: `id="setup_password-error"`,
+		},
+		{
+			name: "should_show_the_setup_password_error",
+			vm: AccountView{TwoFactorAvailable: true, HasPassword: true,
+				FieldErrors: map[string]string{"setup_password": "Current password is incorrect"}},
+			contains:    `<small class="field-error" id="setup_password-error">Current password is incorrect</small>`,
+			notContains: "/v1/control-panel/account/2fa/disable",
+		},
+		{
+			name:        "should_tell_a_user_with_no_password_to_set_one",
+			vm:          AccountView{TwoFactorAvailable: true},
+			contains:    "Set a password first: use the forgot-password page, then come back.",
+			notContains: "/v1/control-panel/account/2fa/setup",
 		},
 		{
 			name:        "should_offer_disable_and_regenerate_when_enrolled",
@@ -94,6 +113,40 @@ func TestTwoFactorSetupPage_RendersQRAndSecret(t *testing.T) {
 	assert.Contains(t, html, `src="data:image/png;base64,AAAA"`)
 	assert.Contains(t, html, "ABCD EFGH")
 	assert.Contains(t, html, "/v1/control-panel/account/2fa/confirm")
+}
+
+func TestTwoFactorSetupPage_should_ask_for_the_current_password_to_confirm(t *testing.T) {
+	html := renderToString(t, TwoFactorSetupPage(TwoFactorSetupView{}))
+
+	_, form, _ := strings.Cut(html, `action="/v1/control-panel/account/2fa/confirm"`)
+	form, _, _ = strings.Cut(form, "</form>")
+
+	assert.Contains(t, form, `<input id="confirm_password" name="current_password" type="password" autocomplete="current-password" required>`)
+}
+
+func TestVerifyPage_should_say_that_the_email_code_has_8_digits(t *testing.T) {
+	html := renderToString(t, VerifyPage(VerifyView{Email: "alice@example.com"}))
+
+	assert.Contains(t, html, "We sent an 8-digit code to")
+}
+
+func TestVerifyPage_should_take_8_digits_in_the_code_input(t *testing.T) {
+	html := renderToString(t, VerifyPage(VerifyView{Email: "alice@example.com"}))
+
+	assert.Contains(t, html, `name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8"`)
+}
+
+// A code of an authenticator app has 6 digits. Only the email code has 8.
+func TestTwoFactorPages_should_keep_the_6_digit_text_of_the_authenticator_code(t *testing.T) {
+	pages := map[string]string{
+		"challenge": renderToString(t, TwoFactorChallengePage(TwoFactorChallengeView{})),
+		"setup":     renderToString(t, TwoFactorSetupPage(TwoFactorSetupView{QRDataURI: "data:image/png;base64,AAAA", Secret: "ABCD EFGH"})),
+	}
+	for name, html := range pages {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, html, "6-digit code")
+		})
+	}
 }
 
 func TestTwoFactorChallengePage_HasTrustDeviceAndNoCSRF(t *testing.T) {
@@ -813,6 +866,29 @@ func TestPlayerDetail_shows_placeholder_when_no_remote_addrs(t *testing.T) {
 
 	assert.Contains(t, html, "Remote addresses")
 	assert.Contains(t, html, "—")
+}
+
+func TestPlayerDetail_should_show_the_ban_form_for_a_player_with_no_link_and_an_account_of_its_address(t *testing.T) {
+	html := renderToString(t, PlayerDetailPage(PlayerDetailView{
+		Player: PlayerView{ID: 3, AddressAccountID: "9f1c2d3e-0000-0000-0000-000000000000"},
+	}))
+
+	assert.Contains(t, html, "Ban account across Account Tenant")
+}
+
+func TestPlayerDetail_should_show_the_account_of_the_proven_email_next_to_the_link(t *testing.T) {
+	const link, address = "9f1c2d3e-0000-0000-0000-000000000001", "9f1c2d3e-0000-0000-0000-000000000002"
+	html := renderToString(t, PlayerDetailPage(PlayerDetailView{
+		Player: PlayerView{ID: 3, AccountID: link, AddressAccountID: address},
+	}))
+
+	assert.Equal(t, []bool{true, true}, []bool{strings.Contains(html, link), strings.Contains(html, address)})
+}
+
+func TestPlayerDetail_should_show_no_ban_form_for_a_player_with_no_account(t *testing.T) {
+	html := renderToString(t, PlayerDetailPage(PlayerDetailView{Player: PlayerView{ID: 3}}))
+
+	assert.NotContains(t, html, "Ban account across Account Tenant")
 }
 
 func TestLayouts_should_show_legal_notice(t *testing.T) {

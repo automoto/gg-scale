@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -168,6 +167,23 @@ func (s ssoSite) createSSOOnlyAccount(t *testing.T, email, subject string) {
 		`INSERT INTO player_accounts (email, email_verified_at) VALUES ($1, now())`, email)
 	require.NoError(t, err)
 	s.addConnection(t, email, "google", subject)
+}
+
+// seedTOTP stores a two-factor secret for the account directly and returns
+// it. An account with no password cannot enroll through the setup pages.
+func (s ssoSite) seedTOTP(t *testing.T, email string, confirmed bool) string {
+	t.Helper()
+	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
+	require.NoError(t, err)
+	key, err := twofactor.GenerateKey(playerTwoFactorIssuer, email)
+	require.NoError(t, err)
+	enc, err := cipher.Encrypt([]byte(key.Secret()))
+	require.NoError(t, err)
+	_, err = s.raw.Exec(context.Background(),
+		`INSERT INTO player_account_totp (player_account_id, secret_enc, confirmed_at)
+		 SELECT id, $2, CASE WHEN $3::boolean THEN now() END FROM player_accounts WHERE email = $1`, email, enc, confirmed)
+	require.NoError(t, err)
+	return key.Secret()
 }
 
 func TestPlayerSSO_signin(t *testing.T) {
@@ -537,17 +553,12 @@ func TestPlayerSSO_account_without_password(t *testing.T) {
 		c := newBrowser(t)
 		s.signIn(t, c)
 		csrf := jarCookie(t, c, s.url, webutil.CSRFCookieName).Value
-		_, body := tfPostForm(t, c, s.url+accountTwoFactorPath+"/setup", url.Values{"_csrf": {csrf}})
-		secretMatch := regexp.MustCompile(`<code>([A-Z2-7 ]+)</code>`).FindStringSubmatch(body)
-		require.Len(t, secretMatch, 2)
-		secret := strings.ReplaceAll(secretMatch[1], " ", "")
-		resp, _ := tfPostForm(t, c, s.url+accountTwoFactorPath+"/confirm", url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
-		require.Equal(t, http.StatusOK, resp.StatusCode)
+		// The account enrolled before setup started to need a password.
+		secret := s.seedTOTP(t, "nopw@example.com", true)
 		_, page := browserGet(t, c, s.url+accountTwoFactorPath)
 		require.NotContains(t, page, `name="current_password"`)
-		resetAccountTOTPStep(t, s.raw, "nopw@example.com")
 
-		resp, body = tfPostForm(t, c, s.url+accountTwoFactorPath+"/disable", url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
+		resp, body := tfPostForm(t, c, s.url+accountTwoFactorPath+"/disable", url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
 
 		require.Equal(t, http.StatusOK, resp.StatusCode, body)
 		assert.Contains(t, body, "Two-factor authentication disabled.")
