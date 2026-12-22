@@ -21,7 +21,7 @@ is a small model to start from.
 | `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
 | `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
 | `email_code_attempts.qnt` | `internal/controlpanel/verify.go`, `internal/players/account.go`, `internal/httpapi/auth.go`, `auth_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `player_accounts.sql`, `email_challenges.sql`, `auth.sql` | The attempt counters of one email code (control panel, player website, game API, password reset), with requests at the same time, the end of a lock and a request for a new code. |
-| `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
+| `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `auth_password_reset.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
 
 ## Run
 
@@ -516,6 +516,37 @@ and signs the person in. `account_link_current_invite` breaks
 `acceptNeverDropsThePasswordOfItsForm`, and the code before breaks it too.
 No replay test. The effect is small: the person who accepts has the mail of
 the invite, and gets a password with the forgot-password mail.
+
+### 20. Fixed: no sign-in of a game opened a player that an invite made
+
+When no player of the game has the address, the accept of an invite makes
+one with `CreateLinkedPlayer`: the proven address, the link, and no password.
+A sign-in in a game needs a password, and the reset in a game mailed no code
+to a player with no password. A sign-up with the address got only the notice
+that an account exists, and an email link from another player got 409. So no
+sign-in of a game opened that player.
+
+Fix (`RESET_GIVES_FIRST_PASSWORD`, the owner chose to fix it before the
+release): the reset in a game mails a code to a player with no password when
+an invite made it, and the confirm gives it its first password. The code
+tells such a player apart by the kind `generated` (read from the history for
+a row from before the column, as `GetPlayerAuthCredentials` reads it) and a
+`user_` id. An anonymous player has an `anon_` id: a link invite can give it
+an address, and a reset would end the sessions of the device that plays it,
+so it gets no code. A Steam or custom-token player keeps its own credential
+and gets no code. The model has no kinds and gives the reset to each player
+with the address and no password, so it has more runs than the code.
+
+Model: `account_link_before_reset` keeps `invitedPlayerNeverSignsIn` (the
+dead end, in each run of its actors), and `account_link_current_invite`
+breaks it (the reset opens the player). The ban and session properties of
+`account_link_current` and `account_link_current_ban` hold with the reset:
+`login` refuses a banned player that got its password this way.
+
+Tests: `TestPasswordReset_should_give_a_first_password_to_a_player_that_an_invite_made`
+(it failed on the code before at the reset mail),
+`TestPasswordReset_should_give_a_first_password_to_an_invited_player_from_before_the_kind_column`,
+`TestPasswordReset_should_mail_no_code_to_a_player_with_no_password_that_an_invite_did_not_make`.
 
 ## Design decisions that the models record
 

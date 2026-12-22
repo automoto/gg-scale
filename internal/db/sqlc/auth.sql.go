@@ -387,7 +387,11 @@ const getPlayerPasswordResetState = `-- name: GetPlayerPasswordResetState :one
 SELECT id, password_hash, password_reset_code_hash, password_reset_salt,
        password_reset_expires_at, password_reset_attempts,
        password_reset_lifetime_attempts, password_reset_locked_until,
-       password_reset_last_sent_at
+       password_reset_last_sent_at, external_id,
+       (CASE WHEN identity_kind IS NULL OR (external_id LIKE 'steam:%' AND identity_kind <> 'steam')
+             THEN player_identity_kind_from_history(tenant_id, id, external_id)
+             ELSE identity_kind
+        END)::text AS identity_kind
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -412,6 +416,8 @@ type GetPlayerPasswordResetStateRow struct {
 	PasswordResetLifetimeAttempts int32
 	PasswordResetLockedUntil      pgtype.Timestamptz
 	PasswordResetLastSentAt       pgtype.Timestamptz
+	ExternalID                    string
+	IdentityKind                  string
 }
 
 // Reset-request/confirm state read, keyed like login. Filters mirror
@@ -421,6 +427,9 @@ type GetPlayerPasswordResetStateRow struct {
 // never stored for an address it was not mailed to. NO KEY: it blocks every
 // UPDATE of the row but not the foreign-key lock of a session insert, which
 // would deadlock a refresh with reset confirm.
+// external_id and identity_kind tell a player that an invite made (kind
+// generated, a user_ id) from one that another credential opens; the kind
+// is read as GetPlayerAuthCredentials reads it.
 func (q *Queries) GetPlayerPasswordResetState(ctx context.Context, arg GetPlayerPasswordResetStateParams) (GetPlayerPasswordResetStateRow, error) {
 	row := q.db.QueryRow(ctx, getPlayerPasswordResetState, arg.ProjectID, arg.Email)
 	var i GetPlayerPasswordResetStateRow
@@ -434,6 +443,8 @@ func (q *Queries) GetPlayerPasswordResetState(ctx context.Context, arg GetPlayer
 		&i.PasswordResetLifetimeAttempts,
 		&i.PasswordResetLockedUntil,
 		&i.PasswordResetLastSentAt,
+		&i.ExternalID,
+		&i.IdentityKind,
 	)
 	return i, err
 }

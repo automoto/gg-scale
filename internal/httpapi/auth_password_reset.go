@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
@@ -60,7 +61,10 @@ func registerAuthResetRoutes(api, codeMail huma.API, d Deps) {
 		Description: "Emails a reset code when the address is the verified email of a " +
 			"player of the project. Always answers 202 — the response never reveals whether an " +
 			"account exists. Repeat requests inside a one-minute cooldown send " +
-			"nothing. Finish with POST /v1/auth/password-reset/confirm.",
+			"nothing. A player with no password gets a code only when an invite " +
+			"made it, so the reset gives that player its first password; a " +
+			"player that signs in with Steam or a custom token gets none. " +
+			"Finish with POST /v1/auth/password-reset/confirm.",
 		Tags:          []string{"Authentication"},
 		Security:      apiKeySecurity,
 		DefaultStatus: http.StatusAccepted,
@@ -156,7 +160,12 @@ func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, 
 					return false, qerr
 				}
 				// No credentials, locked, and inside-cooldown all stay silent.
-				if len(row.PasswordHash) == 0 {
+				// A player with no password gets a code only when an invite
+				// made it (kind generated and a user_ id): the address is then
+				// its only identity. An anonymous player (anon_ id) that a link
+				// invite gave an address keeps the profile of its device, and a
+				// Steam or custom-token player keeps its own credential.
+				if len(row.PasswordHash) == 0 && (row.IdentityKind != identityGenerated || !strings.HasPrefix(row.ExternalID, "user_")) {
 					return false, nil
 				}
 				if row.PasswordResetLockedUntil.Valid && verifycode.AccountLocked(row.PasswordResetLockedUntil.Time, now) {

@@ -3956,7 +3956,7 @@ paths:
         - Authentication
   /v1/auth/password-reset:
     post:
-      description: Emails a reset code when the address is the verified email of a player of the project. Always answers 202 — the response never reveals whether an account exists. Repeat requests inside a one-minute cooldown send nothing. Finish with POST /v1/auth/password-reset/confirm.
+      description: Emails a reset code when the address is the verified email of a player of the project. Always answers 202 — the response never reveals whether an account exists. Repeat requests inside a one-minute cooldown send nothing. A player with no password gets a code only when an invite made it, so the reset gives that player its first password; a player that signs in with Steam or a custom token gets none. Finish with POST /v1/auth/password-reset/confirm.
       operationId: requestPasswordReset
       requestBody:
         content:

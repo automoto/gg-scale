@@ -218,6 +218,108 @@ func TestPasswordReset_request_cooldown_sends_one_mail(t *testing.T) {
 		"a second request inside the cooldown must stay opaque and send nothing")
 }
 
+// An invite accept with no player for the address makes a player with no
+// password. Game sign-in needs a password, so the reset in the game is the
+// only way in for that player.
+func TestPasswordReset_should_give_a_first_password_to_a_player_that_an_invite_made(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-a")
+	adminID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+	srv, rec := newControlPanelAndPlayerServer(t, c)
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
+	invitePlayerAndAccept(t, srv.URL, rec, cookie, csrf, tenantID, projectID, "invited@example.com", "websitepass1")
+	var invitedID int64
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT id FROM project_players WHERE email = 'invited@example.com'`).Scan(&invitedID))
+	mailsBefore := len(rec.Sent)
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "key-a",
+		map[string]string{"email": "invited@example.com"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	require.Len(t, rec.Sent, mailsBefore+1, "the invited player must get a reset code")
+	code := extractVerifyToken(t, rec.Sent[mailsBefore].Body)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "key-a",
+		map[string]string{"email": "invited@example.com", "code": code, "new_password": "gamepassword1"})
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(body))
+	sess := loginPlayer(t, srv.URL, "key-a", "invited@example.com", "gamepassword1")
+
+	assert.Equal(t, invitedID, sess.PlayerID)
+}
+
+// seedPlayerWithAddress makes a player with a proven address and no
+// password. An empty kind leaves identity_kind NULL, as on a row from before
+// the column.
+func seedPlayerWithAddress(t *testing.T, c *cluster, tenantID, projectID int64, externalID, kind, email string) int64 {
+	t.Helper()
+	var kindArg any
+	if kind != "" {
+		kindArg = kind
+	}
+	var id int64
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind, email, email_verified_at)
+		 VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`,
+		tenantID, projectID, externalID, kindArg, email).Scan(&id))
+	return id
+}
+
+// A mailed code must not give a password to a player that another
+// credential opens: a Steam or custom-token player, or an anonymous player
+// that a link invite gave an address (the reset would end the sessions of the
+// device that plays it).
+func TestPasswordReset_should_mail_no_code_to_a_player_with_no_password_that_an_invite_did_not_make(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, rec := newFullStackServer(t, c)
+	tests := []struct {
+		name       string
+		externalID string
+		kind       string
+		customSeen bool
+	}{
+		{"steam player", "steam:76561198000000001", "steam", false},
+		{"custom-token player", "studio-player-7", "custom", false},
+		{"custom-token player with an id like an invite", "user_0123456789abcdef0123456789abcdef", "custom", false},
+		{"anonymous player with a linked address", "anon_0123456789abcdef0123456789abcdef", "generated", false},
+		{"custom-token player from before the kind column", "user_fedcba9876543210fedcba9876543210", "", true},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			email := fmt.Sprintf("player%d@example.com", i)
+			id := seedPlayerWithAddress(t, c, tenantID, projectID, tc.externalID, tc.kind, email)
+			if tc.customSeen {
+				_, err := c.bootstrapPool.Exec(context.Background(),
+					`INSERT INTO audit_log (tenant_id, actor_user_id, action, occurred_at)
+					 SELECT tenant_id, id, 'auth.custom_token', created_at FROM project_players WHERE id = $1`, id)
+				require.NoError(t, err)
+			}
+			mailsBefore := len(rec.Sent)
+
+			resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "pw",
+				map[string]string{"email": email})
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+			assert.Len(t, rec.Sent, mailsBefore)
+		})
+	}
+}
+
+// An invite made this player before the kind column, and the backfill has not
+// reached the row yet. Its history reads as generated, so it gets the code.
+func TestPasswordReset_should_give_a_first_password_to_an_invited_player_from_before_the_kind_column(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "pw")
+	srv, rec := newFullStackServer(t, c)
+	seedPlayerWithAddress(t, c, tenantID, projectID, "user_00112233445566778899aabbccddeeff", "", "old-invited@example.com")
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", "pw",
+		map[string]string{"email": "old-invited@example.com"})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	assert.Len(t, rec.Sent, 1)
+}
+
 // ── profile email change (verification-mail throttle) ───────────────────────
 
 // One signed-in player gets one code mail in a minute, for any address. Without
