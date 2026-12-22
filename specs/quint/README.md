@@ -548,6 +548,16 @@ Tests: `TestPasswordReset_should_give_a_first_password_to_a_player_that_an_invit
 `TestPasswordReset_should_give_a_first_password_to_an_invited_player_from_before_the_kind_column`,
 `TestPasswordReset_should_mail_no_code_to_a_player_with_no_password_that_an_invite_did_not_make`.
 
+The confirm checks the same rule (`resetAllowed`), so a code that is stored
+on a refused player sets no password and keeps its session epoch (a review
+finding). Before the confirm had this check, only the request kept that rule.
+No writer makes an allowed player refused while its code is live, and the
+state read locks the row until the confirm commits, so this check is a second
+guard. Tests:
+`TestPasswordResetConfirm_should_refuse_a_player_with_no_password_that_an_invite_did_not_make`
+(each refused player got 204 on the code before),
+`TestPasswordResetConfirm_should_give_a_first_password_to_an_invited_player_from_before_the_kind_column`.
+
 ## Design decisions that the models record
 
 - An established connection is never dropped to repair the count, so after a

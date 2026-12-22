@@ -135,6 +135,20 @@ func mintAndSendCode(ctx context.Context, d Deps, email, subject, bodyTmpl strin
 	return nil
 }
 
+// resetAllowed reports whether a reset code may set the password of the
+// player. A player with no password gets one only when an invite made it
+// (kind generated and a user_ id): the address is then its only identity. An
+// anonymous player (anon_ id) that a link invite gave an address keeps the
+// profile of its device, and a Steam or custom-token player keeps its own
+// credential. The request and the confirm both check it, so a stored code
+// never sets a password that the request refuses.
+func resetAllowed(row sqlcgen.GetPlayerPasswordResetStateRow) bool {
+	if len(row.PasswordHash) > 0 {
+		return true
+	}
+	return row.IdentityKind == identityGenerated && strings.HasPrefix(row.ExternalID, emailExternalIDPrefix)
+}
+
 func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, error) {
 	return func(ctx context.Context, in *resetRequestInput) (*struct{}, error) {
 		projectID, _, err := pinnedProject(ctx)
@@ -160,12 +174,7 @@ func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, 
 					return false, qerr
 				}
 				// No credentials, locked, and inside-cooldown all stay silent.
-				// A player with no password gets a code only when an invite
-				// made it (kind generated and a user_ id): the address is then
-				// its only identity. An anonymous player (anon_ id) that a link
-				// invite gave an address keeps the profile of its device, and a
-				// Steam or custom-token player keeps its own credential.
-				if len(row.PasswordHash) == 0 && (row.IdentityKind != identityGenerated || !strings.HasPrefix(row.ExternalID, "user_")) {
+				if !resetAllowed(row) {
 					return false, nil
 				}
 				if row.PasswordResetLockedUntil.Valid && verifycode.AccountLocked(row.PasswordResetLockedUntil.Time, now) {
@@ -219,6 +228,12 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 			})
 			if qerr != nil {
 				return qerr
+			}
+			// A player that the request refuses answers as an unknown address
+			// does, whatever code is stored on it. The read locks the row, so
+			// the rule still holds at the write below.
+			if !resetAllowed(row) {
+				return pgx.ErrNoRows
 			}
 			var cerr error
 			lockedAfterAttempt, badCode, cerr = checkCodeChallenge(ctx, d.EmailVerifySigningKey, challengeState{
