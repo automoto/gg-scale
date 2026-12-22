@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/automoto/gg-scale/internal/controlpanel"
 	"github.com/automoto/gg-scale/internal/mailer"
 )
 
@@ -605,7 +606,13 @@ func seedNoLinkPlayer(t *testing.T) noLinkPlayer {
 	secondProject := seedProjectWithAPIKey(t, c, tenantID, "second-game")
 	adminID := seedControlPanelUser(t, c, "admin@example.test", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
-	srv, rec := newControlPanelAndPlayerServer(t, c)
+	// The setup and the checks send more sign-ins than one source address
+	// may send at once. The tests are about the ban, not that limit.
+	srv, rec := newControlPanelAndPlayerServerWithLimiter(t, c, controlpanel.Config{
+		Mount:    true,
+		BaseURL:  "http://app.example.test",
+		MailFrom: "no-reply@example.test",
+	}, branchAllowAllLimiter{})
 	signupVerifiedPlayer(t, srv.URL, "first-game", rec, linkOwnerMail, linkOwnerPW)
 	second := signupVerifiedPlayer(t, srv.URL, "second-game", rec, linkOwnerMail, linkClientPW)
 	require.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "first-game", linkOwnerMail, linkOwnerPW))

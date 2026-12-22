@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
@@ -60,7 +61,10 @@ func registerAuthResetRoutes(api, codeMail huma.API, d Deps) {
 		Description: "Emails a reset code when the address is the verified email of a " +
 			"player of the project. Always answers 202 — the response never reveals whether an " +
 			"account exists. Repeat requests inside a one-minute cooldown send " +
-			"nothing. Finish with POST /v1/auth/password-reset/confirm.",
+			"nothing. A player with no password gets a code only when an invite " +
+			"made it, so the reset gives that player its first password; a " +
+			"player that signs in with Steam or a custom token gets none. " +
+			"Finish with POST /v1/auth/password-reset/confirm.",
 		Tags:          []string{"Authentication"},
 		Security:      apiKeySecurity,
 		DefaultStatus: http.StatusAccepted,
@@ -131,6 +135,20 @@ func mintAndSendCode(ctx context.Context, d Deps, email, subject, bodyTmpl strin
 	return nil
 }
 
+// resetAllowed reports whether a reset code may set the password of the
+// player. A player with no password gets one only when an invite made it
+// (kind generated and a user_ id): the address is then its only identity. An
+// anonymous player (anon_ id) that a link invite gave an address keeps the
+// profile of its device, and a Steam or custom-token player keeps its own
+// credential. The request and the confirm both check it, so a stored code
+// never sets a password that the request refuses.
+func resetAllowed(row sqlcgen.GetPlayerPasswordResetStateRow) bool {
+	if len(row.PasswordHash) > 0 {
+		return true
+	}
+	return row.IdentityKind == identityGenerated && strings.HasPrefix(row.ExternalID, emailExternalIDPrefix)
+}
+
 func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, error) {
 	return func(ctx context.Context, in *resetRequestInput) (*struct{}, error) {
 		projectID, _, err := pinnedProject(ctx)
@@ -156,7 +174,7 @@ func resetRequest(d Deps) func(context.Context, *resetRequestInput) (*struct{}, 
 					return false, qerr
 				}
 				// No credentials, locked, and inside-cooldown all stay silent.
-				if len(row.PasswordHash) == 0 {
+				if !resetAllowed(row) {
 					return false, nil
 				}
 				if row.PasswordResetLockedUntil.Valid && verifycode.AccountLocked(row.PasswordResetLockedUntil.Time, now) {
@@ -210,6 +228,12 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 			})
 			if qerr != nil {
 				return qerr
+			}
+			// A player that the request refuses answers as an unknown address
+			// does, whatever code is stored on it. The read locks the row, so
+			// the rule still holds at the write below.
+			if !resetAllowed(row) {
+				return pgx.ErrNoRows
 			}
 			var cerr error
 			lockedAfterAttempt, badCode, cerr = checkCodeChallenge(ctx, d.EmailVerifySigningKey, challengeState{

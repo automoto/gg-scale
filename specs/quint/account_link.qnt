@@ -17,7 +17,8 @@
 // internal/players/account.go (accountSignup, accountLogin, accountVerify,
 // confirmAccountCode), internal/players/account_password_reset.go
 // (accountResetPassword), internal/jobs/password_reset.go
-// (sendPlayerAccountPasswordReset),
+// (sendPlayerAccountPasswordReset), internal/httpapi/auth_password_reset.go
+// (resetRequest and resetConfirm, for a player with no password),
 // internal/projectadmin/players.go (PlayerInviter.Invite),
 // internal/controlpanel/players.go (playerToggleBanHandler), and
 // internal/db/queries/player_accounts.sql, player_bans.sql,
@@ -206,6 +207,13 @@ module account_link {
   // The accept of an invite runs the same statement with the password of its
   // form.
   const CLAIM_HAS_NO_PASSWORD: bool
+  // The reset in a game gives a first password to a player with no password
+  // that an invite made. Before, the reset mailed no code to a player with no
+  // password, so no sign-in of a game opened the player that an invite made.
+  // The model gives the reset to each player with the address and no
+  // password. The code also requires the kind generated and a user_ id, so
+  // the model has more runs than the code, not fewer.
+  const RESET_GIVES_FIRST_PASSWORD: bool
 
   // Who typed a password, and which request inserted an account row. 1 and
   // 2: the client of that game (a password), the verify of that game (a row).
@@ -304,6 +312,9 @@ module account_link {
     acceptDroppedPassword: bool,
     // The ban read of a verify (attachBanCheck) refused the verify.
     banRefusedVerify: bool,
+    // A sign-in with the address and a password opened a player that an
+    // invite gave the address.
+    invitedLogin: bool,
   }
 
   pure val noAccount: Account = { state: "none", madeBy: NOBODY, pw: NOBODY }
@@ -380,7 +391,7 @@ module account_link {
     tokens' = GAMES.mapBy(_ => NO_TOKEN),
     seen' = {
       loginWhileBanned: false, banRefusedLogin: false, banRefusedAccept: false, webEnd: "none",
-      acceptDroppedPassword: false, banRefusedVerify: false,
+      acceptDroppedPassword: false, banRefusedVerify: false, invitedLogin: false,
     },
     web' = "idle",
   }
@@ -460,8 +471,28 @@ module account_link {
         ...seen,
         loginWhileBanned: seen.loginWhileBanned or (not(refused) and rows.banned and p.email == "a"),
         banRefusedLogin: seen.banRefusedLogin or refused,
+        invitedLogin: seen.invitedLogin or (not(refused) and p.proofBy == "invite"),
       },
       rows' = rows, locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, web' = web,
+    }
+  }
+
+  // resetRequest and resetConfirm for a player with no password
+  // (RESET_GIVES_FIRST_PASSWORD). The code goes to the proven address, and
+  // the person types the new password in the game, so the client of the game
+  // holds it. The confirm bumps the epoch, so each session of the player
+  // ends. GetPlayerPasswordResetState locks the row. The reset of a player
+  // that has a password is older than this rule and is not in the model.
+  action gameReset(g: int): bool = {
+    val p = rows.players.get(g)
+    all {
+      RESET_GIVES_FIRST_PASSWORD,
+      p.exists,
+      p.email == "a",
+      p.pw == NOBODY,
+      lockOf(g) == NO_TX,
+      rows' = { ...rows, players: rows.players.set(g, { ...p, pw: g, epoch: p.epoch + 1 }) },
+      locks' = locks, verifies' = verifies, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
     }
   }
 
@@ -1055,7 +1086,7 @@ module account_link {
     {
       nondet g = GAMES.oneOf()
       any {
-        mint(g), anonymous(g), login(g),
+        mint(g), anonymous(g), login(g), gameReset(g),
         verifyCredentials(g), verifyDelete(g), verifyWrite(g),
         attachReadLink(g), attachReadPassword(g), attachClaim(g), attachFind(g), attachBind(g),
         attachBanCheck(g), attachLinkedBanCheck(g), verifyCommit(g), verifyAbort(g),
@@ -1236,6 +1267,14 @@ module account_link {
   val verifiedAccountHasAPassword =
     rows.account.state == "verified" implies rows.account.pw != NOBODY
 
+  // A sign-in with the address and a password opens a player that an invite
+  // gave the address. It holds in account_link_before_reset: such a player
+  // has no password, and the reset of the code before mailed it no code, so
+  // no sign-in of a game opened it. It is false on purpose in the code as
+  // built (RESET_GIVES_FIRST_PASSWORD): the reset gives the first password,
+  // and the person signs in with it.
+  val invitedPlayerNeverSignsIn = not(seen.invitedLogin)
+
   // Not properties. A violation shows that the model can reach the state.
 
   // A link occurs.
@@ -1316,7 +1355,8 @@ module account_link_current {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(2),
     MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
-    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true,
+    RESET_GIVES_FIRST_PASSWORD = true
   ).*
 }
 
@@ -1328,7 +1368,8 @@ module account_link_current_verify {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = false, BANS = false, OLD_PLAYER_GAMES = Set(2),
     MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
-    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true,
+    RESET_GIVES_FIRST_PASSWORD = true
   ).*
 }
 
@@ -1338,7 +1379,8 @@ module account_link_current_invite {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(),
     MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
-    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true,
+    RESET_GIVES_FIRST_PASSWORD = true
   ).*
 }
 
@@ -1349,7 +1391,8 @@ module account_link_current_ban {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
     MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
-    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true,
+    RESET_GIVES_FIRST_PASSWORD = true
   ).*
 }
 
@@ -1361,7 +1404,8 @@ module account_link_before {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(2),
     MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = false, BAN_FOLLOWS_ADDRESS = false,
-    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false,
+    RESET_GIVES_FIRST_PASSWORD = false
   ).*
 }
 
@@ -1369,7 +1413,8 @@ module account_link_before_verify {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = false, BANS = false, OLD_PLAYER_GAMES = Set(2),
     MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = false, BAN_FOLLOWS_ADDRESS = false,
-    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false,
+    RESET_GIVES_FIRST_PASSWORD = false
   ).*
 }
 
@@ -1377,7 +1422,8 @@ module account_link_before_invite {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(),
     MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = false, BAN_FOLLOWS_ADDRESS = false,
-    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false,
+    RESET_GIVES_FIRST_PASSWORD = false
   ).*
 }
 
@@ -1385,7 +1431,8 @@ module account_link_before_ban {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
     MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = false, BAN_FOLLOWS_ADDRESS = false,
-    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false,
+    RESET_GIVES_FIRST_PASSWORD = false
   ).*
 }
 
@@ -1397,7 +1444,8 @@ module account_link_old_ban {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
     MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = false,
-    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = false,
+    RESET_GIVES_FIRST_PASSWORD = false
   ).*
 }
 
@@ -1408,7 +1456,8 @@ module account_link_no_ban_lock {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
     MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
-    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = true
+    BAN_LOCKS_ACCOUNT = false, CLAIM_HAS_NO_PASSWORD = true,
+    RESET_GIVES_FIRST_PASSWORD = true
   ).*
 }
 
@@ -1419,7 +1468,8 @@ module account_link_no_ban_address {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = false, INVITES = true, BANS = true, OLD_PLAYER_GAMES = Set(),
     MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = false,
-    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true,
+    RESET_GIVES_FIRST_PASSWORD = true
   ).*
 }
 
@@ -1434,6 +1484,21 @@ module account_link_mark_guard {
   import account_link(
     GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(2),
     MARK_HAS_GUARD = false, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
-    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true,
+    RESET_GIVES_FIRST_PASSWORD = true
+  ).*
+}
+
+// The code as built before the reset in a game gave a first password: it
+// differs from account_link_current_invite only in
+// RESET_GIVES_FIRST_PASSWORD = false. A player that an invite made has no
+// password, and no sign-in of a game opens it. The game clients, the player
+// website and the invites.
+module account_link_before_reset {
+  import account_link(
+    GAMES = Set(1, 2), WEBSITE = true, INVITES = true, BANS = false, OLD_PLAYER_GAMES = Set(),
+    MARK_HAS_GUARD = true, LINK_ONLY_NEW_ACCOUNT = true, BAN_FOLLOWS_ADDRESS = true,
+    BAN_LOCKS_ACCOUNT = true, CLAIM_HAS_NO_PASSWORD = true,
+    RESET_GIVES_FIRST_PASSWORD = false
   ).*
 }
