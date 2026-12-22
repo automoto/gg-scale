@@ -350,13 +350,14 @@ func TestChangePassword_full_flow(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, loginStatus(t, srv.URL, "pw", "change@example.com", "oldpassword"))
 	assert.Equal(t, http.StatusOK, loginStatus(t, srv.URL, "pw", "change@example.com", "newpassword"))
 
-	// Refresh tokens are revoked; the current access token survives its TTL.
+	// Every session of the player ends, as after a password reset: the
+	// refresh token and the access token of the caller too.
 	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/refresh", "pw",
 		map[string]string{"refresh_token": sess.RefreshToken})
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	resp, _ = authedReq(t, http.MethodGet, srv.URL+"/v1/profile", "pw", sess.AccessToken, nil)
-	assert.Equal(t, http.StatusOK, resp.StatusCode,
-		"change-password must not kill the caller's live access token")
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode,
+		"after change-password, an access token from before it still works")
 }
 
 // A reset that commits between the compare and the write of change-password

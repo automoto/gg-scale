@@ -225,13 +225,20 @@ module player_sessions {
     }
   }
 
-  // authLogout, RevokeSessionByRefreshHash. 0 rows also returns success.
+  // authLogout, RevokeSessionByRefreshHash: UPDATE ... WHERE revoked_at IS
+  // NULL. It waits for a row lock. When it changes 0 rows,
+  // GetSessionByRefreshHash reads the session (a session from an older
+  // generation reads as unknown), and endSessionsOnTokenReuse gives a token
+  // that rotation revoked the reuse response of refresh. Each path returns
+  // success. With LOGOUT_OF_ROTATED_IS_REUSE = false, 0 rows returns success
+  // and changes nothing.
   action logout(c: int, sid: int): bool = {
     val s = sessions.get(sid)
+    val reuse = LOGOUT_OF_ROTATED_IS_REUSE and s.state == Rotated and (s.gen == NO_GEN or s.gen == player.gen)
     all {
       txs.get(c).pc == "idle",
       not(locked.contains(sid)),
-      if (s.state == Rotated and LOGOUT_OF_ROTATED_IS_REUSE)
+      if (reuse)
         startRevoke(c, player.pwd, true, s.family)
       else all {
         sessions' = if (s.state == Live) sessions.set(sid, { ...s, state: LoggedOut }) else sessions,
@@ -300,15 +307,22 @@ module player_sessions_no_generation {
   ).*
 }
 
-// The Go code as it is.
-module player_sessions_current {
+// The code before a logout with a rotated token ended the other sessions.
+module player_sessions_logout_before {
   import player_sessions(
     CHECK_GENERATION = true, CHANGE_PASSWORD_BUMPS_EPOCH = false, LOGOUT_OF_ROTATED_IS_REUSE = false
   ).*
 }
 
-// The Go code with the two proposed changes.
-module player_sessions_fixed {
+// The code before change-password bumped the epoch.
+module player_sessions_password_change_before {
+  import player_sessions(
+    CHECK_GENERATION = true, CHANGE_PASSWORD_BUMPS_EPOCH = false, LOGOUT_OF_ROTATED_IS_REUSE = true
+  ).*
+}
+
+// The Go code as it is.
+module player_sessions_current {
   import player_sessions(
     CHECK_GENERATION = true, CHANGE_PASSWORD_BUMPS_EPOCH = true, LOGOUT_OF_ROTATED_IS_REUSE = true
   ).*

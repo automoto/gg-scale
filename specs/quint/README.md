@@ -18,6 +18,8 @@ is a small model to start from.
 | `player_sessions.qnt` | `internal/httpapi/auth.go`, `auth_account.go`, `auth_password_reset.go`, `internal/db/queries/auth.sql` | Login, refresh-token rotation, logout and the paths that revoke every session, as interleaved READ COMMITTED transactions. |
 | `matchmaker.qnt` | `internal/matchmaker/worker.go`, `pgqueue.go`, `internal/db/queries/matchmaker.sql`, `internal/jobs/matchmaker_gc.go`, `matchmaker_resolutions.go` | Two workers claim tickets, start a server and commit a match, with cancel, the claim sweeper, crashes and the two cleanup jobs. |
 | `credential_budget.qnt` | `internal/tenant/middleware.go`, `cache.go`, `internal/ratelimit/badkey.go`, `internal/httpapi/realtime_ticket.go` | The budget of one source address for API keys and realtime tickets that do not exist, with requests at the same time. |
+| `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
+| `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
 
 ## Run
 
@@ -37,8 +39,10 @@ Node.js and no Java.
 Each line of `check.sh` has an expected result. `ok` means that TLC visited
 every reachable state of the model and the invariants hold. `violation` means
 that TLC must find a counterexample: these lines record the open findings
-below. When a finding is fixed in Go, change the constant of the `_current`
-module and change the line to `ok`.
+below, the design decisions, the code before each fix, and the states that a
+model must reach. When a finding is fixed in Go, change the constant of the
+`_current` module and change the line to `ok`. Keep the code before the fix
+as a module with the constant off, with its `violation` line.
 
 To see a counterexample:
 
@@ -54,9 +58,11 @@ full state after each step.
 ## Findings
 
 Each finding has a test in Go that replays the counterexample against the
-real code. The tests fail today, so they are skipped with a `known gap`
-message. This is the same convention as the skipped tests for the open email
-takeover paths.
+real code. The tests of the open findings fail today, so they are skipped
+with a `known gap` message. This is the same convention as the skipped tests
+for the open email takeover paths. A fixed finding keeps its number and says
+how it was fixed. Its test runs, and a module with the constant of the fix
+off keeps the code before the fix.
 
 ### 1. A lost `Sync` response leaves the local allocation above the store row
 
@@ -105,21 +111,25 @@ did not return, call `Sync` with `Requested: 0` and take its result. The
 `partial` label of `ggscale_connection_cap_grant_sync_total` already counts
 this case.
 
-### 3. Logout with a rotated refresh token leaves the successor token live
+### 3. Fixed: logout with a rotated refresh token left the successor token live
 
 `RevokeSessionByRefreshHash` matches only a row with `revoked_at IS NULL`. For
-a token that rotation already revoked it changes 0 rows, and `authLogout`
-answers 204. The successor token stays usable. Refresh treats the same token
-as theft and revokes every session; logout does not. If a thief rotates a
-stolen token and the owner then logs out, the owner gets a success answer and
-the thief keeps a live session.
+a token that rotation already revoked it changed 0 rows, and `authLogout`
+answered 204. The successor token stayed usable. Refresh treats the same token
+as theft and revokes every session; logout did not. If a thief rotated a
+stolen token and the owner then logged out, the owner got a success answer and
+the thief kept a live session.
+
+Fix (`LOGOUT_OF_ROTATED_IS_REUSE`): when the revoke changes 0 rows,
+`authLogout` reads the session. For a token with `revoked_reason = 'rotated'`
+it runs `endSessionsOnTokenReuse`, the reuse path of refresh
+(`RevokeActivePlayerSessions` and the epoch bump). The answer is 204 for each
+state of the token. `player_sessions_logout_before` is the code before the
+fix.
 
 Test: `TestAuthLogout_should_end_the_session_when_the_token_was_rotated`
-(integration): the successor token still refreshes with 200.
-
-Proposed fix (`LOGOUT_OF_ROTATED_IS_REUSE`): when logout gets a token with
-`revoked_reason = 'rotated'`, run the reuse path of refresh
-(`RevokeActivePlayerSessions` and the epoch bump).
+(integration) runs. Before the fix, the successor token still refreshed with
+200.
 
 ### 4. A lost commit response makes the worker deallocate a live match server
 
@@ -170,16 +180,158 @@ same check and charge, on the same bucket (`TICKET_HAS_GATE`).
 `credential_budget_open_tickets` is the code before. Test:
 `TestRealtimeTicket_should_limit_the_lookups_for_unknown_tickets_from_one_address`.
 
+### 6. Fixed: a session alone could turn on two-factor sign-in
+
+The session was the only check of setup and confirm. A person who had the
+session of an account (a stolen cookie) and did not know the password could:
+
+- start a setup and see the new secret, or send a wrong code to confirm and
+  see the pending secret of the owner again (status 422);
+- turn on two-factor sign-in with a secret that the owner does not have, and
+  see the new backup codes. The owner could then not sign in, and no step of
+  the model gives the access back (`lostAccessStaysLost`);
+- turn on two-factor sign-in for an account with no password, and turn it off
+  again, because disable has no password check for such an account;
+- send codes to confirm until one is correct (`GUESS`). Confirm counts no
+  wrong codes, and a pending secret has no end time.
+
+Fix (`SETUP_NEEDS_PASSWORD`): `setupPasswordConfirmed` and
+`accountSetupPasswordConfirmed` check the current password before setup, and
+in confirm before the read of the row. An account with no password must set
+one first. `two_factor_setup_before`, `two_factor_setup_no_password_before`,
+`two_factor_setup_no_password_thief_before` and
+`two_factor_setup_guess_before` are the code before the fix.
+
+Tests, for the control panel (`TestControlPanelTwoFactorSetup_...`) and the
+player website (`TestPlayerAccountTwoFactorSetup_...`):
+`should_show_no_secret_when_setup_has_a_session_and_no_password`,
+`should_show_no_secret_when_a_wrong_code_has_a_session_and_no_password`,
+`should_stay_off_when_setup_and_confirm_have_a_session_and_no_password`,
+`should_stay_off_when_the_account_has_no_password` and
+`should_stay_off_when_a_guessed_code_has_a_session_and_no_password`. Each
+failed on the code before the fix.
+
+### 7. Fixed: confirm turned on a secret that it did not check
+
+Confirm read the pending secret, compared the code with it, and then turned
+on the row with no condition on the secret. A second setup between the read
+and the write replaced the secret, and confirm turned on a secret that no
+code was compared with. The owner alone can do this with two browser tabs.
+Two-factor sign-in was then on with a secret that the owner possibly did not
+add to an authenticator.
+
+Fix (`CONFIRM_NAMES_SECRET`): `ConfirmControlPanelTOTP` and
+`ConfirmPlayerAccountTOTP` have `secret_enc` = the secret that confirm read
+in their `WHERE` clause. When the row has a different secret, nothing is
+turned on, and the response is a redirect. `two_factor_setup_owner_only_before`
+is the code before the fix.
+
+Tests: `TestControlPanelTwoFactorSetup_should_turn_on_only_the_secret_that_the_confirm_checked`,
+`TestPlayerAccountTwoFactorSetup_should_turn_on_only_the_secret_that_the_confirm_checked`.
+
+### 8. Fixed: a request at the end of a lock cleared a newer count
+
+Each request that read a lock that had ended reset the count with an
+`UPDATE` that had no condition. A request that read the row at the end of a
+lock and wrote later cleared the attempts and the new lock that other
+requests made in the meantime. With two requests open at the end of a lock,
+10 wrong codes were compared in one lock period, and with three requests 15
+(`worstCaseAtMost` holds and `worstCaseNotReached` fails in
+`two_factor_lock_two_requests_before` and
+`two_factor_lock_three_requests_before`).
+
+Fix (`CLEAR_ONLY_ENDED_LOCK`): `Verify` calls `ClearEndedLock` with the time
+of the request. `ClearEndedControlPanelTOTPLock` and
+`ClearEndedPlayerAccountTOTPLock` have `locked_until <= now` in their `WHERE`
+clause, so only the first request that read an ended lock clears it.
+`two_factor_lock_before` is the code before the fix.
+
+Tests: `TestControlPanelTwoFactorLock_should_compare_five_wrong_codes_at_most_when_a_request_is_open_at_the_end_of_a_lock`,
+`TestPlayerAccountTwoFactorLock_should_compare_five_wrong_codes_at_most_when_a_request_is_open_at_the_end_of_a_lock`.
+
+### 9. Fixed: a used code cleared the count of wrong codes
+
+A valid code that was used before gives back the attempt that its request
+took, so that a retry of the owner does not cause a lock. This used
+`ResetAttempts`, which cleared the full count. A person with the password
+and a used code could send wrong codes with no lock: four wrong codes, the
+used code, four wrong codes, and so on.
+
+Fix (`RELEASE_OWN_ATTEMPT`): `ReleaseAttempt` (`ReleaseControlPanelTOTPAttempt`,
+`ReleasePlayerAccountTOTPAttempt`) subtracts one attempt, and clears the lock
+only when the count is at the maximum. `two_factor_lock_replay_before` is the
+code before the fix. The fix holds for one request at a time. Finding 10 is
+an order with two requests.
+
+Tests: `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent`,
+`TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_a_used_code_is_sent`.
+
+### 10. A used code can give back the attempt of a later wrong code
+
+`ReleaseAttempt` subtracts one attempt from the count that is in the row when
+it runs. That is not always the attempt of its own request. TLC finds this
+order in 11 steps (`releaseKeepsWrongCodes` fails in
+`two_factor_lock_replay_two`):
+
+1. The owner sends a correct code. Its request reserves an attempt and sets
+   the used step.
+2. A second request sends the same code and reserves an attempt. The count
+   is 2.
+3. The request of the owner calls `ResetAttempts`. The count is 0.
+4. A wrong code reserves an attempt and is compared. The count is 1.
+5. The second request finds the step used (0 rows) and calls
+   `ReleaseAttempt`. The count is 0, after one wrong code.
+
+Each step is a separate statement in its own transaction, so the real code
+can do this order. The tests stop the used code before its release. In that
+time the owner signs in with the next code, and the person sends wrong codes
+until the lock. When the release runs at the maximum, it also clears that
+lock. The server then compares 6 wrong codes after the sign-in of the owner.
+
+Effect: when a correct code of the owner arrives while used codes are
+between their reserve and their release, a person with the password gets one
+more wrong code for each of those used codes. That time is a few
+milliseconds. The used code can come from the person, who then must have a
+code that the owner used, or from a second send of the owner, for example a
+double click. A correct code clears the count on purpose (see the design
+decisions), so this adds to the 5 wrong codes that each correct code of the
+owner gives.
+
+Tests (skipped): `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_the_owner_signs_in_while_a_used_code_is_open`,
+`TestPlayerAccountTwoFactorLock_should_keep_the_count_of_wrong_codes_when_the_owner_signs_in_while_a_used_code_is_open`.
+
+No fix is modelled yet.
+
+### 11. Fixed: change-password left the access tokens of the player valid
+
+Change-password revoked the refresh tokens but did not bump
+`session_epoch`. Each access token from before the change stayed valid until
+it expired (15 minutes), and an open realtime connection stayed open with no
+time limit, because the connection sweep closes a connection only when the
+epoch changes. A person who changed the password after a token was stolen
+did not end the session of the thief. Password reset and reuse detection
+bump the epoch.
+
+Fix (`CHANGE_PASSWORD_BUMPS_EPOCH`): `UpdatePlayerPassword` bumps
+`session_epoch` in the same statement as the new password, and
+`changePassword` sends the epoch notice in the same transaction and drops
+the cached epoch after the commit. Every access token of the player stops at
+once, also the token of the caller, and the sweep closes open connections.
+`player_sessions_password_change_before` is the code before the fix.
+
+Test: `TestChangePassword_full_flow` (integration). Before the fix, the
+access token of the caller still answered 200 after the change.
+
 ## Design decisions that the models record
 
-- `revokeAllEndsOlderAccessTokens` fails for `player_sessions_current`.
-  Change-password revokes refresh tokens but does not bump `session_epoch`,
-  so each access token from before the change stays valid for up to 15
-  minutes. `TestChangePassword_full_flow` requires this for the token of the
-  caller. Password reset and reuse detection do bump the epoch.
 - An established connection is never dropped to repair the count, so after a
   store outage the region can be above the ceiling. `noFaultNoOverAdmission`
   therefore claims the ceiling only while no store call has failed.
+- `lockPeriodKeepsBudget` fails for `two_factor_lock_strict`. A correct code
+  clears the count of wrong codes (`ResetAttempts` in `verifyTOTP` and
+  `consumeBackup`), so each sign-in of the owner gives a person who guesses
+  five more wrong codes. `Verify` does this on purpose: only wrong codes
+  count toward the lock.
 
 ## What the models confirm
 
@@ -192,7 +344,9 @@ and finds no violation of these properties in the current code:
   are bounded.
 - Sessions: after a revoke-all commits, no session from before it can refresh,
   for every interleaving of login, refresh and the revoke. Rotation keeps at
-  most one usable token for each login.
+  most one usable token for each login. After a logout returns success, no
+  refresh token of that login can refresh, also when the token was rotated
+  (finding 3).
   `player_sessions_no_generation` is the code before sessions stored
   `session_generation`: TLC finds that race in 6 steps.
 - Matchmaker: a match commits for its whole group or not at all; a matched
@@ -204,6 +358,19 @@ and finds no violation of these properties in the current code:
   most the budget of lookups and its refill, for API keys and realtime tickets
   together; the bucket never goes below zero; a valid key is not refused when
   its address sent no unknown credential.
+- Two-factor lock: with up to three requests at the same time, also at the
+  end of a lock, no more than five wrong codes are compared in one lock
+  period (finding 8). With one request at a time, a code that was used
+  before gives back only the attempt of its own request (finding 9). The count
+  never goes above the maximum, and a count at the maximum has a lock. A
+  correct code that has no other request at the same time gets through when
+  no lock runs.
+- Two-factor setup: a person who has only the session sees no secret and no
+  backup codes, and cannot turn two-factor sign-in on or off, also with a
+  correct guess of the code. An account with no password cannot turn it on
+  before it has a password. Confirm turns on only the secret that it checked.
+  While two-factor sign-in is on, the owner can sign in. The owner can turn
+  it on and off (findings 6 and 7).
 
 ## Limits
 
@@ -211,6 +378,9 @@ and finds no violation of these properties in the current code:
   small bounds (two processes, a ceiling of 4, three tickets). It does not
   prove the Go code. The replay tests are the link between the two.
 - Each model lists at its top what it leaves out.
+- With two requests and a code that was used before,
+  `two_factor_lock_replay_two` checks only `releaseKeepsWrongCodes`, not
+  `lockPeriodKeepsBudget`. The comment of the module says why.
 - When you change a function that a model names, change the model in the same
   pull request.
 - `quint run` (random simulation) found only the shortest counterexample.
