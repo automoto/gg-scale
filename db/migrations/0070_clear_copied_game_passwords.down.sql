@@ -1,0 +1,2 @@
+-- No-op: the cleared passwords cannot come back, and the previous release
+-- works with a player account that has no password.

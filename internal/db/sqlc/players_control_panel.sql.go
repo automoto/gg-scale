@@ -58,12 +58,30 @@ SELECT
     a.remote_addr_ip_public,
     a.remote_addr_dns,
     a.remote_addr_iroh,
-    (b.id IS NOT NULL)::boolean AS tenant_banned
+    -- The player account of the proven address of the player, when it is not
+    -- the link. A code typed in a game never links a player to an account
+    -- that exists, so the two can differ. A ban from the page of this player
+    -- is for both.
+    (
+        SELECT va.id
+        FROM player_accounts va
+        WHERE va.email = u.email
+          AND va.email_verified_at IS NOT NULL
+          AND u.email_verified_at IS NOT NULL
+          AND va.id IS DISTINCT FROM u.player_account_id
+    ) AS address_account_id,
+    -- The same rule as IsPlayerBannedByTenant: the link, or the proven address.
+    (EXISTS (
+        SELECT 1
+        FROM tenant_player_bans b
+        JOIN player_accounts ba ON ba.id = b.player_account_id
+        WHERE b.tenant_id = p.tenant_id
+          AND (ba.id = u.player_account_id
+               OR (ba.email = u.email AND ba.email_verified_at IS NOT NULL AND u.email_verified_at IS NOT NULL))
+    ))::boolean AS tenant_banned
 FROM project_players u
 JOIN projects p ON p.id = u.project_id
 LEFT JOIN player_accounts a ON a.id = u.player_account_id
-LEFT JOIN tenant_player_bans b
-       ON b.player_account_id = u.player_account_id AND b.tenant_id = p.tenant_id
 WHERE p.tenant_id = $1
   AND u.project_id = $2
   AND u.id = $3
@@ -92,6 +110,7 @@ type GetPlayerForProjectRow struct {
 	RemoteAddrIpPublic     *string
 	RemoteAddrDns          *string
 	RemoteAddrIroh         *string
+	AddressAccountID       pgtype.UUID
 	TenantBanned           bool
 }
 
@@ -118,6 +137,7 @@ func (q *Queries) GetPlayerForProject(ctx context.Context, arg GetPlayerForProje
 		&i.RemoteAddrIpPublic,
 		&i.RemoteAddrDns,
 		&i.RemoteAddrIroh,
+		&i.AddressAccountID,
 		&i.TenantBanned,
 	)
 	return i, err

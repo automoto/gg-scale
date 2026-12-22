@@ -69,6 +69,19 @@ func TestProfile_display_name_requires_linked_account(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(body))
 }
 
+// The refusal has the text of the friend routes, which names the two ways to
+// get the account link.
+func TestProfile_display_name_refusal_should_name_the_ways_to_get_a_link(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 2, "dn")
+	srv := newServerForCluster(t, c)
+	tok, _ := anonymousLoginWithID(t, srv.URL, "dn")
+
+	_, body := patchDisplayName(t, srv.URL, "dn", tok, "Ghost")
+
+	assert.Contains(t, string(body), noAccountLinkText)
+}
+
 func TestProfile_display_name_invalid_values_rejected(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 2, "dn")

@@ -157,7 +157,7 @@ type AccountSignupView struct {
 templ AccountSignupPage(vm AccountSignupView) {
 	@playerAuthLayout("Sign up") {
 		<h1>Create your GG Scale account</h1>
-		<p class="subtitle">We'll send a 6-digit code to verify your email.</p>
+		<p class="subtitle">We'll send an 8-digit code to verify your email.</p>
 		if vm.Error != "" {
 			<p role="alert">{ vm.Error }</p>
 		}
@@ -198,7 +198,7 @@ type AccountVerifyView struct {
 templ AccountVerifyPage(vm AccountVerifyView) {
 	@playerAuthLayout("Verify email") {
 		<h1>Verify your email</h1>
-		<p class="subtitle">We sent a 6-digit code to <!--email_off-->
+		<p class="subtitle">We sent an 8-digit code to <!--email_off-->
 <code>{ vm.Email }</code><!--/email_off-->
 .</p>
 		if vm.Error != "" {
@@ -208,7 +208,7 @@ templ AccountVerifyPage(vm AccountVerifyView) {
 			<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 			<label>
 				Verification code
-				<input name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus/>
+				<input name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required autofocus/>
 			</label>
 			<button type="submit">Verify</button>
 		</form>
@@ -298,6 +298,7 @@ templ AccountTwoFactorPage(vm AccountTwoFactorView) {
 					</form>
 				} else {
 					<p>{ msgSetPasswordFirst }</p>
+					<p><a href={ templ.URL("/v1/players/account/forgot-password") }>Set a password</a></p>
 				}
 			</section>
 		} else {

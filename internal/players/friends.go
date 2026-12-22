@@ -69,7 +69,8 @@ func (h *Handler) friendsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadFriendGroup returns the "other" account in each edge of the given status
-// (accepted/blocked), enriched with email + display name.
+// (accepted/blocked), enriched with display name. Only an accepted friend
+// also gets the email.
 func (h *Handler) loadFriendGroup(ctx context.Context, tx pgx.Tx, me uuid.UUID, status string) ([]FriendRow, error) {
 	q := sqlcgen.New(tx)
 	mePg := toPgUUID(me)
@@ -79,7 +80,7 @@ func (h *Handler) loadFriendGroup(ctx context.Context, tx pgx.Tx, me uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	return h.enrichEdges(ctx, tx, mePg, rows)
+	return h.enrichEdges(ctx, tx, mePg, rows, status == "accepted")
 }
 
 func (h *Handler) loadIncomingPending(ctx context.Context, tx pgx.Tx, me uuid.UUID) ([]FriendRow, error) {
@@ -98,7 +99,7 @@ func (h *Handler) loadIncomingPending(ctx context.Context, tx pgx.Tx, me uuid.UU
 			incoming = append(incoming, row)
 		}
 	}
-	return h.enrichEdges(ctx, tx, mePg, incoming)
+	return h.enrichEdges(ctx, tx, mePg, incoming, true)
 }
 
 func (h *Handler) loadOutgoingPending(ctx context.Context, tx pgx.Tx, me uuid.UUID) ([]FriendRow, error) {
@@ -116,10 +117,14 @@ func (h *Handler) loadOutgoingPending(ctx context.Context, tx pgx.Tx, me uuid.UU
 			outgoing = append(outgoing, row)
 		}
 	}
-	return h.enrichEdges(ctx, tx, mePg, outgoing)
+	return h.enrichEdges(ctx, tx, mePg, outgoing, false)
 }
 
-func (h *Handler) enrichEdges(ctx context.Context, tx pgx.Tx, me pgtype.UUID, rows []sqlcgen.FriendEdge) ([]FriendRow, error) {
+// enrichEdges adds the display name of the other account in each edge, and
+// its email when withEmail is set. A game client can send a friend request or
+// a block to any player of its game, so only an accepted friend and an
+// incoming request may carry the email.
+func (h *Handler) enrichEdges(ctx context.Context, tx pgx.Tx, me pgtype.UUID, rows []sqlcgen.FriendEdge, withEmail bool) ([]FriendRow, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -144,7 +149,9 @@ func (h *Handler) enrichEdges(ctx context.Context, tx pgx.Tx, me pgtype.UUID, ro
 	for i := range rows {
 		fr := FriendRow{AccountID: uuid.UUID(others[i].Bytes).String()}
 		if ir, ok := idMap[others[i]]; ok {
-			fr.Email = ir.Email
+			if withEmail {
+				fr.Email = ir.Email
+			}
 			if ir.DisplayName != nil {
 				fr.DisplayName = *ir.DisplayName
 			}

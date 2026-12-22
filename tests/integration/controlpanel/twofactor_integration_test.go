@@ -292,14 +292,16 @@ func TestControlPanelTwoFactor_fullFlow(t *testing.T) {
 
 		salt, err := verifycode.NewSalt()
 		require.NoError(t, err)
+		code, err := verifycode.GenerateCode()
+		require.NoError(t, err)
 		_, err = raw.Exec(context.Background(),
 			`UPDATE control_panel_users
 			 SET email_verification_code_hash = $1, email_verification_salt = $2,
 			     email_verification_expires_at = now() + interval '15 minutes'
-			 WHERE id = $3`, verifycode.HashCode([]byte(testEmailVerifySigningKey), salt, "123456"), salt, verifyUserID)
+			 WHERE id = $3`, verifycode.HashCode([]byte(testEmailVerifySigningKey), salt, code), salt, verifyUserID)
 		require.NoError(t, err)
 
-		resp, _ = tfPostForm(t, erin, srv.URL+"/v1/control-panel/verify", url.Values{"code": {"123456"}})
+		resp, _ = tfPostForm(t, erin, srv.URL+"/v1/control-panel/verify", url.Values{"code": {code}})
 		require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 		assert.Equal(t, tfChallenge, resp.Header.Get("Location"), "verified 2FA user must land on the challenge, not the control panel")
 		assert.Nil(t, jarCookie(t, erin, srv.URL, sessionCookieName))

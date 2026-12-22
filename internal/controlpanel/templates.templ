@@ -1732,12 +1732,21 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 				</form>
 			}
 		</section>
-		if vm.Player.AccountID != "" {
+		if vm.Player.AccountID != "" || vm.Player.AddressAccountID != "" {
 			<section class="card">
 				<h2>GG Scale account</h2>
 				<dl class="kv">
-					<dt>Account</dt>
-					<dd><code>{ vm.Player.AccountID }</code></dd>
+					if vm.Player.AccountID != "" {
+						<dt>Account</dt>
+						<dd><code>{ vm.Player.AccountID }</code></dd>
+					}
+					if vm.Player.AddressAccountID != "" {
+						<dt>Account of the proven email</dt>
+						<dd>
+							<code>{ vm.Player.AddressAccountID }</code>
+							<span class="badge">no link</span>
+						</dd>
+					}
 					if len(vm.Player.RemoteAddrs) == 0 {
 						<dt>Remote addresses</dt>
 						<dd><span class="muted">—</span></dd>
@@ -1781,12 +1790,12 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 templ VerifyPage(vm VerifyView) {
 	@authLayout("Verify email — GG Scale") {
 		<h1>Verify your email</h1>
-		<p class="subtitle">We sent a 6-digit code to <code>{ vm.Email }</code>. Enter it below.</p>
+		<p class="subtitle">We sent an 8-digit code to <code>{ vm.Email }</code>. Enter it below.</p>
 		@flashSuccess(vm.Message)
 		@errorAlert(vm.Error)
 		<form method="post" action="/v1/control-panel/verify">
 			<label for="code">Verification code</label>
-			<input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus aria-describedby="code-error"/>
+			<input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required autofocus aria-describedby="code-error"/>
 			<button type="submit">Verify</button>
 		</form>
 		<form method="post" action="/v1/control-panel/verify/resend" class="resend-form">

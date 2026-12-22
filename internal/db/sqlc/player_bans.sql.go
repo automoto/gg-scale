@@ -12,24 +12,29 @@ import (
 )
 
 const bumpAccountPlayerEpochsInTenant = `-- name: BumpAccountPlayerEpochsInTenant :many
-UPDATE project_players
-SET session_epoch = session_epoch + 1
-WHERE tenant_id = $1
-  AND player_account_id = $2
-RETURNING id
+UPDATE project_players p
+SET session_epoch = p.session_epoch + 1
+FROM player_accounts a
+WHERE a.id = $1
+  AND p.tenant_id = $2
+  AND (p.player_account_id = a.id
+       OR (p.email = a.email AND a.email_verified_at IS NOT NULL AND p.email_verified_at IS NOT NULL))
+RETURNING p.id
 `
 
 type BumpAccountPlayerEpochsInTenantParams struct {
-	TenantID        int64
 	PlayerAccountID pgtype.UUID
+	TenantID        int64
 }
 
 // Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Bump every player of an account within a tenant (tenant-ban path), so all
-// their live JWTs are rejected at server-verify immediately. Returns the
-// bumped player ids so the caller can drop their cached epochs.
+// their live JWTs are rejected at server-verify immediately. The players are
+// the ones that IsPlayerBannedByTenant bans: the link, or the proven
+// address. Returns the bumped player ids so the caller can drop their cached
+// epochs.
 func (q *Queries) BumpAccountPlayerEpochsInTenant(ctx context.Context, arg BumpAccountPlayerEpochsInTenantParams) ([]int64, error) {
-	rows, err := q.db.Query(ctx, bumpAccountPlayerEpochsInTenant, arg.TenantID, arg.PlayerAccountID)
+	rows, err := q.db.Query(ctx, bumpAccountPlayerEpochsInTenant, arg.PlayerAccountID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -130,20 +135,40 @@ func (q *Queries) IsAccountBannedInTenant(ctx context.Context, arg IsAccountBann
 const isPlayerBannedByTenant = `-- name: IsPlayerBannedByTenant :one
 SELECT b.id
 FROM project_players u
+JOIN player_accounts a
+  ON a.id = u.player_account_id
+  OR (a.email = u.email AND a.email_verified_at IS NOT NULL AND u.email_verified_at IS NOT NULL)
 JOIN tenant_player_bans b
-  ON b.player_account_id = u.player_account_id
+  ON b.player_account_id = a.id
  AND b.tenant_id = u.tenant_id
 WHERE u.id = $1
   AND u.deleted_at IS NULL
 LIMIT 1
 `
 
-// Enforcement helper: is the given player's linked account tenant-banned in
-// the player's own tenant? Runs in a tenant Pool.Q (project_players RLS-filtered).
-// Returns pgx.ErrNoRows when not banned (or the player is unlinked).
+// Enforcement helper: is the player banned in its own tenant? A ban is for a
+// player account. It applies to a player with the link to that account, and
+// to a player whose proven email is the proven address of that account: a
+// code typed in a game never links a player to an account that exists, so
+// most players of a person have no link. Runs in a tenant Pool.Q
+// (project_players RLS-filtered). Returns pgx.ErrNoRows when not banned.
 func (q *Queries) IsPlayerBannedByTenant(ctx context.Context, playerID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, isPlayerBannedByTenant, playerID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockPlayerAccount = `-- name: LockPlayerAccount :exec
+SELECT id FROM player_accounts WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Row lock on a player account until the commit. A tenant ban and an invite
+// accept take it before they read or write a ban, and a game verify takes it
+// in ClaimVerifiedPlayerAccount before its ban check, so these requests run
+// one after the other for one account. NO KEY: it does not block the
+// foreign-key lock of a row that points at the account.
+func (q *Queries) LockPlayerAccount(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockPlayerAccount, id)
+	return err
 }

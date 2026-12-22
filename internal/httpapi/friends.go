@@ -30,7 +30,9 @@ var (
 	errFriendSelf              = errors.New("friend: cannot friend self")
 )
 
-const linkAccountMsg = "link a GG Scale account to use friends"
+// A player gets the link in two ways: its own verify of an address that has
+// no player account, or an invite from the studio for an account that exists.
+const linkAccountMsg = "this player has no GG Scale account link: verify an email address that has no GG Scale account, or ask the studio of this game for an invite"
 
 type friendPresence struct {
 	Status    string  `json:"status" example:"online"`
@@ -42,7 +44,7 @@ type friendEntry struct {
 	AccountID   string          `json:"account_id" example:"6f9619ff-8b86-4d01-b42d-00cf4fc964ff"`
 	PlayerID    *int64          `json:"player_id,omitempty" example:"87"`
 	Status      string          `json:"status" example:"accepted"`
-	Email       *string         `json:"email,omitempty" example:"friend@example.com" doc:"Set only for accepted friends."`
+	Email       *string         `json:"email,omitempty" example:"friend@example.com" doc:"Set only for an accepted friend whose player account has a linked player in this project that is not disabled."`
 	DisplayName *string         `json:"display_name,omitempty" example:"PlayerTwo"`
 	Presence    *friendPresence `json:"presence,omitempty"`
 	CreatedAt   string          `json:"created_at" example:"2026-01-02T15:04:05Z"`
@@ -483,7 +485,8 @@ func friendsList(d Deps) func(context.Context, *friendsListInput) (*friendsListO
 					idMap[ir.ID] = ir
 				}
 				// Resolve each friend account to a player in the caller's
-				// project for player_id + presence (best-effort).
+				// project for player_id + presence (best-effort). An account
+				// with no player here also gets no email.
 				if projectID > 0 {
 					playerRows, qerr := q.ResolvePlayersForAccountsInProject(ctx, sqlcgen.ResolvePlayersForAccountsInProjectParams{
 						ProjectID: projectID, AccountIds: friendAccts,
@@ -525,9 +528,12 @@ func friendsList(d Deps) func(context.Context, *friendsListInput) (*friendsListO
 					UpdatedAt: row.UpdatedAt.Time.Format("2006-01-02T15:04:05Z07:00"),
 				}
 				if ir, ok := idMap[other]; ok {
-					// Email, like presence, is for accepted friends only:
-					// anyone can send a request to any player id.
-					if ir.Email != "" && status == "accepted" {
+					// The email is only for an accepted friend that has a player
+					// in this project. Anyone can send a request to any player
+					// id, and a game must not read the address of a person who
+					// never joined it.
+					_, inProject := playerByAccount[other]
+					if ir.Email != "" && status == "accepted" && inProject {
 						email := ir.Email
 						entry.Email = &email
 					}

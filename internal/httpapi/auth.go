@@ -42,7 +42,7 @@ const (
 	signupNoticeCooldown = 15 * time.Minute
 	maxPasswordBytes     = 72
 	mailerVerifySubject  = "Verify your GG Scale email"
-	mailerVerifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes)."
+	mailerVerifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes). Type it only in the game where you asked for it. Do not type it anywhere else, and do not give it to anyone."
 )
 
 func apiNow(d Deps) time.Time {
@@ -83,7 +83,7 @@ type signupRequest struct {
 
 type verifyRequest struct {
 	Email string `json:"email" minLength:"1" example:"player@example.com"`
-	Code  string `json:"code" minLength:"1" example:"482913"`
+	Code  string `json:"code" minLength:"8" maxLength:"8" pattern:"^[0-9]{8}$" example:"48291357"`
 	// Password becomes the password of a new player, or of a signed-in player
 	// that has none. A signed-in player that has a password sends that one.
 	Password string `json:"password" minLength:"1" example:"correct-horse-battery-staple"`
@@ -221,7 +221,12 @@ func registerAuthVerifyRoute(api huma.API, d Deps) {
 			"403 when it is for a different player). A session token that is " +
 			"not valid gets 401. A " +
 			"wrong code and a wrong password get the same 400, and both count " +
-			"against the attempt limit of the address.",
+			"against the attempt limit of the address. A proven email makes a " +
+			"GG Scale player account when the address has none, and links the " +
+			"player to it. When a player account exists for the address, the " +
+			"player is not linked: an invite from the studio links it. When " +
+			"that player account is banned in the tenant, the verify gets 403 " +
+			"and changes nothing.",
 		Tags:        []string{"Authentication"},
 		Security:    optionalPlayerSecurity,
 		Middlewares: huma.Middlewares{refuseSignupWhenDisabled(api, d)},
@@ -533,7 +538,7 @@ func checkCodeChallenge(ctx context.Context, key []byte, s challengeState, code 
 // 24h lock. Every refusal that is not a lock is the same 400.
 func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, error) {
 	return func(ctx context.Context, in *verifyInput) (*verifyOutput, error) {
-		projectID, _, err := pinnedProject(ctx)
+		projectID, tenantID, err := pinnedProject(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -579,7 +584,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			}
 			// A wrong code / lockout trip must COMMIT, not error out: an
 			// error would roll the attempt bump back with the rest of the
-			// tx, handing an attacker unlimited guesses at the 10^6 code
+			// tx, handing an attacker unlimited guesses at the 10^8 code
 			// space. The 400/429 is raised from the flags after commit.
 			// The challenge has no id: its key is the address.
 			var cerr error
@@ -651,10 +656,11 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			if err != nil {
 				return err
 			}
-			// A proven email also links the global account layer (display
-			// names, friends) — the in-client counterpart of the hosted
-			// invite-accept flow.
-			if err := attachVerifiedAccount(ctx, q, projectID, playerID, email); err != nil {
+			// A proven email makes a player account when the address has
+			// none, and links the player to it (display names, friends).
+			// When a player account exists, the player gets no link. A ban
+			// of that account is an error: the rollback makes no player.
+			if err := attachVerifiedAccount(ctx, q, tenantID, projectID, playerID, email); err != nil {
 				return err
 			}
 			if signedIn {
@@ -680,6 +686,8 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		case errors.As(err, &qe):
 			d.Metrics.QuotaRejection(qe.Axis)
 			return nil, huma.Error403Forbidden("player registration is disabled: the tenant has reached its registered-player limit")
+		case errors.Is(err, errPlayerBanned):
+			return nil, huma.Error403Forbidden("account banned")
 		case err != nil:
 			return nil, serverError(ctx, "verify: tx", err)
 		}
@@ -841,7 +849,9 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 			if err != nil {
 				return err
 			}
-			if bcrypt.CompareHashAndPassword(row.PasswordHash, []byte(in.Body.Password)) != nil {
+			// A player with no password (an invited player) costs one compare
+			// too, so the time does not show that the address is a player.
+			if !webutil.PasswordMatches(row.PasswordHash, dummyBcryptHash, in.Body.Password) {
 				return errBadCredentials
 			}
 			if err := playerBanCheck(ctx, q, row.ID); err != nil {
@@ -1275,8 +1285,9 @@ var (
 const sessionRevokedRotated = "rotated"
 
 // dummyBcryptHash is a valid bcryptCost=12 hash used to flatten login timing
-// when the email lookup misses. Without this, /v1/auth/login returns ~5ms on
-// unknown emails versus ~250ms on known emails, leaking enumeration.
+// when the email lookup misses or the player has no password. Without this,
+// /v1/auth/login returns ~5ms on unknown emails versus ~250ms on known
+// emails, leaking enumeration.
 var dummyBcryptHash = mustGenerateDummyHash()
 
 func mustGenerateDummyHash() []byte {

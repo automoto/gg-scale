@@ -33,10 +33,13 @@ import (
 )
 
 const (
-	sessionTTL              = 30 * 24 * time.Hour
-	sessionCookieName       = "ggscale_player_session"
-	verifyCookieName        = "ggscale_player_verify"
-	verifySubject           = "Your GG Scale verification code"
+	sessionTTL        = 30 * 24 * time.Hour
+	sessionCookieName = "ggscale_player_session"
+	verifyCookieName  = "ggscale_player_verify"
+	verifySubject     = "Your GG Scale verification code"
+	// verifyBodyTmpl says where to type the code, so that a person can tell it
+	// from the code mail of a game.
+	verifyBodyTmpl          = "Your GG Scale verification code is %s (valid 15 minutes). Type it only on the GG Scale player website. Do not type it in a game, and do not give it to anyone."
 	minPlayerPasswordLength = 8
 	maxPlayerPasswordBytes  = 72
 )
@@ -249,7 +252,7 @@ func (h *Handler) csrf(r *http.Request) string {
 }
 
 // verifyCookiePayload is the user ID + project ID + email parked while
-// the player types the 6-digit code. Signed with the shared email-verification
+// the player types the 8-digit code. Signed with the shared email-verification
 // key so an attacker can't forge a payload for another user / project.
 // ExpiresAt is a server-checked Unix-seconds expiry — the cookie MaxAge
 // is client-controlled and not trusted.

@@ -149,6 +149,14 @@ func putChallenge(t *testing.T, c *cluster, email, code string) {
 	require.NoError(t, err)
 }
 
+// generatedCode returns an email code as the server makes it.
+func generatedCode(t *testing.T) string {
+	t.Helper()
+	code, err := verifycode.GenerateCode()
+	require.NoError(t, err)
+	return code
+}
+
 // codeMails counts the mails that carry a verification code.
 func codeMails(rec *mailer.Recorder) int {
 	n := 0
@@ -376,7 +384,8 @@ func TestEmailV2_g_a_blocked_player_with_a_proven_email_should_have_no_way_in(t 
 			resetCode := extractVerifyToken(t, rec.Sent[len(rec.Sent)-1].Body)
 			// A code for the address that is still live, for example from a link
 			// that another player started.
-			putChallenge(t, c, annMail, "123456")
+			liveCode := generatedCode(t)
+			putChallenge(t, c, annMail, liveCode)
 			_, err := c.bootstrapPool.Exec(context.Background(), block, ann.PlayerID)
 			require.NoError(t, err)
 			mails := len(rec.Sent)
@@ -388,8 +397,8 @@ func TestEmailV2_g_a_blocked_player_with_a_proven_email_should_have_no_way_in(t 
 			confirm, _ := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", "k",
 				map[string]string{"email": annMail, "code": resetCode, "new_password": "new-password-3"})
 			signupEmail(t, srv.URL, "k", annMail, annPW)
-			withSession, _ := verifyEmail(t, srv.URL, "k", ann.AccessToken, annMail, "123456", annPW)
-			noSession, _ := verifyEmail(t, srv.URL, "k", "", annMail, "123456", annPW)
+			withSession, _ := verifyEmail(t, srv.URL, "k", ann.AccessToken, annMail, liveCode, annPW)
+			noSession, _ := verifyEmail(t, srv.URL, "k", "", annMail, liveCode, annPW)
 
 			assert.Equal(t, []int{http.StatusUnauthorized, http.StatusAccepted, 0, http.StatusBadRequest,
 				0, http.StatusUnauthorized, http.StatusBadRequest, 1},
@@ -843,13 +852,40 @@ func TestEmailV2_resend_should_not_mail_a_proven_address(t *testing.T) {
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
 	srv, rec := newEmailServer(t, c)
 	signupVerifiedPlayer(t, srv.URL, "k", rec, bobMail, bobPW)
-	putChallenge(t, c, bobMail, "123456")
+	putChallenge(t, c, bobMail, generatedCode(t))
 	setChallenge(t, c, bobMail, afterCooldown)
 	base := codeMails(rec)
 
 	resendCode(t, srv.URL, "k", bobMail)
 
 	assert.Equal(t, 0, codeMails(rec)-base)
+}
+
+// An email code has exactly 8 digits, and all of them count.
+func TestEmailV2_verify_should_accept_a_code_that_starts_with_zeros(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newEmailServer(t, c)
+	putChallenge(t, c, annMail, "00012345")
+
+	status, _ := verifyEmail(t, srv.URL, "k", "", annMail, "00012345", annPW)
+
+	assert.Equal(t, http.StatusOK, status)
+}
+
+// A 6-digit code from before the change to 8 digits is refused, though its
+// hash is in the row. The schema refuses it before the handler runs, so no
+// attempt is spent. The person asks for a new code.
+func TestEmailV2_verify_should_refuse_a_6_digit_code_that_matches_the_stored_hash(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newEmailServer(t, c)
+	putChallenge(t, c, annMail, "123456")
+
+	status, _ := verifyEmail(t, srv.URL, "k", "", annMail, "123456", annPW)
+
+	unused := countSQL(t, c, `SELECT count(*) FROM email_challenges WHERE email = $1 AND attempts = 0`, annMail)
+	assert.Equal(t, []int{http.StatusUnprocessableEntity, 1, 0}, []int{status, unused, playerCount(t, c)})
 }
 
 // A Steam or custom-token identity is an owner. A session alone must not add
@@ -1216,4 +1252,27 @@ func TestAuth_a_credential_should_open_only_a_player_of_its_own_kind(t *testing.
 			})
 		}
 	}
+}
+
+// A studio writes the name of its game ("project-k" here), and a code mail can
+// go to any address that a sign-up names, so the sign-up mail and the mail of
+// an email change in the profile show no text of the studio.
+func TestEmailV2_a_code_mail_should_show_no_text_of_the_studio(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, rec := newEmailServer(t, c)
+	ann := signupVerifiedPlayer(t, srv.URL, "k", rec, annMail, annPW)
+
+	// Act
+	status := patchEmail(t, srv.URL, "k", ann.AccessToken, bobMail)
+
+	// Assert
+	var plain []bool
+	for _, m := range rec.Snapshot() {
+		if strings.Contains(m.Body, "code is ") {
+			plain = append(plain, strings.Contains(m.Body, "Type it only in the game where you asked for it.") && !strings.Contains(m.Body, "project-k"))
+		}
+	}
+	assert.Equal(t, []any{http.StatusAccepted, []bool{true, true}}, []any{status, plain})
 }

@@ -133,16 +133,12 @@ func verifyPlayerSession(d Deps, w http.ResponseWriter, r *http.Request) {
 		if claims.SessionEpoch != int64(row.SessionEpoch) {
 			return errStaleSession
 		}
-		// Tenant-ban gate: even inside the epoch window, a banned linked
-		// account cannot be verified.
-		if row.PlayerAccountID.Valid {
-			if _, berr := q.IsAccountBannedInTenant(ctx, sqlcgen.IsAccountBannedInTenantParams{
-				TenantID: row.TenantID, PlayerAccountID: row.PlayerAccountID,
-			}); berr == nil {
-				return errStaleSession
-			} else if !errors.Is(berr, pgx.ErrNoRows) {
-				return berr
-			}
+		// Tenant-ban gate: even inside the epoch window, a banned player
+		// (the link or the proven address) cannot be verified.
+		if _, berr := q.IsPlayerBannedByTenant(ctx, claims.PlayerID); berr == nil {
+			return errStaleSession
+		} else if !errors.Is(berr, pgx.ErrNoRows) {
+			return berr
 		}
 		return auditlog.Write(ctx, tx, row.ID, "auth.server_verify", "", nil)
 	})

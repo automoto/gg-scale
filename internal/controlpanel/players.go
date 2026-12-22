@@ -1,15 +1,18 @@
 package controlpanel
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
 	"github.com/automoto/gg-scale/internal/cacheinvalidation"
@@ -46,9 +49,12 @@ type PlayerView struct {
 	DeleteRequestedByAdmin bool
 	// Account link + remote-address / ban fields. AccountID is empty for
 	// anonymous players.
-	AccountID    string
-	RemoteAddrs  []RemoteAddrView
-	TenantBanned bool
+	AccountID string
+	// AddressAccountID is the player account of the proven address of the
+	// player when it is not AccountID. A ban from this page is for both.
+	AddressAccountID string
+	RemoteAddrs      []RemoteAddrView
+	TenantBanned     bool
 	// InvitePending is true when an open "link player" invitation targets this
 	// row (awaiting the player's acceptance).
 	InvitePending bool
@@ -583,6 +589,9 @@ func playerViewFromDetail(row sqlcgen.GetPlayerForProjectRow) PlayerView {
 	if row.PlayerAccountID.Valid {
 		pv.AccountID = uuid.UUID(row.PlayerAccountID.Bytes).String()
 	}
+	if row.AddressAccountID.Valid {
+		pv.AddressAccountID = uuid.UUID(row.AddressAccountID.Bytes).String()
+	}
 	set := remoteaddr.SetFromValues(row.RemoteAddrIpLan, row.RemoteAddrIpPublic, row.RemoteAddrDns, row.RemoteAddrIroh)
 	for _, a := range set.List() {
 		pv.RemoteAddrs = append(pv.RemoteAddrs, RemoteAddrView{
@@ -618,9 +627,11 @@ func remoteAddrScopeLabel(s remoteaddr.Scope) string {
 	}
 }
 
-// playerToggleBanHandler bans / unbans a player's GLOBAL account across the
-// tenant. Requires the player to be linked to an account. Bumps session_epoch
-// on every player of the account in this tenant so live JWTs die immediately.
+// playerToggleBanHandler bans or unbans the player accounts of a player across
+// the tenant: its link, and the verified account of its proven email when that
+// is another account (playerBanAccounts). For each account whose ban changes,
+// it bumps session_epoch on every player of the account in this tenant so
+// live JWTs die immediately.
 func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request) {
 	tenantID, ok := parsePathID(w, r, "tenantID")
 	if !ok {
@@ -649,7 +660,16 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 	session, _ := sessionFromContext(r.Context())
 	ctx := db.WithTenant(r.Context(), tenantID)
 
+	var reasonPtr *string
+	if reason != "" {
+		reasonPtr = &reason
+	}
+	action := "control_panel.player.tenant_unban"
+	if ban {
+		action = "control_panel.player.tenant_ban"
+	}
 	var bumped []int64
+	changed := false
 	err = h.pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		row, err := q.GetPlayerForProject(ctx, sqlcgen.GetPlayerForProjectParams{
@@ -658,45 +678,55 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
-		if !row.PlayerAccountID.Valid {
+		accts := playerBanAccounts(row)
+		if len(accts) == 0 {
 			return errPlayerNotLinked
 		}
-		acctID := row.PlayerAccountID
-		if ban {
-			var reasonPtr *string
-			if reason != "" {
-				reasonPtr = &reason
-			}
-			actor := session.User.ID
-			if err := q.CreateTenantPlayerBan(ctx, sqlcgen.CreateTenantPlayerBanParams{
-				TenantID: tenantID, PlayerAccountID: acctID, Reason: reasonPtr, CreatedBy: &actor,
-			}); err != nil {
+		// A verify and an invite accept lock the account row before their
+		// ban check, so the ban and those requests run one after the other.
+		// The sorted order stops a deadlock of two bans.
+		for _, acctID := range accts {
+			if err := q.LockPlayerAccount(ctx, acctID); err != nil {
 				return err
 			}
-		} else if _, err := q.DeleteTenantPlayerBan(ctx, sqlcgen.DeleteTenantPlayerBanParams{
-			TenantID: tenantID, PlayerAccountID: acctID,
-		}); err != nil {
-			return err
 		}
-		bumped, err = q.BumpAccountPlayerEpochsInTenant(ctx, sqlcgen.BumpAccountPlayerEpochsInTenantParams{
-			TenantID: tenantID, PlayerAccountID: acctID,
-		})
-		if err != nil {
-			return err
+		for _, acctID := range accts {
+			if ban {
+				actor := session.User.ID
+				if err := q.CreateTenantPlayerBan(ctx, sqlcgen.CreateTenantPlayerBanParams{
+					TenantID: tenantID, PlayerAccountID: acctID, Reason: reasonPtr, CreatedBy: &actor,
+				}); err != nil {
+					return err
+				}
+			} else {
+				n, err := q.DeleteTenantPlayerBan(ctx, sqlcgen.DeleteTenantPlayerBanParams{
+					TenantID: tenantID, PlayerAccountID: acctID,
+				})
+				if err != nil {
+					return err
+				}
+				if n == 0 {
+					continue
+				}
+			}
+			changed = true
+			ids, err := q.BumpAccountPlayerEpochsInTenant(ctx, sqlcgen.BumpAccountPlayerEpochsInTenantParams{
+				TenantID: tenantID, PlayerAccountID: acctID,
+			})
+			if err != nil {
+				return err
+			}
+			bumped = append(bumped, ids...)
+			if err := auditlog.WritePlatform(ctx, tx, session.User.ID, action,
+				"player_account:"+uuid.UUID(acctID.Bytes).String(),
+				map[string]any{"tenant_id": tenantID, "reason": reason}); err != nil {
+				return err
+			}
 		}
-		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, bumped...); err != nil {
-			return err
-		}
-		action := "control_panel.player.tenant_unban"
-		if ban {
-			action = "control_panel.player.tenant_ban"
-		}
-		return auditlog.WritePlatform(ctx, tx, session.User.ID, action,
-			"player_account:"+uuid.UUID(acctID.Bytes).String(),
-			map[string]any{"tenant_id": tenantID, "reason": reason})
+		return cacheinvalidation.NotifySessionEpochs(ctx, tx, bumped...)
 	})
 	if errors.Is(err, errPlayerNotLinked) {
-		http.Error(w, "player has no linked GG Scale account to ban", http.StatusBadRequest)
+		http.Error(w, "player has no GG Scale account to ban", http.StatusBadRequest)
 		return
 	}
 	if err != nil {
@@ -710,7 +740,10 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 		h.metrics.BanIssued(observability.BanScopeTenant)
 	}
 	code := flashPlayerBanned
-	if !ban {
+	switch {
+	case !ban && !changed:
+		code = flashPlayerNotBanned
+	case !ban:
 		code = flashPlayerUnbanned
 	}
 	target := pathTenantsPrefix + strconv.FormatInt(tenantID, 10) +
@@ -719,4 +752,18 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 	htmxRedirect(w, r, withFlash(target, code))
 }
 
-var errPlayerNotLinked = errors.New("control panel: player has no linked account")
+var errPlayerNotLinked = errors.New("control panel: player has no account")
+
+// playerBanAccounts returns the player accounts that a ban from the page of a
+// player is for, in byte order: its link, and the player account of its
+// proven address when that is another account.
+func playerBanAccounts(row sqlcgen.GetPlayerForProjectRow) []pgtype.UUID {
+	var accts []pgtype.UUID
+	for _, id := range []pgtype.UUID{row.PlayerAccountID, row.AddressAccountID} {
+		if id.Valid {
+			accts = append(accts, id)
+		}
+	}
+	slices.SortFunc(accts, func(a, b pgtype.UUID) int { return bytes.Compare(a.Bytes[:], b.Bytes[:]) })
+	return accts
+}

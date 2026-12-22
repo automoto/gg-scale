@@ -21,7 +21,7 @@ import (
 
 const (
 	mailerResetSubject  = "Reset your GG Scale password"
-	mailerResetBodyTmpl = "Your GG Scale password reset code is %s (valid 15 minutes)."
+	mailerResetBodyTmpl = "Your GG Scale password reset code is %s (valid 15 minutes). Type it only in the game where you asked for it. Do not type it anywhere else, and do not give it to anyone."
 )
 
 type resetRequestInput struct {
@@ -32,8 +32,10 @@ type resetRequestInput struct {
 
 type resetConfirmInput struct {
 	Body struct {
-		Email       string `json:"email,omitempty" example:"player@example.com"`
-		Code        string `json:"code,omitempty" example:"483920"`
+		Email string `json:"email,omitempty" example:"player@example.com"`
+		// Not omitempty: the schema must refuse a body that has no code, or
+		// the empty code gets to the compare and spends an attempt.
+		Code        string `json:"code" minLength:"8" maxLength:"8" pattern:"^[0-9]{8}$" example:"48392051"`
 		NewPassword string `json:"new_password,omitempty" example:"correct-horse-battery-staple"`
 	}
 }
@@ -97,7 +99,9 @@ func registerAuthResetRoutes(api, codeMail huma.API, d Deps) {
 // The opaque contract lives in prepare: every silent case (unknown email,
 // locked, inside the cooldown, ineligible) returns (false, nil), and the
 // endpoint's response is identical either way. A send that fails changes
-// nothing: the caller asks again (resend) after the cooldown.
+// nothing: the caller asks again (resend) after the cooldown. A studio writes
+// the name of its game and a code mail can go to any address, so the mail
+// shows no text of the studio: bodyTmpl takes only the code.
 func mintAndSendCode(ctx context.Context, d Deps, email, subject, bodyTmpl string,
 	prepare func(q *sqlcgen.Queries, codeHash, salt []byte) (bool, error)) error {
 	code, err := verifycode.GenerateCode()
