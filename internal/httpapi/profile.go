@@ -302,10 +302,8 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		}
 
 		// emailSent records whether the email branch actually re-issued a code,
-		// so the post-commit mail send happens only when it did. place is
-		// where the mail says to type the code (codeMailPlace).
+		// so the post-commit mail send happens only when it did.
 		emailSent := false
-		place := ""
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			// The mint is the first write: verify takes the challenge and then
@@ -315,13 +313,6 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 				if emailSent, qerr = mintProfileEmail(ctx, tx, projectID, me, *req.Email, codeHash, salt, now); qerr != nil {
 					return qerr
 				}
-			}
-			if emailSent {
-				name, qerr := q.GetProjectName(ctx, projectID)
-				if qerr != nil {
-					return qerr
-				}
-				place = codeMailPlace(name)
 			}
 			if req.DisplayName != nil {
 				acc, qerr := q.GetPlayerLinkedAccountID(ctx, me)
@@ -371,7 +362,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 			_ = d.Mailer.Send(ctx, mailer.Message{
 				From: d.MailFrom, To: []string{*req.Email},
 				Subject: mailerVerifySubject,
-				Body:    fmt.Sprintf(mailerVerifyBodyTmpl, code, place),
+				Body:    fmt.Sprintf(mailerVerifyBodyTmpl, code),
 			})
 		}
 		return &profilePatchOutput{Status: http.StatusAccepted}, nil

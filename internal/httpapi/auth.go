@@ -42,7 +42,7 @@ const (
 	signupNoticeCooldown = 15 * time.Minute
 	maxPasswordBytes     = 72
 	mailerVerifySubject  = "Verify your GG Scale email"
-	mailerVerifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes). Type it only in %s. Do not type it anywhere else, and do not give it to anyone."
+	mailerVerifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes). Type it only in the game where you asked for it. Do not type it anywhere else, and do not give it to anyone."
 )
 
 func apiNow(d Deps) time.Time {
@@ -415,7 +415,7 @@ var errPlayerMailCooldown = errors.New("auth: player mail cooldown")
 // minute.
 func mintUnlessProven(ctx context.Context, d Deps, projectID, forPlayer int64, email string) (holder int64, err error) {
 	now := apiNow(d)
-	err = mintAndSendCode(ctx, d, projectID, email, mailerVerifySubject, mailerVerifyBodyTmpl,
+	err = mintAndSendCode(ctx, d, email, mailerVerifySubject, mailerVerifyBodyTmpl,
 		func(q *sqlcgen.Queries, codeHash, salt []byte) (bool, error) {
 			var qerr error
 			if holder, qerr = provenEmailPlayer(ctx, q, projectID, email); qerr != nil || holder != 0 {
