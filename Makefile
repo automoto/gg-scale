@@ -27,6 +27,10 @@ RELEASE_TAG_PATTERN := ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$
 # pulls working. A plain `docker build` only emits the builder's native arch, so
 # an arm64 laptop would otherwise push an amd64-incompatible image.
 PLATFORMS    ?= linux/amd64,linux/arm64
+# The race detector makes bcrypt about 10 times slower, and the password tests
+# spend most of their time there. blowfish is pure computation with no shared
+# state, so only that package is compiled without race instrumentation.
+RACE_FLAGS := -race -gcflags=golang.org/x/crypto/blowfish=-race=false
 INTEGRATION_PARALLEL ?= 8
 INTEGRATION_TIMEOUT  ?= 5m
 END_TO_END_TIMEOUT   ?= 15m
@@ -61,7 +65,7 @@ help: ## List available targets
 
 # ─── Go ─────────────────────────────────────────────────────────────────
 
-UNIT_TEST_FLAGS = -race -covermode=atomic -coverprofile=coverage/coverage.out
+UNIT_TEST_FLAGS = $(RACE_FLAGS) -covermode=atomic -coverprofile=coverage/coverage.out
 
 build: ## Compile all packages
 	go build ./...
@@ -70,7 +74,7 @@ fmt: ## go fmt all packages
 	go fmt ./...
 
 test: ## Unit tests with -race
-	go test -race ./...
+	go test $(RACE_FLAGS) ./...
 
 coverage: install-test-reporter ## Unit tests with native Go and HTML coverage reports
 	mkdir -p coverage
@@ -110,28 +114,28 @@ check-e2e-buckets: check-test-suites ## Verify every end-to-end test belongs to 
 	./scripts/e2e-bucket.sh check "$(E2E_BUCKETS)" -- $(END_TO_END_TEST_PACKAGES)
 
 test-integration: check-test-suites ## Fast integration tests (Postgres via Testcontainers; needs Docker)
-	go test -race -tags=integration -parallel=$(INTEGRATION_PARALLEL) -timeout=$(INTEGRATION_TIMEOUT) $(INTEGRATION_TEST_PACKAGES)
+	go test $(RACE_FLAGS) -tags=integration -parallel=$(INTEGRATION_PARALLEL) -timeout=$(INTEGRATION_TIMEOUT) $(INTEGRATION_TEST_PACKAGES)
 
 test-integration-ci: check-test-suites install-test-reporter ## Fast integration tests with CI-readable reports
 	mkdir -p test-results
-	./bin/gotestsum --format github-actions --junitfile test-results/junit.xml --jsonfile test-results/go-test.json -- -race -tags=integration -parallel=$(INTEGRATION_PARALLEL) -timeout=$(INTEGRATION_TIMEOUT) $(INTEGRATION_TEST_PACKAGES)
+	./bin/gotestsum --format github-actions --junitfile test-results/junit.xml --jsonfile test-results/go-test.json -- $(RACE_FLAGS) -tags=integration -parallel=$(INTEGRATION_PARALLEL) -timeout=$(INTEGRATION_TIMEOUT) $(INTEGRATION_TEST_PACKAGES)
 
 test-e2e: check-test-suites ## Exhaustive and live-stack end-to-end tests; run after `make up`
-	go test -race -tags='integration e2e' -parallel=$(INTEGRATION_PARALLEL) -timeout=$(END_TO_END_TIMEOUT) $(END_TO_END_TEST_PACKAGES)
+	go test $(RACE_FLAGS) -tags='integration e2e' -parallel=$(INTEGRATION_PARALLEL) -timeout=$(END_TO_END_TIMEOUT) $(END_TO_END_TEST_PACKAGES)
 
 test-e2e-a: check-e2e-buckets install-test-reporter ## End-to-end bucket A with CI-readable reports
 	mkdir -p test-results/end-to-end-a
 	pattern="$$(./scripts/e2e-bucket.sh pattern a "$(E2E_BUCKETS)" -- $(END_TO_END_TEST_PACKAGES))"; \
-		./bin/gotestsum --format github-actions --junitfile test-results/end-to-end-a/junit.xml --jsonfile test-results/end-to-end-a/go-test.json -- -race -tags='integration e2e' -parallel=$(INTEGRATION_PARALLEL) -timeout=$(END_TO_END_TIMEOUT) -run="$$pattern" $(END_TO_END_TEST_PACKAGES)
+		./bin/gotestsum --format github-actions --junitfile test-results/end-to-end-a/junit.xml --jsonfile test-results/end-to-end-a/go-test.json -- $(RACE_FLAGS) -tags='integration e2e' -parallel=$(INTEGRATION_PARALLEL) -timeout=$(END_TO_END_TIMEOUT) -run="$$pattern" $(END_TO_END_TEST_PACKAGES)
 
 test-e2e-b: check-e2e-buckets install-test-reporter ## End-to-end bucket B with CI-readable reports
 	mkdir -p test-results/end-to-end-b
 	pattern="$$(./scripts/e2e-bucket.sh pattern b "$(E2E_BUCKETS)" -- $(END_TO_END_TEST_PACKAGES))"; \
-		./bin/gotestsum --format github-actions --junitfile test-results/end-to-end-b/junit.xml --jsonfile test-results/end-to-end-b/go-test.json -- -race -tags='integration e2e' -parallel=$(INTEGRATION_PARALLEL) -timeout=$(END_TO_END_TIMEOUT) -run="$$pattern" $(END_TO_END_TEST_PACKAGES)
+		./bin/gotestsum --format github-actions --junitfile test-results/end-to-end-b/junit.xml --jsonfile test-results/end-to-end-b/go-test.json -- $(RACE_FLAGS) -tags='integration e2e' -parallel=$(INTEGRATION_PARALLEL) -timeout=$(END_TO_END_TIMEOUT) -run="$$pattern" $(END_TO_END_TEST_PACKAGES)
 
 test-e2e-ci: check-test-suites install-test-reporter ## End-to-end tests with CI-readable reports; run after `make up`
 	mkdir -p test-results
-	./bin/gotestsum --format github-actions --junitfile test-results/junit.xml --jsonfile test-results/go-test.json -- -race -tags='integration e2e' -parallel=$(INTEGRATION_PARALLEL) -timeout=$(END_TO_END_TIMEOUT) $(END_TO_END_TEST_PACKAGES)
+	./bin/gotestsum --format github-actions --junitfile test-results/junit.xml --jsonfile test-results/go-test.json -- $(RACE_FLAGS) -tags='integration e2e' -parallel=$(INTEGRATION_PARALLEL) -timeout=$(END_TO_END_TIMEOUT) $(END_TO_END_TEST_PACKAGES)
 
 e2e: test-e2e ## Alias for test-e2e
 
@@ -143,7 +147,7 @@ e2e-agones: ## Beta: Agones backend test against a live cluster
 # Already included in `make test-integration`; exists so the plugin path can
 # be exercised in isolation while iterating on the supervisor.
 test-plugins: ## Plugin subprocess integration test in isolation
-	go test -race -tags=integration -timeout=60s ./tests/integration/fleet/plugin/...
+	go test $(RACE_FLAGS) -tags=integration -timeout=60s ./tests/integration/fleet/plugin/...
 
 lint: ## golangci-lint
 	golangci-lint run
