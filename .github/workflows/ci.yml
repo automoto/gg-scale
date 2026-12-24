@@ -147,17 +147,20 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
+      # Only tests/e2e (bucket a) calls the compose stack. The other packages
+      # start their own Postgres containers.
       - name: Start end-to-end stack
-        run: |
-          mkdir -p test-results
-          docker compose up -d --build --wait
+        if: matrix.bucket == 'a'
+        run: docker compose up -d --build --wait
 
       - name: End-to-end tests
         run: make "test-e2e-${E2E_BUCKET}"
 
       - name: Capture stack logs on failure
-        if: failure()
-        run: docker compose logs --no-color | tee test-results/docker-compose.log
+        if: failure() && matrix.bucket == 'a'
+        run: |
+          mkdir -p test-results
+          docker compose logs --no-color | tee test-results/docker-compose.log
 
       - name: Upload end-to-end test results
         if: ${{ !cancelled() }}
@@ -169,7 +172,7 @@ jobs:
           retention-days: 14
 
       - name: Stop end-to-end stack
-        if: always()
+        if: always() && matrix.bucket == 'a'
         run: docker compose down -v --remove-orphans
 
   end-to-end-ui:

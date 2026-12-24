@@ -7,6 +7,8 @@ package controlpanel_test
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -15,16 +17,20 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"golang.org/x/crypto/bcrypt"
 
@@ -54,34 +60,67 @@ const (
 	twoFactorIssuer         = "GG Scale control panel"
 )
 
-func startTwoFactorDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {
-	t.Helper()
+const templateDB = "ggscale_controlpanel_template"
+
+var testDBSeq atomic.Uint64
+
+// sharedPostgres starts one migrated Postgres for the package and returns the
+// DSN of its template database. The testcontainers reaper removes the container
+// when the test process ends.
+var sharedPostgres = sync.OnceValues(func() (string, error) {
 	ctx := context.Background()
 	ctr, err := tcpostgres.Run(ctx,
 		"postgres:17",
-		tcpostgres.WithDatabase("ggscale_test"),
+		tcpostgres.WithDatabase(templateDB),
 		tcpostgres.WithUsername("ggscale"),
 		tcpostgres.WithPassword("ggscale"),
 		tcpostgres.BasicWaitStrategies(),
+		// Each parallel test has its own pools; the default is 100 connections.
+		testcontainers.WithCmdArgs("-c", "max_connections=300"),
 	)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = ctr.Terminate(shutdownCtx)
-	})
-
+	if err != nil {
+		return "", err
+	}
 	dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
-	require.NoError(t, err)
-
+	if err != nil {
+		return "", err
+	}
 	migrationsDir, err := filepath.Abs(filepath.Join("..", "..", "..", "db", "migrations"))
-	require.NoError(t, err)
+	if err != nil {
+		return "", err
+	}
 	r, err := migrate.New(dsn, migrationsDir)
-	require.NoError(t, err)
-	require.NoError(t, r.Up())
-	require.NoError(t, r.Close())
+	if err != nil {
+		return "", err
+	}
+	return dsn, errors.Join(r.Up(), r.Close())
+})
 
-	raw, err := pgxpool.New(ctx, dsn)
+func dsnForDatabase(t *testing.T, dsn, name string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	u.Path = "/" + name
+	return u.String()
+}
+
+// startTwoFactorDB gives the test its own copy of the migrated database and
+// marks the test as parallel.
+func startTwoFactorDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {
+	t.Helper()
+	t.Parallel()
+	ctx := context.Background()
+	templateDSN, err := sharedPostgres()
+	require.NoError(t, err)
+
+	admin, err := pgx.Connect(ctx, dsnForDatabase(t, templateDSN, "postgres"))
+	require.NoError(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	name := fmt.Sprintf("ggscale_controlpanel_%d", testDBSeq.Add(1))
+	_, err = admin.Exec(ctx, "CREATE DATABASE "+name+" WITH TEMPLATE "+templateDB)
+	require.NoError(t, err)
+
+	raw, err := pgxpool.New(ctx, dsnForDatabase(t, templateDSN, name))
 	require.NoError(t, err)
 	t.Cleanup(raw.Close)
 	return db.NewPool(raw), raw
