@@ -137,26 +137,16 @@ func (q *Queries) ListGameSessionPeers(ctx context.Context, sessionID string) ([
 	return items, nil
 }
 
-const pruneStaleGameSessionPeers = `-- name: PruneStaleGameSessionPeers :execrows
-DELETE FROM game_session_peer
-WHERE session_id = $1
-  AND last_seen  < now() - interval '30 seconds'
-`
-
-func (q *Queries) PruneStaleGameSessionPeers(ctx context.Context, sessionID string) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneStaleGameSessionPeers, sessionID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const touchGameSessionPeer = `-- name: TouchGameSessionPeer :execrows
-UPDATE game_session_peer
+const touchGameSessionPeer = `-- name: TouchGameSessionPeer :one
+UPDATE game_session_peer AS p
 SET last_seen = now(),
-    qos       = CASE WHEN $1::jsonb IS NOT NULL THEN $1 ELSE qos END
-WHERE session_id  = $2
-  AND player_id = $3
+    qos       = CASE WHEN $1::jsonb IS NOT NULL THEN $1 ELSE p.qos END
+FROM game_session_peer AS old
+WHERE p.session_id = $2
+  AND p.player_id  = $3
+  AND old.session_id = p.session_id
+  AND old.player_id  = p.player_id
+RETURNING (old.last_seen <= clock_timestamp() - interval '30 seconds')::boolean AS was_silent
 `
 
 type TouchGameSessionPeerParams struct {
@@ -165,18 +155,20 @@ type TouchGameSessionPeerParams struct {
 	PlayerID  int64
 }
 
-// Returns rows affected (0 when the caller isn't a member of the session)
-// so the heartbeat handler can reject non-members instead of leaking the
-// roster.
-func (q *Queries) TouchGameSessionPeer(ctx context.Context, arg TouchGameSessionPeerParams) (int64, error) {
-	result, err := q.db.Exec(ctx, touchGameSessionPeer, arg.Qos, arg.SessionID, arg.PlayerID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// Returns no row when the caller isn't a member of the session, so the
+// heartbeat handler can reject non-members instead of leaking the roster.
+// was_silent tells that the caller gave up its place before this heartbeat. It
+// uses clock_timestamp(): now() is the start of the transaction, which can be
+// before a join that got the session lock first and took the place.
+func (q *Queries) TouchGameSessionPeer(ctx context.Context, arg TouchGameSessionPeerParams) (bool, error) {
+	row := q.db.QueryRow(ctx, touchGameSessionPeer, arg.Qos, arg.SessionID, arg.PlayerID)
+	var was_silent bool
+	err := row.Scan(&was_silent)
+	return was_silent, err
 }
 
 const upsertGameSessionPeer = `-- name: UpsertGameSessionPeer :exec
+
 INSERT INTO game_session_peer (tenant_id, session_id, player_id, ip, port, qos, last_seen)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
@@ -203,6 +195,9 @@ type UpsertGameSessionPeerParams struct {
 	Qos       []byte
 }
 
+// A silent peer keeps its row until it leaves or the session ends: in a private
+// session the row is also the right to come back. Every query that counts or
+// lists active peers filters on last_seen.
 func (q *Queries) UpsertGameSessionPeer(ctx context.Context, arg UpsertGameSessionPeerParams) error {
 	_, err := q.db.Exec(ctx, upsertGameSessionPeer,
 		arg.SessionID,

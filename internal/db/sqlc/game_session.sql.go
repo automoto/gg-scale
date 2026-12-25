@@ -378,6 +378,24 @@ func (q *Queries) ListPublicOpenGameSessions(ctx context.Context, arg ListPublic
 	return items, nil
 }
 
+const lockGameSessionForHeartbeat = `-- name: LockGameSessionForHeartbeat :one
+SELECT max_players
+FROM game_session
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+FOR NO KEY UPDATE
+`
+
+// Each heartbeat locks the session first, like the join, so its capacity check
+// cannot race a join or another heartbeat. NO KEY UPDATE conflicts with the join's FOR UPDATE
+// but not with the foreign-key lock of a signal insert.
+func (q *Queries) LockGameSessionForHeartbeat(ctx context.Context, id string) (int32, error) {
+	row := q.db.QueryRow(ctx, lockGameSessionForHeartbeat, id)
+	var max_players int32
+	err := row.Scan(&max_players)
+	return max_players, err
+}
+
 const lockProjectForGameSessionCreate = `-- name: LockProjectForGameSessionCreate :exec
 SELECT pg_advisory_xact_lock(hashtextextended('game_session_cap', $1))
 `

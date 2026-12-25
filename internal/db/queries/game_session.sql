@@ -35,6 +35,16 @@ WHERE tenant_id  = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg('id')
 FOR UPDATE;
 
+-- name: LockGameSessionForHeartbeat :one
+-- Each heartbeat locks the session first, like the join, so its capacity check
+-- cannot race a join or another heartbeat. NO KEY UPDATE conflicts with the join's FOR UPDATE
+-- but not with the foreign-key lock of a signal insert.
+SELECT max_players
+FROM game_session
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg('id')
+FOR NO KEY UPDATE;
+
 -- name: GetGameSessionByJoinCode :one
 -- Open, unexpired sessions only — an expired session lingering before GC
 -- must not be resolvable by join code. Returns private + host so the handler
