@@ -179,3 +179,21 @@ func TestLimits_health_check_should_keep_the_leaderboard_problem_with_leaderboar
 	assert.Contains(t, boards.body["problems"], problem, boards.raw)
 	assert.NotContains(t, none.body["problems"], problem, none.raw)
 }
+
+// A row of an earlier release, or a ceiling that was lowered later, can be
+// above the platform ceiling (16 MiB by default).
+func TestLimits_storage_should_not_show_or_accept_more_than_the_platform_ceiling(t *testing.T) {
+	// Arrange
+	f := newFixture(t)
+	f.exec(`INSERT INTO storage_limits (tenant_id, max_value_bytes) VALUES ($1, 2147483648)`, f.tenantA)
+	tok := f.scopedToken(managementtoken.ScopeLimitsWrite)
+
+	// Act
+	refused := f.do(tok, http.MethodPut, storageLimitsPath, `{"max_value_mb":100}`)
+	shown := f.do(tok, http.MethodPut, storageLimitsPath, `{"max_value_mb":0}`)
+
+	// Assert
+	storage := shown.body["storage"].(map[string]any)
+	assert.Equal(t, []any{422, float64(16), float64(16)},
+		[]any{refused.status, storage["tenant_max_value_mb"], storage["effective_max_value_mb"]}, shown.raw)
+}

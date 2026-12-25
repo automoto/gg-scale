@@ -23,10 +23,11 @@ func (e LimitError) Error() string { return string(e) }
 
 // Refused limit values.
 const (
-	ErrInvalidStorageMB   LimitError = "Storage limit must be a non-negative number (MB)."
-	ErrStorageAboveTenant LimitError = "Per Game Project storage limit can't exceed the Account Tenant limit."
-	ErrInvalidInviteLimit LimitError = "Values must be finite non-negative numbers."
-	ErrInviteAboveCap     LimitError = "Per Game Project invite quota can't exceed the Account Tenant cap."
+	ErrInvalidStorageMB    LimitError = "Storage limit must be a non-negative number (MB)."
+	ErrStorageAboveTenant  LimitError = "Per Game Project storage limit can't exceed the Account Tenant limit."
+	ErrStorageAboveCeiling LimitError = "Storage limit can't exceed the platform maximum (STORAGE_VALUE_CEILING_BYTES)."
+	ErrInvalidInviteLimit  LimitError = "Values must be finite non-negative numbers."
+	ErrInviteAboveCap      LimitError = "Per Game Project invite quota can't exceed the Account Tenant cap."
 )
 
 const (
@@ -70,20 +71,27 @@ func (l Limits) EffectiveStorageBytes() int64 {
 	return l.TenantStorageBytes
 }
 
-// tenantStorageCeiling returns the tenant storage override, or def.
-func tenantStorageCeiling(ctx context.Context, tx pgx.Tx, tenantID, def int64) (int64, error) {
+// StorageDefaults are the platform settings of the storage value size: the
+// default, and the ceiling that no override can exceed.
+type StorageDefaults struct {
+	ValueBytes   int64
+	CeilingBytes int64
+}
+
+// tenantStorageCeiling returns the tenant storage override, or the default. A
+// stored override can be above the platform ceiling, which then applies.
+func tenantStorageCeiling(ctx context.Context, tx pgx.Tx, tenantID int64, def StorageDefaults) (int64, error) {
 	var v int64
 	err := tx.QueryRow(ctx,
 		`SELECT max_value_bytes FROM storage_limits WHERE tenant_id = $1 AND project_id IS NULL`, tenantID).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return def, nil
+		return def.ValueBytes, nil
 	}
-	return v, err
+	return min(v, def.CeilingBytes), err
 }
 
-// GetLimits returns the limit settings of one project. platformDefault is the
-// platform storage value cap.
-func GetLimits(ctx context.Context, pool *db.Pool, tenantID, projectID, platformDefault int64) (Limits, error) {
+// GetLimits returns the limit settings of one project.
+func GetLimits(ctx context.Context, pool *db.Pool, tenantID, projectID int64, storage StorageDefaults) (Limits, error) {
 	var out Limits
 	err := pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
 		rows, err := sqlcgen.New(tx).ListAllRateLimitOverridesForTenant(ctx, tenantID)
@@ -106,7 +114,7 @@ func GetLimits(ctx context.Context, pool *db.Pool, tenantID, projectID, platform
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		out.TenantStorageBytes, err = tenantStorageCeiling(ctx, tx, tenantID, platformDefault)
+		out.TenantStorageBytes, err = tenantStorageCeiling(ctx, tx, tenantID, storage)
 		return err
 	})
 	return out, err
@@ -191,10 +199,10 @@ func setInviteOverride(ctx context.Context, q *sqlcgen.Queries, actor Actor, ten
 
 // SetStorageLimit sets the storage value size cap of one project, in bytes.
 // 0 clears it. The cap may not exceed the tenant limit, which is the tenant
-// override or platformDefault. The change and its audit row commit together.
+// override or the platform default. The change and its audit row commit together.
 // It returns ErrProjectNotInTenant when the project is not in the tenant.
 // store, when it caches, is told to drop the tenant after the commit.
-func SetStorageLimit(ctx context.Context, pool *db.Pool, store storagelimit.LimitStore, tenantID, projectID, bytes, platformDefault int64, actor Actor) error {
+func SetStorageLimit(ctx context.Context, pool *db.Pool, store storagelimit.LimitStore, tenantID, projectID, bytes int64, storage StorageDefaults, actor Actor) error {
 	if bytes < 0 {
 		return ErrInvalidStorageMB
 	}
@@ -203,7 +211,7 @@ func SetStorageLimit(ctx context.Context, pool *db.Pool, store storagelimit.Limi
 			return err
 		}
 		if bytes > 0 {
-			ceiling, err := tenantStorageCeiling(ctx, tx, tenantID, platformDefault)
+			ceiling, err := tenantStorageCeiling(ctx, tx, tenantID, storage)
 			if err != nil {
 				return err
 			}

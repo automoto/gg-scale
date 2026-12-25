@@ -86,7 +86,7 @@ SELECT t.tier, t.enforce_quotas, t.player_count,
 FROM tenants t
 WHERE t.id = current_setting('app.tenant_id', true)::bigint
   AND t.deleted_at IS NULL
-FOR UPDATE OF t
+FOR NO KEY UPDATE OF t
 `
 
 type GetTenantQuotaContextLockedRow struct {
@@ -96,10 +96,12 @@ type GetTenantQuotaContextLockedRow struct {
 	Overrides     []byte
 }
 
-// FOR UPDATE variant for rare growth paths (project create, storage writes)
+// Locking variant for rare growth paths (project create, storage writes)
 // whose check-then-apply exactness relies on tenant-row serialization. Never
 // use it on the player-create path — that gate is ReserveTenantPlayerSlot,
 // and the whole point of the split is that creates don't serialize.
+// NO KEY UPDATE, not UPDATE: each insert with a foreign key to the tenant holds
+// a KEY SHARE lock on this row, and FOR UPDATE would wait for all of them.
 func (q *Queries) GetTenantQuotaContextLocked(ctx context.Context) (GetTenantQuotaContextLockedRow, error) {
 	row := q.db.QueryRow(ctx, getTenantQuotaContextLocked)
 	var i GetTenantQuotaContextLockedRow
@@ -146,6 +148,19 @@ func (q *Queries) ListQuotaOverridesForTenant(ctx context.Context, tenantID int6
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTenantForCounters = `-- name: LockTenantForCounters :exec
+SELECT 1 FROM tenants
+WHERE id = current_setting('app.tenant_id', true)::bigint
+FOR NO KEY UPDATE
+`
+
+// Same lock for a transaction that gives storage bytes or player slots back.
+// Take it before any player or object row, the order that a storage write uses.
+func (q *Queries) LockTenantForCounters(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockTenantForCounters)
+	return err
 }
 
 const releaseTenantPlayerSlots = `-- name: ReleaseTenantPlayerSlots :exec

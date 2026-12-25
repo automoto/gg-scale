@@ -70,8 +70,12 @@ func projectUsage(ctx context.Context, d Deps, p managementtoken.Principal) (sql
 	}, nil
 }
 
+func storageDefaults(d Deps) projectadmin.StorageDefaults {
+	return projectadmin.StorageDefaults{ValueBytes: storageLimit(d), CeilingBytes: storageCeiling(d)}
+}
+
 func getProjectLimits(ctx context.Context, d Deps, p managementtoken.Principal, _ *struct{}) (projectLimits, error) {
-	limits, err := projectadmin.GetLimits(ctx, d.Pool, p.TenantID, p.ProjectID, storageLimit(d))
+	limits, err := projectadmin.GetLimits(ctx, d.Pool, p.TenantID, p.ProjectID, storageDefaults(d))
 	if err != nil {
 		return projectLimits{}, err
 	}
@@ -121,7 +125,7 @@ func setProjectStorageLimit(ctx context.Context, d Deps, p managementtoken.Princ
 	if err != nil {
 		return projectLimits{}, projectWriteError(err)
 	}
-	err = projectadmin.SetStorageLimit(ctx, d.Pool, d.StorageLimits, p.TenantID, p.ProjectID, bytes, storageLimit(d), projectActor(p))
+	err = projectadmin.SetStorageLimit(ctx, d.Pool, d.StorageLimits, p.TenantID, p.ProjectID, bytes, storageDefaults(d), projectActor(p))
 	if err != nil {
 		return projectLimits{}, projectWriteError(err)
 	}

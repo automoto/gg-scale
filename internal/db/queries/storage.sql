@@ -38,13 +38,11 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND key = $3
   AND deleted_at IS NULL;
 
--- name: SoftDeleteStorageObject :one
--- Soft-deletes and returns the freed byte count (octet_length(value::text)) so
--- the caller can decrement the tenant storage counter in the same tx. Returns
--- no rows when the object is already absent (delete is idempotent).
-UPDATE storage_objects
-SET deleted_at = now(),
-    updated_at = now()
+-- name: DeleteStorageObject :one
+-- Removes the row and returns the freed byte count (octet_length(value::text))
+-- so the caller can decrement the tenant storage counter in the same tx.
+-- Returns no rows when the object is already absent (delete is idempotent).
+DELETE FROM storage_objects
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND owner_user_id = $2

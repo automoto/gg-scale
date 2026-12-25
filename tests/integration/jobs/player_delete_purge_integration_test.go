@@ -224,3 +224,30 @@ WHERE tenant_id = 8201 AND deleted_at IS NULL`)
 		`SELECT total_bytes FROM tenant_storage_usage WHERE tenant_id = 8201`).Scan(&totalBytes))
 	assert.Equal(t, keptBytes, totalBytes)
 }
+
+// The purge holds the tenant lock. A sign-up locks a player row first and the
+// tenant last, so a purge that waits for that player would deadlock with it.
+func TestSweepDuePlayerDeletes_should_leave_a_locked_player_for_the_next_sweep(t *testing.T) {
+	_, raw := startJobsDB(t)
+	ctx := context.Background()
+	_, err := raw.Exec(ctx, `
+INSERT INTO tenants (id, name, player_count) VALUES (8201, 'purge-locked', 2);
+INSERT INTO projects (id, tenant_id, name) VALUES (8201, 8201, 'p');
+INSERT INTO project_players (id, tenant_id, project_id, external_id, disabled_at, delete_requested_at)
+VALUES (8211, 8201, 8201, 'locked', now() - interval '31 days', now() - interval '31 days'),
+       (8212, 8201, 8201, 'free',   now() - interval '31 days', now() - interval '31 days')`)
+	require.NoError(t, err)
+	signup, err := raw.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = signup.Rollback(ctx) }()
+	_, err = signup.Exec(ctx, `UPDATE project_players SET email = NULL WHERE id = 8211`)
+	require.NoError(t, err)
+
+	sweepCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, jobs.SweepDuePlayerDeletes(sweepCtx, appRolePool(t, raw), purgeGrace, time.Now()))
+
+	var left []int64
+	require.NoError(t, raw.QueryRow(ctx, `SELECT array_agg(id) FROM project_players WHERE tenant_id = 8201`).Scan(&left))
+	assert.Equal(t, []int64{8211}, left)
+}

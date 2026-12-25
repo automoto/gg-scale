@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/jobs"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/quota"
@@ -522,4 +523,58 @@ func TestStorageKey_rejects_control_characters_and_overlong_keys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStorage_a_raised_tenant_limit_should_let_a_larger_save_in(t *testing.T) {
+	c := startCluster(t)
+	raised, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "raised")
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "default")
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`INSERT INTO storage_limits (tenant_id, max_value_bytes) VALUES ($1, 8192)`, raised)
+	require.NoError(t, err)
+	srv, _ := newFullStackServerWith(t, c, func(d *httpapi.Deps) {
+		d.StorageMaxValueBytes = 1024
+		d.StorageValueCeilingBytes = 4096
+	})
+	access := anonymousLogin(t, srv.URL, "raised")
+	other := anonymousLogin(t, srv.URL, "default")
+	var playerID int64
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT id FROM project_players WHERE tenant_id = $1`, raised).Scan(&playerID))
+	playerURL := srv.URL + "/v1/storage/objects/large"
+	serverURL := fmt.Sprintf("%s/v1/server/players/%d/storage/objects/large", srv.URL, playerID)
+
+	tests := []struct {
+		name               string
+		url, bearer, token string
+		size, want         int
+	}{
+		{"player_above_the_default", playerURL, "raised", access, 2048, http.StatusOK},
+		{"server_above_the_default", serverURL, "raised", "", 2048, http.StatusOK},
+		{"player_above_the_ceiling", playerURL, "raised", access, 6000, http.StatusRequestEntityTooLarge},
+		{"server_above_the_ceiling", serverURL, "raised", "", 6000, http.StatusRequestEntityTooLarge},
+		{"tenant_with_no_override", playerURL, "default", other, 2048, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			value := []byte(`"` + strings.Repeat("a", tc.size-2) + `"`)
+
+			got := storageRequestStatus(http.MethodPut, tc.url, tc.bearer, tc.token, value, "")
+
+			require.NoError(t, got.err)
+			assert.Equal(t, tc.want, got.status, got.body)
+		})
+	}
+}
+
+func TestStoragePut_should_refuse_a_body_that_is_not_JSON(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newFullStackServer(t, c)
+	access := anonymousLogin(t, srv.URL, "k")
+
+	got := storageRequestStatus(http.MethodPut, srv.URL+"/v1/storage/objects/bad", "k", access, []byte(`{"level":`), "")
+
+	require.NoError(t, got.err)
+	assert.Equal(t, http.StatusBadRequest, got.status, got.body)
 }

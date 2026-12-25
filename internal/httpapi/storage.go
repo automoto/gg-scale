@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/db"
@@ -32,6 +33,36 @@ func storageLimit(d Deps) int64 {
 	return storagelimit.DefaultMaxValueBytes
 }
 
+// storageCeiling is the highest value size that any tenant can have.
+func storageCeiling(d Deps) int64 {
+	return storagelimit.Ceiling(d.StorageValueCeilingBytes, storageLimit(d))
+}
+
+// limitStorageBody is an operation middleware that stops the request body at
+// the value-size cap of the tenant and project (413). It runs before the body
+// is read, so a tenant with a small cap cannot make the server hold a body of
+// the ceiling size. It also refuses an unknown content type (415): the save
+// routes skip the body validation that does it for other routes.
+func limitStorageBody(api huma.API, d Deps) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		var probe any
+		if err := api.Unmarshal(ctx.Header("Content-Type"), []byte("null"), &probe); err != nil {
+			_ = huma.WriteErr(api, ctx, http.StatusUnsupportedMediaType, "content type must be application/json")
+			return
+		}
+		projectID, _ := db.ProjectFromContext(ctx.Context())
+		limit, err := resolveStorageLimit(ctx.Context(), d, projectID)
+		if err != nil {
+			err = serverError(ctx.Context(), "storage put: resolve limit", err)
+			_ = huma.WriteErr(api, ctx, http.StatusInternalServerError, err.Error())
+			return
+		}
+		r, w := humachi.Unwrap(ctx)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next(ctx)
+	}
+}
+
 type storageObjectResponse struct {
 	Key       string          `json:"key" example:"save-slot-1"`
 	Value     json.RawMessage `json:"value" example:"{\"level\":3,\"hp\":100}"`
@@ -50,10 +81,26 @@ type storageObjectListItemResponse struct {
 	SizeBytes int64  `json:"size_bytes" example:"512"`
 }
 
+// storageValue is the raw body of a save. jsonFormat only copies it, because
+// decoding can take 40 times the memory of the body.
+type storageValue []byte
+
+// Resolve refuses a body that is not valid JSON text. The framework calls it
+// before the handler.
+func (v *storageValue) Resolve(huma.Context) []error {
+	if !validText(*v) {
+		return []error{huma.Error400BadRequest(errBodyText.Error())}
+	}
+	if !json.Valid(*v) {
+		return []error{huma.Error400BadRequest(errBodyDecode.Error())}
+	}
+	return nil
+}
+
 type storagePutInput struct {
 	Key     string `path:"key" example:"save-slot-1"`
 	IfMatch string `header:"If-Match" example:"7"`
-	Body    json.RawMessage
+	Body    storageValue
 }
 
 // storageKeyMaxChars bounds an object key. The column is unbounded text, and
@@ -106,13 +153,15 @@ func registerStorageRoutes(api huma.API, d Deps) {
 	}, storageList(d))
 
 	huma.Register(api, huma.Operation{
-		OperationID:  "putStorageObject",
-		Method:       http.MethodPut,
-		Path:         "/v1/storage/objects/{key}",
-		Summary:      "Create or replace a storage object",
-		Tags:         []string{"Cloud Saves"},
-		Security:     playerSecurity,
-		MaxBodyBytes: storageLimit(d),
+		OperationID:      "putStorageObject",
+		Method:           http.MethodPut,
+		Path:             "/v1/storage/objects/{key}",
+		Summary:          "Create or replace a storage object",
+		Tags:             []string{"Cloud Saves"},
+		Security:         playerSecurity,
+		MaxBodyBytes:     storageCeiling(d),
+		Middlewares:      huma.Middlewares{limitStorageBody(api, d)},
+		SkipValidateBody: true,
 		// The body is an arbitrary JSON value, so huma would emit an empty
 		// schema and the docs would render a null request sample. Set the
 		// schema by hand; huma keeps a preset request-body schema as is.
@@ -162,21 +211,11 @@ func storagePut(d Deps) func(context.Context, *storagePutInput) (*storageObjectO
 // putStorageForOwner validates and writes one storage object for an explicit
 // (project, owner) pair, mapping every failure to its wire error. Shared by the
 // player-session PUT and the server-tier PUT, which resolve the owner
-// differently but must behave identically from here on.
+// differently but must behave identically from here on. The route limits the
+// size of the value (limitStorageBody).
 func putStorageForOwner(ctx context.Context, d Deps, projectID, ownerID int64, in *storagePutInput) (*storageObjectOutput, error) {
 	if err := checkStorageKey(in.Key); err != nil {
 		return nil, err
-	}
-	if !json.Valid(in.Body) {
-		return nil, huma.Error400BadRequest("value must be valid JSON")
-	}
-
-	limit, err := resolveStorageLimit(ctx, d, projectID)
-	if err != nil {
-		return nil, serverError(ctx, "storage put: resolve limit", err)
-	}
-	if int64(len(in.Body)) > limit {
-		return nil, huma.Error413RequestEntityTooLarge("value exceeds maximum size")
 	}
 
 	version, updatedAt, err := putStorageObject(ctx, d, projectID, ownerID, in)
@@ -194,7 +233,7 @@ func putStorageForOwner(ctx context.Context, d Deps, projectID, ownerID int64, i
 	}
 
 	return &storageObjectOutput{Body: storageObjectResponse{
-		Key: in.Key, Value: in.Body, Version: version,
+		Key: in.Key, Value: json.RawMessage(in.Body), Version: version,
 		UpdatedAt: updatedAt.UTC().Format(time.RFC3339),
 	}}, nil
 }
@@ -261,7 +300,7 @@ func putStorageObject(ctx context.Context, d Deps, projectID, ownerID int64, in 
 // tenant storage counter (new size − old size). When the tenant enforces
 // quotas it also rejects a growing write that would exceed the class limit;
 // reads, deletes, and shrinking overwrites (delta<=0) always pass. The
-// per-value max_value_bytes cap in storagePut is orthogonal (abuse guard).
+// per-value max_value_bytes cap in limitStorageBody is orthogonal (abuse guard).
 func storageWriteDelta(ctx context.Context, q *sqlcgen.Queries, projectID, ownerID int64, key string, value []byte) (int64, error) {
 	// Locked: concurrent storage writes must serialize tenant-wide so the
 	// usage check and the applied delta stay exact.
@@ -352,7 +391,10 @@ func storageDelete(d Deps) func(context.Context, *storageKeyInput) (*struct{}, e
 			}); lerr != nil {
 				return fmt.Errorf("storage write lock: %w", lerr)
 			}
-			freed, derr := q.SoftDeleteStorageObject(ctx, sqlcgen.SoftDeleteStorageObjectParams{
+			if lerr := q.LockTenantForCounters(ctx); lerr != nil {
+				return fmt.Errorf("tenant counter lock: %w", lerr)
+			}
+			freed, derr := q.DeleteStorageObject(ctx, sqlcgen.DeleteStorageObjectParams{
 				ProjectID: projectID, OwnerUserID: ownerID, Key: in.Key,
 			})
 			if errors.Is(derr, pgx.ErrNoRows) {

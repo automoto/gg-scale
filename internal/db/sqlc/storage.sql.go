@@ -27,6 +27,32 @@ func (q *Queries) ApplyTenantStorageDelta(ctx context.Context, delta int64) erro
 	return err
 }
 
+const deleteStorageObject = `-- name: DeleteStorageObject :one
+DELETE FROM storage_objects
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND owner_user_id = $2
+  AND key = $3
+  AND deleted_at IS NULL
+RETURNING octet_length(value::text)::bigint AS freed_bytes
+`
+
+type DeleteStorageObjectParams struct {
+	ProjectID   int64
+	OwnerUserID int64
+	Key         string
+}
+
+// Removes the row and returns the freed byte count (octet_length(value::text))
+// so the caller can decrement the tenant storage counter in the same tx.
+// Returns no rows when the object is already absent (delete is idempotent).
+func (q *Queries) DeleteStorageObject(ctx context.Context, arg DeleteStorageObjectParams) (int64, error) {
+	row := q.db.QueryRow(ctx, deleteStorageObject, arg.ProjectID, arg.OwnerUserID, arg.Key)
+	var freed_bytes int64
+	err := row.Scan(&freed_bytes)
+	return freed_bytes, err
+}
+
 const getStorageObject = `-- name: GetStorageObject :one
 SELECT id, value, version, updated_at
 FROM storage_objects
@@ -340,34 +366,6 @@ type SetTenantStorageNotifiedThresholdParams struct {
 func (q *Queries) SetTenantStorageNotifiedThreshold(ctx context.Context, arg SetTenantStorageNotifiedThresholdParams) error {
 	_, err := q.db.Exec(ctx, setTenantStorageNotifiedThreshold, arg.Threshold, arg.TenantID)
 	return err
-}
-
-const softDeleteStorageObject = `-- name: SoftDeleteStorageObject :one
-UPDATE storage_objects
-SET deleted_at = now(),
-    updated_at = now()
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $1
-  AND owner_user_id = $2
-  AND key = $3
-  AND deleted_at IS NULL
-RETURNING octet_length(value::text)::bigint AS freed_bytes
-`
-
-type SoftDeleteStorageObjectParams struct {
-	ProjectID   int64
-	OwnerUserID int64
-	Key         string
-}
-
-// Soft-deletes and returns the freed byte count (octet_length(value::text)) so
-// the caller can decrement the tenant storage counter in the same tx. Returns
-// no rows when the object is already absent (delete is idempotent).
-func (q *Queries) SoftDeleteStorageObject(ctx context.Context, arg SoftDeleteStorageObjectParams) (int64, error) {
-	row := q.db.QueryRow(ctx, softDeleteStorageObject, arg.ProjectID, arg.OwnerUserID, arg.Key)
-	var freed_bytes int64
-	err := row.Scan(&freed_bytes)
-	return freed_bytes, err
 }
 
 const storageUsageForWrite = `-- name: StorageUsageForWrite :one

@@ -111,7 +111,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND delete_requested_at <= $1::timestamptz
 ORDER BY id
 LIMIT $2
-FOR UPDATE
+FOR UPDATE SKIP LOCKED
 `
 
 type ListPlayersDueForPurgeParams struct {
@@ -128,9 +128,11 @@ type ListPlayersDueForPurgeRow struct {
 }
 
 // One purge batch for the current tenant. FOR UPDATE serializes against a
-// racing cancel: the cancel either lands first (the row drops out of the
-// result) or blocks until the delete commits and reports "no pending
-// deletion". deleted_at is returned so the caller only releases quota slots
+// racing cancel: the cancel either holds the row first (this batch skips it)
+// or blocks until the delete commits and reports "no pending deletion".
+// SKIP LOCKED: the purge already holds the tenant lock, and a sign-up locks a
+// player row before the tenant, so waiting here could deadlock. A skipped row
+// waits for the next sweep. deleted_at is returned so the caller only releases quota slots
 // for rows that ever held one.
 func (q *Queries) ListPlayersDueForPurge(ctx context.Context, arg ListPlayersDueForPurgeParams) ([]ListPlayersDueForPurgeRow, error) {
 	rows, err := q.db.Query(ctx, listPlayersDueForPurge, arg.Cutoff, arg.Batch)

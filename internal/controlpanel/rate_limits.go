@@ -152,7 +152,7 @@ func (h *Handler) rateLimitsView(ctx context.Context, tenantID int64) (RateLimit
 		}
 		for _, o := range overrides {
 			if o.ProjectID == nil {
-				view.StorageTenantOverride = o.MaxValueBytes
+				view.StorageTenantOverride = min(o.MaxValueBytes, h.storageCeiling())
 				continue
 			}
 			if pv, ok := perProject[*o.ProjectID]; ok {

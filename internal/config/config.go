@@ -459,6 +459,9 @@ type Config struct {
 	// object's value. Per-tenant / per-project overrides (storage_limits) may
 	// raise or lower it; the effective limit is resolved per write.
 	StorageMaxValueBytes int64 `env:"STORAGE_MAX_VALUE_BYTES" envDefault:"1048576"`
+	// StorageValueCeilingBytes is the highest value size that a tenant
+	// override may allow. A platform default above it raises it.
+	StorageValueCeilingBytes int64 `env:"STORAGE_VALUE_CEILING_BYTES" envDefault:"16777216"`
 
 	// QuotasEnforceNewTenants makes tenant provisioning (control-panel create
 	// and signup-request acceptance) set enforce_quotas=true on the new tenant.
