@@ -118,6 +118,16 @@ FROM project_players
 WHERE id = sqlc.arg(id)
   AND deleted_at IS NULL;
 
+-- name: GetProjectPlayerLinkedAccountID :one
+-- The linked account of a player that the caller names by id. Only a player of
+-- the caller's project is found, so an id of another project of the tenant is
+-- the same as an unknown id.
+SELECT player_account_id
+FROM project_players
+WHERE id = sqlc.arg(id)
+  AND project_id = sqlc.arg(project_id)
+  AND deleted_at IS NULL;
+
 -- name: ResolvePlayersForAccountsInProject :many
 -- Tenant-scoped: maps a set of accounts back to their player in a specific
 -- project, for presence sharing and JSON-API user_id mapping. A disabled

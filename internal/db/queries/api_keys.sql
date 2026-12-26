@@ -23,6 +23,15 @@ UPDATE api_keys
 SET revoked_at = now()
 WHERE id = $1 AND tenant_id = current_setting('app.tenant_id', true)::bigint;
 
+-- name: ListLiveAPIKeyIDs :many
+-- The lifecycle sweep of open WebSockets: the keys that are not revoked. A
+-- key that is missing from the result reads as revoked.
+SELECT id
+FROM api_keys
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = ANY(sqlc.arg(ids)::bigint[])
+  AND revoked_at IS NULL;
+
 -- name: CreateAPIKey :one
 -- key_type is a security boundary (the token-route per-IP limiter exempts
 -- secret keys), so it is an explicit parameter — never the column default.

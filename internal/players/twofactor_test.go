@@ -36,25 +36,24 @@ func TestAccountTwoFactorCookie_roundtrip(t *testing.T) {
 	h := newTwoFactorTestHandler(t)
 	accountID := uuid.New()
 	rec := httptest.NewRecorder()
-	h.setAccountTwoFactorCookie(rec, accountID, "player@example.com")
+	h.setAccountTwoFactorCookie(rec, accountID, "player@example.com", 7)
 	cookie := rec.Result().Cookies()[0]
 	require.Equal(t, accountTwoFactorCookieName, cookie.Name)
 	assert.True(t, cookie.HttpOnly)
 
-	gotID, gotEmail, ok := h.accountTwoFactorPending(requestWithCookie(cookie.Name, cookie.Value))
+	pending, ok := h.accountTwoFactorPending(requestWithCookie(cookie.Name, cookie.Value))
 
 	require.True(t, ok)
-	assert.Equal(t, accountID, gotID)
-	assert.Equal(t, "player@example.com", gotEmail)
+	assert.Equal(t, accountPending{AccountID: accountID, Email: "player@example.com", SessionEpoch: 7}, pending)
 }
 
 func TestAccountTwoFactorCookie_rejects_tampered_value(t *testing.T) {
 	h := newTwoFactorTestHandler(t)
 	rec := httptest.NewRecorder()
-	h.setAccountTwoFactorCookie(rec, uuid.New(), "player@example.com")
+	h.setAccountTwoFactorCookie(rec, uuid.New(), "player@example.com", 0)
 	cookie := rec.Result().Cookies()[0]
 
-	_, _, ok := h.accountTwoFactorPending(requestWithCookie(cookie.Name, "x"+cookie.Value[1:]))
+	_, ok := h.accountTwoFactorPending(requestWithCookie(cookie.Name, "x"+cookie.Value[1:]))
 
 	assert.False(t, ok)
 }
@@ -62,11 +61,11 @@ func TestAccountTwoFactorCookie_rejects_tampered_value(t *testing.T) {
 func TestAccountTwoFactorCookie_rejects_expired(t *testing.T) {
 	h := newTwoFactorTestHandler(t)
 	rec := httptest.NewRecorder()
-	h.setAccountTwoFactorCookie(rec, uuid.New(), "player@example.com")
+	h.setAccountTwoFactorCookie(rec, uuid.New(), "player@example.com", 0)
 	cookie := rec.Result().Cookies()[0]
 	h.now = func() time.Time { return time.Now().Add(twofactor.PendingTTL + time.Minute) }
 
-	_, _, ok := h.accountTwoFactorPending(requestWithCookie(cookie.Name, cookie.Value))
+	_, ok := h.accountTwoFactorPending(requestWithCookie(cookie.Name, cookie.Value))
 
 	assert.False(t, ok)
 }
@@ -81,7 +80,7 @@ func TestAccountTwoFactorCookie_rejects_non_uuid_subject(t *testing.T) {
 		ExpiresAt: time.Now().Add(time.Minute).Unix(),
 	})
 
-	_, _, ok := h.accountTwoFactorPending(requestWithCookie(accountTwoFactorCookieName, value))
+	_, ok := h.accountTwoFactorPending(requestWithCookie(accountTwoFactorCookieName, value))
 
 	assert.False(t, ok)
 }
@@ -164,11 +163,11 @@ func TestPlayerSite_should_throttle_two_factor_setup_above_auth_ip_burst(t *test
 func TestAccountTwoFactorCookie_requires_cipher(t *testing.T) {
 	h := newTwoFactorTestHandler(t)
 	rec := httptest.NewRecorder()
-	h.setAccountTwoFactorCookie(rec, uuid.New(), "player@example.com")
+	h.setAccountTwoFactorCookie(rec, uuid.New(), "player@example.com", 0)
 	cookie := rec.Result().Cookies()[0]
 	h.twoFactor = nil
 
-	_, _, ok := h.accountTwoFactorPending(requestWithCookie(cookie.Name, cookie.Value))
+	_, ok := h.accountTwoFactorPending(requestWithCookie(cookie.Name, cookie.Value))
 
 	assert.False(t, ok)
 }

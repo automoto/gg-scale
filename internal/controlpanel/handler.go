@@ -336,6 +336,7 @@ func New(d Deps) http.Handler {
 			r.Get("/team", h.platformTeamPage)
 			r.Get(segTeamInvite, h.invitePlatformAdminPage)
 			r.Post(segTeamInvite, h.invitePlatformAdminHandler)
+			r.Post("/team/invites/{inviteID}/revoke", h.revokePlatformInviteHandler)
 			r.Get("/users", h.platformUsersPage)
 			r.Post("/users/{userID}/disable", h.disableControlPanelUserHandler)
 			r.Post("/users/{userID}/enable", h.enableControlPanelUserHandler)

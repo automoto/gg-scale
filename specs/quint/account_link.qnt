@@ -155,8 +155,9 @@
 // can prove another address (ChangePlayerProvenEmail has no guard on the
 // link). attachVerifiedAccount then makes no claim and no link, but it locks
 // the account of the other address and reads its ban; a ban of the player
-// then acts on both accounts (playerBanAccounts). Integration tests cover
-// that case.
+// then acts on both accounts (playerBanAccounts). A ban that commits while
+// such a verify runs raises the epoch, and the write of the verify then
+// finds no row. Integration tests cover these cases.
 //
 // Also not in the model: the sign-up with Google on the player website
 // (ssoSignUp). It makes a verified row with no password in one INSERT, only
@@ -280,9 +281,10 @@ module account_link {
   // An open verify (authVerify). pc: "idle", "reserved", "credentials",
   // "deleted", "written", "linkRead", "passwordRead", "claimed", "found",
   // "bound", "attached". player and account are the rows as this request
-  // wrote them. rowAtStart, rowAtClaim and banAtStart are ghost fields.
+  // wrote them. epoch is the epoch of the session, which the middleware
+  // compared at the start. rowAtStart, rowAtClaim and banAtStart are ghost fields.
   type Verify = {
-    pc: str, session: bool, hadPassword: bool,
+    pc: str, session: bool, hadPassword: bool, epoch: int,
     player: Player, wroteAccount: bool, account: Account,
     rowAtStart: str, rowAtClaim: str, banAtStart: bool,
   }
@@ -323,7 +325,7 @@ module account_link {
     proofBy: "none", proofBan: "none", linkKind: "none", linkBan: "none",
   }
   pure val idleVerify: Verify = {
-    pc: "idle", session: false, hadPassword: false,
+    pc: "idle", session: false, hadPassword: false, epoch: 0,
     player: noPlayer, wroteAccount: false, account: noAccount,
     rowAtStart: "none", rowAtClaim: "none", banAtStart: false,
   }
@@ -506,7 +508,7 @@ module account_link {
     rows.challenge.get(g),
     rows.players.get(g).exists == session,
     verifies' = verifies.set(g, {
-      ...idleVerify, pc: "reserved", session: session,
+      ...idleVerify, pc: "reserved", session: session, epoch: rows.players.get(g).epoch,
       rowAtStart: rows.account.state, banAtStart: rows.banned,
     }),
     rows' = rows, locks' = locks, accept' = accept, ban' = ban, tokens' = tokens, seen' = seen, web' = web,
@@ -544,13 +546,16 @@ module account_link {
   // unique index refuses an address that a player of the game has.
   // Session, player with a password: setProvenEmail, ChangePlayerProvenEmail.
   // Session, no password: setProvenEmail, LinkPlayerProvenEmail. The UPDATE
-  // has the guards again: no proven email, no password, no account.
+  // has the guards again: no proven email, no password, no account. The two
+  // UPDATEs compare session_epoch with the epoch of the session: a ban that
+  // committed after the session check stops the write.
   // A refused write rolls the request back.
   action verifyWrite(g: int): bool = {
     val t = verifies.get(g)
     val p = rows.players.get(g)
     val refused =
       if (not(t.session)) p.exists
+      else if (p.epoch != t.epoch) true
       else if (t.hadPassword) false
       else not(p.email == "none" and p.pw == NOBODY and not(p.linked))
     val written =

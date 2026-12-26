@@ -298,6 +298,36 @@ func (q *Queries) ListActiveAPIKeysPageForProject(ctx context.Context, arg ListA
 	return items, nil
 }
 
+const listLiveAPIKeyIDs = `-- name: ListLiveAPIKeyIDs :many
+SELECT id
+FROM api_keys
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = ANY($1::bigint[])
+  AND revoked_at IS NULL
+`
+
+// The lifecycle sweep of open WebSockets: the keys that are not revoked. A
+// key that is missing from the result reads as revoked.
+func (q *Queries) ListLiveAPIKeyIDs(ctx context.Context, ids []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listLiveAPIKeyIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const revokeAPIKey = `-- name: RevokeAPIKey :exec
 UPDATE api_keys
 SET revoked_at = now()

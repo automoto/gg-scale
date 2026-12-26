@@ -49,6 +49,14 @@ var (
 	errTwoFactorUnavailable = twofactor.ErrUnavailable
 )
 
+var (
+	// errSignInEnded: a password change, a disable or the start of two-factor
+	// sign-in came after the sign-in proved the owner.
+	errSignInEnded = errors.New("players: access ended during the sign-in")
+	// errPasswordMoved: the password is not the one the request compared.
+	errPasswordMoved = errors.New("players: password changed after the compare")
+)
+
 // finishAccountLogin is the single post-password gate: the login POST and
 // the email-verify POST both land here, so the TOTP challenge cannot be
 // bypassed by finishing a login through the verify path.
@@ -65,7 +73,7 @@ func (h *Handler) finishAccountLogin(w http.ResponseWriter, r *http.Request, acc
 			h.renderAccountLogin(w, r, http.StatusServiceUnavailable, email, "Two-factor authentication is unavailable on this server. Contact support.")
 			return
 		}
-		h.setAccountTwoFactorCookie(w, fromPgUUID(accountID), email)
+		h.setAccountTwoFactorCookie(w, fromPgUUID(accountID), email, epoch)
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginTwoFactorRequired)
 		http.Redirect(w, r, accountChallengePath, http.StatusSeeOther)
 		return
@@ -78,11 +86,13 @@ func (h *Handler) finishAccountLogin(w http.ResponseWriter, r *http.Request, acc
 	http.Redirect(w, r, accountBasePath+"/", http.StatusSeeOther)
 }
 
-func (h *Handler) setAccountTwoFactorCookie(w http.ResponseWriter, accountID uuid.UUID, email string) {
+func (h *Handler) setAccountTwoFactorCookie(w http.ResponseWriter, accountID uuid.UUID, email string, epoch int32) {
 	value := twofactor.EncodePending(h.twoFactor.PendingKey(), twofactor.Pending{
 		Subject:   accountID.String(),
 		Email:     email,
 		ExpiresAt: h.now().Add(twofactor.PendingTTL).Unix(),
+
+		SessionEpoch: epoch,
 	})
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure follows the CookieSecure config; HttpOnly and SameSite are set
 		Name:     accountTwoFactorCookieName,
@@ -107,23 +117,31 @@ func (h *Handler) clearAccountTwoFactorCookie(w http.ResponseWriter) {
 	})
 }
 
-func (h *Handler) accountTwoFactorPending(r *http.Request) (uuid.UUID, string, bool) {
+// accountPending is a sign-in that waits for its two-factor code.
+// SessionEpoch is the epoch that the first step read with its proof.
+type accountPending struct {
+	AccountID    uuid.UUID
+	Email        string
+	SessionEpoch int32
+}
+
+func (h *Handler) accountTwoFactorPending(r *http.Request) (accountPending, bool) {
 	if h.twoFactor == nil {
-		return uuid.UUID{}, "", false
+		return accountPending{}, false
 	}
 	c, err := r.Cookie(accountTwoFactorCookieName)
 	if err != nil {
-		return uuid.UUID{}, "", false
+		return accountPending{}, false
 	}
 	p, ok := twofactor.DecodePending(h.twoFactor.PendingKey(), c.Value, h.now())
 	if !ok {
-		return uuid.UUID{}, "", false
+		return accountPending{}, false
 	}
 	id, err := uuid.Parse(p.Subject)
 	if err != nil {
-		return uuid.UUID{}, "", false
+		return accountPending{}, false
 	}
-	return id, p.Email, true
+	return accountPending{AccountID: id, Email: p.Email, SessionEpoch: p.SessionEpoch}, true
 }
 
 func (h *Handler) getAccountTOTP(ctx context.Context, accountID pgtype.UUID) (sqlcgen.GetPlayerAccountTOTPRow, bool, error) {
@@ -163,7 +181,7 @@ func (h *Handler) trustedAccountDeviceOK(r *http.Request, accountID pgtype.UUID)
 	return err == nil && found
 }
 
-func (h *Handler) mintAccountTrustedDevice(ctx context.Context, w http.ResponseWriter, accountID pgtype.UUID) error {
+func (h *Handler) mintAccountTrustedDevice(ctx context.Context, w http.ResponseWriter, accountID pgtype.UUID, epoch int32) error {
 	token, err := webutil.RandomHex("", 32)
 	if err != nil {
 		return err
@@ -171,11 +189,16 @@ func (h *Handler) mintAccountTrustedDevice(ctx context.Context, w http.ResponseW
 	hash := sha256.Sum256([]byte(token))
 	expires := h.now().Add(twofactor.TrustedDeviceTTL)
 	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).CreatePlayerAccountTrustedDevice(ctx, sqlcgen.CreatePlayerAccountTrustedDeviceParams{
+		n, err := sqlcgen.New(tx).CreatePlayerAccountTrustedDevice(ctx, sqlcgen.CreatePlayerAccountTrustedDeviceParams{
 			PlayerAccountID: accountID,
+			SessionEpoch:    epoch,
 			TokenHash:       hash[:],
 			ExpiresAt:       pgtype.Timestamptz{Time: expires, Valid: true},
 		})
+		if err == nil && n == 0 {
+			return errSignInEnded
+		}
+		return err
 	}); err != nil {
 		return err
 	}
@@ -300,7 +323,7 @@ func (s accountTOTPStore) ConsumeBackupCode(ctx context.Context, hash []byte) (b
 // --- challenge --------------------------------------------------------------
 
 func (h *Handler) accountTwoFactorChallengePage(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.accountTwoFactorPending(r); !ok {
+	if _, ok := h.accountTwoFactorPending(r); !ok {
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
@@ -308,7 +331,7 @@ func (h *Handler) accountTwoFactorChallengePage(w http.ResponseWriter, r *http.R
 }
 
 func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Request) {
-	accountID, email, ok := h.accountTwoFactorPending(r)
+	pending, ok := h.accountTwoFactorPending(r)
 	if !ok {
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
@@ -316,7 +339,7 @@ func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Reque
 	if !webutil.ParseForm(w, r) {
 		return
 	}
-	err := h.verifyAccountTwoFactorCode(r.Context(), toPgUUID(accountID), r.Form.Get("code"), true)
+	err := h.verifyAccountTwoFactorCode(r.Context(), toPgUUID(pending.AccountID), r.Form.Get("code"), true)
 	switch {
 	case errors.Is(err, errTwoFactorLocked):
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginLocked)
@@ -334,25 +357,26 @@ func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Re-check the account is still active before minting the session.
+	// Re-check the account is still active, and its password is still the one
+	// of the first step, before minting the session.
 	var row sqlcgen.GetPlayerAccountByEmailRow
 	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
 		var qerr error
-		row, qerr = sqlcgen.New(tx).GetPlayerAccountByEmail(r.Context(), email)
+		row, qerr = sqlcgen.New(tx).GetPlayerAccountByEmail(r.Context(), pending.Email)
 		return qerr
 	})
-	if err != nil || fromPgUUID(row.ID) != accountID || row.DisabledAt.Valid {
+	if err != nil || fromPgUUID(row.ID) != pending.AccountID || row.DisabledAt.Valid || row.SessionEpoch != pending.SessionEpoch {
 		h.clearAccountTwoFactorCookie(w)
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	h.clearAccountTwoFactorCookie(w)
 	if r.Form.Get("trust_device") != "" {
-		if err := h.mintAccountTrustedDevice(r.Context(), w, row.ID); err != nil {
+		if err := h.mintAccountTrustedDevice(r.Context(), w, row.ID, pending.SessionEpoch); err != nil {
 			slog.ErrorContext(r.Context(), "account trusted device create", "err", err)
 		}
 	}
-	if err := h.issueAccountSession(r.Context(), w, row.ID, row.SessionEpoch); err != nil {
+	if err := h.issueAccountSession(r.Context(), w, row.ID, pending.SessionEpoch); err != nil {
 		webutil.InternalError(w, "account 2fa: session", err)
 		return
 	}
@@ -425,7 +449,7 @@ func (h *Handler) accountTwoFactorSetup(w http.ResponseWriter, r *http.Request) 
 		h.renderAccountTwoFactor(w, r, sess, http.StatusConflict, func(vm *AccountTwoFactorView) { vm.Error = msgTwoFactorUnavailable })
 		return
 	}
-	if !h.accountSetupPasswordConfirmed(w, r, sess) {
+	if _, ok := h.accountSetupPasswordConfirmed(w, r, sess); !ok {
 		return
 	}
 	key, err := twofactor.GenerateKey(playerTwoFactorIssuer, sess.Email)
@@ -487,7 +511,8 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 	}
 	// The password comes before the code: a wrong password must not show
 	// the pending secret again.
-	if !h.accountSetupPasswordConfirmed(w, r, sess) {
+	compared, ok := h.accountSetupPasswordConfirmed(w, r, sess)
+	if !ok {
 		return
 	}
 	accountID := toPgUUID(sess.AccountID)
@@ -535,6 +560,20 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 			return nil
 		}
 		confirmed = true
+		// Before the devices and sessions end: a sign-in that waits for this
+		// row then gets no device, and its session does not work.
+		epoch, qerr := q.BumpPlayerAccountSessionEpoch(r.Context(), sqlcgen.BumpPlayerAccountSessionEpochParams{
+			ID: accountID, ComparedHash: compared,
+		})
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			return errPasswordMoved
+		}
+		if qerr != nil {
+			return qerr
+		}
+		if qerr := h.keepAccountSession(r.Context(), q, r, accountID, epoch); qerr != nil {
+			return qerr
+		}
 		if qerr := h.replaceAccountBackupCodes(r.Context(), q, accountID, codes); qerr != nil {
 			return qerr
 		}
@@ -543,6 +582,10 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 		}
 		return h.revokeOtherAccountSessions(r.Context(), q, r, accountID)
 	})
+	if errors.Is(err, errPasswordMoved) {
+		h.renderWrongAccountPassword(w, r, sess, "setup_password")
+		return
+	}
 	if err != nil {
 		webutil.InternalError(w, "account 2fa confirm", err)
 		return
@@ -589,7 +632,25 @@ func (h *Handler) revokeOtherAccountSessions(ctx context.Context, q *sqlcgen.Que
 	})
 }
 
-func (h *Handler) checkAccountCurrentPassword(ctx context.Context, email, password string) (bool, error) {
+// keepAccountSession moves the session of this request to a new epoch of the
+// account, so the request that made the epoch stays signed in.
+func (h *Handler) keepAccountSession(ctx context.Context, q *sqlcgen.Queries, r *http.Request, accountID pgtype.UUID, epoch int32) error {
+	c, err := r.Cookie(accountSessionCookieName)
+	if err != nil {
+		return nil
+	}
+	hash := sha256.Sum256([]byte(c.Value))
+	return q.SetPlayerAccountSessionEpoch(ctx, sqlcgen.SetPlayerAccountSessionEpochParams{
+		SessionEpoch:    epoch,
+		RefreshHash:     hash[:],
+		PlayerAccountID: accountID,
+	})
+}
+
+// comparedAccountPassword checks the current password of the account. It also
+// returns the hash that it compared, for a write that must not land over a
+// newer password.
+func (h *Handler) comparedAccountPassword(ctx context.Context, email, password string) ([]byte, bool, error) {
 	var row sqlcgen.GetPlayerAccountByEmailRow
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		var qerr error
@@ -599,41 +660,45 @@ func (h *Handler) checkAccountCurrentPassword(ctx context.Context, email, passwo
 	if err != nil {
 		// The acting user is logged in, so a missing row is an internal fault,
 		// not a wrong password — surface it as such rather than a 401.
-		return false, err
+		return nil, false, err
 	}
-	return webutil.PasswordMatches(row.PasswordHash, dummyPlayerBcryptHash, password), nil
+	return row.PasswordHash, webutil.PasswordMatches(row.PasswordHash, dummyPlayerBcryptHash, password), nil
 }
 
 // accountPasswordConfirmed checks the current password for the two-factor
-// management actions. An account with no password skips it: the
-// authenticator code that these actions also need is then the only check.
-// It returns false when it has written the response.
-func (h *Handler) accountPasswordConfirmed(w http.ResponseWriter, r *http.Request, sess accountSession, field string) bool {
+// management actions, and returns the hash that it compared. An account with
+// no password skips it: the authenticator code that these actions also need
+// is then the only check. It returns false when it has written the response.
+func (h *Handler) accountPasswordConfirmed(w http.ResponseWriter, r *http.Request, sess accountSession, field string) ([]byte, bool) {
 	if !sess.HasPassword {
-		return true
+		return nil, true
 	}
-	passwordOK, err := h.checkAccountCurrentPassword(r.Context(), sess.Email, r.Form.Get("current_password"))
+	compared, passwordOK, err := h.comparedAccountPassword(r.Context(), sess.Email, r.Form.Get("current_password"))
 	if err != nil {
 		webutil.InternalError(w, "account 2fa password check", err)
-		return false
+		return nil, false
 	}
 	if !passwordOK {
-		h.renderAccountTwoFactor(w, r, sess, http.StatusUnauthorized, func(vm *AccountTwoFactorView) {
-			vm.FieldErrors = map[string]string{field: "Current password is incorrect"}
-		})
-		return false
+		h.renderWrongAccountPassword(w, r, sess, field)
+		return nil, false
 	}
-	return true
+	return compared, true
+}
+
+func (h *Handler) renderWrongAccountPassword(w http.ResponseWriter, r *http.Request, sess accountSession, field string) {
+	h.renderAccountTwoFactor(w, r, sess, http.StatusUnauthorized, func(vm *AccountTwoFactorView) {
+		vm.FieldErrors = map[string]string{field: "Current password is incorrect"}
+	})
 }
 
 // accountSetupPasswordConfirmed checks the current password before each
 // step of two-factor setup, so a stolen session alone cannot turn it on. An
 // account with no password is refused. It returns false when it has written
 // the response.
-func (h *Handler) accountSetupPasswordConfirmed(w http.ResponseWriter, r *http.Request, sess accountSession) bool {
+func (h *Handler) accountSetupPasswordConfirmed(w http.ResponseWriter, r *http.Request, sess accountSession) ([]byte, bool) {
 	if !sess.HasPassword {
 		h.renderAccountTwoFactor(w, r, sess, http.StatusConflict, func(vm *AccountTwoFactorView) { vm.Error = msgSetPasswordFirst })
-		return false
+		return nil, false
 	}
 	return h.accountPasswordConfirmed(w, r, sess, "setup_password")
 }
@@ -647,7 +712,7 @@ func (h *Handler) accountTwoFactorDisable(w http.ResponseWriter, r *http.Request
 	if !webutil.ParseForm(w, r) {
 		return
 	}
-	if !h.accountPasswordConfirmed(w, r, sess, "disable_password") {
+	if _, ok := h.accountPasswordConfirmed(w, r, sess, "disable_password"); !ok {
 		return
 	}
 	accountID := toPgUUID(sess.AccountID)
@@ -683,7 +748,7 @@ func (h *Handler) accountTwoFactorBackupCodes(w http.ResponseWriter, r *http.Req
 	if !webutil.ParseForm(w, r) {
 		return
 	}
-	if !h.accountPasswordConfirmed(w, r, sess, "regenerate_password") {
+	if _, ok := h.accountPasswordConfirmed(w, r, sess, "regenerate_password"); !ok {
 		return
 	}
 	accountID := toPgUUID(sess.AccountID)

@@ -618,6 +618,23 @@ func (q *Queries) RevokeControlPanelInvitation(ctx context.Context, arg RevokeCo
 	return err
 }
 
+const revokePlatformAdminInvitation = `-- name: RevokePlatformAdminInvitation :execrows
+UPDATE control_panel_invitations
+SET revoked_at = now()
+WHERE id = $1
+  AND tenant_id IS NULL
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokePlatformAdminInvitation(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, revokePlatformAdminInvitation, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeSupersededPlayerInvitations = `-- name: RevokeSupersededPlayerInvitations :exec
 UPDATE player_invitations
 SET revoked_at = now()

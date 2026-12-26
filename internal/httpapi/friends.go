@@ -64,6 +64,22 @@ func callerAccount(ctx context.Context, tx pgx.Tx, playerID int64) (pgtype.UUID,
 	return acc, nil
 }
 
+// targetAccount resolves the linked account UUID of a player that the caller
+// names by id. A player of another project is the same as an unknown id.
+func targetAccount(ctx context.Context, tx pgx.Tx, playerID int64) (pgtype.UUID, error) {
+	projectID, _ := db.ProjectFromContext(ctx)
+	acc, err := sqlcgen.New(tx).GetProjectPlayerLinkedAccountID(ctx, sqlcgen.GetProjectPlayerLinkedAccountIDParams{
+		ID: playerID, ProjectID: projectID,
+	})
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	if !acc.Valid {
+		return pgtype.UUID{}, errTargetNoAccount
+	}
+	return acc, nil
+}
+
 type friendTargetInput struct {
 	PlayerID int64 `path:"player_id" minimum:"1" example:"87"`
 }
@@ -175,12 +191,9 @@ func friendRequest(d Deps) func(context.Context, *friendTargetInput) (*friendSta
 			if err != nil {
 				return err
 			}
-			toAcc, err := q.GetPlayerLinkedAccountID(ctx, toUser)
+			toAcc, err := targetAccount(ctx, tx, toUser)
 			if err != nil {
 				return err
-			}
-			if !toAcc.Valid {
-				return errTargetNoAccount
 			}
 			if fromAcc == toAcc {
 				return errFriendSelf
@@ -257,12 +270,9 @@ func friendDelete(d Deps) func(context.Context, *friendTargetInput) (*struct{}, 
 			if err != nil {
 				return err
 			}
-			toAcc, err := q.GetPlayerLinkedAccountID(ctx, toUser)
+			toAcc, err := targetAccount(ctx, tx, toUser)
 			if err != nil {
 				return err
-			}
-			if !toAcc.Valid {
-				return errTargetNoAccount
 			}
 			n, qerr := q.DeleteFriendEdgeByAccount(ctx, sqlcgen.DeleteFriendEdgeByAccountParams{
 				Me: fromAcc, Other: toAcc,
@@ -312,12 +322,9 @@ func friendBlockToggle(ctx context.Context, d Deps, toUser int64, block bool) (*
 		if err != nil {
 			return err
 		}
-		toAcc, err := q.GetPlayerLinkedAccountID(ctx, toUser)
+		toAcc, err := targetAccount(ctx, tx, toUser)
 		if err != nil {
 			return err
-		}
-		if !toAcc.Valid {
-			return errTargetNoAccount
 		}
 		if fromAcc == toAcc {
 			return errFriendSelf
@@ -376,12 +383,9 @@ func changeFriendStatus(ctx context.Context, d Deps, other int64, newStatus stri
 		if err != nil {
 			return err
 		}
-		otherAcc, err := q.GetPlayerLinkedAccountID(ctx, other)
+		otherAcc, err := targetAccount(ctx, tx, other)
 		if err != nil {
 			return err
-		}
-		if !otherAcc.Valid {
-			return errTargetNoAccount
 		}
 		n, err := q.ResolvePendingFriendEdge(ctx, sqlcgen.ResolvePendingFriendEdgeParams{
 			FromAccountID: otherAcc, ToAccountID: myAcc, Status: newStatus,

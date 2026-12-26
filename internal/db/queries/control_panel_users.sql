@@ -20,6 +20,7 @@ SELECT
     locked_until,
     last_login_at,
     email_verified_at,
+    session_epoch,
     created_at
 FROM control_panel_users
 WHERE email = sqlc.arg(email)
@@ -35,6 +36,7 @@ SELECT
     email::text AS email,
     password_hash,
     is_platform_admin,
+    session_epoch,
     disabled_at
 FROM control_panel_users
 WHERE email = sqlc.arg(email);
@@ -55,7 +57,8 @@ SELECT
     email_verification_attempts,
     email_verification_lifetime_attempts,
     email_verification_locked_until,
-    email_verification_last_sent_at
+    email_verification_last_sent_at,
+    session_epoch
 FROM control_panel_users
 WHERE id = sqlc.arg(id)
 FOR NO KEY UPDATE;
@@ -140,12 +143,13 @@ WHERE id = sqlc.arg(id);
 -- and wrote N+1, so 10 simultaneous wrong passwords landed at login_failures=1
 -- and the lockout never fired. UPDATE...RETURNING serialises under the row
 -- lock pgx already takes.
+-- A lock that has ended starts the count again. The WHERE lets only an ended
+-- lock through, so a lock that is set here is an ended one.
 UPDATE control_panel_users
-SET login_failures = login_failures + 1,
+SET login_failures = CASE WHEN locked_until IS NULL THEN login_failures ELSE 0 END + 1,
     locked_until = CASE
-        WHEN login_failures + 1 >= sqlc.arg(failure_limit)::int
+        WHEN CASE WHEN locked_until IS NULL THEN login_failures ELSE 0 END + 1 >= sqlc.arg(failure_limit)::int
             THEN sqlc.arg(lockout_until)::timestamptz
-        ELSE locked_until
     END
 WHERE id = sqlc.arg(id)
   -- No row while locked: the attempt is reserved before the password
@@ -191,8 +195,11 @@ DELETE FROM control_panel_password_resets
 WHERE expires_at < now() - interval '1 day';
 
 -- name: UpdateControlPanelPassword :exec
+-- The epoch bump stops a sign-in that compared the old password and has no
+-- session yet. Run it before the statement that revokes the sessions.
 UPDATE control_panel_users
 SET password_hash = sqlc.arg(password_hash),
+    session_epoch = session_epoch + 1,
     login_failures = 0,
     locked_until = NULL
 WHERE id = sqlc.arg(id);
@@ -202,8 +209,17 @@ WHERE id = sqlc.arg(id);
 -- is not the one the caller compared (a reset committed after it).
 UPDATE control_panel_users
 SET password_hash = sqlc.arg(password_hash),
+    session_epoch = session_epoch + 1,
     login_failures = 0,
     locked_until = NULL
+WHERE id = sqlc.arg(id)
+  AND password_hash = sqlc.arg(compared_hash)::bytea;
+
+-- name: BumpControlPanelSessionEpoch :execrows
+-- The start of two-factor sign-in: a sign-in that read "two-factor is off"
+-- gets no session. 0 rows: the password is not the one the caller compared.
+UPDATE control_panel_users
+SET session_epoch = session_epoch + 1
 WHERE id = sqlc.arg(id)
   AND password_hash = sqlc.arg(compared_hash)::bytea;
 
@@ -214,17 +230,24 @@ WHERE control_panel_user_id = sqlc.arg(control_panel_user_id)
   AND revoked_at IS NULL;
 
 -- name: CreateControlPanelSession :one
+-- No row: the access of the user ended after the sign-in read session_epoch.
+-- FOR SHARE makes an epoch bump and this insert run one after the other. A
+-- bump that waits for this insert then revokes the new session.
 INSERT INTO control_panel_sessions (
     control_panel_user_id, refresh_hash, csrf_secret, expires_at, ip, user_agent
 )
-VALUES (
-    sqlc.arg(control_panel_user_id),
-    sqlc.arg(refresh_hash),
-    sqlc.arg(csrf_secret),
-    sqlc.arg(expires_at),
-    sqlc.narg(ip),
-    sqlc.narg(user_agent)
-)
+SELECT
+    u.id,
+    sqlc.arg(refresh_hash)::bytea,
+    sqlc.arg(csrf_secret)::bytea,
+    sqlc.arg(expires_at)::timestamptz,
+    sqlc.narg(ip)::text,
+    sqlc.narg(user_agent)::text
+FROM control_panel_users u
+WHERE u.id = sqlc.arg(control_panel_user_id)
+  AND u.session_epoch = sqlc.arg(session_epoch)
+  AND u.disabled_at IS NULL
+FOR SHARE
 RETURNING id, expires_at, created_at;
 
 -- name: GetControlPanelSessionByRefreshHash :one
@@ -336,10 +359,21 @@ FOR UPDATE;
 
 -- name: SetControlPanelUserDisabled :exec
 -- Nullable timestamptz so the same query handles disable (now()) and
--- enable (NULL).
+-- enable (NULL). Each one raises the epoch, so a sign-in from before the
+-- disable gets no session after the enable.
 UPDATE control_panel_users
-SET disabled_at = sqlc.narg(disabled_at)::timestamptz
+SET disabled_at = sqlc.narg(disabled_at)::timestamptz,
+    session_epoch = session_epoch + 1
 WHERE id = sqlc.arg(id);
+
+-- name: RevokeOpenTenantInvitationsByInviter :exec
+-- The open invitations to one tenant that a removed member made.
+UPDATE control_panel_invitations
+SET revoked_at = now()
+WHERE invited_by_user_id = sqlc.arg(invited_by_user_id)
+  AND tenant_id = sqlc.arg(tenant_id)::bigint
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL;
 
 -- name: RevokeOpenInvitationsByInviter :exec
 -- Bulk-revoke the outgoing invitations a (now-disabled) user created.

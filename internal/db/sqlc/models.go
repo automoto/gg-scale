@@ -263,6 +263,7 @@ type ControlPanelUser struct {
 	DisabledAt                        pgtype.Timestamptz
 	EmailVerificationLifetimeAttempts int32
 	EmailVerificationLockedUntil      pgtype.Timestamptz
+	SessionEpoch                      int32
 }
 
 type ControlPanelUserConnection struct {

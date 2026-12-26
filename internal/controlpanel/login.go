@@ -266,9 +266,9 @@ func (h *Handler) authenticate(r *http.Request, email, password string) (control
 		return controlPanelUser{}, err
 	}
 	if !row.EmailVerifiedAt.Valid {
-		return controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin}, errVerifyRequired
+		return controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin, SessionEpoch: row.SessionEpoch}, errVerifyRequired
 	}
-	return controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin}, nil
+	return controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin, SessionEpoch: row.SessionEpoch}, nil
 }
 
 var errVerifyRequired = errors.New("control panel: verify required")

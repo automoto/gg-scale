@@ -85,16 +85,17 @@ func (h *Handler) finishLoginWith(w http.ResponseWriter, r *http.Request, user c
 	h.completeLogin(w, r, user, auditPayload)
 }
 
-// completeLogin writes the login audit row, mints the session, and lands
-// the user on the control panel.
+// completeLogin mints the session with its audit row, and lands the user on
+// the control panel.
 func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, user controlPanelUser, auditPayload any) {
-	if err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-		return auditlog.WritePlatform(r.Context(), tx, user.ID, "control_panel.login", user.Email, auditPayload)
-	}); err != nil {
-		http.Error(w, "audit log failed", http.StatusInternalServerError)
+	err := h.issueSession(r.Context(), w, user, h.clientIP(r), r.UserAgent(), auditPayload)
+	if errors.Is(err, errSignInEnded) {
+		h.metrics.Login(observability.SurfaceControlPanel, observability.LoginInvalid)
+		htmxRedirect(w, r, pathControlPanelLogin)
 		return
 	}
-	if _, err := h.issueSession(r.Context(), w, user.ID, h.clientIP(r), r.UserAgent()); err != nil {
+	if err != nil {
+		slog.ErrorContext(r.Context(), "control panel session create", "err", err)
 		http.Error(w, "session create failed", http.StatusInternalServerError)
 		return
 	}
@@ -107,6 +108,8 @@ func (h *Handler) setTwoFactorPendingCookie(w http.ResponseWriter, user controlP
 		Subject:   strconv.FormatInt(user.ID, 10),
 		Email:     user.Email,
 		ExpiresAt: h.now().Add(twofactor.PendingTTL).Unix(),
+
+		SessionEpoch: user.SessionEpoch,
 	})
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure follows the CookieSecure config; HttpOnly and SameSite are set
 		Name:     twoFactorPendingCookieName,
@@ -147,7 +150,7 @@ func (h *Handler) twoFactorPendingFromRequest(r *http.Request) (controlPanelUser
 	if err != nil {
 		return controlPanelUser{}, false
 	}
-	return controlPanelUser{ID: id, Email: p.Email}, true
+	return controlPanelUser{ID: id, Email: p.Email, SessionEpoch: p.SessionEpoch}, true
 }
 
 func (h *Handler) getTOTP(ctx context.Context, userID int64) (sqlcgen.GetControlPanelTOTPRow, bool, error) {
@@ -187,7 +190,7 @@ func (h *Handler) trustedDeviceOK(r *http.Request, userID int64) bool {
 	return err == nil && found
 }
 
-func (h *Handler) mintTrustedDevice(ctx context.Context, w http.ResponseWriter, userID int64, ip, userAgent string) error {
+func (h *Handler) mintTrustedDevice(ctx context.Context, w http.ResponseWriter, user controlPanelUser, ip, userAgent string) error {
 	token, err := randomToken()
 	if err != nil {
 		return err
@@ -195,13 +198,18 @@ func (h *Handler) mintTrustedDevice(ctx context.Context, w http.ResponseWriter, 
 	hash := sha256.Sum256([]byte(token))
 	expires := h.now().Add(twofactor.TrustedDeviceTTL)
 	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).CreateControlPanelTrustedDevice(ctx, sqlcgen.CreateControlPanelTrustedDeviceParams{
-			ControlPanelUserID: userID,
+		n, err := sqlcgen.New(tx).CreateControlPanelTrustedDevice(ctx, sqlcgen.CreateControlPanelTrustedDeviceParams{
+			ControlPanelUserID: user.ID,
+			SessionEpoch:       user.SessionEpoch,
 			TokenHash:          hash[:],
 			ExpiresAt:          pgtype.Timestamptz{Time: expires, Valid: true},
 			Ip:                 optionalString(ip),
 			UserAgent:          optionalString(userAgent),
 		})
+		if err == nil && n == 0 {
+			return errSignInEnded
+		}
+		return err
 	}); err != nil {
 		return err
 	}
@@ -364,28 +372,29 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-check the account is still active; the query filters disabled rows.
+	// Re-check the account is still active and its password is still the one
+	// of the first step; the query filters disabled rows.
 	var row sqlcgen.GetControlPanelUserByEmailRow
 	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
 		var qerr error
 		row, qerr = sqlcgen.New(tx).GetControlPanelUserByEmail(r.Context(), user.Email)
 		return qerr
 	})
-	if err != nil || row.ID != user.ID {
+	if err != nil || row.ID != user.ID || row.SessionEpoch != user.SessionEpoch {
 		h.clearTwoFactorPendingCookie(w)
 		http.Redirect(w, r, pathControlPanelLogin, http.StatusSeeOther)
 		return
 	}
 	h.clearTwoFactorPendingCookie(w)
 	if r.Form.Get("trust_device") != "" {
-		if err := h.mintTrustedDevice(r.Context(), w, user.ID, h.clientIP(r), r.UserAgent()); err != nil {
+		if err := h.mintTrustedDevice(r.Context(), w, user, h.clientIP(r), r.UserAgent()); err != nil {
 			// A failed remember-device write shouldn't abort an
 			// otherwise-valid login; the user just gets challenged again
 			// next time.
 			slog.ErrorContext(r.Context(), "trusted device create", "err", err)
 		}
 	}
-	h.completeLogin(w, r, controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin}, map[string]string{"method": method})
+	h.completeLogin(w, r, controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin, SessionEpoch: user.SessionEpoch}, map[string]string{"method": method})
 }
 
 // accountView assembles the account page view, including 2FA status.
@@ -443,7 +452,7 @@ func (h *Handler) twoFactorSetup(w http.ResponseWriter, r *http.Request) {
 		h.renderAccount(w, r, session, http.StatusConflict, func(vm *AccountView) { vm.Error = msgTwoFactorUnavailable })
 		return
 	}
-	if !h.setupPasswordConfirmed(w, r, session) {
+	if _, ok := h.setupPasswordConfirmed(w, r, session); !ok {
 		return
 	}
 	key, err := twofactor.GenerateKey(twoFactorIssuer, session.User.Email)
@@ -501,7 +510,8 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	// The password comes before the code: a wrong password must not show
 	// the pending secret again.
-	if !h.setupPasswordConfirmed(w, r, session) {
+	compared, ok := h.setupPasswordConfirmed(w, r, session)
+	if !ok {
 		return
 	}
 	row, found, err := h.getTOTP(r.Context(), session.User.ID)
@@ -548,6 +558,17 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		confirmed = true
+		// Before the devices and sessions end: a sign-in that waits for this
+		// row then gets no device and no session.
+		bumped, qerr := q.BumpControlPanelSessionEpoch(r.Context(), sqlcgen.BumpControlPanelSessionEpochParams{
+			ID: session.User.ID, ComparedHash: compared,
+		})
+		if qerr != nil {
+			return qerr
+		}
+		if bumped == 0 {
+			return errPasswordMoved
+		}
 		if qerr := h.replaceBackupCodes(r.Context(), q, session.User.ID, codes); qerr != nil {
 			return qerr
 		}
@@ -562,6 +583,10 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 		}
 		return auditlog.WritePlatform(r.Context(), tx, session.User.ID, "control_panel.2fa_enable", session.User.Email, nil)
 	})
+	if errors.Is(err, errPasswordMoved) {
+		h.renderWrongAccountPassword(w, r, session, "setup_password")
+		return
+	}
 	if err != nil {
 		http.Error(w, "two-factor confirm failed", http.StatusInternalServerError)
 		return
@@ -594,15 +619,9 @@ func (h *Handler) replaceBackupCodes(ctx context.Context, q *sqlcgen.Queries, us
 	return err
 }
 
-// checkAccountPassword verifies the acting user's current password for the
-// destructive 2FA management actions.
-func (h *Handler) checkAccountPassword(ctx context.Context, email, password string) (bool, error) {
-	_, ok, err := h.comparedAccountPassword(ctx, email, password)
-	return ok, err
-}
-
-// comparedAccountPassword is checkAccountPassword plus the hash that it
-// compared, for a write that must not land over a newer password.
+// comparedAccountPassword checks the current password of the acting user. It
+// also returns the hash that it compared, for a write that must not land over
+// a newer password.
 func (h *Handler) comparedAccountPassword(ctx context.Context, email, password string) ([]byte, bool, error) {
 	var row sqlcgen.GetControlPanelUserByEmailRow
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
@@ -619,34 +638,38 @@ func (h *Handler) comparedAccountPassword(ctx context.Context, email, password s
 }
 
 // passwordConfirmed checks the current password for the two-factor
-// management actions. A user with no password skips it: the authenticator
-// code that these actions also need is then the only check. It returns
-// false when it has written the response.
-func (h *Handler) passwordConfirmed(w http.ResponseWriter, r *http.Request, session controlPanelSession, field string) bool {
+// management actions, and returns the hash that it compared. A user with no
+// password skips it: the authenticator code that these actions also need is
+// then the only check. It returns false when it has written the response.
+func (h *Handler) passwordConfirmed(w http.ResponseWriter, r *http.Request, session controlPanelSession, field string) ([]byte, bool) {
 	if !session.HasPassword {
-		return true
+		return nil, true
 	}
-	passwordOK, err := h.checkAccountPassword(r.Context(), session.User.Email, r.Form.Get("current_password"))
+	compared, passwordOK, err := h.comparedAccountPassword(r.Context(), session.User.Email, r.Form.Get("current_password"))
 	if err != nil {
 		http.Error(w, "account lookup failed", http.StatusInternalServerError)
-		return false
+		return nil, false
 	}
 	if !passwordOK {
-		h.renderAccount(w, r, session, http.StatusUnauthorized, func(vm *AccountView) {
-			vm.FieldErrors = map[string]string{field: "Current password is incorrect"}
-		})
-		return false
+		h.renderWrongAccountPassword(w, r, session, field)
+		return nil, false
 	}
-	return true
+	return compared, true
+}
+
+func (h *Handler) renderWrongAccountPassword(w http.ResponseWriter, r *http.Request, session controlPanelSession, field string) {
+	h.renderAccount(w, r, session, http.StatusUnauthorized, func(vm *AccountView) {
+		vm.FieldErrors = map[string]string{field: "Current password is incorrect"}
+	})
 }
 
 // setupPasswordConfirmed checks the current password before each step of
 // two-factor setup, so a stolen session alone cannot turn it on. A user with
 // no password is refused. It returns false when it has written the response.
-func (h *Handler) setupPasswordConfirmed(w http.ResponseWriter, r *http.Request, session controlPanelSession) bool {
+func (h *Handler) setupPasswordConfirmed(w http.ResponseWriter, r *http.Request, session controlPanelSession) ([]byte, bool) {
 	if !session.HasPassword {
 		h.renderAccount(w, r, session, http.StatusConflict, func(vm *AccountView) { vm.Error = msgSetPasswordFirst })
-		return false
+		return nil, false
 	}
 	return h.passwordConfirmed(w, r, session, "setup_password")
 }
@@ -656,7 +679,7 @@ func (h *Handler) twoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	if !webutil.ParseForm(w, r) {
 		return
 	}
-	if !h.passwordConfirmed(w, r, session, "disable_password") {
+	if _, ok := h.passwordConfirmed(w, r, session, "disable_password"); !ok {
 		return
 	}
 	method, err := h.verifyTwoFactorCode(r.Context(), session.User.ID, r.Form.Get("code"), true)
@@ -693,7 +716,7 @@ func (h *Handler) twoFactorRegenerateBackupCodes(w http.ResponseWriter, r *http.
 	if !webutil.ParseForm(w, r) {
 		return
 	}
-	if !h.passwordConfirmed(w, r, session, "regenerate_password") {
+	if _, ok := h.passwordConfirmed(w, r, session, "regenerate_password"); !ok {
 		return
 	}
 	// Authenticator code only: someone left with nothing but backup codes

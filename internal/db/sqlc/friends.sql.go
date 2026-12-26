@@ -162,6 +162,29 @@ func (q *Queries) GetPlayerLinkedAccountID(ctx context.Context, id int64) (pgtyp
 	return player_account_id, err
 }
 
+const getProjectPlayerLinkedAccountID = `-- name: GetProjectPlayerLinkedAccountID :one
+SELECT player_account_id
+FROM project_players
+WHERE id = $1
+  AND project_id = $2
+  AND deleted_at IS NULL
+`
+
+type GetProjectPlayerLinkedAccountIDParams struct {
+	ID        int64
+	ProjectID int64
+}
+
+// The linked account of a player that the caller names by id. Only a player of
+// the caller's project is found, so an id of another project of the tenant is
+// the same as an unknown id.
+func (q *Queries) GetProjectPlayerLinkedAccountID(ctx context.Context, arg GetProjectPlayerLinkedAccountIDParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getProjectPlayerLinkedAccountID, arg.ID, arg.ProjectID)
+	var player_account_id pgtype.UUID
+	err := row.Scan(&player_account_id)
+	return player_account_id, err
+}
+
 const isBlockedBetweenAccounts = `-- name: IsBlockedBetweenAccounts :one
 SELECT id FROM friend_edges
 WHERE ((from_account_id = $1 AND to_account_id = $2)
