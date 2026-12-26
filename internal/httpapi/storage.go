@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,29 +106,62 @@ func (v storageValue) storedSize() int64 {
 	size := int64(len(v))
 	inString := false
 	for i := 0; i < len(v); i++ {
-		switch c := v[i]; {
-		case inString && c == '\\':
+		c := v[i]
+		if inString && c == '\\' {
 			i++
-		case c == '"':
-			inString = !inString
-		case inString || (c != 'e' && c != 'E') || i == 0 || v[i-1] < '0' || v[i-1] > '9':
-			// Not the exponent of a number. true and false have an e too.
-		default:
-			start := i + 1
-			if v[start] == '+' || v[start] == '-' {
-				start++
-			}
-			for i = start; i < len(v) && v[i] >= '0' && v[i] <= '9'; i++ {
-			}
-			exponent, err := strconv.ParseInt(string(v[start:i]), 10, 32)
-			if err != nil {
-				return math.MaxInt64
-			}
-			size += exponent
-			i--
+			continue
 		}
+		if c == '"' {
+			inString = !inString
+			continue
+		}
+		if inString || (c != '-' && (c < '0' || c > '9')) {
+			continue
+		}
+		end := i + 1
+		for end < len(v) && strings.IndexByte("0123456789+-.eE", v[end]) >= 0 {
+			end++
+		}
+		number := v[i:end]
+		i = end - 1
+		if !bytes.ContainsAny(number, "eE") {
+			continue
+		}
+		digits, ok := storedNumberSize(string(number))
+		if !ok {
+			return math.MaxInt64
+		}
+		size += digits - int64(len(number))
 	}
 	return size
+}
+
+// storedNumberSize is the length of a JSON number that has an exponent, after
+// Postgres writes it without one: 1.5e3 is 1500 and 2.50e-3 is 0.00250. ok is
+// false for an exponent that is far too large for Postgres.
+func storedNumberSize(number string) (size int64, ok bool) {
+	unsigned := strings.TrimPrefix(number, "-")
+	mantissa, exponentText, _ := strings.Cut(strings.ToLower(unsigned), "e")
+	exponent, err := strconv.ParseInt(exponentText, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := whole + fraction
+	significant := strings.TrimLeft(digits, "0")
+	if significant != "" {
+		leadingZeros := len(digits) - len(significant)
+		// At least one digit is before the point: 0.5.
+		size = max(1, int64(len(whole)-leadingZeros)+exponent)
+		size += int64(len(number) - len(unsigned))
+	} else {
+		// Zero has one digit and no sign.
+		size = 1
+	}
+	if decimals := int64(len(fraction)) - exponent; decimals > 0 {
+		size += 1 + decimals
+	}
+	return size, true
 }
 
 type storagePutInput struct {
