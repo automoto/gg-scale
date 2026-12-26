@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -95,6 +97,71 @@ func (v *storageValue) Resolve(huma.Context) []error {
 		return []error{huma.Error400BadRequest(errBodyDecode.Error())}
 	}
 	return nil
+}
+
+// storedSize is the size of the value when each number has all its digits, as
+// Postgres stores it: 1e308 takes 309 bytes. Without this check, a small body
+// could use a large part of the tenant quota. The value must be valid JSON.
+func (v storageValue) storedSize() int64 {
+	size := int64(len(v))
+	inString := false
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if inString && c == '\\' {
+			i++
+			continue
+		}
+		if c == '"' {
+			inString = !inString
+			continue
+		}
+		if inString || (c != '-' && (c < '0' || c > '9')) {
+			continue
+		}
+		end := i + 1
+		for end < len(v) && strings.IndexByte("0123456789+-.eE", v[end]) >= 0 {
+			end++
+		}
+		number := v[i:end]
+		i = end - 1
+		if !bytes.ContainsAny(number, "eE") {
+			continue
+		}
+		digits, ok := storedNumberSize(string(number))
+		if !ok {
+			return math.MaxInt64
+		}
+		size += digits - int64(len(number))
+	}
+	return size
+}
+
+// storedNumberSize is the length of a JSON number that has an exponent, after
+// Postgres writes it without one: 1.5e3 is 1500 and 2.50e-3 is 0.00250. ok is
+// false for an exponent that is far too large for Postgres.
+func storedNumberSize(number string) (size int64, ok bool) {
+	unsigned := strings.TrimPrefix(number, "-")
+	mantissa, exponentText, _ := strings.Cut(strings.ToLower(unsigned), "e")
+	exponent, err := strconv.ParseInt(exponentText, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := whole + fraction
+	significant := strings.TrimLeft(digits, "0")
+	if significant != "" {
+		leadingZeros := len(digits) - len(significant)
+		// At least one digit is before the point: 0.5.
+		size = max(1, int64(len(whole)-leadingZeros)+exponent)
+		size += int64(len(number) - len(unsigned))
+	} else {
+		// Zero has one digit and no sign.
+		size = 1
+	}
+	if decimals := int64(len(fraction)) - exponent; decimals > 0 {
+		size += 1 + decimals
+	}
+	return size, true
 }
 
 type storagePutInput struct {
@@ -212,10 +279,19 @@ func storagePut(d Deps) func(context.Context, *storagePutInput) (*storageObjectO
 // (project, owner) pair, mapping every failure to its wire error. Shared by the
 // player-session PUT and the server-tier PUT, which resolve the owner
 // differently but must behave identically from here on. The route limits the
-// size of the value (limitStorageBody).
+// size of the body (limitStorageBody).
 func putStorageForOwner(ctx context.Context, d Deps, projectID, ownerID int64, in *storagePutInput) (*storageObjectOutput, error) {
 	if err := checkStorageKey(in.Key); err != nil {
 		return nil, err
+	}
+
+	limit, err := resolveStorageLimit(ctx, d, projectID)
+	if err != nil {
+		return nil, serverError(ctx, "storage put: resolve limit", err)
+	}
+	if in.Body.storedSize() > limit {
+		return nil, huma.Error413RequestEntityTooLarge(
+			fmt.Sprintf("value is too large: limit is %d bytes, and a number counts with all its digits", limit))
 	}
 
 	version, updatedAt, err := putStorageObject(ctx, d, projectID, ownerID, in)

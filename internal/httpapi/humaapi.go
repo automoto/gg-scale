@@ -209,12 +209,18 @@ func clientIPFromContext(ctx context.Context) string {
 // serverError logs err (so an operator can locate the fault) and returns a
 // generic problem+json 500 that leaks no internals — the huma equivalent of
 // webutil.InternalError. Postgres rejects a NUL byte in a text value with
-// SQLSTATE 22021, and a \u0000 in a jsonb value with 22P05; that is always
-// client input, so it is a 400 instead.
+// SQLSTATE 22021, a \u0000 in a jsonb value with 22P05, and a number that is
+// too large for its type with 22003; that is always client input, so it is a
+// 400 instead.
 func serverError(ctx context.Context, msg string, err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && (pgErr.Code == "22021" || pgErr.Code == "22P05") {
-		return huma.Error400BadRequest("request contains invalid characters")
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "22021", "22P05":
+			return huma.Error400BadRequest("request contains invalid characters")
+		case "22003":
+			return huma.Error400BadRequest("request contains a number that is out of range")
+		}
 	}
 	slog.ErrorContext(ctx, msg, "error", err)
 	return huma.Error500InternalServerError("internal error")

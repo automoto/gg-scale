@@ -583,3 +583,52 @@ func TestRelayNodes_should_refuse_a_move_from_an_unknown_relay_at_the_cap(t *tes
 
 	assert.Equal(t, http.StatusForbidden, code)
 }
+
+func TestRelayNodes_should_issue_a_move_at_the_cap_after_a_failed_probe_of_the_draining_relay(t *testing.T) {
+	f, _, _ := newAtCapFixture(t, "relay-move-failed-probe")
+	lc := newFakeLifecycle(t, "draining")
+	f.register(t, "us-east", lc.url(), "turn:flapping.example.com:3478")
+	f.probe(t)
+	lc.code.Store(http.StatusServiceUnavailable)
+	f.probe(t)
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from=turn:flapping.example.com:3478")
+
+	assert.Equal(t, http.StatusOK, code)
+}
+
+// drainFunc is a relaynode.DrainNotifier.
+type drainFunc func(relaynode.Node)
+
+func (f drainFunc) RelayDraining(_ context.Context, n relaynode.Node, _ time.Time) { f(n) }
+
+func TestRelayNodes_should_notify_a_drain_once_when_a_probe_failed_before_it_was_seen(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-notice-failed-probe")
+	lc := newFakeLifecycle(t, "active")
+	id := f.register(t, "us-east", lc.url(), "turn:a.example.com:3478")
+	var notified []int64
+	f.monitor.WithDrainNotifier(drainFunc(func(n relaynode.Node) { notified = append(notified, n.ID) }))
+	f.probe(t)
+	lc.code.Store(http.StatusServiceUnavailable)
+	f.probe(t)
+	lc.code.Store(http.StatusOK)
+	lc.state.Store("draining")
+
+	f.probe(t)
+	f.probe(t)
+
+	assert.Equal(t, []int64{id}, notified)
+}
+
+func TestRelayNodes_should_not_advertise_an_active_node_after_a_failed_probe(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-failed-probe")
+	lc := newFakeLifecycle(t, "active")
+	f.register(t, "us-east", lc.url(), "turn:a.example.com:3478")
+	f.probe(t)
+	lc.code.Store(http.StatusServiceUnavailable)
+	f.probe(t)
+
+	code, _ := f.credentials(t, "us-east")
+
+	assert.Equal(t, http.StatusServiceUnavailable, code)
+}

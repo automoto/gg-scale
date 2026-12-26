@@ -180,7 +180,6 @@ func (s *fakeProbeStore) RecordProbe(_ context.Context, id int64, r relaynode.Re
 		s.nodes[i].LastProbeAt = &at
 		s.nodes[i].LastProbeOK = r.OK
 		s.nodes[i].LastProbeError = nil
-		s.nodes[i].LastLifecycleState = nil
 		if r.State != "" {
 			state := r.State
 			s.nodes[i].LastLifecycleState = &state

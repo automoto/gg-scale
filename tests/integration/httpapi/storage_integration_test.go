@@ -578,3 +578,69 @@ func TestStoragePut_should_refuse_a_body_that_is_not_JSON(t *testing.T) {
 	require.NoError(t, got.err)
 	assert.Equal(t, http.StatusBadRequest, got.status, got.body)
 }
+
+// Postgres stores a number with all its digits: 1e1000 becomes 1001 bytes.
+func TestStoragePut_should_count_all_digits_of_a_number(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newFullStackServerWith(t, c, func(d *httpapi.Deps) { d.StorageMaxValueBytes = 4096 })
+	access := anonymousLogin(t, srv.URL, "k")
+	target := srv.URL + "/v1/storage/objects/numbers"
+
+	tests := []struct {
+		name, value string
+		want        int
+	}{
+		{"above_the_limit", "[" + strings.Repeat("1e1000,", 9) + "1e1000]", http.StatusRequestEntityTooLarge},
+		{"small_fractions_above_the_limit", "[" + strings.Repeat("1e-1000,", 9) + "1e-1000]", http.StatusRequestEntityTooLarge},
+		{"below_the_limit", "[1e1000,1.5E+3,-2e-7]", http.StatusOK},
+		{"text_is_not_a_number", `{"note":"1e99999 \"1e99999"}`, http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := storageRequestStatus(http.MethodPut, target, "k", access, []byte(tc.value), "")
+
+			require.NoError(t, got.err)
+			assert.Equal(t, tc.want, got.status, got.body)
+		})
+	}
+}
+
+func TestStoragePut_should_refuse_a_number_that_postgres_cannot_store(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newFullStackServer(t, c)
+	access := anonymousLogin(t, srv.URL, "k")
+
+	got := storageRequestStatus(http.MethodPut, srv.URL+"/v1/storage/objects/n", "k", access, []byte(`[1e200000]`), "")
+
+	require.NoError(t, got.err)
+	assert.Equal(t, http.StatusBadRequest, got.status, got.body)
+}
+
+// The limit is the exact size that Postgres stores, so a save at the limit
+// passes and a save one byte above it does not. Each number is longer in
+// Postgres than in the request, because the request body has the same limit.
+func TestStoragePut_should_accept_a_number_whose_stored_size_is_the_limit(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	numbers := []string{"1e10", "1E+20", "-1e30", "2.5e-9", "-2.50e-9", "1.5e12", "0.00e-9", "0.001e12", "10.010e-7", "123.456e10"}
+	for _, number := range numbers {
+		t.Run(number, func(t *testing.T) {
+			var stored int64
+			require.NoError(t, c.bootstrapPool.QueryRow(t.Context(),
+				`SELECT octet_length($1::text::jsonb::text)`, number).Scan(&stored))
+			statuses := make([]int, 0, 2)
+			for _, limit := range []int64{stored + 2, stored + 1} {
+				srv, _ := newFullStackServerWith(t, c, func(d *httpapi.Deps) { d.StorageMaxValueBytes = limit })
+				access := anonymousLogin(t, srv.URL, "k")
+				value := "[" + number + "]"
+				got := storageRequestStatus(http.MethodPut, srv.URL+"/v1/storage/objects/n", "k", access, []byte(value), "")
+				require.NoError(t, got.err)
+				statuses = append(statuses, got.status)
+			}
+
+			assert.Equal(t, []int{http.StatusOK, http.StatusRequestEntityTooLarge}, statuses)
+		})
+	}
+}

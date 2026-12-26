@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,4 +44,30 @@ func TestStoragePut_should_refuse_other_content_types(t *testing.T) {
 	got := putStorageValue(h, "text/plain", `{"valid":true}`)
 
 	assert.Equal(t, http.StatusUnsupportedMediaType, got.Code, got.Body.String())
+}
+
+func TestStorageValue_storedSize_should_count_all_digits(t *testing.T) {
+	tests := []struct {
+		name, value string
+		want        int64
+	}{
+		{"no_exponent", `{"a":[true,false,null,1.5]}`, 27},
+		{"large_exponent", `1e308`, 309},
+		{"plus_sign", `1E+10`, 11},
+		{"zero_exponent", `15e0`, 2},
+		{"fraction_becomes_whole", `-1.5e3`, 5},
+		{"fraction_stays", `1.2345e2`, 6},
+		{"negative_exponent", `[2.5e-7,1]`, 14},
+		{"negative_exponent_inside_the_whole_part", `1234e-2`, 5},
+		{"zero_with_an_exponent", `0e1000`, 1},
+		{"leading_zeros_in_the_fraction", `0.001e2`, 3},
+		{"text", `{"a1e99":"1e99 \" 2e99"}`, 24},
+		{"text_that_ends_with_a_backslash", `["\\",1e9]`, 17},
+		{"exponent_that_no_number_has", `1e99999999999`, math.MaxInt64},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, storageValue(tt.value).storedSize())
+		})
+	}
 }

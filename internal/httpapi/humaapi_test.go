@@ -24,6 +24,7 @@ func TestServerError_status(t *testing.T) {
 	}{
 		{"nul_byte_is_client_input", fmt.Errorf("wrap: %w", &pgconn.PgError{Code: "22021"}), http.StatusBadRequest},
 		{"json_nul_escape_is_client_input", fmt.Errorf("wrap: %w", &pgconn.PgError{Code: "22P05"}), http.StatusBadRequest},
+		{"number_out_of_range_is_client_input", fmt.Errorf("wrap: %w", &pgconn.PgError{Code: "22003"}), http.StatusBadRequest},
 		{"other_pg_error", &pgconn.PgError{Code: "40001"}, http.StatusInternalServerError},
 		{"plain_error", errors.New("boom"), http.StatusInternalServerError},
 	}
