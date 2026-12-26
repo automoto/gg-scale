@@ -201,7 +201,7 @@ UPDATE relay_nodes AS r
 SET last_probe_at = now(),
     last_probe_ok = $1,
     last_probe_error = $2,
-    last_lifecycle_state = $3,
+    last_lifecycle_state = COALESCE($3, r.last_lifecycle_state),
     last_active_allocations = $4,
     updated_at = now()
 FROM prev
@@ -227,10 +227,12 @@ type RecordRelayNodeProbeRow struct {
 	PrevLifecycleState *string
 }
 
-// Stores what the probe read; a probe that read nothing clears the lifecycle
-// columns. It returns the previous probe result, read under a row lock, so
-// concurrent probers each see the result the other wrote and a change is
-// logged once. No row when the node was retired since it was listed.
+// Stores what the probe read and returns the previous probe result, read under
+// a row lock, so concurrent probers each see the result the other wrote and a
+// change is logged once. No row when the node was retired since it was listed.
+// A probe that read no state keeps the last known one, so one failed probe does
+// not hide a drain from the drain notice or from RelayNodeDraining.
+// last_probe_ok tells if the state is current.
 func (q *Queries) RecordRelayNodeProbe(ctx context.Context, arg RecordRelayNodeProbeParams) (RecordRelayNodeProbeRow, error) {
 	row := q.db.QueryRow(ctx, recordRelayNodeProbe,
 		arg.Ok,
@@ -255,7 +257,7 @@ SELECT EXISTS (SELECT 1 FROM relay_nodes
     AND $1::text = ANY(turn_urls))
 `
 
-// True when a known node that reports draining lists the TURN URL.
+// True when a known node whose last known state is draining lists the TURN URL.
 func (q *Queries) RelayNodeDraining(ctx context.Context, turnUrl string) (bool, error) {
 	row := q.db.QueryRow(ctx, relayNodeDraining, turnUrl)
 	var exists bool

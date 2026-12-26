@@ -39,10 +39,12 @@ WHERE id = sqlc.arg(id)
 RETURNING *;
 
 -- name: RecordRelayNodeProbe :one
--- Stores what the probe read; a probe that read nothing clears the lifecycle
--- columns. It returns the previous probe result, read under a row lock, so
--- concurrent probers each see the result the other wrote and a change is
--- logged once. No row when the node was retired since it was listed.
+-- Stores what the probe read and returns the previous probe result, read under
+-- a row lock, so concurrent probers each see the result the other wrote and a
+-- change is logged once. No row when the node was retired since it was listed.
+-- A probe that read no state keeps the last known one, so one failed probe does
+-- not hide a drain from the drain notice or from RelayNodeDraining.
+-- last_probe_ok tells if the state is current.
 WITH prev AS (
     SELECT n.id, n.last_probe_at, n.last_probe_ok, n.last_probe_error, n.last_lifecycle_state
     FROM relay_nodes AS n
@@ -54,7 +56,7 @@ UPDATE relay_nodes AS r
 SET last_probe_at = now(),
     last_probe_ok = sqlc.arg(ok),
     last_probe_error = sqlc.narg(probe_error),
-    last_lifecycle_state = sqlc.narg(lifecycle_state),
+    last_lifecycle_state = COALESCE(sqlc.narg(lifecycle_state), r.last_lifecycle_state),
     last_active_allocations = sqlc.narg(active_allocations),
     updated_at = now()
 FROM prev
@@ -76,7 +78,7 @@ WHERE state = 'known'
 ORDER BY id;
 
 -- name: RelayNodeDraining :one
--- True when a known node that reports draining lists the TURN URL.
+-- True when a known node whose last known state is draining lists the TURN URL.
 SELECT EXISTS (SELECT 1 FROM relay_nodes
   WHERE state = 'known' AND last_lifecycle_state = 'draining'
     AND sqlc.arg(turn_url)::text = ANY(turn_urls));

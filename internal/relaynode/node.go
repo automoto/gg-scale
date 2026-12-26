@@ -137,10 +137,11 @@ type Node struct {
 	// LastProbeError is why the last probe failed, such as "timeout" or
 	// "status 503". nil when it succeeded or has not run.
 	LastProbeError *string `json:"last_probe_error" example:"timeout"`
-	// LastLifecycleState and LastActiveAllocations are the state and
-	// active_work the last probe read. nil when it read no valid /lifecycle
-	// document.
-	LastLifecycleState    *string   `json:"last_lifecycle_state" example:"active"`
+	// LastLifecycleState is the last state that a probe read. A failed probe
+	// keeps it, so it is current only when LastProbeOK is true.
+	LastLifecycleState *string `json:"last_lifecycle_state" example:"active"`
+	// LastActiveAllocations is the active_work that the last probe read. nil
+	// when it read no valid /lifecycle document.
 	LastActiveAllocations *int64    `json:"last_active_allocations" example:"12"`
 	CreatedAt             time.Time `json:"created_at" example:"2026-10-26T11:00:00Z"`
 	UpdatedAt             time.Time `json:"updated_at" example:"2026-10-26T12:00:00Z"`
