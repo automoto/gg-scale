@@ -349,11 +349,13 @@ type wsWriter struct {
 	ws *websocket.Conn
 }
 
+// Write ignores the end of ctx: the library closes the socket when the context
+// of a write ends, and the sender can be the request of another player.
 func (w *wsWriter) Write(ctx context.Context, data []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
-	defer cancel()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	defer cancel()
 	return w.ws.Write(ctx, websocket.MessageText, data)
 }
 

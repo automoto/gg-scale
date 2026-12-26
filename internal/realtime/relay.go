@@ -64,28 +64,31 @@ func (h *Hub) Push(ctx context.Context, tenantID, playerID int64, msg Message) e
 	return h.PushMany(ctx, tenantID, []int64{playerID}, msg)
 }
 
-// PushMany sends msg to each player's socket on this host, and relays it
-// for the other players in as few NOTIFYs as the size limit allows. A relay
-// does not confirm delivery: a nil error means delivered here or relayed.
-// Callers that must know about delivery use Send.
+// PushMany queues msg for each player's socket on this host, and relays it
+// for the other players in as few NOTIFYs as the size limit allows. A nil
+// error means queued or relayed, not delivered. Callers that must know about
+// delivery use Send.
 func (h *Hub) PushMany(ctx context.Context, tenantID int64, playerIDs []int64, msg Message) error {
-	var errs []error
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
 	var remote []int64
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(playerIDs))) {
-		err := h.Send(ctx, tenantID, id, msg)
-		if errors.Is(err, ErrNotConnected) {
+		if _, ok := h.writer(tenantID, id); !ok {
 			remote = append(remote, id)
 			continue
 		}
-		errs = append(errs, err)
+		// The queue goroutine must outlive the request of the sender.
+		h.enqueueRelayed(context.WithoutCancel(ctx), connKey{tenantID, id}, data)
 	}
 	if len(remote) == 0 {
-		return errors.Join(errs...)
+		return nil
 	}
 	if h.relay == nil {
-		return errors.Join(append(errs, ErrNotConnected)...)
+		return ErrNotConnected
 	}
-	return errors.Join(append(errs, h.relayTo(ctx, tenantID, remote, msg))...)
+	return h.relayTo(ctx, tenantID, remote, msg)
 }
 
 func (h *Hub) relayTo(ctx context.Context, tenantID int64, playerIDs []int64, msg Message) error {

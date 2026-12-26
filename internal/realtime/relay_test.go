@@ -80,6 +80,7 @@ func TestHubPush_should_deliver_locally_without_relay(t *testing.T) {
 	err := a.Push(context.Background(), 1, 42, realtime.Message{Type: "presence"})
 
 	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(w.Writes()) == 1 }, time.Second, time.Millisecond)
 	assert.Equal(t, 0, relay.count())
 }
 
@@ -214,7 +215,8 @@ func TestHubPushMany_should_send_once_per_player(t *testing.T) {
 	err := h.PushMany(context.Background(), 1, []int64{42, 42}, realtime.Message{Type: "presence"})
 
 	require.NoError(t, err)
-	assert.Len(t, w.Writes(), 1)
+	require.Eventually(t, func() bool { return len(w.Writes()) == 1 }, time.Second, time.Millisecond)
+	assert.Never(t, func() bool { return len(w.Writes()) > 1 }, 50*time.Millisecond, time.Millisecond)
 }
 
 func TestHub_Broadcast_should_reach_every_local_socket_without_a_relay(t *testing.T) {
