@@ -578,3 +578,42 @@ func TestStoragePut_should_refuse_a_body_that_is_not_JSON(t *testing.T) {
 	require.NoError(t, got.err)
 	assert.Equal(t, http.StatusBadRequest, got.status, got.body)
 }
+
+// Postgres stores a number with all its digits: 1e1000 becomes 1001 bytes.
+func TestStoragePut_should_count_all_digits_of_a_number(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newFullStackServerWith(t, c, func(d *httpapi.Deps) { d.StorageMaxValueBytes = 4096 })
+	access := anonymousLogin(t, srv.URL, "k")
+	target := srv.URL + "/v1/storage/objects/numbers"
+
+	tests := []struct {
+		name, value string
+		want        int
+	}{
+		{"above_the_limit", "[" + strings.Repeat("1e1000,", 9) + "1e1000]", http.StatusRequestEntityTooLarge},
+		{"small_fractions_above_the_limit", "[" + strings.Repeat("1e-1000,", 9) + "1e-1000]", http.StatusRequestEntityTooLarge},
+		{"below_the_limit", "[1e1000,1.5E+3,-2e-7]", http.StatusOK},
+		{"text_is_not_a_number", `{"note":"1e99999 \"1e99999"}`, http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := storageRequestStatus(http.MethodPut, target, "k", access, []byte(tc.value), "")
+
+			require.NoError(t, got.err)
+			assert.Equal(t, tc.want, got.status, got.body)
+		})
+	}
+}
+
+func TestStoragePut_should_refuse_a_number_that_postgres_cannot_store(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv, _ := newFullStackServer(t, c)
+	access := anonymousLogin(t, srv.URL, "k")
+
+	got := storageRequestStatus(http.MethodPut, srv.URL+"/v1/storage/objects/n", "k", access, []byte(`[1e200000]`), "")
+
+	require.NoError(t, got.err)
+	assert.Equal(t, http.StatusBadRequest, got.status, got.body)
+}

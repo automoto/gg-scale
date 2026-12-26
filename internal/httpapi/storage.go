@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -95,6 +96,38 @@ func (v *storageValue) Resolve(huma.Context) []error {
 		return []error{huma.Error400BadRequest(errBodyDecode.Error())}
 	}
 	return nil
+}
+
+// storedSize is the size of the value when each number has all its digits, as
+// Postgres stores it: 1e308 takes 309 bytes. Without this check, a small body
+// could use a large part of the tenant quota. The value must be valid JSON.
+func (v storageValue) storedSize() int64 {
+	size := int64(len(v))
+	inString := false
+	for i := 0; i < len(v); i++ {
+		switch c := v[i]; {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case inString || (c != 'e' && c != 'E') || i == 0 || v[i-1] < '0' || v[i-1] > '9':
+			// Not the exponent of a number. true and false have an e too.
+		default:
+			start := i + 1
+			if v[start] == '+' || v[start] == '-' {
+				start++
+			}
+			for i = start; i < len(v) && v[i] >= '0' && v[i] <= '9'; i++ {
+			}
+			exponent, err := strconv.ParseInt(string(v[start:i]), 10, 32)
+			if err != nil {
+				return math.MaxInt64
+			}
+			size += exponent
+			i--
+		}
+	}
+	return size
 }
 
 type storagePutInput struct {
@@ -212,10 +245,19 @@ func storagePut(d Deps) func(context.Context, *storagePutInput) (*storageObjectO
 // (project, owner) pair, mapping every failure to its wire error. Shared by the
 // player-session PUT and the server-tier PUT, which resolve the owner
 // differently but must behave identically from here on. The route limits the
-// size of the value (limitStorageBody).
+// size of the body (limitStorageBody).
 func putStorageForOwner(ctx context.Context, d Deps, projectID, ownerID int64, in *storagePutInput) (*storageObjectOutput, error) {
 	if err := checkStorageKey(in.Key); err != nil {
 		return nil, err
+	}
+
+	limit, err := resolveStorageLimit(ctx, d, projectID)
+	if err != nil {
+		return nil, serverError(ctx, "storage put: resolve limit", err)
+	}
+	if in.Body.storedSize() > limit {
+		return nil, huma.Error413RequestEntityTooLarge(
+			fmt.Sprintf("value is too large: limit is %d bytes, and a number counts with all its digits", limit))
 	}
 
 	version, updatedAt, err := putStorageObject(ctx, d, projectID, ownerID, in)
