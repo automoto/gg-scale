@@ -232,7 +232,9 @@ func registerGameSessionRoutes(api huma.API, d Deps) {
 		Description: "Marks the caller's peer as alive and returns the current " +
 			"roster. A member heartbeat also extends the session's expiry when " +
 			"under 30 minutes remain, keeping active matches alive past the " +
-			"one-hour default window.",
+			"one-hour default window. A member that sent no heartbeat for more " +
+			"than 30 seconds loses its place when another player takes it: the " +
+			"answer is then 409.",
 		Tags:     []string{"Game Sessions & Invites"},
 		Security: playerSecurity,
 	}, gameSessionHeartbeat(d))
@@ -630,20 +632,39 @@ func gameSessionHeartbeat(d Deps) func(context.Context, *gameSessionHeartbeatInp
 		)
 		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			affected, qerr := q.TouchGameSessionPeer(ctx, sqlcgen.TouchGameSessionPeerParams{
+			maxPlayers, qerr := q.LockGameSessionForHeartbeat(ctx, sessionID)
+			if errors.Is(qerr, pgx.ErrNoRows) {
+				return nil
+			}
+			if qerr != nil {
+				return qerr
+			}
+			wasSilent, qerr := q.TouchGameSessionPeer(ctx, sqlcgen.TouchGameSessionPeerParams{
 				Qos:       qos,
 				SessionID: sessionID,
 				PlayerID:  callerID,
 			})
+			// No row touched → the caller isn't a member of this session.
+			// Stop before listing peers so a non-member can't poll the roster.
+			if errors.Is(qerr, pgx.ErrNoRows) {
+				return nil
+			}
 			if qerr != nil {
 				return qerr
 			}
-			// Zero rows touched → the caller isn't a member of this session.
-			// Stop before listing peers so a non-member can't poll the roster.
-			if affected == 0 {
-				return nil
-			}
 			isMember = true
+			// A member that was silent past the activity window gave up its
+			// place, and a join can have taken it.
+			active, qerr := q.CountActiveGameSessionPeers(ctx, sqlcgen.CountActiveGameSessionPeersParams{
+				SessionID:     sessionID,
+				ExcludeUserID: callerID,
+			})
+			if qerr != nil {
+				return qerr
+			}
+			if wasSilent && active >= int64(maxPlayers) {
+				return errGameSessionFull
+			}
 			// Sliding lifetime: extend only when the session is close to
 			// expiring (the query self-gates on the threshold, so steady
 			// heartbeats don't rewrite the row).
@@ -655,12 +676,12 @@ func gameSessionHeartbeat(d Deps) func(context.Context, *gameSessionHeartbeatInp
 			}); qerr != nil {
 				return qerr
 			}
-			if _, qerr := q.PruneStaleGameSessionPeers(ctx, sessionID); qerr != nil {
-				return qerr
-			}
 			peers, qerr = q.ListGameSessionPeers(ctx, sessionID)
 			return qerr
 		})
+		if errors.Is(err, errGameSessionFull) {
+			return nil, huma.Error409Conflict("session is full")
+		}
 		if err != nil {
 			return nil, serverError(ctx, "game session heartbeat: tx", err)
 		}

@@ -48,7 +48,7 @@ func TestFlashMessages_should_map_plain_codes_to_text(t *testing.T) {
 // limitErrors lists the LimitError constants of
 // internal/projectadmin/limits.go.
 var limitErrors = []projectadmin.LimitError{
-	projectadmin.ErrInvalidStorageMB, projectadmin.ErrStorageAboveTenant,
+	projectadmin.ErrInvalidStorageMB, projectadmin.ErrStorageAboveTenant, projectadmin.ErrStorageAboveCeiling,
 	projectadmin.ErrInvalidInviteLimit, projectadmin.ErrInviteAboveCap,
 }
 

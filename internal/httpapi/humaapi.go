@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -264,6 +265,10 @@ var errBodyText = errors.New("request body is not valid UTF-8 text")
 var jsonFormat = huma.Format{
 	Marshal: huma.DefaultJSONFormat.Marshal,
 	Unmarshal: func(data []byte, v any) error {
+		if value, ok := v.(*storageValue); ok {
+			*value = bytes.Clone(data)
+			return nil
+		}
 		if !validText(data) {
 			return errBodyText
 		}

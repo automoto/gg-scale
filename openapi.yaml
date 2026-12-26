@@ -4608,7 +4608,7 @@ paths:
         - Game Sessions & Invites
   /v1/game-session/{id}/heartbeat:
     post:
-      description: Marks the caller's peer as alive and returns the current roster. A member heartbeat also extends the session's expiry when under 30 minutes remain, keeping active matches alive past the one-hour default window.
+      description: "Marks the caller's peer as alive and returns the current roster. A member heartbeat also extends the session's expiry when under 30 minutes remain, keeping active matches alive past the one-hour default window. A member that sent no heartbeat for more than 30 seconds loses its place when another player takes it: the answer is then 409."
       operationId: heartbeatGameSession
       parameters:
         - in: path

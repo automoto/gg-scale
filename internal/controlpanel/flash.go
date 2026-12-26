@@ -36,6 +36,7 @@ const (
 	flashConnectionAbsoluteMax   flashCode = "connection_absolute_max"
 	flashConnectionEnvOverride   flashCode = "connection_env_override"
 	flashStorageMBInvalid        flashCode = "storage_mb_invalid"
+	flashStorageAboveCeiling     flashCode = "storage_above_ceiling"
 	flashStorageAboveTenant      flashCode = "storage_above_tenant"
 	flashInviteAboveCap          flashCode = "invite_above_cap"
 	flashTenantStorageUpdated    flashCode = "tenant_storage_updated"
@@ -138,6 +139,7 @@ var flashMessages = map[flashCode]string{ //nolint:gosec // page message texts, 
 	flashConnectionAbsoluteMax:  "Connection limits cannot exceed 500,000 without a capacity-reviewed release.",
 	flashConnectionEnvOverride:  "REALTIME_MAX_PER_TENANT is active; unset it before editing tenant connection limits.",
 	flashStorageMBInvalid:       projectadmin.ErrInvalidStorageMB.Error(),
+	flashStorageAboveCeiling:    projectadmin.ErrStorageAboveCeiling.Error(),
 	flashStorageAboveTenant:     projectadmin.ErrStorageAboveTenant.Error(),
 	flashInviteAboveCap:         projectadmin.ErrInviteAboveCap.Error(),
 	flashTenantStorageUpdated:   "Account Tenant storage limit updated.",
@@ -222,10 +224,11 @@ var flashMessages = map[flashCode]string{ //nolint:gosec // page message texts, 
 // limitFlashes holds the code of each refused limit value. Their texts are
 // the LimitError texts.
 var limitFlashes = map[projectadmin.LimitError]flashCode{
-	projectadmin.ErrInvalidStorageMB:   flashStorageMBInvalid,
-	projectadmin.ErrStorageAboveTenant: flashStorageAboveTenant,
-	projectadmin.ErrInvalidInviteLimit: flashLimitValuesInvalid,
-	projectadmin.ErrInviteAboveCap:     flashInviteAboveCap,
+	projectadmin.ErrInvalidStorageMB:    flashStorageMBInvalid,
+	projectadmin.ErrStorageAboveCeiling: flashStorageAboveCeiling,
+	projectadmin.ErrStorageAboveTenant:  flashStorageAboveTenant,
+	projectadmin.ErrInvalidInviteLimit:  flashLimitValuesInvalid,
+	projectadmin.ErrInviteAboveCap:      flashInviteAboveCap,
 }
 
 // flashMessage returns the message of the flash code in the request URL. An

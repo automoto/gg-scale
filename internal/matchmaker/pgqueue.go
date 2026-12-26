@@ -700,7 +700,11 @@ func (q *PGQueue) ReturnUnmatched(ctx context.Context, claim *Claim) error {
 		return err
 	}
 	return q.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, qerr := sqlcgen.New(tx).ReturnMatchmakerClaim(ctx, pgUUID)
+		gen := sqlcgen.New(tx)
+		if qerr := gen.LockMatchmakerClaimEntries(ctx, pgUUID); qerr != nil {
+			return qerr
+		}
+		_, qerr := gen.ReturnMatchmakerClaim(ctx, pgUUID)
 		return qerr
 	})
 }

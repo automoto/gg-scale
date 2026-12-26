@@ -24,6 +24,11 @@ func (h *Handler) storagePlatformDefault() int64 {
 	return storagelimit.DefaultMaxValueBytes
 }
 
+// storageCeiling is the highest storage cap that an override may allow.
+func (h *Handler) storageCeiling() int64 {
+	return storagelimit.Ceiling(h.cfg.StorageValueCeilingBytes, h.storagePlatformDefault())
+}
+
 // updateTenantStorageLimitHandler sets the tenant-wide storage value cap.
 // Platform-admin only, mirroring the tenant API rate limit — a tenant admin
 // can't raise their own storage ceiling.
@@ -43,6 +48,10 @@ func (h *Handler) updateTenantStorageLimitHandler(w http.ResponseWriter, r *http
 	bytes, err := parseStorageMB(r.Form.Get("max_value_mb"))
 	if err != nil {
 		h.redirectRateLimits(w, r, tenantID, flashStorageMBInvalid)
+		return
+	}
+	if bytes > h.storageCeiling() {
+		h.redirectRateLimits(w, r, tenantID, flashStorageAboveCeiling)
 		return
 	}
 	if err := h.setStorageLimit(r.Context(), session.User.ID, tenantID, nil, bytes); err != nil {
@@ -73,7 +82,7 @@ func (h *Handler) updateProjectStorageLimitHandler(w http.ResponseWriter, r *htt
 		return
 	}
 	err = projectadmin.SetStorageLimit(r.Context(), h.pool, h.storageLimits, tenantID, projectID, bytes,
-		h.storagePlatformDefault(), projectadmin.Actor{UserID: session.User.ID})
+		projectadmin.StorageDefaults{ValueBytes: h.storagePlatformDefault(), CeilingBytes: h.storageCeiling()}, projectadmin.Actor{UserID: session.User.ID})
 	var limitErr projectadmin.LimitError
 	switch {
 	case err == nil:

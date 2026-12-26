@@ -1,3 +1,7 @@
+-- A silent peer keeps its row until it leaves or the session ends: in a private
+-- session the row is also the right to come back. Every query that counts or
+-- lists active peers filters on last_seen.
+
 -- name: UpsertGameSessionPeer :exec
 INSERT INTO game_session_peer (tenant_id, session_id, player_id, ip, port, qos, last_seen)
 VALUES (
@@ -16,15 +20,21 @@ DO UPDATE SET
     qos       = EXCLUDED.qos,
     last_seen = now();
 
--- name: TouchGameSessionPeer :execrows
--- Returns rows affected (0 when the caller isn't a member of the session)
--- so the heartbeat handler can reject non-members instead of leaking the
--- roster.
-UPDATE game_session_peer
+-- name: TouchGameSessionPeer :one
+-- Returns no row when the caller isn't a member of the session, so the
+-- heartbeat handler can reject non-members instead of leaking the roster.
+-- was_silent tells that the caller gave up its place before this heartbeat. It
+-- uses clock_timestamp(): now() is the start of the transaction, which can be
+-- before a join that got the session lock first and took the place.
+UPDATE game_session_peer AS p
 SET last_seen = now(),
-    qos       = CASE WHEN sqlc.arg('qos')::jsonb IS NOT NULL THEN sqlc.arg('qos') ELSE qos END
-WHERE session_id  = sqlc.arg('session_id')
-  AND player_id = sqlc.arg('player_id');
+    qos       = CASE WHEN sqlc.arg('qos')::jsonb IS NOT NULL THEN sqlc.arg('qos') ELSE p.qos END
+FROM game_session_peer AS old
+WHERE p.session_id = sqlc.arg('session_id')
+  AND p.player_id  = sqlc.arg('player_id')
+  AND old.session_id = p.session_id
+  AND old.player_id  = p.player_id
+RETURNING (old.last_seen <= clock_timestamp() - interval '30 seconds')::boolean AS was_silent;
 
 -- name: ListGameSessionPeers :many
 -- Returns active peers (last_seen within 30 s) with each peer's optional
@@ -69,8 +79,3 @@ WHERE session_id  = sqlc.arg('session_id')
 -- Used when the host ends the session so peer rows don't linger until GC.
 DELETE FROM game_session_peer
 WHERE session_id = sqlc.arg('session_id');
-
--- name: PruneStaleGameSessionPeers :execrows
-DELETE FROM game_session_peer
-WHERE session_id = sqlc.arg('session_id')
-  AND last_seen  < now() - interval '30 seconds';

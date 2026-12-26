@@ -1096,6 +1096,21 @@ func (q *Queries) ListReadyMatchmakerBuckets(ctx context.Context) ([]ListReadyMa
 	return items, nil
 }
 
+const lockMatchmakerClaimEntries = `-- name: LockMatchmakerClaimEntries :exec
+SELECT e.id FROM matchmaking_entries e
+WHERE e.id IN (SELECT entry_id FROM matchmaking_tickets
+               WHERE claim_id = $1::uuid)
+ORDER BY e.id
+FOR UPDATE
+`
+
+// Locks the entries of a claim, in the order of every other path that changes
+// their tickets, so a return cannot deadlock with another worker's claim.
+func (q *Queries) LockMatchmakerClaimEntries(ctx context.Context, claimID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockMatchmakerClaimEntries, claimID)
+	return err
+}
+
 const lockPlayerForFleetAllocation = `-- name: LockPlayerForFleetAllocation :exec
 SELECT pg_advisory_xact_lock(hashtextextended('fleet_alloc_cap', $1))
 `

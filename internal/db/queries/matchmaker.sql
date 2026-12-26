@@ -182,6 +182,15 @@ WITH released AS (
 SELECT count(*) FILTER (WHERE status = 'failed')::bigint AS failed
 FROM released;
 
+-- name: LockMatchmakerClaimEntries :exec
+-- Locks the entries of a claim, in the order of every other path that changes
+-- their tickets, so a return cannot deadlock with another worker's claim.
+SELECT e.id FROM matchmaking_entries e
+WHERE e.id IN (SELECT entry_id FROM matchmaking_tickets
+               WHERE claim_id = sqlc.arg('claim_id')::uuid)
+ORDER BY e.id
+FOR UPDATE;
+
 -- name: ReturnMatchmakerClaim :execrows
 -- Un-claim whatever the claim still holds without penalty: tickets that
 -- didn't fit a group this pass simply go back to waiting.

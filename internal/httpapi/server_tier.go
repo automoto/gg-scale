@@ -144,7 +144,7 @@ type serverStoragePutInput struct {
 	PlayerID int64  `path:"player_id" minimum:"1" example:"42"`
 	Key      string `path:"key" example:"save-slot-1"`
 	IfMatch  string `header:"If-Match" example:"7"`
-	Body     json.RawMessage
+	Body     storageValue
 }
 
 type serverStorageKeyInput struct {
@@ -170,13 +170,15 @@ func registerServerStorageRoutes(api huma.API, d Deps) {
 	}, serverStorageList(d))
 
 	huma.Register(api, huma.Operation{
-		OperationID:  "serverPutStorageObject",
-		Method:       http.MethodPut,
-		Path:         "/v1/server/players/{player_id}/storage/objects/{key}",
-		Summary:      "Server-tier: create or replace a player's storage object",
-		Tags:         []string{"Cloud Saves"},
-		Security:     secretKeySecurity,
-		MaxBodyBytes: storageLimit(d),
+		OperationID:      "serverPutStorageObject",
+		Method:           http.MethodPut,
+		Path:             "/v1/server/players/{player_id}/storage/objects/{key}",
+		Summary:          "Server-tier: create or replace a player's storage object",
+		Tags:             []string{"Cloud Saves"},
+		Security:         secretKeySecurity,
+		MaxBodyBytes:     storageCeiling(d),
+		Middlewares:      huma.Middlewares{limitStorageBody(api, d)},
+		SkipValidateBody: true,
 		RequestBody: &huma.RequestBody{
 			Required: true,
 			Content: map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{

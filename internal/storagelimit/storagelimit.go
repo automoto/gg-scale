@@ -26,6 +26,21 @@ var ErrUnavailable = errors.New("storagelimit: store unavailable")
 // per-project rows in storage_limits override it.
 const DefaultMaxValueBytes = 1048576
 
+// DefaultCeilingBytes is the fallback (16 MiB) for the highest value size that
+// an override may allow, when config supplies none
+// (STORAGE_VALUE_CEILING_BYTES).
+const DefaultCeilingBytes = 16777216
+
+// Ceiling returns the highest value size that an override may allow. A
+// platform default above the configured ceiling raises it, so the default
+// always applies in full.
+func Ceiling(configured, platformDefault int64) int64 {
+	if configured <= 0 {
+		configured = DefaultCeilingBytes
+	}
+	return max(configured, platformDefault)
+}
+
 // Store reads and writes storage-size overrides.
 type Store struct {
 	pool *db.Pool

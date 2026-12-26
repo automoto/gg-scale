@@ -132,6 +132,10 @@ func purgeDuePlayersForTenant(ctx context.Context, pool *db.Pool, cutoff pgtype.
 
 func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz) (int64, error) {
 	q := sqlcgen.New(tx)
+	// Before the player rows, or the purge and a save would deadlock.
+	if err := q.LockTenantForCounters(ctx); err != nil {
+		return 0, fmt.Errorf("tenant counter lock: %w", err)
+	}
 	due, err := q.ListPlayersDueForPurge(ctx, sqlcgen.ListPlayersDueForPurgeParams{
 		Cutoff: cutoff,
 		Batch:  playerDeletePurgeBatch,

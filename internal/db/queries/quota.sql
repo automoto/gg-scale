@@ -14,10 +14,12 @@ WHERE t.id = current_setting('app.tenant_id', true)::bigint
   AND t.deleted_at IS NULL;
 
 -- name: GetTenantQuotaContextLocked :one
--- FOR UPDATE variant for rare growth paths (project create, storage writes)
+-- Locking variant for rare growth paths (project create, storage writes)
 -- whose check-then-apply exactness relies on tenant-row serialization. Never
 -- use it on the player-create path — that gate is ReserveTenantPlayerSlot,
 -- and the whole point of the split is that creates don't serialize.
+-- NO KEY UPDATE, not UPDATE: each insert with a foreign key to the tenant holds
+-- a KEY SHARE lock on this row, and FOR UPDATE would wait for all of them.
 SELECT t.tier, t.enforce_quotas, t.player_count,
        (SELECT jsonb_object_agg(o.axis, o."limit")
         FROM tenant_quota_overrides o
@@ -25,7 +27,14 @@ SELECT t.tier, t.enforce_quotas, t.player_count,
 FROM tenants t
 WHERE t.id = current_setting('app.tenant_id', true)::bigint
   AND t.deleted_at IS NULL
-FOR UPDATE OF t;
+FOR NO KEY UPDATE OF t;
+
+-- name: LockTenantForCounters :exec
+-- Same lock for a transaction that gives storage bytes or player slots back.
+-- Take it before any player or object row, the order that a storage write uses.
+SELECT 1 FROM tenants
+WHERE id = current_setting('app.tenant_id', true)::bigint
+FOR NO KEY UPDATE;
 
 -- name: CountProjectsForTenant :one
 -- Live (non-soft-deleted) project count for the current tenant.

@@ -103,6 +103,9 @@ type Deps struct {
 	// StorageMaxValueBytes is the platform default cap on a storage object's
 	// value; 0 uses the compiled fallback (1 MiB).
 	StorageMaxValueBytes int64
+	// StorageValueCeilingBytes is the highest value size that an override may
+	// allow; 0 uses the compiled fallback (16 MiB).
+	StorageValueCeilingBytes int64
 	// DeleteGracePeriod is how long a requested player deletion stays
 	// cancellable before the purge sweep hard-deletes the data; 0 uses the
 	// compiled fallback (30 days).
