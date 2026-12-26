@@ -69,7 +69,7 @@ func registerPresence(api huma.API, d Deps) {
 		// accepted edge, so blocked pairs are excluded here automatically.
 		if d.Hub != nil {
 			tenantID, _ := db.TenantFromContext(ctx)
-			projectID, _ := db.ProjectFromContext(ctx)
+			projectID, _ := playerauth.ProjectIDFromContext(ctx)
 			payload, _ := json.Marshal(map[string]any{
 				"player_id":  callerID,
 				"status":     in.Body.Status,

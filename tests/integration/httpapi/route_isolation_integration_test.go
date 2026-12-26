@@ -171,6 +171,14 @@ func (w *isolationWorld) scalar(sql string, args ...any) int64 {
 	return n
 }
 
+func (w *isolationWorld) account(p isolationPlayer) string {
+	w.t.Helper()
+	var id string
+	require.NoError(w.t, w.c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT player_account_id::text FROM project_players WHERE id = $1`, p.id).Scan(&id))
+	return id
+}
+
 // player signs in a new player that has a linked player account, because the
 // friend routes refuse a player with no account before they read the id.
 func (w *isolationWorld) player(s isolationSide) isolationPlayer {
@@ -629,6 +637,15 @@ var isolationCases = map[string]isolationCase{
 	"deleteFriend": func(w *isolationWorld) isolationCall {
 		a, b := w.friends()
 		return isolationCall{path: []any{b.id}, player: a}
+	},
+	"deleteFriendByAccount": func(w *isolationWorld) isolationCall {
+		a, b := w.friends()
+		return isolationCall{path: []any{w.account(b)}, player: a}
+	},
+	"unblockFriendByAccount": func(w *isolationWorld) isolationCall {
+		p, blocked := w.player(w.owner), w.player(w.owner)
+		w.as(p, http.MethodPost, fmt.Sprintf("/v1/friends/%d/block", blocked.id), nil, nil)
+		return isolationCall{path: []any{w.account(blocked)}, player: p}
 	},
 	"getFriendRemoteAddrs": func(w *isolationWorld) isolationCall {
 		a, b := w.playerWithAddress(), w.player(w.owner)

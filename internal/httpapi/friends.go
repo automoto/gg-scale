@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/playerauth"
@@ -65,9 +64,10 @@ func callerAccount(ctx context.Context, tx pgx.Tx, playerID int64) (pgtype.UUID,
 }
 
 // targetAccount resolves the linked account UUID of a player that the caller
-// names by id. A player of another project is the same as an unknown id.
+// names by id. A player of another project is the same as an unknown id. The
+// project is that of the session, because an API key can be for all projects.
 func targetAccount(ctx context.Context, tx pgx.Tx, playerID int64) (pgtype.UUID, error) {
-	projectID, _ := db.ProjectFromContext(ctx)
+	projectID, _ := playerauth.ProjectIDFromContext(ctx)
 	acc, err := sqlcgen.New(tx).GetProjectPlayerLinkedAccountID(ctx, sqlcgen.GetProjectPlayerLinkedAccountIDParams{
 		ID: playerID, ProjectID: projectID,
 	})
@@ -82,6 +82,12 @@ func targetAccount(ctx context.Context, tx pgx.Tx, playerID int64) (pgtype.UUID,
 
 type friendTargetInput struct {
 	PlayerID int64 `path:"player_id" minimum:"1" example:"87"`
+}
+
+// friendAccountInput names the other person by the account_id of the friends
+// list. The list can hold a person who has no player in this project.
+type friendAccountInput struct {
+	AccountID string `path:"account_id" example:"6f9619ff-8b86-4d01-b42d-00cf4fc964ff"`
 }
 
 type friendStatusResult struct {
@@ -171,6 +177,25 @@ func registerFriendRoutes(api huma.API, d Deps) {
 		Security:      playerSecurity,
 		DefaultStatus: http.StatusNoContent,
 	}, friendDelete(d))
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteFriendByAccount",
+		Method:        http.MethodDelete,
+		Path:          "/v1/friends/accounts/{account_id}",
+		Summary:       "Remove a friend by account_id, also one with no player in this project",
+		Tags:          []string{"Friends & Presence"},
+		Security:      playerSecurity,
+		DefaultStatus: http.StatusNoContent,
+	}, friendDeleteByAccount(d))
+
+	huma.Register(api, huma.Operation{
+		OperationID: "unblockFriendByAccount",
+		Method:      http.MethodPost,
+		Path:        "/v1/friends/accounts/{account_id}/unblock",
+		Summary:     "Unblock a person by account_id, also one with no player in this project",
+		Tags:        []string{"Friends & Presence"},
+		Security:    playerSecurity,
+	}, friendUnblockByAccount(d))
 }
 
 func friendRequest(d Deps) func(context.Context, *friendTargetInput) (*friendStatusOutput, error) {
@@ -293,6 +318,62 @@ func friendDelete(d Deps) func(context.Context, *friendTargetInput) (*struct{}, 
 		}
 		return nil, nil
 	}
+}
+
+func friendDeleteByAccount(d Deps) func(context.Context, *friendAccountInput) (*struct{}, error) {
+	return func(ctx context.Context, in *friendAccountInput) (*struct{}, error) {
+		err := removeEdgeByAccount(ctx, d, in.AccountID, func(q *sqlcgen.Queries, me, other pgtype.UUID) (int64, error) {
+			return q.DeleteFriendEdgeByAccount(ctx, sqlcgen.DeleteFriendEdgeByAccountParams{Me: me, Other: other})
+		})
+		return nil, err
+	}
+}
+
+func friendUnblockByAccount(d Deps) func(context.Context, *friendAccountInput) (*friendStatusOutput, error) {
+	return func(ctx context.Context, in *friendAccountInput) (*friendStatusOutput, error) {
+		err := removeEdgeByAccount(ctx, d, in.AccountID, func(q *sqlcgen.Queries, me, other pgtype.UUID) (int64, error) {
+			return q.DeleteFriendEdgeDirected(ctx, sqlcgen.DeleteFriendEdgeDirectedParams{
+				FromAccountID: me, ToAccountID: other, Status: "blocked",
+			})
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &friendStatusOutput{Body: friendStatusResult{Status: "unblocked"}}, nil
+	}
+}
+
+// removeEdgeByAccount runs remove for the caller and another account. With no
+// edge to remove it answers 404, also when the account does not exist or has
+// blocked the caller.
+func removeEdgeByAccount(ctx context.Context, d Deps, accountID string, remove func(q *sqlcgen.Queries, me, other pgtype.UUID) (int64, error)) error {
+	fromUser, ok := playerauth.IDFromContext(ctx)
+	if !ok {
+		return huma.Error401Unauthorized("no player")
+	}
+	other, err := uuid.Parse(accountID)
+	if err != nil {
+		return huma.Error404NotFound("not found")
+	}
+
+	var affected int64
+	err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		me, err := callerAccount(ctx, tx, fromUser)
+		if err != nil {
+			return err
+		}
+		affected, err = remove(sqlcgen.New(tx), me, pgtype.UUID{Bytes: other, Valid: true})
+		return err
+	})
+	switch {
+	case errors.Is(err, errNoAccount):
+		return huma.Error403Forbidden(linkAccountMsg)
+	case err != nil:
+		return serverError(ctx, "friend edge by account: tx", err)
+	case affected == 0:
+		return huma.Error404NotFound("not found")
+	}
+	return nil
 }
 
 func friendBlock(d Deps) func(context.Context, *friendTargetInput) (*friendStatusOutput, error) {
@@ -442,7 +523,7 @@ func friendsList(d Deps) func(context.Context, *friendsListInput) (*friendsListO
 		if !ok {
 			return nil, huma.Error401Unauthorized("no player")
 		}
-		projectID, _ := db.ProjectFromContext(ctx)
+		projectID, _ := playerauth.ProjectIDFromContext(ctx)
 		status := in.Status
 		if status == "" {
 			status = "accepted"

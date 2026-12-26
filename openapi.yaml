@@ -4274,6 +4274,62 @@ paths:
       summary: List the caller's friends by status
       tags:
         - Friends & Presence
+  /v1/friends/accounts/{account_id}:
+    delete:
+      operationId: deleteFriendByAccount
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            examples:
+              - 6f9619ff-8b86-4d01-b42d-00cf4fc964ff
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlayerSession: []
+          PublishableKey: []
+      summary: Remove a friend by account_id, also one with no player in this project
+      tags:
+        - Friends & Presence
+  /v1/friends/accounts/{account_id}/unblock:
+    post:
+      operationId: unblockFriendByAccount
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            examples:
+              - 6f9619ff-8b86-4d01-b42d-00cf4fc964ff
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendStatusResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlayerSession: []
+          PublishableKey: []
+      summary: Unblock a person by account_id, also one with no player in this project
+      tags:
+        - Friends & Presence
   /v1/friends/{player_id}:
     delete:
       operationId: deleteFriend
