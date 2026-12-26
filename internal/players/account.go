@@ -744,7 +744,7 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountVerifyPage(view))
 		return
 	}
-	err := h.confirmAccountCode(r.Context(), toPgUUID(p.AccountID), code)
+	epoch, err := h.confirmAccountCode(r.Context(), toPgUUID(p.AccountID), code)
 	switch {
 	case errors.Is(err, errBadVerifyCode), errors.Is(err, errVerifyExpired):
 		h.metrics.Verification(observability.VerifyInvalid)
@@ -775,19 +775,6 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.clearAccountVerifyCookie(w)
-	// Fetch the (now verified) account for its current epoch before issuing.
-	var epoch int32
-	if lookupErr := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-		acc, qerr := sqlcgen.New(tx).GetPlayerAccountByID(r.Context(), toPgUUID(p.AccountID))
-		if qerr != nil {
-			return qerr
-		}
-		epoch = acc.SessionEpoch
-		return nil
-	}); lookupErr != nil {
-		webutil.InternalError(w, "account verify: reload", lookupErr)
-		return
-	}
 	// Finish through the shared gate so a 2FA-enabled account is still
 	// challenged after email verification.
 	h.finishAccountLogin(w, r, toPgUUID(p.AccountID), p.Email, epoch)
@@ -893,8 +880,9 @@ func (h *Handler) restorePlayerAccountVerification(ctx context.Context, state sq
 	})
 }
 
-func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID, code string) error {
+func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID, code string) (int32, error) {
 	var locked, bad bool
+	var epoch int32
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		state, err := q.GetPlayerAccountVerificationState(ctx, accountID)
@@ -906,6 +894,7 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 		if err != nil {
 			return err
 		}
+		epoch = state.SessionEpoch
 		if state.EmailVerifiedAt.Valid {
 			return errAlreadyVerified
 		}
@@ -962,15 +951,15 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 		return nil
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if locked {
-		return errVerifyAccountLocked
+		return 0, errVerifyAccountLocked
 	}
 	if bad {
-		return errBadVerifyCode
+		return 0, errBadVerifyCode
 	}
-	return nil
+	return epoch, nil
 }
 
 func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, code string) error {

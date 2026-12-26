@@ -1475,6 +1475,7 @@ templ PlatformTeamPage(vm PlatformTeamView) {
 						<tr role="row">
 							<th role="columnheader">Email</th>
 							<th role="columnheader">Expires</th>
+							<th role="columnheader"></th>
 						</tr>
 					</thead>
 					<tbody role="rowgroup">
@@ -1483,6 +1484,12 @@ templ PlatformTeamPage(vm PlatformTeamView) {
 								{{ local, domain := emailLineBreak(p.Email) }}
 								<td role="cell">{ local }<wbr/>{ domain }</td>
 								<td role="cell" data-label="Expires" class="date-cell">{ timeString(p.ExpiresAt) }</td>
+								<td role="cell" class="actions-cell">
+									<form method="post" action={ templ.URL(pathPlatformTeam + "/invites/" + stringFromInt(p.ID) + "/revoke") } data-confirm="Revoke this invite?">
+										<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+										<button type="submit" class="contrast outline btn-inline">Revoke</button>
+									</form>
+								</td>
 							</tr>
 						}
 					</tbody>

@@ -98,34 +98,45 @@ func (q *Queries) CountControlPanelTOTPBackupCodesRemaining(ctx context.Context,
 	return column_1, err
 }
 
-const createControlPanelTrustedDevice = `-- name: CreateControlPanelTrustedDevice :exec
+const createControlPanelTrustedDevice = `-- name: CreateControlPanelTrustedDevice :execrows
 INSERT INTO control_panel_trusted_devices (control_panel_user_id, token_hash, expires_at, ip, user_agent)
-VALUES (
-    $1,
-    $2,
-    $3,
-    $4,
-    $5
-)
+SELECT
+    u.id,
+    $1::bytea,
+    $2::timestamptz,
+    $3::text,
+    $4::text
+FROM control_panel_users u
+WHERE u.id = $5
+  AND u.session_epoch = $6
+  AND u.disabled_at IS NULL
+FOR SHARE
 `
 
 type CreateControlPanelTrustedDeviceParams struct {
-	ControlPanelUserID int64
 	TokenHash          []byte
 	ExpiresAt          pgtype.Timestamptz
 	Ip                 *string
 	UserAgent          *string
+	ControlPanelUserID int64
+	SessionEpoch       int32
 }
 
-func (q *Queries) CreateControlPanelTrustedDevice(ctx context.Context, arg CreateControlPanelTrustedDeviceParams) error {
-	_, err := q.db.Exec(ctx, createControlPanelTrustedDevice,
-		arg.ControlPanelUserID,
+// 0 rows: the access of the user ended after the sign-in read session_epoch.
+// The guard is the one of CreateControlPanelSession.
+func (q *Queries) CreateControlPanelTrustedDevice(ctx context.Context, arg CreateControlPanelTrustedDeviceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createControlPanelTrustedDevice,
 		arg.TokenHash,
 		arg.ExpiresAt,
 		arg.Ip,
 		arg.UserAgent,
+		arg.ControlPanelUserID,
+		arg.SessionEpoch,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteControlPanelTOTP = `-- name: DeleteControlPanelTOTP :exec

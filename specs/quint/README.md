@@ -20,6 +20,7 @@ is a small model to start from.
 | `credential_budget.qnt` | `internal/tenant/middleware.go`, `cache.go`, `internal/ratelimit/badkey.go`, `internal/httpapi/realtime_ticket.go` | The budget of one source address for API keys and realtime tickets that do not exist, with requests at the same time. |
 | `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
 | `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
+| `sign_in_epoch.qnt` | `internal/controlpanel/login.go`, `auth.go`, `twofactor.go`, `password_reset.go`, `account.go`, `users_admin.go`, `internal/players/account.go`, `twofactor.go`, `account_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `control_panel_totp.sql`, `player_accounts.sql`, `player_totp.sql` | A sign-in to the control panel or the player website while a password reset, a password change, a disable or the start of two-factor sign-in runs. |
 | `email_code_attempts.qnt` | `internal/controlpanel/verify.go`, `internal/players/account.go`, `internal/httpapi/auth.go`, `auth_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `player_accounts.sql`, `email_challenges.sql`, `auth.sql` | The attempt counters of one email code (control panel, player website, game API, password reset), with requests at the same time, the end of a lock and a request for a new code. |
 | `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `auth_password_reset.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
 
@@ -626,6 +627,29 @@ and finds no violation of these properties in the current code:
   While two-factor sign-in is on, the owner can sign in. The owner can turn
   it on and off (findings 6 and 7).
 
+### 21. Fixed: a sign-in that was open during a password reset got a session
+
+The control panel had no epoch for a user. A sign-in compared the old
+password, a reset committed and revoked all sessions, and then the sign-in
+inserted its session. That session worked. A password change, a disable and
+the start of two-factor sign-in had the same gap. On both surfaces the cookie
+between the password and the two-factor code said nothing about the password,
+so the challenge gave a session after a reset, and the insert of a trusted
+device could come after the delete of all devices. A confirm of two-factor
+setup that compared the old password could commit after the reset, and the
+owner then needed a code of a secret that another person has.
+
+Fix: migration 0071 adds `control_panel_users.session_epoch`. A sign-in reads
+the epoch with its proof, the pending cookie carries it, and the inserts
+compare it with a `FOR SHARE` lock on the row of the user. A reset, a change,
+a disable and a confirm raise it before they revoke. The confirm also
+compares the password hash again. The modules `sign_in_epoch_no_*` keep the
+code before each part of the fix. `sign_in_epoch_revoke_first` shows that the
+raise must come before the revoke.
+
+Tests: `session_revoke_races_integration_test.go` in
+`tests/integration/controlpanel` and `tests/integration/players`.
+
 ## Limits
 
 - A model is written by hand. A pass says that the model is correct for its
@@ -642,6 +666,7 @@ and finds no violation of these properties in the current code:
   the second address and reads its ban, and the Ban and Lift buttons of the
   player page act on both accounts. The model does not check that case;
   integration tests do:
+  `TestAccountLink_a_ban_that_arrives_during_an_email_change_should_stop_the_player`,
   `TestAccountLink_a_linked_player_should_get_403_when_it_proves_the_address_of_a_banned_account`,
   `TestAccountLink_a_ban_of_a_player_with_two_accounts_should_stop_the_player_of_the_second_account`,
   `TestAccountLink_a_lift_for_a_player_with_two_accounts_should_lift_the_ban_of_the_second_account`.

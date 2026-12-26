@@ -102,6 +102,9 @@ type acceptInviteResult struct {
 	UserID    int64
 	Email     string
 	IsNewUser bool
+	// SessionEpoch is the epoch read with the proof of the user. A new user
+	// has 0.
+	SessionEpoch int32
 }
 
 // acceptInvite resolves the invite, creates or updates the control_panel_user,
@@ -186,7 +189,7 @@ func (h *Handler) resolveInviteUser(ctx context.Context, q *sqlcgen.Queries, row
 			return acceptInviteResult{}, fmt.Errorf("invite promote: %w", err)
 		}
 	}
-	return acceptInviteResult{UserID: user.ID, Email: user.Email}, nil
+	return acceptInviteResult{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch}, nil
 }
 
 // resolveInviteUserSSO is resolveInviteUser for a person who accepts through
@@ -202,7 +205,7 @@ func (h *Handler) resolveInviteUserSSO(ctx context.Context, tx pgx.Tx, row sqlcg
 			return acceptInviteResult{}, fmt.Errorf("invite promote: %w", err)
 		}
 	}
-	return acceptInviteResult{UserID: user.ID, Email: user.Email, IsNewUser: user.IsNew}, nil
+	return acceptInviteResult{UserID: user.ID, Email: user.Email, IsNewUser: user.IsNew, SessionEpoch: user.SessionEpoch}, nil
 }
 
 // createInviteUser provisions a verified control_panel_user for a first-time

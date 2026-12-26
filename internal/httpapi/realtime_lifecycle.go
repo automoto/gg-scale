@@ -5,7 +5,7 @@ package httpapi
 // per-process sweeper batches the
 // database work into one small query per tenant with open sockets per
 // interval, O(tenants) rather than O(sockets). Definitive answers (revoked
-// epoch, disabled/missing tenant, deleted player) mark the connection stale
+// API key, revoked epoch, disabled/missing tenant, deleted player) mark the connection stale
 // and the next heartbeat closes it. Infrastructure errors do NOT fail open
 // indefinitely: they stop advancing the connection's last-verified stamp, and
 // after a bounded grace the connection closes as unverifiable.
@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/playerauth"
+	"github.com/automoto/gg-scale/internal/tenant"
 )
 
 var (
@@ -39,6 +41,7 @@ const wsGraceIntervals = 4
 // owning wsLifecycle mutex (sweeper) and value copies (check).
 type wsConnState struct {
 	tenantID   int64
+	apiKeyID   int64
 	playerID   int64
 	claimEpoch int64
 
@@ -114,8 +117,10 @@ func (l *wsLifecycle) register(ctx context.Context) (*wsConnState, bool) {
 	if !okPlayer || !okEpoch {
 		return nil, false
 	}
+	key, _ := tenant.APIKeyFromContext(ctx)
 	st := &wsConnState{
 		tenantID:     tenantID,
+		apiKeyID:     key.ID,
 		playerID:     playerID,
 		claimEpoch:   claimEpoch,
 		lastVerified: time.Now(), // the handshake just validated everything
@@ -160,6 +165,16 @@ func (l *wsLifecycle) run() {
 	}
 }
 
+// distinctIDs returns one of each id that id reads from conns.
+func distinctIDs(conns []*wsConnState, id func(*wsConnState) int64) []int64 {
+	ids := make([]int64, 0, len(conns))
+	for _, st := range conns {
+		ids = append(ids, id(st))
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
 // sweepTenant verifies one tenant's connections in a single transaction.
 // On an infrastructure error nothing is marked verified — the bounded grace
 // in check() closes the tenant's sockets if the state stays unverifiable.
@@ -168,20 +183,14 @@ func (l *wsLifecycle) sweepTenant(tenantID int64, conns []*wsConnState) {
 	defer cancel()
 	ctx = db.WithTenant(ctx, tenantID)
 
-	players := make([]int64, 0, len(conns))
-	seen := map[int64]struct{}{}
-	for _, st := range conns {
-		if _, ok := seen[st.playerID]; ok {
-			continue
-		}
-		seen[st.playerID] = struct{}{}
-		players = append(players, st.playerID)
-	}
+	players := distinctIDs(conns, func(st *wsConnState) int64 { return st.playerID })
+	keys := distinctIDs(conns, func(st *wsConnState) int64 { return st.apiKeyID })
 
 	var (
 		tenantGone bool
 		disabled   bool
 		epochs     = make(map[int64]int32, len(players))
+		liveKeys   []int64
 	)
 	err := l.pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
@@ -201,7 +210,8 @@ func (l *wsLifecycle) sweepTenant(tenantID int64, conns []*wsConnState) {
 		for _, row := range rows {
 			epochs[row.ID] = row.SessionEpoch
 		}
-		return nil
+		liveKeys, serr = q.ListLiveAPIKeyIDs(ctx, keys)
+		return serr
 	})
 	if err != nil {
 		// Infrastructure failure: lastVerified stalls and the bounded grace
@@ -221,7 +231,7 @@ func (l *wsLifecycle) sweepTenant(tenantID int64, conns []*wsConnState) {
 			continue
 		}
 		epoch, ok := epochs[st.playerID]
-		if !ok || int64(epoch) != st.claimEpoch {
+		if !ok || int64(epoch) != st.claimEpoch || !slices.Contains(liveKeys, st.apiKeyID) {
 			st.markStale()
 			continue
 		}

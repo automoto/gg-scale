@@ -89,7 +89,8 @@ SELECT
     email_verification_attempts,
     email_verification_lifetime_attempts,
     email_verification_locked_until,
-    email_verification_last_sent_at
+    email_verification_last_sent_at,
+    session_epoch
 FROM player_accounts
 WHERE id = sqlc.arg(id)
 FOR NO KEY UPDATE;
@@ -228,6 +229,25 @@ SET password_hash  = sqlc.arg(password_hash),
     session_epoch  = session_epoch + 1,
     updated_at     = now()
 WHERE id = sqlc.arg(id);
+
+-- name: BumpPlayerAccountSessionEpoch :one
+-- The start of two-factor sign-in: a sign-in that read "two-factor is off"
+-- gets a session that does not work. No row: the password is not the one the
+-- caller compared.
+UPDATE player_accounts
+SET session_epoch = session_epoch + 1,
+    updated_at    = now()
+WHERE id = sqlc.arg(id)
+  AND password_hash = sqlc.arg(compared_hash)::bytea
+RETURNING session_epoch;
+
+-- name: SetPlayerAccountSessionEpoch :exec
+-- Keeps the session that made an epoch bump.
+UPDATE player_account_sessions
+SET session_epoch = sqlc.arg(session_epoch)
+WHERE refresh_hash = sqlc.arg(refresh_hash)
+  AND player_account_id = sqlc.arg(player_account_id)
+  AND revoked_at IS NULL;
 
 -- name: SetPlayerAccountDisabled :exec
 -- Platform-level disable. Bumps session_epoch to kill live sessions.

@@ -217,15 +217,17 @@ func verificationDeliveryUnavailable(w http.ResponseWriter) {
 
 // confirmVerification is one transaction from the locked read to the last
 // write, so the compare always uses the code and the counters that the
-// reserve changed.
-func (h *Handler) confirmVerification(ctx context.Context, userID int64, code string) error {
+// reserve changed. It returns the session epoch from that read.
+func (h *Handler) confirmVerification(ctx context.Context, userID int64, code string) (int32, error) {
 	var locked, bad bool
+	var epoch int32
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		state, err := q.GetControlPanelUserVerificationState(ctx, userID)
 		if err != nil {
 			return err
 		}
+		epoch = state.SessionEpoch
 		if state.EmailVerifiedAt.Valid {
 			return errAlreadyVerified
 		}
@@ -279,15 +281,15 @@ func (h *Handler) confirmVerification(ctx context.Context, userID int64, code st
 		return q.MarkControlPanelUserVerified(ctx, userID)
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if locked {
-		return errVerifyAccountLocked
+		return 0, errVerifyAccountLocked
 	}
 	if bad {
-		return errBadVerifyCode
+		return 0, errBadVerifyCode
 	}
-	return nil
+	return epoch, nil
 }
 
 func (h *Handler) verifyPage(w http.ResponseWriter, r *http.Request) {
@@ -313,7 +315,7 @@ func (h *Handler) verifyHandler(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, VerifyPage(VerifyView{Email: p.Email, Error: "Enter the 8-digit code from your email."}))
 		return
 	}
-	err := h.confirmVerification(r.Context(), p.UserID, code)
+	epoch, err := h.confirmVerification(r.Context(), p.UserID, code)
 	switch {
 	case errors.Is(err, errBadVerifyCode), errors.Is(err, errVerifyExpired):
 		h.metrics.Verification(observability.VerifyInvalid)
@@ -351,7 +353,7 @@ func (h *Handler) verifyHandler(w http.ResponseWriter, r *http.Request) {
 	// Verified — clear the verify-pending cookie and finish the login
 	// through the shared gate so a 2FA-enabled account is still challenged.
 	h.clearVerifyPendingCookie(w)
-	h.finishLogin(w, r, controlPanelUser{ID: p.UserID, Email: p.Email})
+	h.finishLogin(w, r, controlPanelUser{ID: p.UserID, Email: p.Email, SessionEpoch: epoch})
 }
 
 func (h *Handler) verifyResendHandler(w http.ResponseWriter, r *http.Request) {

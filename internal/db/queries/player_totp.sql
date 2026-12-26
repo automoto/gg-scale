@@ -95,9 +95,17 @@ FROM player_account_totp_backup_codes
 WHERE player_account_id = sqlc.arg(player_account_id)
   AND used_at IS NULL;
 
--- name: CreatePlayerAccountTrustedDevice :exec
+-- name: CreatePlayerAccountTrustedDevice :execrows
+-- 0 rows: the access of the account ended after the sign-in read
+-- session_epoch. FOR SHARE makes an epoch bump and this insert run one after
+-- the other. A bump that waits for this insert then deletes the new device.
 INSERT INTO player_account_trusted_devices (player_account_id, token_hash, expires_at)
-VALUES (sqlc.arg(player_account_id), sqlc.arg(token_hash), sqlc.arg(expires_at));
+SELECT a.id, sqlc.arg(token_hash)::bytea, sqlc.arg(expires_at)::timestamptz
+FROM player_accounts a
+WHERE a.id = sqlc.arg(player_account_id)
+  AND a.session_epoch = sqlc.arg(session_epoch)
+  AND a.disabled_at IS NULL
+FOR SHARE;
 
 -- name: GetPlayerAccountTrustedDevice :one
 SELECT id

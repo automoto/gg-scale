@@ -49,6 +49,30 @@ func (q *Queries) BindPlayerLinkedEmail(ctx context.Context, arg BindPlayerLinke
 	return result.RowsAffected(), nil
 }
 
+const bumpPlayerAccountSessionEpoch = `-- name: BumpPlayerAccountSessionEpoch :one
+UPDATE player_accounts
+SET session_epoch = session_epoch + 1,
+    updated_at    = now()
+WHERE id = $1
+  AND password_hash = $2::bytea
+RETURNING session_epoch
+`
+
+type BumpPlayerAccountSessionEpochParams struct {
+	ID           pgtype.UUID
+	ComparedHash []byte
+}
+
+// The start of two-factor sign-in: a sign-in that read "two-factor is off"
+// gets a session that does not work. No row: the password is not the one the
+// caller compared.
+func (q *Queries) BumpPlayerAccountSessionEpoch(ctx context.Context, arg BumpPlayerAccountSessionEpochParams) (int32, error) {
+	row := q.db.QueryRow(ctx, bumpPlayerAccountSessionEpoch, arg.ID, arg.ComparedHash)
+	var session_epoch int32
+	err := row.Scan(&session_epoch)
+	return session_epoch, err
+}
+
 const claimVerifiedPlayerAccount = `-- name: ClaimVerifiedPlayerAccount :execrows
 INSERT INTO player_accounts (email, password_hash, email_verified_at)
 VALUES ($1, $2, now())
@@ -502,7 +526,8 @@ SELECT
     email_verification_attempts,
     email_verification_lifetime_attempts,
     email_verification_locked_until,
-    email_verification_last_sent_at
+    email_verification_last_sent_at,
+    session_epoch
 FROM player_accounts
 WHERE id = $1
 FOR NO KEY UPDATE
@@ -519,6 +544,7 @@ type GetPlayerAccountVerificationStateRow struct {
 	EmailVerificationLifetimeAttempts int32
 	EmailVerificationLockedUntil      pgtype.Timestamptz
 	EmailVerificationLastSentAt       pgtype.Timestamptz
+	SessionEpoch                      int32
 }
 
 // Row lock: a verify request and a request for a new code each run in one
@@ -540,6 +566,7 @@ func (q *Queries) GetPlayerAccountVerificationState(ctx context.Context, id pgty
 		&i.EmailVerificationLifetimeAttempts,
 		&i.EmailVerificationLockedUntil,
 		&i.EmailVerificationLastSentAt,
+		&i.SessionEpoch,
 	)
 	return i, err
 }
@@ -945,6 +972,26 @@ func (q *Queries) SetPlayerAccountRemoteAddrs(ctx context.Context, arg SetPlayer
 		arg.RemoteAddrIroh,
 		arg.ID,
 	)
+	return err
+}
+
+const setPlayerAccountSessionEpoch = `-- name: SetPlayerAccountSessionEpoch :exec
+UPDATE player_account_sessions
+SET session_epoch = $1
+WHERE refresh_hash = $2
+  AND player_account_id = $3
+  AND revoked_at IS NULL
+`
+
+type SetPlayerAccountSessionEpochParams struct {
+	SessionEpoch    int32
+	RefreshHash     []byte
+	PlayerAccountID pgtype.UUID
+}
+
+// Keeps the session that made an epoch bump.
+func (q *Queries) SetPlayerAccountSessionEpoch(ctx context.Context, arg SetPlayerAccountSessionEpochParams) error {
+	_, err := q.db.Exec(ctx, setPlayerAccountSessionEpoch, arg.SessionEpoch, arg.RefreshHash, arg.PlayerAccountID)
 	return err
 }
 

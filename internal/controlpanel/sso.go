@@ -207,7 +207,7 @@ func (h *Handler) ssoSignupAcceptStart(w http.ResponseWriter, r *http.Request) {
 // must not add a sign-in method that outlives the session.
 func (h *Handler) confirmIdentity(ctx context.Context, session controlPanelSession, form url.Values) error {
 	if session.HasPassword {
-		ok, err := h.checkAccountPassword(ctx, session.User.Email, form.Get("current_password"))
+		_, ok, err := h.comparedAccountPassword(ctx, session.User.Email, form.Get("current_password"))
 		if err != nil {
 			return err
 		}
@@ -357,7 +357,7 @@ func (h *Handler) ssoSignIn(w http.ResponseWriter, r *http.Request, id sso.Ident
 		http.Error(w, "sign-in failed", http.StatusInternalServerError)
 		return
 	}
-	user := controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin}
+	user := controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin, SessionEpoch: row.SessionEpoch}
 	if !row.EmailVerifiedAt.Valid {
 		h.requireVerification(w, r, user)
 		return
@@ -372,6 +372,7 @@ type ssoAcceptUser struct {
 	Email           string
 	IsPlatformAdmin bool
 	IsNew           bool
+	SessionEpoch    int32
 }
 
 // resolveSSOAcceptUser finds or creates the user for the invited email. The
@@ -403,7 +404,7 @@ func (h *Handler) resolveSSOAcceptUser(ctx context.Context, tx pgx.Tx, email str
 	if err := q.TouchControlPanelUserConnection(ctx, sqlcgen.TouchControlPanelUserConnectionParams(conn)); err != nil {
 		return ssoAcceptUser{}, err
 	}
-	return ssoAcceptUser{ID: user.ID, Email: user.Email, IsPlatformAdmin: user.IsPlatformAdmin}, nil
+	return ssoAcceptUser{ID: user.ID, Email: user.Email, IsPlatformAdmin: user.IsPlatformAdmin, SessionEpoch: user.SessionEpoch}, nil
 }
 
 func (h *Handler) createSSOUser(ctx context.Context, tx pgx.Tx, email string, platformAdmin bool, id sso.Identity) (ssoAcceptUser, error) {
@@ -467,7 +468,7 @@ func (h *Handler) ssoAcceptInvite(w http.ResponseWriter, r *http.Request, pendin
 	if res.IsNewUser {
 		h.metrics.Signup(observability.SignupControlPanelUser)
 	}
-	h.finishLoginVia(w, r, controlPanelUser{ID: res.UserID, Email: res.Email}, id.Provider)
+	h.finishLoginVia(w, r, controlPanelUser{ID: res.UserID, Email: res.Email, SessionEpoch: res.SessionEpoch}, id.Provider)
 }
 
 func (h *Handler) ssoAcceptSignup(w http.ResponseWriter, r *http.Request, pending sso.Pending, id sso.Identity) {
@@ -479,7 +480,7 @@ func (h *Handler) ssoAcceptSignup(w http.ResponseWriter, r *http.Request, pendin
 	if res.IsNewUser {
 		h.metrics.Signup(observability.SignupControlPanelUser)
 	}
-	h.finishLoginVia(w, r, controlPanelUser{ID: res.UserID, Email: res.Email}, id.Provider)
+	h.finishLoginVia(w, r, controlPanelUser{ID: res.UserID, Email: res.Email, SessionEpoch: res.SessionEpoch}, id.Provider)
 }
 
 func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pending, id sso.Identity) {

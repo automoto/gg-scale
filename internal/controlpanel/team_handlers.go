@@ -237,6 +237,27 @@ func (h *Handler) removeMemberHandler(w http.ResponseWriter, r *http.Request) {
 	htmxRedirect(w, r, withFlash(tenantTeamPath(tenantID), flashMemberRemoved))
 }
 
+func (h *Handler) revokePlatformInviteHandler(w http.ResponseWriter, r *http.Request) {
+	inviteID, ok := parsePathID(w, r, "inviteID")
+	if !ok {
+		return
+	}
+	if !webutil.ParseForm(w, r) {
+		return
+	}
+	session, _ := sessionFromContext(r.Context())
+	err := h.revokePlatformInvite(r.Context(), session.User.ID, inviteID)
+	if errors.Is(err, errInviteNotFound) {
+		http.Error(w, "invite not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		webutil.InternalError(w, "platform invite revoke", err)
+		return
+	}
+	htmxRedirect(w, r, withFlash(pathPlatformTeam, flashInviteRevoked))
+}
+
 func (h *Handler) platformTeamPage(w http.ResponseWriter, r *http.Request) {
 	session, _ := sessionFromContext(r.Context())
 	if !session.User.IsPlatformAdmin {
@@ -310,7 +331,7 @@ func (h *Handler) invitePlatformAdminHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	h.sendInviteEmail(r.Context(), res, inviteEmailSubjectPlatform, "", "")
-	redirectFlash(w, r, "/v1/control-panel/admin/team", flashInviteSent)
+	redirectFlash(w, r, pathPlatformTeam, flashInviteSent)
 }
 
 func (h *Handler) acceptInvitePage(w http.ResponseWriter, r *http.Request) {
@@ -395,7 +416,7 @@ func (h *Handler) acceptInviteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// Auto-login through the shared 2FA gate so an enrolled account is still
 	// challenged for its second factor before a session is minted.
-	h.finishLogin(w, r, controlPanelUser{ID: res.UserID, Email: res.Email})
+	h.finishLogin(w, r, controlPanelUser{ID: res.UserID, Email: res.Email, SessionEpoch: res.SessionEpoch})
 }
 
 // requireInviteBelongsToTenant is a small access check: the invite must be

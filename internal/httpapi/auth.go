@@ -553,6 +553,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		email := in.Body.Email
 		// Before the code check: a refusal here spends no guess.
 		var provenIdentity string
+		sessionEpoch, _ := playerauth.SessionEpochFromContext(ctx)
 		if signedIn {
 			if provenIdentity, err = proveSessionIdentity(ctx, d, projectID, me, in.Body, now); err != nil {
 				return nil, err
@@ -649,7 +650,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			// so the owner of the address can still use the code.
 			playerID = me
 			if signedIn {
-				err = setProvenEmail(ctx, q, creds, provenIdentity, email, in.Body.Password)
+				err = setProvenEmail(ctx, q, creds, sessionEpoch, provenIdentity, email, in.Body.Password)
 			} else {
 				playerID, err = createVerifiedPlayer(ctx, q, projectID, email, in.Body.Password)
 			}
@@ -781,13 +782,14 @@ func proveSessionIdentity(ctx context.Context, d Deps, projectID, me int64, body
 
 // setProvenEmail writes the proven email on the player of the session. The
 // UPDATE repeats the check of sessionMayTakeEmail, because the player row can
-// change after that read. errVerifyBadCode: it did.
-func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPlayerAuthCredentialsRow, identity, email, password string) error {
+// change after that read, and compares the epoch of the session, because a
+// ban or a disable can end the session. errVerifyBadCode: one of them did.
+func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPlayerAuthCredentialsRow, sessionEpoch int64, identity, email, password string) error {
 	var n int64
 	var err error
 	if len(creds.PasswordHash) > 0 {
 		n, err = q.ChangePlayerProvenEmail(ctx, sqlcgen.ChangePlayerProvenEmailParams{
-			Email: &email, ID: creds.ID, ComparedHash: creds.PasswordHash,
+			Email: &email, ID: creds.ID, ComparedHash: creds.PasswordHash, SessionEpoch: sessionEpoch,
 		})
 	} else {
 		hash, herr := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
@@ -795,7 +797,7 @@ func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPl
 			return fmt.Errorf("verify: bcrypt: %w", herr)
 		}
 		n, err = q.LinkPlayerProvenEmail(ctx, sqlcgen.LinkPlayerProvenEmailParams{
-			Email: &email, PasswordHash: hash, ID: creds.ID, ExternalID: identity,
+			Email: &email, PasswordHash: hash, ID: creds.ID, ExternalID: identity, SessionEpoch: sessionEpoch,
 		})
 	}
 	if err == nil && n == 0 {

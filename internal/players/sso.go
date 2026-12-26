@@ -118,7 +118,7 @@ func redirectAccountHome(w http.ResponseWriter, r *http.Request, code flashCode)
 // alone must not add a sign-in method that outlives the session.
 func (h *Handler) confirmAccountIdentity(ctx context.Context, sess accountSession, form url.Values) error {
 	if sess.HasPassword {
-		ok, err := h.checkAccountCurrentPassword(ctx, sess.Email, form.Get("current_password"))
+		_, ok, err := h.comparedAccountPassword(ctx, sess.Email, form.Get("current_password"))
 		if err != nil {
 			return err
 		}

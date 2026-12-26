@@ -91,6 +91,14 @@ WHERE id = sqlc.arg(id)
   AND accepted_at IS NULL
   AND revoked_at IS NULL;
 
+-- name: RevokePlatformAdminInvitation :execrows
+UPDATE control_panel_invitations
+SET revoked_at = now()
+WHERE id = sqlc.arg(id)
+  AND tenant_id IS NULL
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL;
+
 -- name: ListControlPanelMembersForTenant :many
 SELECT
     m.id AS membership_id,

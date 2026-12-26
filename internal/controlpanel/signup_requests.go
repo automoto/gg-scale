@@ -574,9 +574,7 @@ type signupAcceptInput struct {
 }
 
 type signupAcceptResult struct {
-	UserID     int64
-	Email      string
-	IsNewUser  bool
+	acceptInviteResult
 	TenantName string
 }
 
@@ -604,13 +602,13 @@ func (h *Handler) acceptTenantSignup(ctx context.Context, in signupAcceptInput) 
 		}
 		name := signupTenantName(req.RequestedTenantName, req.FinalTenantName)
 
-		userID, email, isNew, uerr := h.resolveSignupUser(ctx, tx, req.Email, in)
+		user, uerr := h.resolveSignupUser(ctx, tx, req.Email, in)
 		if uerr != nil {
 			return uerr
 		}
 
 		tenantID, cerr := q.ControlPanelCreateTenantBare(ctx, sqlcgen.ControlPanelCreateTenantBareParams{
-			ActorUserID: userID,
+			ActorUserID: user.UserID,
 			TenantName:  name,
 		})
 		if cerr != nil {
@@ -628,7 +626,7 @@ func (h *Handler) acceptTenantSignup(ctx context.Context, in signupAcceptInput) 
 			}
 		}
 		if h.rbac != nil {
-			if err := h.rbac.SetControlPanelMembershipRoleTx(ctx, tx, userID, tenantID, roleOwner); err != nil {
+			if err := h.rbac.SetControlPanelMembershipRoleTx(ctx, tx, user.UserID, tenantID, roleOwner); err != nil {
 				return fmt.Errorf("rbac signup owner: %w", err)
 			}
 		}
@@ -643,7 +641,7 @@ func (h *Handler) acceptTenantSignup(ctx context.Context, in signupAcceptInput) 
 		if n == 0 {
 			return errInviteExpired
 		}
-		out = signupAcceptResult{UserID: userID, Email: email, IsNewUser: isNew, TenantName: name}
+		out = signupAcceptResult{acceptInviteResult: user, TenantName: name}
 		return nil
 	})
 	if err != nil {
@@ -657,10 +655,10 @@ func (h *Handler) acceptTenantSignup(ctx context.Context, in signupAcceptInput) 
 // creating a verified account for a new email (enforcing the password floor),
 // or verifying the CURRENT password for an existing one so mere possession of
 // the magic link can't hijack the account.
-func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string, in signupAcceptInput) (int64, string, bool, error) {
+func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string, in signupAcceptInput) (acceptInviteResult, error) {
 	if in.Identity != nil {
 		user, err := h.resolveSSOAcceptUser(ctx, tx, email, false, *in.Identity)
-		return user.ID, user.Email, user.IsNew, err
+		return acceptInviteResult{UserID: user.ID, Email: user.Email, IsNewUser: user.IsNew, SessionEpoch: user.SessionEpoch}, err
 	}
 	q := sqlcgen.New(tx)
 	password := in.Password
@@ -668,11 +666,11 @@ func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string
 	switch {
 	case errors.Is(gerr, pgx.ErrNoRows):
 		if len(password) < minControlPanelPassLen {
-			return 0, "", false, errWeakPassword
+			return acceptInviteResult{}, errWeakPassword
 		}
 		pwHash, herr := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 		if herr != nil {
-			return 0, "", false, fmt.Errorf("signup bcrypt: %w", herr)
+			return acceptInviteResult{}, fmt.Errorf("signup bcrypt: %w", herr)
 		}
 		created, cerr := q.CreateVerifiedControlPanelUser(ctx, sqlcgen.CreateVerifiedControlPanelUserParams{
 			Email:           email,
@@ -680,18 +678,18 @@ func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string
 			IsPlatformAdmin: false,
 		})
 		if cerr != nil {
-			return 0, "", false, fmt.Errorf("signup create user: %w", cerr)
+			return acceptInviteResult{}, fmt.Errorf("signup create user: %w", cerr)
 		}
-		return created.ID, created.Email, true, nil
+		return acceptInviteResult{UserID: created.ID, Email: created.Email, IsNewUser: true}, nil
 	case gerr != nil:
-		return 0, "", false, gerr
+		return acceptInviteResult{}, gerr
 	case user.DisabledAt.Valid:
-		return 0, "", false, errInviteForDisabledAccount
+		return acceptInviteResult{}, errInviteForDisabledAccount
 	}
 	if !webutil.PasswordMatches(user.PasswordHash, dummyControlPanelBcryptHash, password) {
-		return 0, "", false, errInvalidCredentials
+		return acceptInviteResult{}, errInvalidCredentials
 	}
-	return user.ID, user.Email, false, nil
+	return acceptInviteResult{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch}, nil
 }
 
 func (h *Handler) tenantSignupAcceptPage(w http.ResponseWriter, r *http.Request) {
@@ -765,7 +763,7 @@ func (h *Handler) tenantSignupAcceptHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	// Auto-login through the shared 2FA gate, then land on their (empty) tenant.
-	h.finishLogin(w, r, controlPanelUser{ID: res.UserID, Email: res.Email})
+	h.finishLogin(w, r, controlPanelUser{ID: res.UserID, Email: res.Email, SessionEpoch: res.SessionEpoch})
 }
 
 // The expiry sweep deletes an expired approval, so an old link can reach either

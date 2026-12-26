@@ -57,6 +57,7 @@ SELECT
     u.email::text AS email,
     u.is_platform_admin,
     u.email_verified_at,
+    u.session_epoch,
     u.disabled_at
 FROM control_panel_user_connections c
 JOIN control_panel_users u ON u.id = c.control_panel_user_id

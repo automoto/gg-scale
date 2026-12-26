@@ -79,7 +79,7 @@ func TestFleetHeartbeat_StoresHeartbeat(t *testing.T) {
 	rw := fleetRequest(t, fleetTestRouter(d), http.MethodPost, "/v1/fleets/heartbeat", body, 1)
 
 	require.Equal(t, http.StatusNoContent, rw.Code, "expected 204; body=%s", rw.Body.String())
-	got := d.ServerList.List(1, "doomerang-east")
+	got := d.ServerList.List(1, fleetTestProjectID, "doomerang-east")
 	require.Len(t, got, 1)
 	assert.Equal(t, "Doomerang Server", got[0].Name)
 	assert.Equal(t, 2, got[0].CurrentPlayers)
@@ -93,8 +93,8 @@ func TestFleetHeartbeat_TenantFromContextNotBody(t *testing.T) {
 	rw := fleetRequest(t, fleetTestRouter(d), http.MethodPost, "/v1/fleets/heartbeat", body, 7)
 
 	require.Equal(t, http.StatusNoContent, rw.Code)
-	assert.Empty(t, d.ServerList.List(1, "f"), "must not appear under tenant 1")
-	assert.Len(t, d.ServerList.List(7, "f"), 1, "must appear under tenant 7 (from ctx)")
+	assert.Empty(t, d.ServerList.List(1, fleetTestProjectID, "f"), "must not appear under tenant 1")
+	assert.Len(t, d.ServerList.List(7, fleetTestProjectID, "f"), 1, "must appear under tenant 7 (from ctx)")
 }
 
 func TestFleetHeartbeat_RejectsInvalid(t *testing.T) {
@@ -124,11 +124,11 @@ func TestFleetServersList_ReturnsLiveServers(t *testing.T) {
 	d := newServerListTestDeps(t)
 	d.ServerList.Submit(serverlist.Heartbeat{
 		AgonesName: "gs-1", Fleet: "doomerang-east", Address: "10.0.0.1:7777",
-		Region: "us-east", Name: "A", CurrentPlayers: 1, MaxPlayers: 4, TenantID: 1,
+		Region: "us-east", Name: "A", CurrentPlayers: 1, MaxPlayers: 4, TenantID: 1, ProjectID: fleetTestProjectID,
 	})
 	d.ServerList.Submit(serverlist.Heartbeat{
 		AgonesName: "gs-2", Fleet: "doomerang-east", Address: "10.0.0.2:7778",
-		Region: "us-east", Name: "B", CurrentPlayers: 3, MaxPlayers: 4, TenantID: 1,
+		Region: "us-east", Name: "B", CurrentPlayers: 3, MaxPlayers: 4, TenantID: 1, ProjectID: fleetTestProjectID,
 	})
 
 	rw := fleetRequest(t, fleetTestRouter(d), http.MethodGet, "/v1/fleets/doomerang-east/servers", "", 1)
@@ -144,10 +144,10 @@ func TestFleetServersList_ReturnsLiveServers(t *testing.T) {
 func TestFleetServersList_TenantIsolation(t *testing.T) {
 	d := newServerListTestDeps(t)
 	d.ServerList.Submit(serverlist.Heartbeat{
-		AgonesName: "gs-1", Fleet: "f", Address: "a", Name: "tenant-1-server", MaxPlayers: 4, TenantID: 1,
+		AgonesName: "gs-1", Fleet: "f", Address: "a", Name: "tenant-1-server", MaxPlayers: 4, TenantID: 1, ProjectID: fleetTestProjectID,
 	})
 	d.ServerList.Submit(serverlist.Heartbeat{
-		AgonesName: "gs-1", Fleet: "f", Address: "a", Name: "tenant-2-server", MaxPlayers: 4, TenantID: 2,
+		AgonesName: "gs-1", Fleet: "f", Address: "a", Name: "tenant-2-server", MaxPlayers: 4, TenantID: 2, ProjectID: fleetTestProjectID,
 	})
 
 	rw := fleetRequest(t, fleetTestRouter(d), http.MethodGet, "/v1/fleets/f/servers", "", 1)
@@ -157,6 +157,17 @@ func TestFleetServersList_TenantIsolation(t *testing.T) {
 	require.Len(t, resp.Servers, 1)
 	assert.Equal(t, "tenant-1-server", resp.Servers[0].Name,
 		"tenant 1 must only see its own servers")
+}
+
+func TestFleetServersList_ProjectIsolation(t *testing.T) {
+	d := newServerListTestDeps(t)
+	require.NoError(t, d.ServerList.Submit(serverlist.Heartbeat{
+		AgonesName: "gs-1", Fleet: "f", Address: "a", Name: "other-game", MaxPlayers: 4, TenantID: 1, ProjectID: fleetTestProjectID + 1,
+	}))
+
+	rw := fleetRequest(t, fleetTestRouter(d), http.MethodGet, "/v1/fleets/f/servers", "", 1)
+
+	assert.JSONEq(t, `{"servers":[]}`, rw.Body.String())
 }
 
 // When ServerList is nil (operator-disabled), both endpoints return 503

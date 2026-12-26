@@ -114,15 +114,21 @@ FROM control_panel_user_totp_backup_codes
 WHERE control_panel_user_id = sqlc.arg(control_panel_user_id)
   AND used_at IS NULL;
 
--- name: CreateControlPanelTrustedDevice :exec
+-- name: CreateControlPanelTrustedDevice :execrows
+-- 0 rows: the access of the user ended after the sign-in read session_epoch.
+-- The guard is the one of CreateControlPanelSession.
 INSERT INTO control_panel_trusted_devices (control_panel_user_id, token_hash, expires_at, ip, user_agent)
-VALUES (
-    sqlc.arg(control_panel_user_id),
-    sqlc.arg(token_hash),
-    sqlc.arg(expires_at),
-    sqlc.narg(ip),
-    sqlc.narg(user_agent)
-);
+SELECT
+    u.id,
+    sqlc.arg(token_hash)::bytea,
+    sqlc.arg(expires_at)::timestamptz,
+    sqlc.narg(ip)::text,
+    sqlc.narg(user_agent)::text
+FROM control_panel_users u
+WHERE u.id = sqlc.arg(control_panel_user_id)
+  AND u.session_epoch = sqlc.arg(session_epoch)
+  AND u.disabled_at IS NULL
+FOR SHARE;
 
 -- name: GetControlPanelTrustedDevice :one
 -- Keyed by user AND token so a token minted for one account can never

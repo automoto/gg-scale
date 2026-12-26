@@ -230,7 +230,23 @@ func (h *Handler) revokeInvite(ctx context.Context, actorID, tenantID, inviteID 
 	})
 }
 
-// removeMember deletes a tenant membership. Refuses to remove the actor's
+// revokePlatformInvite marks a platform-admin invite revoked. The caller must
+// be a platform admin.
+func (h *Handler) revokePlatformInvite(ctx context.Context, actorID, inviteID int64) error {
+	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		n, err := sqlcgen.New(tx).RevokePlatformAdminInvitation(ctx, inviteID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errInviteNotFound
+		}
+		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.invite.revoke", strconv.FormatInt(inviteID, 10), nil)
+	})
+}
+
+// removeMember deletes a tenant membership and revokes the open invites that
+// the member made for the tenant. Refuses to remove the actor's
 // own row — the SQL WHERE clause folds the self-check into a single
 // statement so we don't have to scan every member row to enforce it.
 func (h *Handler) removeMember(ctx context.Context, actorID int64, tenantID, membershipID int64) error {
@@ -278,6 +294,13 @@ WHERE id = $1
 			// would disambiguate but the control panel surfaces either with
 			// the same message.
 			return errCannotRemoveSelf
+		}
+		// An invite to a second address would let the member come back.
+		if err := q.RevokeOpenTenantInvitationsByInviter(ctx, sqlcgen.RevokeOpenTenantInvitationsByInviterParams{
+			InvitedByUserID: targetUserID,
+			TenantID:        tenantID,
+		}); err != nil {
+			return err
 		}
 		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.membership.remove", strconv.FormatInt(membershipID, 10), map[string]any{"tenant_id": tenantID})
 	})

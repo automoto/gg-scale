@@ -175,14 +175,10 @@ func friendRemoteAddrGet(d Deps) func(context.Context, *friendRemoteAddrInput) (
 		var targetAcc pgtype.UUID
 		qerr := d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			acc, err := q.GetPlayerLinkedAccountID(ctx, targetPlayer)
-			if err != nil {
+			var err error
+			if targetAcc, err = targetAccount(ctx, tx, targetPlayer); err != nil {
 				return err
 			}
-			if !acc.Valid {
-				return errTargetNoAccount
-			}
-			targetAcc = acc
 
 			// Must be accepted friends AND not blocked in either direction.
 			blocked, err := rowFound(q.IsBlockedBetweenAccounts(ctx, sqlcgen.IsBlockedBetweenAccountsParams{A: me, B: targetAcc}))

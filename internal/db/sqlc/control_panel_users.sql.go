@@ -13,11 +13,10 @@ import (
 
 const bumpControlPanelLoginFailure = `-- name: BumpControlPanelLoginFailure :one
 UPDATE control_panel_users
-SET login_failures = login_failures + 1,
+SET login_failures = CASE WHEN locked_until IS NULL THEN login_failures ELSE 0 END + 1,
     locked_until = CASE
-        WHEN login_failures + 1 >= $1::int
+        WHEN CASE WHEN locked_until IS NULL THEN login_failures ELSE 0 END + 1 >= $1::int
             THEN $2::timestamptz
-        ELSE locked_until
     END
 WHERE id = $3
   -- No row while locked: the attempt is reserved before the password
@@ -43,6 +42,8 @@ type BumpControlPanelLoginFailureRow struct {
 // and wrote N+1, so 10 simultaneous wrong passwords landed at login_failures=1
 // and the lockout never fired. UPDATE...RETURNING serialises under the row
 // lock pgx already takes.
+// A lock that has ended starts the count again. The WHERE lets only an ended
+// lock through, so a lock that is set here is an ended one.
 func (q *Queries) BumpControlPanelLoginFailure(ctx context.Context, arg BumpControlPanelLoginFailureParams) (BumpControlPanelLoginFailureRow, error) {
 	row := q.db.QueryRow(ctx, bumpControlPanelLoginFailure,
 		arg.FailureLimit,
@@ -55,9 +56,32 @@ func (q *Queries) BumpControlPanelLoginFailure(ctx context.Context, arg BumpCont
 	return i, err
 }
 
+const bumpControlPanelSessionEpoch = `-- name: BumpControlPanelSessionEpoch :execrows
+UPDATE control_panel_users
+SET session_epoch = session_epoch + 1
+WHERE id = $1
+  AND password_hash = $2::bytea
+`
+
+type BumpControlPanelSessionEpochParams struct {
+	ID           int64
+	ComparedHash []byte
+}
+
+// The start of two-factor sign-in: a sign-in that read "two-factor is off"
+// gets no session. 0 rows: the password is not the one the caller compared.
+func (q *Queries) BumpControlPanelSessionEpoch(ctx context.Context, arg BumpControlPanelSessionEpochParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bumpControlPanelSessionEpoch, arg.ID, arg.ComparedHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const changeControlPanelPassword = `-- name: ChangeControlPanelPassword :execrows
 UPDATE control_panel_users
 SET password_hash = $1,
+    session_epoch = session_epoch + 1,
     login_failures = 0,
     locked_until = NULL
 WHERE id = $2
@@ -155,24 +179,29 @@ const createControlPanelSession = `-- name: CreateControlPanelSession :one
 INSERT INTO control_panel_sessions (
     control_panel_user_id, refresh_hash, csrf_secret, expires_at, ip, user_agent
 )
-VALUES (
-    $1,
-    $2,
-    $3,
-    $4,
-    $5,
-    $6
-)
+SELECT
+    u.id,
+    $1::bytea,
+    $2::bytea,
+    $3::timestamptz,
+    $4::text,
+    $5::text
+FROM control_panel_users u
+WHERE u.id = $6
+  AND u.session_epoch = $7
+  AND u.disabled_at IS NULL
+FOR SHARE
 RETURNING id, expires_at, created_at
 `
 
 type CreateControlPanelSessionParams struct {
-	ControlPanelUserID int64
 	RefreshHash        []byte
 	CsrfSecret         []byte
 	ExpiresAt          pgtype.Timestamptz
 	Ip                 *string
 	UserAgent          *string
+	ControlPanelUserID int64
+	SessionEpoch       int32
 }
 
 type CreateControlPanelSessionRow struct {
@@ -181,14 +210,18 @@ type CreateControlPanelSessionRow struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+// No row: the access of the user ended after the sign-in read session_epoch.
+// FOR SHARE makes an epoch bump and this insert run one after the other. A
+// bump that waits for this insert then revokes the new session.
 func (q *Queries) CreateControlPanelSession(ctx context.Context, arg CreateControlPanelSessionParams) (CreateControlPanelSessionRow, error) {
 	row := q.db.QueryRow(ctx, createControlPanelSession,
-		arg.ControlPanelUserID,
 		arg.RefreshHash,
 		arg.CsrfSecret,
 		arg.ExpiresAt,
 		arg.Ip,
 		arg.UserAgent,
+		arg.ControlPanelUserID,
+		arg.SessionEpoch,
 	)
 	var i CreateControlPanelSessionRow
 	err := row.Scan(&i.ID, &i.ExpiresAt, &i.CreatedAt)
@@ -361,6 +394,7 @@ SELECT
     email::text AS email,
     password_hash,
     is_platform_admin,
+    session_epoch,
     disabled_at
 FROM control_panel_users
 WHERE email = $1
@@ -371,6 +405,7 @@ type GetControlPanelUserAnyStatusByEmailRow struct {
 	Email           string
 	PasswordHash    []byte
 	IsPlatformAdmin bool
+	SessionEpoch    int32
 	DisabledAt      pgtype.Timestamptz
 }
 
@@ -386,6 +421,7 @@ func (q *Queries) GetControlPanelUserAnyStatusByEmail(ctx context.Context, email
 		&i.Email,
 		&i.PasswordHash,
 		&i.IsPlatformAdmin,
+		&i.SessionEpoch,
 		&i.DisabledAt,
 	)
 	return i, err
@@ -401,6 +437,7 @@ SELECT
     locked_until,
     last_login_at,
     email_verified_at,
+    session_epoch,
     created_at
 FROM control_panel_users
 WHERE email = $1
@@ -416,6 +453,7 @@ type GetControlPanelUserByEmailRow struct {
 	LockedUntil     pgtype.Timestamptz
 	LastLoginAt     pgtype.Timestamptz
 	EmailVerifiedAt pgtype.Timestamptz
+	SessionEpoch    int32
 	CreatedAt       pgtype.Timestamptz
 }
 
@@ -434,6 +472,7 @@ func (q *Queries) GetControlPanelUserByEmail(ctx context.Context, email string) 
 		&i.LockedUntil,
 		&i.LastLoginAt,
 		&i.EmailVerifiedAt,
+		&i.SessionEpoch,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -479,7 +518,8 @@ SELECT
     email_verification_attempts,
     email_verification_lifetime_attempts,
     email_verification_locked_until,
-    email_verification_last_sent_at
+    email_verification_last_sent_at,
+    session_epoch
 FROM control_panel_users
 WHERE id = $1
 FOR NO KEY UPDATE
@@ -496,6 +536,7 @@ type GetControlPanelUserVerificationStateRow struct {
 	EmailVerificationLifetimeAttempts int32
 	EmailVerificationLockedUntil      pgtype.Timestamptz
 	EmailVerificationLastSentAt       pgtype.Timestamptz
+	SessionEpoch                      int32
 }
 
 // Row lock: a verify request and a request for a new code each run in one
@@ -517,6 +558,7 @@ func (q *Queries) GetControlPanelUserVerificationState(ctx context.Context, id i
 		&i.EmailVerificationLifetimeAttempts,
 		&i.EmailVerificationLockedUntil,
 		&i.EmailVerificationLastSentAt,
+		&i.SessionEpoch,
 	)
 	return i, err
 }
@@ -886,9 +928,30 @@ func (q *Queries) RevokeOpenInvitationsByInviter(ctx context.Context, invitedByU
 	return err
 }
 
+const revokeOpenTenantInvitationsByInviter = `-- name: RevokeOpenTenantInvitationsByInviter :exec
+UPDATE control_panel_invitations
+SET revoked_at = now()
+WHERE invited_by_user_id = $1
+  AND tenant_id = $2::bigint
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL
+`
+
+type RevokeOpenTenantInvitationsByInviterParams struct {
+	InvitedByUserID int64
+	TenantID        int64
+}
+
+// The open invitations to one tenant that a removed member made.
+func (q *Queries) RevokeOpenTenantInvitationsByInviter(ctx context.Context, arg RevokeOpenTenantInvitationsByInviterParams) error {
+	_, err := q.db.Exec(ctx, revokeOpenTenantInvitationsByInviter, arg.InvitedByUserID, arg.TenantID)
+	return err
+}
+
 const setControlPanelUserDisabled = `-- name: SetControlPanelUserDisabled :exec
 UPDATE control_panel_users
-SET disabled_at = $1::timestamptz
+SET disabled_at = $1::timestamptz,
+    session_epoch = session_epoch + 1
 WHERE id = $2
 `
 
@@ -898,7 +961,8 @@ type SetControlPanelUserDisabledParams struct {
 }
 
 // Nullable timestamptz so the same query handles disable (now()) and
-// enable (NULL).
+// enable (NULL). Each one raises the epoch, so a sign-in from before the
+// disable gets no session after the enable.
 func (q *Queries) SetControlPanelUserDisabled(ctx context.Context, arg SetControlPanelUserDisabledParams) error {
 	_, err := q.db.Exec(ctx, setControlPanelUserDisabled, arg.DisabledAt, arg.ID)
 	return err
@@ -952,6 +1016,7 @@ func (q *Queries) TouchControlPanelSession(ctx context.Context, arg TouchControl
 const updateControlPanelPassword = `-- name: UpdateControlPanelPassword :exec
 UPDATE control_panel_users
 SET password_hash = $1,
+    session_epoch = session_epoch + 1,
     login_failures = 0,
     locked_until = NULL
 WHERE id = $2
@@ -962,6 +1027,8 @@ type UpdateControlPanelPasswordParams struct {
 	ID           int64
 }
 
+// The epoch bump stops a sign-in that compared the old password and has no
+// session yet. Run it before the statement that revokes the sessions.
 func (q *Queries) UpdateControlPanelPassword(ctx context.Context, arg UpdateControlPanelPasswordParams) error {
 	_, err := q.db.Exec(ctx, updateControlPanelPassword, arg.PasswordHash, arg.ID)
 	return err
