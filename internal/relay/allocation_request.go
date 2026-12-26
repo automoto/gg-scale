@@ -33,6 +33,8 @@ type playerAllocationGenerator struct {
 	caps    *subjectAllocCaps
 	maxBPS  int64
 	dropped *atomic.Int64
+
+	permissions *permissionRegistry // optional
 }
 
 func newPlayerAllocationGenerator(
@@ -90,6 +92,9 @@ func (g *playerAllocationGenerator) AllocatePacketConn(
 	if err != nil {
 		releaseAll()
 		return nil, nil, err
+	}
+	if g.permissions != nil {
+		conn = g.permissions.wrap(conn)
 	}
 	conn = newBandwidthLimitedConn(conn, g.maxBPS, g.dropped)
 	return &countedPacketConn{PacketConn: conn, release: releaseAll}, addr, nil

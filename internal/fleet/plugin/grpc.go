@@ -282,6 +282,9 @@ func (c *grpcClient) Allocate(ctx context.Context, req fleet.AllocationRequest) 
 	if err != nil {
 		return nil, errFromStatus(err)
 	}
+	if resp.GetAllocation() == nil {
+		return nil, errors.New("fleet plugin: the answer has no allocation")
+	}
 	return allocFromProto(resp.GetAllocation()), nil
 }
 

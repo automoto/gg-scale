@@ -60,6 +60,10 @@ func runRelayCommand() error {
 		MaxAllocationsPerPlayer: rc.MaxAllocationsPerPlayer,
 		MaxAllocationsPerTenant: rc.MaxAllocationsPerTenant,
 		AllocationMaxBPS:        rc.AllocationMaxBPS,
+		MaxPermissions:          rc.MaxPermissions,
+		StreamAuthTimeout:       rc.StreamAuthTimeout,
+		StreamIdleTimeout:       rc.StreamIdleTimeout,
+		MaxStreamsPerIP:         rc.MaxStreamsPerIP,
 	})
 	if err != nil {
 		return fmt.Errorf("relay: %w", err)

@@ -517,6 +517,9 @@ func (c *Config) checkFields() error {
 			return fmt.Errorf("%s %q: must be a positive duration", d.name, d.val)
 		}
 	}
+	if c.MatchmakerAllocateTimeout >= c.MatchmakerClaimTTL {
+		return fmt.Errorf("MATCHMAKER_ALLOCATE_TIMEOUT %q: must be below MATCHMAKER_CLAIM_TTL (%s)", c.MatchmakerAllocateTimeout, c.MatchmakerClaimTTL)
+	}
 	if c.RelayMaxSession < c.RelayCredTTL {
 		return fmt.Errorf("RELAY_MAX_SESSION %q: must be >= RELAY_CRED_TTL (%s)", c.RelayMaxSession, c.RelayCredTTL)
 	}
@@ -534,6 +537,7 @@ func (c *Config) checkFields() error {
 		{"MATCHMAKER_RELAX_AFTER", c.MatchmakerRelaxAfter},
 		{"MATCHMAKER_REGION_RELAX_AFTER", c.MatchmakerRegionRelaxAfter},
 		{"MATCHMAKER_TICKET_TTL", c.MatchmakerTicketTTL},
+		{"MATCHMAKER_ALLOCATE_TIMEOUT", c.MatchmakerAllocateTimeout},
 		{"MANAGEMENT_TOKEN_CACHE_TTL", c.ManagementTokenCacheTTL},
 	} {
 		if d.val < 0 {

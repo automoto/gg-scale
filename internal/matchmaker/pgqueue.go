@@ -593,7 +593,48 @@ func (q *PGQueue) ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl t
 			CreatedAt:         r.CreatedAt.Time,
 		})
 	}
+	tickets, err = q.cancelBlocked(db.WithTenant(ctx, bucket.TenantID), tickets)
+	if err != nil {
+		return nil, err
+	}
 	return &Claim{ID: claimUUID.String(), Tickets: tickets}, nil
+}
+
+// cancelBlocked cancels the entries of players who may not play any more, for
+// example after a ban, and returns the other tickets.
+func (q *PGQueue) cancelBlocked(ctx context.Context, tickets []*Ticket) ([]*Ticket, error) {
+	var blocked []int64
+	var changes []party.Change
+	err := q.pool.Q(ctx, func(tx pgx.Tx) error {
+		gen := sqlcgen.New(tx)
+		var err error
+		blocked, err = gen.ListBlockedMatchmakerTickets(ctx, ticketIDs(tickets))
+		if err != nil || len(blocked) == 0 {
+			return err
+		}
+		if err := lockPartyEntries(ctx, tx, blocked); err != nil {
+			return err
+		}
+		if err := gen.CancelMatchmakerTickets(ctx, blocked); err != nil {
+			return err
+		}
+		changes, err = settleEntries(ctx, tx, blocked, "")
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("matchmaker: cancel tickets of blocked players: %w", err)
+	}
+	if len(blocked) == 0 {
+		return tickets, nil
+	}
+	party.PushChanges(ctx, q.partyEvents, changes)
+	entries := make(map[int64]bool, len(blocked))
+	for _, t := range tickets {
+		if slices.Contains(blocked, t.ID) {
+			entries[t.EntryID] = true
+		}
+	}
+	return slices.DeleteFunc(tickets, func(t *Ticket) bool { return entries[t.EntryID] }), nil
 }
 
 // CommitTickets flips the given still-queued claim tickets to 'matched' with
@@ -1022,6 +1063,15 @@ func commitTicketsTx(ctx context.Context, tx pgx.Tx, claimID pgtype.UUID, ids []
 		return 0, nil, err
 	}
 	if disconnected {
+		return 0, nil, ErrShortCommit
+	}
+	// A ban can arrive while the backend starts a server. The next claim
+	// cancels the ticket.
+	blocked, err := sqlcgen.New(tx).ListBlockedMatchmakerTickets(ctx, ids)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(blocked) > 0 {
 		return 0, nil, ErrShortCommit
 	}
 	n, err := sqlcgen.New(tx).CommitMatchmakerTickets(ctx, sqlcgen.CommitMatchmakerTicketsParams{MatchID: matchID, MatchAddress: address, MatchProtocol: protocol, ClaimID: claimID, TicketIds: ids})

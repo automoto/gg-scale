@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelMatchmakerTickets = `-- name: CancelMatchmakerTickets :exec
+UPDATE matchmaking_tickets
+SET status           = 'cancelled',
+    claim_id         = NULL,
+    claimed_at       = NULL,
+    claim_expires_at = NULL
+WHERE id = ANY ($1::bigint[])
+  AND status = 'queued'
+`
+
+// The caller holds the entry locks and settles the entries.
+func (q *Queries) CancelMatchmakerTickets(ctx context.Context, ticketIds []int64) error {
+	_, err := q.db.Exec(ctx, cancelMatchmakerTickets, ticketIds)
+	return err
+}
+
 const cancelMatchmakingTicket = `-- name: CancelMatchmakingTicket :one
 UPDATE matchmaking_tickets
 SET status           = 'cancelled',
@@ -861,6 +877,42 @@ func (q *Queries) InsertMatchmakingTicket(ctx context.Context, arg InsertMatchma
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listBlockedMatchmakerTickets = `-- name: ListBlockedMatchmakerTickets :many
+SELECT t.id
+FROM matchmaking_tickets t
+JOIN project_players u ON u.id = t.player_id
+WHERE t.id = ANY ($1::bigint[])
+  AND (u.disabled_at IS NOT NULL OR u.unlinked_at IS NOT NULL OR u.deleted_at IS NOT NULL
+       OR EXISTS (
+           SELECT 1
+           FROM player_accounts a
+           JOIN tenant_player_bans b ON b.player_account_id = a.id AND b.tenant_id = u.tenant_id
+           WHERE a.id = u.player_account_id
+              OR (a.email = u.email AND a.email_verified_at IS NOT NULL AND u.email_verified_at IS NOT NULL)))
+`
+
+// The given tickets whose player may not play: disabled, removed from the
+// project or banned. The ban rule is the one of IsPlayerBannedByTenant.
+func (q *Queries) ListBlockedMatchmakerTickets(ctx context.Context, ticketIds []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listBlockedMatchmakerTickets, ticketIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listExpiredUnclaimedMatchmakerAllocations = `-- name: ListExpiredUnclaimedMatchmakerAllocations :many

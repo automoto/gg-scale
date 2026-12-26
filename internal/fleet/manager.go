@@ -146,14 +146,13 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 			if d := m.opts.Clock(attempt); d > 0 {
 				select {
 				case <-ctx.Done():
-					_ = m.store.MarkFailed(ctx, id)
-					m.appendEvent(ctx, id, StatusFailed, "", ctx.Err().Error())
+					_ = m.markFailed(ctx, id, ctx.Err())
 					return nil, ctx.Err()
 				case <-time.After(d):
 				}
 			}
 		}
-		alloc, err := m.backend.Allocate(ctx, req)
+		alloc, err := m.backendAllocate(ctx, id, req)
 		if err == nil {
 			if err := m.store.MarkReady(ctx, id, alloc.BackendRef, alloc.Address); err != nil {
 				m.cleanupAfterMarkReadyFailure(ctx, id, alloc, err)
@@ -172,11 +171,47 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 		lastErr = err
 	}
 
-	if err := m.store.MarkFailed(ctx, id); err != nil {
+	if err := m.markFailed(ctx, id, lastErr); err != nil {
 		return nil, errors.Join(lastErr, fmt.Errorf("fleet: mark failed: %w", err))
 	}
-	m.appendEvent(ctx, id, StatusFailed, "", lastErr.Error())
 	return nil, fmt.Errorf("fleet: allocate after %d attempts: %w", m.opts.Retries+1, lastErr)
+}
+
+// backendAllocate starts a server and refuses an answer that players cannot
+// use. It stops the server of such an answer.
+func (m *Manager) backendAllocate(ctx context.Context, id AllocationID, req AllocationRequest) (*Allocation, error) {
+	alloc, err := m.backend.Allocate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if alloc == nil {
+		return nil, errors.New("fleet: the backend returned no allocation")
+	}
+	if alloc.Address != "" && !alloc.Status.IsTerminal() {
+		return alloc, nil
+	}
+	err = fmt.Errorf("fleet: the backend returned no usable server (status %q, address %q)", alloc.Status, alloc.Address)
+	if alloc.BackendRef == "" {
+		return nil, err
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
+	defer cancel()
+	if stopErr := m.backend.Deallocate(stopCtx, id, alloc.BackendRef); stopErr != nil && !errors.Is(stopErr, ErrNotFound) {
+		err = errors.Join(err, fmt.Errorf("fleet: stop server %q: %w", alloc.BackendRef, stopErr))
+	}
+	return nil, err
+}
+
+// markFailed also works when ctx has ended: the row must not stay pending
+// after the caller left.
+func (m *Manager) markFailed(ctx context.Context, id AllocationID, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
+	defer cancel()
+	if err := m.store.MarkFailed(ctx, id); err != nil {
+		return err
+	}
+	m.appendEvent(ctx, id, StatusFailed, "", cause.Error())
+	return nil
 }
 
 func (m *Manager) cleanupAfterMarkReadyFailure(ctx context.Context, id AllocationID, alloc *Allocation, markReadyErr error) {
@@ -247,10 +282,20 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 		}
 		// Older backends can still release resources with a persisted reference.
 	}
-	if err := m.backend.Deallocate(ctx, id, a.BackendRef); err != nil {
-		return fmt.Errorf("fleet: backend deallocate: %w", err)
+	if err := m.stopServer(ctx, id, a.BackendRef); err != nil {
+		return err
 	}
 	return m.release(ctx, id, a)
+}
+
+// stopServer stops the backend resource. A server that is already gone is the
+// same as one that was stopped.
+func (m *Manager) stopServer(ctx context.Context, id AllocationID, ref string) error {
+	err := m.backend.Deallocate(ctx, id, ref)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("fleet: backend deallocate: %w", err)
+	}
+	return nil
 }
 
 // release marks the row shutdown after its backend resource is gone. A row
@@ -273,8 +318,8 @@ func (m *Manager) release(ctx context.Context, id AllocationID, a *Allocation) e
 		if a.Status.IsTerminal() {
 			return nil
 		}
-		if err := m.backend.Deallocate(ctx, id, a.BackendRef); err != nil {
-			return fmt.Errorf("fleet: backend deallocate: %w", err)
+		if err := m.stopServer(ctx, id, a.BackendRef); err != nil {
+			return err
 		}
 	}
 	if err := m.store.Release(ctx, id); err != nil {

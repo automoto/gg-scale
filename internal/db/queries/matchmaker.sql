@@ -134,6 +134,31 @@ RETURNING t.id, t.entry_id, t.party_id, t.tenant_id, t.project_id, t.fleet_id, t
           t.count_multiple, t.allow_cross_region, t.query,
           t.string_properties, t.numeric_properties, t.created_at, t.matched_at;
 
+-- name: ListBlockedMatchmakerTickets :many
+-- The given tickets whose player may not play: disabled, removed from the
+-- project or banned. The ban rule is the one of IsPlayerBannedByTenant.
+SELECT t.id
+FROM matchmaking_tickets t
+JOIN project_players u ON u.id = t.player_id
+WHERE t.id = ANY (sqlc.arg(ticket_ids)::bigint[])
+  AND (u.disabled_at IS NOT NULL OR u.unlinked_at IS NOT NULL OR u.deleted_at IS NOT NULL
+       OR EXISTS (
+           SELECT 1
+           FROM player_accounts a
+           JOIN tenant_player_bans b ON b.player_account_id = a.id AND b.tenant_id = u.tenant_id
+           WHERE a.id = u.player_account_id
+              OR (a.email = u.email AND a.email_verified_at IS NOT NULL AND u.email_verified_at IS NOT NULL)));
+
+-- name: CancelMatchmakerTickets :exec
+-- The caller holds the entry locks and settles the entries.
+UPDATE matchmaking_tickets
+SET status           = 'cancelled',
+    claim_id         = NULL,
+    claimed_at       = NULL,
+    claim_expires_at = NULL
+WHERE id = ANY (sqlc.arg(ticket_ids)::bigint[])
+  AND status = 'queued';
+
 -- name: CommitMatchmakerTickets :execrows
 -- Flip the given still-queued tickets holding this claim_id to 'matched'
 -- and stamp the match id, address + protocol. Rows that drifted (cancelled,

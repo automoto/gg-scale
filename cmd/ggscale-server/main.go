@@ -300,6 +300,8 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+	// This runs before pool.Close, which waits for the LISTEN connections.
+	defer cancelApp()
 	if err := db.AssertAppRole(ctx, pool, cfg.IsProduction()); err != nil {
 		return err
 	}
@@ -456,6 +458,7 @@ func run() error {
 				MaxAllocationsPerPlayer: cfg.RelayMaxAllocationsPerPlayer,
 				MaxAllocationsPerTenant: cfg.RelayMaxAllocationsPerTenant,
 				AllocationMaxBPS:        cfg.RelayAllocationMaxBPS,
+				MaxPermissions:          cfg.RelayMaxPermissions,
 			})
 			if rerr != nil {
 				return fmt.Errorf("relay: %w", rerr)
@@ -539,6 +542,7 @@ func run() error {
 		RegionRelaxAfter:      cfg.MatchmakerRegionRelaxAfter,
 		Interval:              cfg.MatchmakerInterval,
 		ClaimTTL:              cfg.MatchmakerClaimTTL,
+		AllocateTimeout:       cfg.MatchmakerAllocateTimeout,
 		MaxAttempts:           cfg.MatchmakerMaxAttempts,
 		WorkerCount:           cfg.MatchmakerWorkerCount,
 		SweepInterval:         cfg.MatchmakerSweepInterval,
