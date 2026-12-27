@@ -12,8 +12,13 @@ import (
 // groupConfig tunes group formation for one bucket pass.
 type groupConfig struct {
 	entries map[int64][]*Ticket
-	// work counts the checks of the pass, see maxGroupWork.
-	work *int
+	// work is what the tickets may still use, see maxGroupWork. nil is a full
+	// limit. The claims of one event share it.
+	work *groupWork
+	// seedLeft is the part of work that the seed may still use.
+	seedLeft *int
+	// stopped is not nil when the pass must end early. May be nil.
+	stopped func() error
 	// relaxAfter is how long the oldest member of a below-max group must
 	// have waited before the group commits at a smaller (still valid)
 	// size. Groups at their joint max commit immediately.
@@ -42,7 +47,13 @@ func (cfg groupConfig) accepts(a, b *Ticket) bool {
 	if e == nil {
 		return true
 	}
+	*cfg.seedLeft -= 1 + len(a.Query)/16 // A long query has many terms.
 	return e.Eval(cfg.propsFor(b))
+}
+
+// mustStop reports whether the search for the seed must end.
+func (cfg groupConfig) mustStop() bool {
+	return *cfg.seedLeft <= 0 || (cfg.stopped != nil && cfg.stopped() != nil)
 }
 
 // propsFor returns b's memoised property view, computing it if the cache
@@ -108,7 +119,7 @@ func formGroups(tickets []*Ticket, now time.Time, cfg groupConfig) [][]*Ticket {
 	})
 
 	if cfg.work == nil {
-		cfg.work = new(int)
+		cfg.work = newGroupWork()
 	}
 	cfg.entries = make(map[int64][]*Ticket)
 	for _, t := range pool {
@@ -119,22 +130,33 @@ func formGroups(tickets []*Ticket, now time.Time, cfg groupConfig) [][]*Ticket {
 	widened := bucketWidened(pool, now, cfg.regionRelaxAfter)
 	used := make(map[int64]bool, len(pool))
 	var groups [][]*Ticket
+	leastMax := math.MaxInt
+	for _, t := range pool {
+		leastMax = min(leastMax, t.MaxCount)
+	}
 
 	for _, seed := range pool {
-		// A small game costs little, so its tickets still get their turn.
-		if *cfg.work > maxGroupWork && seed.MaxCount > maxGroupRetries {
-			continue
-		}
 		// Too few tickets are left for this seed: do not search.
 		if used[seed.ID] || len(pool)-len(used) < seed.MinCount {
 			continue
 		}
+		relaxed := now.Sub(seed.CreatedAt) >= cfg.relaxAfter
+		if !relaxed && len(pool)-len(used) < leastMax {
+			continue // It must wait for a full game, and none is possible.
+		}
+		left := cfg.work.of(seed)
+		part := max(*left/4, minSeedWork)
+		cfg.seedLeft = new(int)
+		*cfg.seedLeft = part
+		if cfg.mustStop() {
+			break
+		}
 		group, size := seedGroup(seed, pool, used, widened, cfg)
+		*left -= part - *cfg.seedLeft
 		if size == 0 {
 			continue
 		}
 		full := size == jointMax(group[:size])
-		relaxed := now.Sub(seed.CreatedAt) >= cfg.relaxAfter
 		if !full && !relaxed {
 			continue
 		}
@@ -165,11 +187,29 @@ func bucketWidened(pool []*Ticket, now time.Time, window time.Duration) bool {
 // maxGroupRetries limits how many entries seedGroup leaves out, one at a time.
 const maxGroupRetries = 8
 
-// maxGroupWork limits the checks of one pass to less than about a second. Only
-// hundreds of tickets that want games of hundreds of players come near it. After
-// the limit, only tickets for a small game are tried. The others go back to the
-// queue.
+// maxGroupWork limits the checks of one event to about a second. Only hundreds
+// of tickets that want games of hundreds of players, or that have long queries,
+// come near it.
 const maxGroupWork = 20000000
+
+// minSeedWork is what each seed may use, also after the limit. It is enough for
+// a game of up to a hundred players without long queries.
+const minSeedWork = 20000
+
+// groupWork is the work that is left. The seeds for a small game have a limit of
+// their own, so that large games cannot stop them. Each seed gets a quarter of
+// what is left, and at least minSeedWork: old tickets that cost much and fit no
+// group must not stop the tickets behind them.
+type groupWork struct{ large, small int }
+
+func newGroupWork() *groupWork { return &groupWork{large: maxGroupWork, small: maxGroupWork} }
+
+func (w *groupWork) of(seed *Ticket) *int {
+	if seed.MaxCount <= maxGroupRetries {
+		return &w.small
+	}
+	return &w.large
+}
 
 // seedGroup returns the group of seed and its largest valid size, 0 when there
 // is none. Oldest-first filling can pick an entry that stops the group: one
@@ -187,7 +227,7 @@ func seedGroup(seed *Ticket, pool []*Ticket, used map[int64]bool, widened bool, 
 		func(t *Ticket) bool { return t.CountMultiple > seed.CountMultiple },
 		func(t *Ticket) bool { return t.MinCount > seed.MinCount || t.CountMultiple > seed.CountMultiple },
 	} {
-		if !slices.ContainsFunc(group, needsMore) {
+		if cfg.mustStop() || !slices.ContainsFunc(group, needsMore) {
 			continue
 		}
 		other, _ := fillGroup(seed, pool, usedAnd(used, pool, needsMore), widened, cfg)
@@ -199,7 +239,7 @@ func seedGroup(seed *Ticket, pool []*Ticket, used map[int64]bool, widened bool, 
 		return nil, 0
 	}
 	tries := 0
-	for i := len(cfg.entryMembers(seed)); i < len(group) && tries < maxGroupRetries; tries++ {
+	for i := len(cfg.entryMembers(seed)); i < len(group) && tries < maxGroupRetries && !cfg.mustStop(); tries++ {
 		entry := cfg.entryMembers(group[i])
 		without := maps.Clone(used)
 		for _, t := range entry {
@@ -227,9 +267,10 @@ func usedAnd(used map[int64]bool, pool []*Ticket, match func(*Ticket) bool) map[
 
 // fillGroup pulls candidates into seed's group, same-region first, without
 // exceeding any member's max_count. leftOut reports that a candidate did not
-// fit to the group.
+// fit to the group. The group stays as it is when the work limit is reached.
 func fillGroup(seed *Ticket, pool []*Ticket, used map[int64]bool, widened bool, cfg groupConfig) (group []*Ticket, leftOut bool) {
-	defer func() { *cfg.work += len(pool) + len(group)*len(group) }()
+	*cfg.seedLeft -= len(pool)
+	defer func() { *cfg.seedLeft -= len(group) * len(group) }()
 	counts := roster{most: math.MaxInt32, step: 1}
 	players := make(map[int64]bool)
 	add := func(entry []*Ticket) bool {
@@ -248,7 +289,7 @@ func fillGroup(seed *Ticket, pool []*Ticket, used map[int64]bool, widened bool, 
 	}
 	for _, sameRegion := range []bool{true, false} {
 		for _, c := range pool {
-			if len(group) == counts.most {
+			if len(group) == counts.most || cfg.mustStop() {
 				return group, leftOut
 			}
 			if used[c.ID] || players[c.PlayerID] || sameRegion != (c.Region == seed.Region) {

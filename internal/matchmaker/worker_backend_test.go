@@ -50,7 +50,9 @@ func TestWorker_should_match_without_a_server_while_all_server_starts_hang(t *te
 		return nil, ctx.Err()
 	}}
 	for i := range int64(workers) {
-		enqueue(t, q, fleetRequest(10+i, 100+i))
+		req := fleetRequest(10+i, 100+i)
+		req.TenantID = 10 + i // One tenant cannot hold every worker.
+		enqueue(t, q, req)
 	}
 	matches := &matchCount{}
 	runWorker(t, matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{

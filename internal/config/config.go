@@ -223,7 +223,8 @@ type Config struct {
 	MatchmakerMaxFleetAllocsPerPlayerHour int `env:"MATCHMAKER_MAX_FLEET_ALLOCS_PER_PLAYER_HOUR" envDefault:"20"`
 	// MatchmakerWorkerCount is the size of each of the two bucket-processing
 	// pools: one for queues that start a game server, one for the others.
-	// Default 4. Higher lets more slow server starts run at the same time.
+	// Default 4. Higher lets more slow server starts run at the same time. One
+	// tenant uses at most all but one worker of a pool.
 	MatchmakerWorkerCount int `env:"MATCHMAKER_WORKER_COUNT" envDefault:"4"`
 	// MatchmakerSweepInterval is how often the cleanup goroutine releases
 	// claims whose lease has expired. Default 60s.

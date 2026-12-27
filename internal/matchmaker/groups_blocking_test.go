@@ -91,7 +91,7 @@ func TestFormGroups_should_not_let_older_tickets_with_a_narrow_query_block_a_ful
 // Each ticket finds half of the players and needs one more.
 func TestFormGroups_should_stop_near_the_work_limit_with_many_tickets_for_a_very_large_game(t *testing.T) {
 	const players = 512
-	cfg := groupConfig{relaxAfter: 30 * time.Second, queries: map[int64]query.Expr{}, work: new(int)}
+	cfg := groupConfig{relaxAfter: 30 * time.Second, queries: map[int64]query.Expr{}, work: newGroupWork()}
 	tickets := make([]*Ticket, 0, players)
 	for id := int64(1); id <= players; id++ {
 		team := []string{"red", "blue"}[id%2]
@@ -105,7 +105,7 @@ func TestFormGroups_should_stop_near_the_work_limit_with_many_tickets_for_a_very
 
 	formGroups(tickets, testNow, cfg)
 
-	assert.Less(t, *cfg.work, 2*maxGroupWork)
+	assert.Greater(t, cfg.work.large, -maxGroupWork)
 }
 
 func TestFormGroups_should_form_a_young_pair_behind_many_tickets_for_a_large_game(t *testing.T) {

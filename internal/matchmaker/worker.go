@@ -147,6 +147,8 @@ type Worker struct {
 	// one rerun is queued behind.
 	mu       sync.Mutex
 	inflight map[Bucket]bool
+	// shares holds the tenants that use a consumer now. mu guards it too.
+	shares map[tenantPool]*tenantShare
 
 	// notifies counts the match events that are being sent.
 	notifies sync.WaitGroup
@@ -182,15 +184,31 @@ func NewWorker(q Queue, alloc Allocator, hub Notifier, cfg WorkerConfig) *Worker
 		cfg.Logger = slog.Default()
 	}
 	return &Worker{queue: q, alloc: alloc, hub: hub, cfg: cfg, log: cfg.Logger,
-		inflight: make(map[Bucket]bool)}
+		inflight: make(map[Bucket]bool), shares: make(map[tenantPool]*tenantShare)}
+}
+
+// tenantPool is one tenant in one of the two consumer pools.
+type tenantPool struct {
+	tenantID int64
+	servers  bool
+}
+
+// tenantShare counts the consumers of a tenant. waiting has its buckets that
+// got none, because one tenant must not hold every consumer.
+type tenantShare struct {
+	running int
+	waiting []Bucket
 }
 
 // bucketEvents has one queue for the buckets that start a server and one for
 // the others.
 type bucketEvents struct{ servers, others chan Bucket }
 
+// startsServer reports whether a match of b starts a server.
+func startsServer(b Bucket) bool { return b.Mode == ModeFleetAllocation || b.Mode == "" }
+
 func (e bucketEvents) queue(b Bucket) chan Bucket {
-	if b.Mode == ModeFleetAllocation || b.Mode == "" {
+	if startsServer(b) {
 		return e.servers
 	}
 	return e.others
@@ -380,7 +398,8 @@ func (w *Worker) runConsumer(ctx context.Context, events <-chan Bucket) {
 // Two concurrent runs for one bucket would split its queued tickets across
 // disjoint claims (neither side able to form a min-size group), deferring a
 // formable match to the fallback tick; instead a duplicate event queues one
-// rerun behind the in-flight run so no wakeup is lost.
+// rerun behind the in-flight run so no wakeup is lost. A tenant keeps its
+// consumer while it has buckets that wait.
 func (w *Worker) consumeEvent(ctx context.Context, b Bucket) {
 	if !w.tryAcquire(b) {
 		return
@@ -391,14 +410,17 @@ func (w *Worker) consumeEvent(ctx context.Context, b Bucket) {
 				"tenant_id", b.TenantID, "project_id", b.ProjectID,
 				"region", b.Region, "game_mode", b.GameMode, "err", err)
 		}
-		if !w.finish(b) || ctx.Err() != nil {
+		next, ok := w.finish(b)
+		if !ok || ctx.Err() != nil {
 			return
 		}
+		b = next
 	}
 }
 
 // tryAcquire marks b in flight. When b is already in flight it coalesces the
-// event into a single queued rerun and reports false.
+// event into a single queued rerun and reports false. It also reports false when
+// the tenant has its share of the consumers: b then waits for one of them.
 func (w *Worker) tryAcquire(b Bucket) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -407,20 +429,42 @@ func (w *Worker) tryAcquire(b Bucket) bool {
 		return false
 	}
 	w.inflight[b] = false
+	key := tenantPool{b.TenantID, startsServer(b)}
+	share := w.shares[key]
+	if share == nil {
+		share = &tenantShare{}
+		w.shares[key] = share
+	}
+	if share.running >= max(1, w.cfg.WorkerCount-1) {
+		share.waiting = append(share.waiting, b)
+		return false
+	}
+	share.running++
 	return true
 }
 
-// finish releases b unless a same-bucket event arrived mid-run, in which case
-// b stays in flight and the caller processes it once more.
-func (w *Worker) finish(b Bucket) (rerun bool) {
+// finish releases b and returns the bucket that the consumer processes next, if
+// the tenant has one. b itself waits again when a same-bucket event arrived
+// mid-run.
+func (w *Worker) finish(b Bucket) (next Bucket, ok bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	key := tenantPool{b.TenantID, startsServer(b)}
+	share := w.shares[key]
 	if w.inflight[b] {
-		w.inflight[b] = false
-		return true
+		share.waiting = append(share.waiting, b)
+	} else {
+		delete(w.inflight, b)
 	}
-	delete(w.inflight, b)
-	return false
+	if len(share.waiting) == 0 {
+		if share.running--; share.running == 0 {
+			delete(w.shares, key)
+		}
+		return Bucket{}, false
+	}
+	next, share.waiting = share.waiting[0], share.waiting[1:]
+	w.inflight[next] = false
+	return next, true
 }
 
 // runHousekeeping runs the periodic stale-claim sweep and the queue-stats
@@ -508,9 +552,9 @@ func (w *Worker) observeMatched(group []*Ticket) {
 }
 
 func (w *Worker) processBucket(ctx context.Context, b Bucket) error {
-	left := 0
+	left, work := 0, newGroupWork()
 	for range maxClaimPasses {
-		stillLeft, more, err := w.processClaim(ctx, b, left)
+		stillLeft, more, err := w.processClaim(ctx, b, left, work)
 		if err != nil || !more || ctx.Err() != nil {
 			return err
 		}
@@ -522,7 +566,7 @@ func (w *Worker) processBucket(ctx context.Context, b Bucket) error {
 // processClaim claims the tickets of b that the last claim left over and up to
 // maxClaimBatch new ones, and matches them. It returns how many tickets fit no
 // group, and if there can be more tickets behind them.
-func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int) (left int, more bool, err error) {
+func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work *groupWork) (left int, more bool, err error) {
 	limit := lastLeft + maxClaimBatch
 	claim, err := w.queue.ClaimBucket(ctx, b, limit, w.cfg.ClaimTTL)
 	if err != nil {
@@ -561,6 +605,8 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int) (left
 		regionRelaxAfter: w.cfg.RegionRelaxAfter,
 		queries:          w.parseQueries(claim.Tickets),
 		onQueryReject:    w.countQueryReject,
+		work:             work,
+		stopped:          ctx.Err,
 	})
 	var firstErr error
 	noRoom := false
