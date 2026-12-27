@@ -24,7 +24,7 @@ import (
 
 // postAsync sends a form and returns the status on the channel. With hold,
 // the query gate of the panel stops the request.
-func postAsync(c *http.Client, rawURL string, form url.Values, hold bool) <-chan int {
+func postAsync(t *testing.T, c *http.Client, rawURL string, form url.Values, hold bool) <-chan int {
 	status := make(chan int, 1)
 	go func() {
 		req, err := http.NewRequest(http.MethodPost, rawURL, strings.NewReader(form.Encode()))
@@ -38,6 +38,7 @@ func postAsync(c *http.Client, rawURL string, form url.Values, hold bool) <-chan
 		}
 		resp, err := c.Do(req)
 		if err != nil {
+			t.Log("post", rawURL, err)
 			status <- 0
 			return
 		}
@@ -79,9 +80,9 @@ func removeDuringWrite(t *testing.T, gateQuery, path string, form url.Values) (m
 	b := addTeamOwner(t, p, "owner-b@example.com")
 	form.Set("_csrf", b.csrf)
 
-	write := postAsync(b.client, p.tenantURL(path), form, true)
+	write := postAsync(t, b.client, p.tenantURL(path), form, true)
 	waitFor(t, gate.reached, "the write of B holds the locks of the guard")
-	remove := postAsync(a.client, removeMemberURL(p.srv.URL, p.tenantID, b.membershipID), url.Values{"_csrf": {a.csrf}}, false)
+	remove := postAsync(t, a.client, removeMemberURL(p.srv.URL, p.tenantID, b.membershipID), url.Values{"_csrf": {a.csrf}}, false)
 	removeStatus, ended := waitForLock(t, p.raw, remove)
 	gate.open()
 	writeStatus = <-write
@@ -120,9 +121,9 @@ func TestAcceptInvite_should_not_deadlock_with_a_remove_of_the_same_member(t *te
 	form := acceptForm(t, browser, acceptURL, code)
 	form.Set("password", tfTestPassword)
 
-	accept := postAsync(browser, acceptURL, form, true)
+	accept := postAsync(t, browser, acceptURL, form, true)
 	waitFor(t, gate.reached, "the accept is about to write the membership")
-	remove := postAsync(a.client, removeMemberURL(p.srv.URL, p.tenantID, b.membershipID), url.Values{"_csrf": {a.csrf}}, false)
+	remove := postAsync(t, a.client, removeMemberURL(p.srv.URL, p.tenantID, b.membershipID), url.Values{"_csrf": {a.csrf}}, false)
 	removeStatus, ended := waitForLock(t, p.raw, remove)
 	gate.open()
 	acceptStatus := <-accept

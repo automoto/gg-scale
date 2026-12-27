@@ -59,7 +59,7 @@ func removeWithStall(t *testing.T, stall bool) (answered, allowed bool) {
 		waitFor(t, gate.reached, "the timed reload has no answer")
 	}
 
-	done := postAsync(a.client, removeMemberURL(p.srv.URL, p.tenantID, b.membershipID), url.Values{"_csrf": {a.csrf}}, false)
+	done := postAsync(t, a.client, removeMemberURL(p.srv.URL, p.tenantID, b.membershipID), url.Values{"_csrf": {a.csrf}}, false)
 	select {
 	case <-done:
 		answered = true

@@ -722,6 +722,13 @@ func controlPanelLoginCookieAndCSRF(t *testing.T, baseURL, email, password strin
 	return cookie, csrf[1]
 }
 
+// A test server that closes also closes the idle connections of the default
+// transport, which the parallel tests share. A request of another test can then
+// fail at the moment its response arrives. This type hides the function.
+func init() {
+	http.DefaultTransport = struct{ http.RoundTripper }{http.DefaultTransport}
+}
+
 func noRedirectClient() *http.Client {
 	return &http.Client{
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
