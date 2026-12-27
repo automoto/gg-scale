@@ -70,7 +70,7 @@ func newQueryGate(match string) *writeGate {
 // newGuardGate stops the marked request at the start of the first transaction
 // after the query with the name after. That transaction has no lock yet.
 func newGuardGate(after string) *writeGate {
-	g := newQueryGate("name: LockLivePlayerAccountSession")
+	g := newQueryGate("name: LockPlayerAccountOfSession")
 	g.after = after
 	return g
 }

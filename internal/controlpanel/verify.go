@@ -186,7 +186,8 @@ func (h *Handler) startVerification(ctx context.Context, userID int64, email str
 			Subject: verifyCodeSubject,
 			Body:    fmt.Sprintf(verifyCodeBodyTmpl, code),
 		}); sendErr != nil {
-			restoreErr := h.restoreControlPanelVerification(ctx, state, codeHash)
+			// The mail can fail because the request ended.
+			restoreErr := h.restoreControlPanelVerification(context.WithoutCancel(ctx), state, codeHash)
 			deliveryErr := fmt.Errorf("%w: %v", errVerificationDelivery, sendErr)
 			if restoreErr != nil {
 				return errors.Join(deliveryErr, fmt.Errorf("restore verification state: %w", restoreErr))

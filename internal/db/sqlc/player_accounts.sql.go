@@ -330,6 +330,23 @@ func (q *Queries) DeleteUndeliveredPlayerAccount(ctx context.Context, arg Delete
 	return result.RowsAffected(), nil
 }
 
+const endPlayerAccountSignIns = `-- name: EndPlayerAccountSignIns :one
+UPDATE player_accounts
+SET session_epoch = session_epoch + 1,
+    updated_at    = now()
+WHERE id = $1
+RETURNING session_epoch
+`
+
+// Stops each sign-in that is not complete, for example after an unlink of the
+// provider that it used.
+func (q *Queries) EndPlayerAccountSignIns(ctx context.Context, id pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, endPlayerAccountSignIns, id)
+	var session_epoch int32
+	err := row.Scan(&session_epoch)
+	return session_epoch, err
+}
+
 const findVerifiedAccountIDByEmail = `-- name: FindVerifiedAccountIDByEmail :one
 SELECT id FROM player_accounts WHERE email = $1 AND email_verified_at IS NOT NULL
 `
@@ -615,6 +632,28 @@ func (q *Queries) InvalidatePlayerAccountPasswordResets(ctx context.Context, pla
 	return err
 }
 
+const isLivePlayerAccountSession = `-- name: IsLivePlayerAccountSession :one
+SELECT EXISTS (
+SELECT 1
+FROM player_accounts a
+JOIN player_account_sessions s ON s.player_account_id = a.id
+WHERE s.refresh_hash = $1
+  AND s.revoked_at IS NULL
+  AND s.session_epoch = a.session_epoch
+  AND a.disabled_at IS NULL
+)
+`
+
+// Checks that the session can still act. Call it after
+// LockPlayerAccountOfSession as its own statement: a statement that waits for
+// the account row reads the session row from before the wait.
+func (q *Queries) IsLivePlayerAccountSession(ctx context.Context, refreshHash []byte) (bool, error) {
+	row := q.db.QueryRow(ctx, isLivePlayerAccountSession, refreshHash)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const linkPlayerToAccount = `-- name: LinkPlayerToAccount :exec
 
 UPDATE project_players
@@ -641,24 +680,22 @@ func (q *Queries) LinkPlayerToAccount(ctx context.Context, arg LinkPlayerToAccou
 	return err
 }
 
-const lockLivePlayerAccountSession = `-- name: LockLivePlayerAccountSession :one
-SELECT a.id
-FROM player_accounts a
-JOIN player_account_sessions s ON s.player_account_id = a.id
-WHERE s.refresh_hash = $1
-  AND s.revoked_at IS NULL
-  AND s.session_epoch = a.session_epoch
-  AND a.disabled_at IS NULL
-FOR NO KEY UPDATE OF a
+const lockPlayerAccountOfSession = `-- name: LockPlayerAccountOfSession :exec
+SELECT id
+FROM player_accounts
+WHERE id = (
+    SELECT player_account_id
+    FROM player_account_sessions
+    WHERE refresh_hash = $1
+)
+FOR NO KEY UPDATE
 `
 
-// Checks that the session can still act, and holds the account row until the
-// transaction ends, so a reset or a disable waits for the write or stops it.
-func (q *Queries) LockLivePlayerAccountSession(ctx context.Context, refreshHash []byte) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, lockLivePlayerAccountSession, refreshHash)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
+// Holds the account row until the transaction ends, so a reset or a disable
+// waits for the write or stops it.
+func (q *Queries) LockPlayerAccountOfSession(ctx context.Context, refreshHash []byte) error {
+	_, err := q.db.Exec(ctx, lockPlayerAccountOfSession, refreshHash)
+	return err
 }
 
 const lockPlayerAccountVerification = `-- name: LockPlayerAccountVerification :exec

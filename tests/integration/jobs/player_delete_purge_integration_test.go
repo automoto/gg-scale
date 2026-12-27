@@ -253,20 +253,23 @@ VALUES (8211, 8201, 8201, 'locked', now() - interval '31 days', now() - interval
 }
 
 // A purge deletes the rows of the player in each of these tables. Without an
-// index it reads the rows of all tenants, with the tenant row locked.
+// index it reads the rows of all tenants, with the tenant row locked. Postgres
+// can use an index with a condition only when the condition is that the column
+// is not null.
 func TestPlayerPurge_should_find_the_rows_of_a_player_with_an_index(t *testing.T) {
 	// These tables stay small: their rows end with a session or a party.
-	small := []string{"game_invite", "game_session", "game_session_peer", "parties", "party_members", "presence"}
+	small := []string{"game_invite", "game_session", "game_session_peer", "parties", "party_members"}
 	_, raw := startJobsDB(t)
 
 	rows, err := raw.Query(context.Background(), `
 SELECT DISTINCT c.conrelid::regclass::text
 FROM pg_constraint c
+JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[cardinality(c.conkey)]
 WHERE c.contype = 'f' AND c.confrelid = 'project_players'::regclass
   AND NOT EXISTS (
       SELECT 1 FROM pg_index i
-      WHERE i.indrelid = c.conrelid AND i.indisvalid AND i.indkey[0] = c.conkey[cardinality(c.conkey)]
-        AND (i.indpred IS NULL OR pg_get_expr(i.indpred, i.indrelid) LIKE '%IS NOT NULL%'))
+      WHERE i.indrelid = c.conrelid AND i.indisvalid AND i.indkey[0] = a.attnum
+        AND (i.indpred IS NULL OR pg_get_expr(i.indpred, i.indrelid) = '(' || a.attname || ' IS NOT NULL)'))
 ORDER BY 1`)
 	require.NoError(t, err)
 	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -297,6 +300,53 @@ SELECT n, n, 'due', 'custom', now() - interval '31 days', now() - interval '31 d
 	var left []int64
 	require.NoError(t, raw.QueryRow(ctx, `SELECT array_agg(tenant_id) FROM project_players`).Scan(&left))
 	assert.Equal(t, []int64{1}, left)
+}
+
+// A batch that needs more than its part of the time rolls back. It must not
+// start again from the same point in each run.
+func TestSweepDuePlayerDeletes_should_finish_a_batch_that_needs_most_of_the_time(t *testing.T) {
+	_, raw := startJobsDB(t)
+	ctx := context.Background()
+	_, err := raw.Exec(ctx, `
+INSERT INTO tenants (id, name, player_count) VALUES (1, 'a', 2);
+INSERT INTO projects (id, tenant_id, name) VALUES (1, 1, 'p');
+INSERT INTO project_players (tenant_id, project_id, external_id, identity_kind, disabled_at, delete_requested_at)
+SELECT 1, 1, 'due' || n, 'custom', now() - interval '31 days', now() - interval '31 days' FROM generate_series(1, 2) n;
+CREATE FUNCTION slow_delete() RETURNS trigger AS $$ BEGIN PERFORM pg_sleep(1); RETURN OLD; END; $$ LANGUAGE plpgsql;
+CREATE TRIGGER slow_delete BEFORE DELETE ON project_players FOR EACH ROW EXECUTE FUNCTION slow_delete()`)
+	require.NoError(t, err)
+
+	sweepCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	assert.NoError(t, jobs.SweepDuePlayerDeletes(sweepCtx, appRolePool(t, raw), purgeGrace, time.Now()))
+
+	var left int64
+	require.NoError(t, raw.QueryRow(ctx, `SELECT count(*) FROM project_players`).Scan(&left))
+	assert.Zero(t, left)
+}
+
+func TestPlayerDeletePurgeWorker_slow_tenants_should_leave_time_for_the_backfill(t *testing.T) {
+	_, raw := startJobsDB(t)
+	ctx := context.Background()
+	_, err := raw.Exec(ctx, `
+INSERT INTO tenants (id, name, player_count) SELECT n, 't' || n, 1 FROM generate_series(1, 6) n;
+INSERT INTO projects (id, tenant_id, name) SELECT n, n, 'p' FROM generate_series(1, 6) n;
+INSERT INTO project_players (tenant_id, project_id, external_id) SELECT n, n, 'old' FROM generate_series(1, 6) n`)
+	require.NoError(t, err)
+	slow, err := raw.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = slow.Rollback(ctx) }()
+	_, err = slow.Exec(ctx, `SELECT 1 FROM tenants WHERE id < 6 FOR UPDATE`)
+	require.NoError(t, err)
+
+	jobCtx, cancel := context.WithTimeout(ctx, 13*time.Second)
+	defer cancel()
+	_ = jobs.NewPlayerDeletePurgeWorker(appRolePool(t, raw), purgeGrace).Work(jobCtx, nil)
+
+	var left int64
+	require.NoError(t, raw.QueryRow(ctx, `SELECT count(*) FROM project_players WHERE identity_kind IS NULL`).Scan(&left))
+	assert.Zero(t, left)
+	assert.NoError(t, jobCtx.Err())
 }
 
 // The external ID and the address of an invite can both be an email address.

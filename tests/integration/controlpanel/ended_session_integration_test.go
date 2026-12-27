@@ -32,7 +32,7 @@ func scalarOf(t *testing.T, raw *pgxpool.Pool, query string, args ...any) int64 
 // account resets the password. It returns the number of links after both.
 func linksAfterReset(t *testing.T, resetFirst bool) int {
 	t.Helper()
-	gate := newQueryGate("name: LockLiveControlPanelSession")
+	gate := newQueryGate("name: LockControlPanelUser :exec")
 	var hold atomic.Bool
 	s := startSSOPanelWith(t, func(d *controlpanel.Deps) {
 		var name string

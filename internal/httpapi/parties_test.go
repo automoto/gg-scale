@@ -1,10 +1,22 @@
 package httpapi
 
 import (
+	"context"
 	"testing"
+	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestPartyError_should_be_a_400_when_the_text_has_a_nul_character(t *testing.T) {
+	err := partyError(context.Background(), &pgconn.PgError{Code: "22021"}, time.Second)
+
+	var status huma.StatusError
+	assert.ErrorAs(t, err, &status)
+	assert.Equal(t, 400, status.GetStatus())
+}
 
 func TestPartyOpenAPIIncludesPlayerOperations(t *testing.T) {
 	doc := OpenAPIDoc("test")

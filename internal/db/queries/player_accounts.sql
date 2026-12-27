@@ -241,6 +241,15 @@ WHERE id = sqlc.arg(id)
   AND password_hash = sqlc.arg(compared_hash)::bytea
 RETURNING session_epoch;
 
+-- name: EndPlayerAccountSignIns :one
+-- Stops each sign-in that is not complete, for example after an unlink of the
+-- provider that it used.
+UPDATE player_accounts
+SET session_epoch = session_epoch + 1,
+    updated_at    = now()
+WHERE id = sqlc.arg(id)
+RETURNING session_epoch;
+
 -- name: SetPlayerAccountSessionEpoch :exec
 -- Keeps the session that made an epoch bump.
 UPDATE player_account_sessions
@@ -292,17 +301,31 @@ FROM player_account_sessions s
 JOIN player_accounts a ON a.id = s.player_account_id
 WHERE s.refresh_hash = sqlc.arg(refresh_hash);
 
--- name: LockLivePlayerAccountSession :one
--- Checks that the session can still act, and holds the account row until the
--- transaction ends, so a reset or a disable waits for the write or stops it.
-SELECT a.id
+-- name: LockPlayerAccountOfSession :exec
+-- Holds the account row until the transaction ends, so a reset or a disable
+-- waits for the write or stops it.
+SELECT id
+FROM player_accounts
+WHERE id = (
+    SELECT player_account_id
+    FROM player_account_sessions
+    WHERE refresh_hash = sqlc.arg(refresh_hash)
+)
+FOR NO KEY UPDATE;
+
+-- name: IsLivePlayerAccountSession :one
+-- Checks that the session can still act. Call it after
+-- LockPlayerAccountOfSession as its own statement: a statement that waits for
+-- the account row reads the session row from before the wait.
+SELECT EXISTS (
+SELECT 1
 FROM player_accounts a
 JOIN player_account_sessions s ON s.player_account_id = a.id
 WHERE s.refresh_hash = sqlc.arg(refresh_hash)
   AND s.revoked_at IS NULL
   AND s.session_epoch = a.session_epoch
   AND a.disabled_at IS NULL
-FOR NO KEY UPDATE OF a;
+);
 
 -- name: RevokePlayerAccountSession :exec
 UPDATE player_account_sessions

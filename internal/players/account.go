@@ -635,7 +635,7 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 	}
 	h.metrics.Signup(observability.SignupAccount)
 
-	if sendErr := h.sendAccountVerifyEmail(r.Context(), email, code); sendErr != nil {
+	if sendErr := h.sendAccountVerifyEmail(r.Context(), email, verifyBodyTmpl, code); sendErr != nil {
 		// No code reached the address. Keeping the row would send a retry down
 		// the duplicate path, which mails the same address again.
 		ctx := context.WithoutCancel(r.Context())
@@ -699,7 +699,7 @@ func (h *Handler) accountLogin(w http.ResponseWriter, r *http.Request) {
 		// Same contract as the control panel / per-project login: forward to the
 		// verify screen with a fresh code. Cooldown and lockout are not
 		// 500s — the verify screen surfaces the lockout on submit.
-		if verr := h.startAccountVerification(r.Context(), row.ID, email); verr != nil &&
+		if verr := h.startAccountVerification(r.Context(), row.ID, email, verifyBodyTmpl); verr != nil &&
 			!errors.Is(verr, errVerifyAccountLocked) && !errors.Is(verr, errAccountVerifyResendTooSoon) {
 			if errors.Is(verr, errAccountVerificationDelivery) {
 				slog.ErrorContext(r.Context(), "player account login verification delivery", "err", verr)
@@ -789,7 +789,7 @@ func (h *Handler) accountVerifyResend(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
-	err := h.startAccountVerification(r.Context(), toPgUUID(p.AccountID), p.Email)
+	err := h.startAccountVerification(r.Context(), toPgUUID(p.AccountID), p.Email, verifyBodyTmpl)
 	switch {
 	case err == nil,
 		errors.Is(err, errVerifyAccountLocked),
@@ -817,7 +817,7 @@ func (h *Handler) accountLogout(w http.ResponseWriter, r *http.Request) {
 
 // --- verification helpers (mirror players/control-panel) -----------------------
 
-func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype.UUID, email string) error {
+func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype.UUID, email, bodyTmpl string) error {
 	code, err := verifycode.GenerateCode()
 	if err != nil {
 		return err
@@ -856,8 +856,9 @@ func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype
 	if err != nil {
 		return err
 	}
-	if sendErr := h.sendAccountVerifyEmail(ctx, email, code); sendErr != nil {
-		restoreErr := h.restorePlayerAccountVerification(ctx, state, codeHash)
+	if sendErr := h.sendAccountVerifyEmail(ctx, email, bodyTmpl, code); sendErr != nil {
+		// The mail can fail because the request ended.
+		restoreErr := h.restorePlayerAccountVerification(context.WithoutCancel(ctx), state, codeHash)
 		if restoreErr != nil {
 			return errors.Join(sendErr, fmt.Errorf("restore verification state: %w", restoreErr))
 		}
@@ -962,7 +963,7 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 	return epoch, nil
 }
 
-func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, code string) error {
+func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, bodyTmpl, code string) error {
 	if h.mailer == nil || h.mailFrom == "" {
 		return nil
 	}
@@ -970,7 +971,7 @@ func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, code string
 		From:    h.mailFrom,
 		To:      []string{email},
 		Subject: verifySubject,
-		Body:    fmt.Sprintf(verifyBodyTmpl, code),
+		Body:    fmt.Sprintf(bodyTmpl, code),
 	}); err != nil {
 		return fmt.Errorf("%w: %v", errAccountVerificationDelivery, err)
 	}
@@ -995,6 +996,9 @@ func (h *Handler) sendAccountExistsEmail(ctx context.Context, email string) erro
 	return nil
 }
 
+// notifyDuplicateAccountSignup mails a new code when nobody verified the
+// account. The page of this sign-up has a decoy id and refuses each code, so
+// the mail tells the owner to log in first.
 func (h *Handler) notifyDuplicateAccountSignup(ctx context.Context, email string) error {
 	var account sqlcgen.GetPlayerAccountByEmailRow
 	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
@@ -1007,7 +1011,7 @@ func (h *Handler) notifyDuplicateAccountSignup(ctx context.Context, email string
 	if account.EmailVerifiedAt.Valid {
 		return h.noticeAccountExists(ctx, account.ID, email)
 	}
-	err := h.startAccountVerification(ctx, account.ID, email)
+	err := h.startAccountVerification(ctx, account.ID, email, verifyAgainBodyTmpl)
 	if errors.Is(err, errVerifyAccountLocked) || errors.Is(err, errAccountVerifyResendTooSoon) {
 		return h.noticeAccountExists(ctx, account.ID, email)
 	}

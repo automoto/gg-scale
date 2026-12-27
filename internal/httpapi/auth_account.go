@@ -122,6 +122,7 @@ func changePassword(d Deps) func(context.Context, *changePasswordInput) (*struct
 		if !ok {
 			return nil, huma.Error401Unauthorized("no player")
 		}
+		sessionEpoch, _ := playerauth.SessionEpochFromContext(ctx)
 		projectID, _, err := pinnedProject(ctx)
 		if err != nil {
 			return nil, err
@@ -148,7 +149,7 @@ func changePassword(d Deps) func(context.Context, *changePasswordInput) (*struct
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			n, qerr := q.UpdatePlayerPassword(ctx, sqlcgen.UpdatePlayerPasswordParams{
-				PasswordHash: hash, ID: me, ComparedHash: row.PasswordHash,
+				PasswordHash: hash, ID: me, ComparedHash: row.PasswordHash, SessionEpoch: sessionEpoch,
 			})
 			if qerr != nil {
 				return qerr

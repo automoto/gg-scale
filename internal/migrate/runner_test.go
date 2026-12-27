@@ -35,7 +35,8 @@ func newStubRunnerWith(t *testing.T, files []string, dbVersion int, dirty bool) 
 	require.NoError(t, db.SetVersion(dbVersion, dirty))
 	m, err := migrate.NewWithInstance("file", src, "stub", db)
 	require.NoError(t, err)
-	r := &Runner{m: m, src: src, minBundled: func() (uint, error) { return 0, nil }}
+	r := &Runner{m: m, src: src, minBundled: func() (uint, error) { return 0, nil }, invalidIndexes: func() ([]string, error) { return nil, nil },
+		lock: func() (func(), error) { return func() {}, nil }}
 	t.Cleanup(func() { _ = r.Close() })
 	return r, db
 }

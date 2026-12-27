@@ -553,6 +553,7 @@ func (c *Config) checkFields() error {
 		{"MATCHMAKER_MAX_ATTEMPTS", int64(c.MatchmakerMaxAttempts)},
 		{"MATCHMAKER_WORKER_COUNT", int64(c.MatchmakerWorkerCount)},
 		{"DB_MAX_CONNS", int64(c.DBMaxConns)},
+		{"TENANT_WRITES_MAX_PARALLEL", int64(c.TenantWritesMaxParallel)},
 		{"STORAGE_MAX_VALUE_BYTES", c.StorageMaxValueBytes},
 		{"STORAGE_VALUE_CEILING_BYTES", c.StorageValueCeilingBytes},
 		{"MANAGEMENT_TOKEN_MAX_EXPIRY_DAYS", int64(c.ManagementTokenMaxExpiryDays)},

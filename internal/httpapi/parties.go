@@ -78,7 +78,7 @@ type partyRematchInput struct {
 	}
 }
 
-func partyError(err error, cooldown time.Duration) error {
+func partyError(ctx context.Context, err error, cooldown time.Duration) error {
 	if err == nil {
 		return nil
 	}
@@ -96,7 +96,7 @@ func partyError(err error, cooldown time.Duration) error {
 	case errors.Is(err, party.ErrFull), errors.Is(err, party.ErrBusy), errors.Is(err, party.ErrStale), errors.Is(err, party.ErrNotReady), errors.Is(err, party.ErrModeCapacity), errors.Is(err, party.ErrActive), errors.Is(err, party.ErrMembership):
 		return huma.Error409Conflict(err.Error())
 	default:
-		return huma.Error500InternalServerError("internal error")
+		return serverError(ctx, "party request", err)
 	}
 }
 
@@ -138,7 +138,7 @@ func registerPartyOperation[I, O any](api huma.API, d Deps, id, method, path, su
 		s := partyStore(d)
 		result, err := fn(ctx, s, mc, in)
 		if err != nil {
-			return nil, partyError(err, s.CodeCooldown())
+			return nil, partyError(ctx, err, s.CodeCooldown())
 		}
 		return &partyOutput[O]{Body: result}, nil
 	})

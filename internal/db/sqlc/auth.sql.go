@@ -858,21 +858,29 @@ SET password_hash = $1,
 WHERE id = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
-  AND password_hash = $3::bytea
+  AND session_epoch = $3::bigint
+  AND password_hash = $4::bytea
 `
 
 type UpdatePlayerPasswordParams struct {
 	PasswordHash []byte
 	ID           int64
+	SessionEpoch int64
 	ComparedHash []byte
 }
 
 // Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // 0 rows: the password is not the one the caller compared (a reset committed
-// after it). The epoch bump ends every access token of the player, as a
-// password reset does.
+// after it), or the session ended (session_epoch), for example by a disable.
+// The epoch bump ends every access token of the player, as a password reset
+// does.
 func (q *Queries) UpdatePlayerPassword(ctx context.Context, arg UpdatePlayerPasswordParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updatePlayerPassword, arg.PasswordHash, arg.ID, arg.ComparedHash)
+	result, err := q.db.Exec(ctx, updatePlayerPassword,
+		arg.PasswordHash,
+		arg.ID,
+		arg.SessionEpoch,
+		arg.ComparedHash,
+	)
 	if err != nil {
 		return 0, err
 	}

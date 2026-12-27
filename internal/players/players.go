@@ -39,7 +39,9 @@ const (
 	verifySubject     = "Your GG Scale verification code"
 	// verifyBodyTmpl says where to type the code, so that a person can tell it
 	// from the code mail of a game.
-	verifyBodyTmpl          = "Your GG Scale verification code is %s (valid 15 minutes). Type it only on the GG Scale player website. Do not type it in a game, and do not give it to anyone."
+	verifyBodyTmpl = "Your GG Scale verification code is %s (valid 15 minutes). Type it only on the GG Scale player website. Do not type it in a game, and do not give it to anyone."
+	// verifyAgainBodyTmpl is for a second sign-up before the first code was used.
+	verifyAgainBodyTmpl     = "You already signed up with this email. Log in with the password of your first sign-up on the GG Scale player website, or reset the password there. Then type the code: your GG Scale verification code is %s (valid 15 minutes). If this was not you, ignore this mail. Do not type the code in a game, and do not give it to anyone."
 	minPlayerPasswordLength = 8
 	maxPlayerPasswordBytes  = 72
 )

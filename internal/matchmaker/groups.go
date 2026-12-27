@@ -2,6 +2,7 @@ package matchmaker
 
 import (
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 // groupConfig tunes group formation for one bucket pass.
 type groupConfig struct {
 	entries map[int64][]*Ticket
+	// work counts the checks of the pass, see maxGroupWork.
+	work *int
 	// relaxAfter is how long the oldest member of a below-max group must
 	// have waited before the group commits at a smaller (still valid)
 	// size. Groups at their joint max commit immediately.
@@ -104,6 +107,9 @@ func formGroups(tickets []*Ticket, now time.Time, cfg groupConfig) [][]*Ticket {
 		return int(a.ID - b.ID)
 	})
 
+	if cfg.work == nil {
+		cfg.work = new(int)
+	}
 	cfg.entries = make(map[int64][]*Ticket)
 	for _, t := range pool {
 		if t.EntryID != 0 {
@@ -115,7 +121,12 @@ func formGroups(tickets []*Ticket, now time.Time, cfg groupConfig) [][]*Ticket {
 	var groups [][]*Ticket
 
 	for _, seed := range pool {
-		if used[seed.ID] {
+		// A small game costs little, so its tickets still get their turn.
+		if *cfg.work > maxGroupWork && seed.MaxCount > maxGroupRetries {
+			continue
+		}
+		// Too few tickets are left for this seed: do not search.
+		if used[seed.ID] || len(pool)-len(used) < seed.MinCount {
 			continue
 		}
 		group, size := seedGroup(seed, pool, used, widened, cfg)
@@ -154,15 +165,38 @@ func bucketWidened(pool []*Ticket, now time.Time, window time.Duration) bool {
 // maxGroupRetries limits how many entries seedGroup leaves out, one at a time.
 const maxGroupRetries = 8
 
+// maxGroupWork limits the checks of one pass to less than about a second. Only
+// hundreds of tickets that want games of hundreds of players come near it. After
+// the limit, only tickets for a small game are tried. The others go back to the
+// queue.
+const maxGroupWork = 20000000
+
 // seedGroup returns the group of seed and its largest valid size, 0 when there
-// is none. Oldest-first filling can pick an entry that leaves no room for the
-// one that would complete the group, for example a single player in front of
-// two pairs. It then tries again without each picked entry.
+// is none. Oldest-first filling can pick an entry that stops the group: one
+// that needs more players than there are, or one that keeps out the entry that
+// would complete the group, for example a single player in front of two pairs.
+// It then tries again without the entries that need more than seed, and
+// without each picked entry.
 func seedGroup(seed *Ticket, pool []*Ticket, used map[int64]bool, widened bool, cfg groupConfig) ([]*Ticket, int) {
-	group, noRoom := fillGroup(seed, pool, used, widened, cfg)
-	size := largestValidSize(group)
-	if size > 0 || !noRoom {
+	group, leftOut := fillGroup(seed, pool, used, widened, cfg)
+	if size := largestValidSize(group); size > 0 {
 		return group, size
+	}
+	for _, needsMore := range []func(*Ticket) bool{
+		func(t *Ticket) bool { return t.MinCount > seed.MinCount },
+		func(t *Ticket) bool { return t.CountMultiple > seed.CountMultiple },
+		func(t *Ticket) bool { return t.MinCount > seed.MinCount || t.CountMultiple > seed.CountMultiple },
+	} {
+		if !slices.ContainsFunc(group, needsMore) {
+			continue
+		}
+		other, _ := fillGroup(seed, pool, usedAnd(used, pool, needsMore), widened, cfg)
+		if size := largestValidSize(other); size > 0 {
+			return other, size
+		}
+	}
+	if !leftOut {
+		return nil, 0
 	}
 	tries := 0
 	for i := len(cfg.entryMembers(seed)); i < len(group) && tries < maxGroupRetries; tries++ {
@@ -180,54 +214,52 @@ func seedGroup(seed *Ticket, pool []*Ticket, used map[int64]bool, widened bool, 
 	return nil, 0
 }
 
-// fillGroup pulls candidates into seed's group, same-region first, without
-// exceeding any member's max_count. noRoom reports that a candidate was left
-// out because of the size.
-func fillGroup(seed *Ticket, pool []*Ticket, used map[int64]bool, widened bool, cfg groupConfig) (group []*Ticket, noRoom bool) {
-	group = cfg.entryMembers(seed)
-	if !entryCompatible(nil, group, widened, cfg) {
-		return nil, false
-	}
-	sameRegionFirst := func(preferSame bool) {
-		for _, c := range pool {
-			if used[c.ID] || c.ID == seed.ID || slices.Contains(group, c) {
-				continue
-			}
-			if preferSame != (c.Region == seed.Region) {
-				continue
-			}
-			entry := cfg.entryMembers(c)
-			if len(group)+len(entry) > min(jointMax(group), jointMax(entry)) {
-				noRoom = true
-				continue
-			}
-			if !canBecomeValid(slices.Concat(group, entry)) {
-				continue
-			}
-			if !entryCompatible(group, entry, widened, cfg) {
-				continue
-			}
-			group = append(group, entry...)
-			if len(group) == jointMax(group) {
-				return
-			}
+// usedAnd returns used with the tickets of pool that match.
+func usedAnd(used map[int64]bool, pool []*Ticket, match func(*Ticket) bool) map[int64]bool {
+	out := maps.Clone(used)
+	for _, t := range pool {
+		if match(t) {
+			out[t.ID] = true
 		}
 	}
-	sameRegionFirst(true)
-	if len(group) < jointMax(group) {
-		sameRegionFirst(false)
-	}
-	return group, noRoom
+	return out
 }
 
-// playerInGroup reports whether playerID already holds a ticket in group.
-func playerInGroup(group []*Ticket, playerID int64) bool {
-	for _, m := range group {
-		if m.PlayerID == playerID {
-			return true
+// fillGroup pulls candidates into seed's group, same-region first, without
+// exceeding any member's max_count. leftOut reports that a candidate did not
+// fit to the group.
+func fillGroup(seed *Ticket, pool []*Ticket, used map[int64]bool, widened bool, cfg groupConfig) (group []*Ticket, leftOut bool) {
+	defer func() { *cfg.work += len(pool) + len(group)*len(group) }()
+	counts := roster{most: math.MaxInt32, step: 1}
+	players := make(map[int64]bool)
+	add := func(entry []*Ticket) bool {
+		joint := counts.with(entry)
+		if !joint.possible(len(group)+len(entry)) || !entryCompatible(group, entry, players, widened, cfg) {
+			return false
+		}
+		group, counts = append(group, entry...), joint
+		for _, t := range entry {
+			players[t.PlayerID] = true
+		}
+		return true
+	}
+	if !add(cfg.entryMembers(seed)) {
+		return nil, false
+	}
+	for _, sameRegion := range []bool{true, false} {
+		for _, c := range pool {
+			if len(group) == counts.most {
+				return group, leftOut
+			}
+			if used[c.ID] || players[c.PlayerID] || sameRegion != (c.Region == seed.Region) {
+				continue
+			}
+			if !add(cfg.entryMembers(c)) {
+				leftOut = true
+			}
 		}
 	}
-	return false
+	return group, leftOut
 }
 
 // compatibleWithAll reports whether candidate c may join every member of
@@ -252,6 +284,16 @@ func regionsCompatible(a, b *Ticket, widened bool) bool {
 	return widened && a.AllowCrossRegion && b.AllowCrossRegion
 }
 
+// playerInGroup reports whether playerID already holds a ticket in group.
+func playerInGroup(group []*Ticket, playerID int64) bool {
+	for _, m := range group {
+		if m.PlayerID == playerID {
+			return true
+		}
+	}
+	return false
+}
+
 // jointMax is the largest size every member's max_count accepts.
 func jointMax(group []*Ticket) int {
 	m := group[0].MaxCount
@@ -266,26 +308,39 @@ func jointMax(group []*Ticket) int {
 // Returns 0 when no prefix works.
 func largestValidSize(group []*Ticket) int {
 	for size := len(group); size >= 1; size-- {
-		if wholeEntryPrefix(group, size) && validSize(group[:size], size) {
+		if validSize(group[:size], size) && wholeEntryPrefix(group, size) {
 			return size
 		}
 	}
 	return 0
 }
 
-// canBecomeValid reports whether the group can reach a size that every member
+// roster is the joint count rule of some tickets.
+type roster struct{ least, most, step int }
+
+// with adds the rules of the members.
+func (r roster) with(members []*Ticket) roster {
+	for _, t := range members {
+		r.least, r.most = max(r.least, t.MinCount), min(r.most, t.MaxCount)
+		// The least common multiple. The limit is above each valid size and
+		// keeps the next product in an int64.
+		r.step = min(r.step/gcd(r.step, t.CountMultiple)*t.CountMultiple, math.MaxInt32+1)
+	}
+	return r
+}
+
+// possible reports whether size players can become a roster that every rule
 // accepts, now or with more members.
-func canBecomeValid(group []*Ticket) bool {
-	smallest := len(group)
-	for _, t := range group {
-		smallest = max(smallest, t.MinCount)
+func (r roster) possible(size int) bool {
+	size = max(size, r.least)
+	return (size+r.step-1)/r.step*r.step <= r.most
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
 	}
-	for size := smallest; size <= jointMax(group); size++ {
-		if validSize(group, size) {
-			return true
-		}
-	}
-	return false
+	return a
 }
 
 func validSize(members []*Ticket, size int) bool {
@@ -305,30 +360,19 @@ func (cfg groupConfig) entryMembers(seed *Ticket) []*Ticket {
 	return cfg.entries[seed.EntryID]
 }
 
-func entryCompatible(group, entry []*Ticket, widened bool, cfg groupConfig) bool {
-	if len(entry) == 0 || len(group)+len(entry) > jointMax(entry) {
-		return false
-	}
-	combined := slices.Clone(group)
-	for _, t := range entry {
-		if playerInGroup(combined, t.PlayerID) || !compatibleWithAll(combined, t, widened, cfg) {
+// entryCompatible reports whether entry may join group, which has players.
+func entryCompatible(group, entry []*Ticket, players map[int64]bool, widened bool, cfg groupConfig) bool {
+	for i, t := range entry {
+		if players[t.PlayerID] || playerInGroup(entry[:i], t.PlayerID) ||
+			!compatibleWithAll(group, t, widened, cfg) || !compatibleWithAll(entry[:i], t, widened, cfg) {
 			return false
 		}
-		combined = append(combined, t)
 	}
-	return true
+	return len(entry) > 0
 }
 
+// wholeEntryPrefix reports whether the first size tickets split no entry. The
+// tickets of an entry are next to each other.
 func wholeEntryPrefix(group []*Ticket, size int) bool {
-	for _, kept := range group[:size] {
-		if kept.EntryID == 0 {
-			continue
-		}
-		for _, dropped := range group[size:] {
-			if kept.EntryID == dropped.EntryID {
-				return false
-			}
-		}
-	}
-	return true
+	return size == len(group) || group[size].EntryID == 0 || group[size].EntryID != group[size-1].EntryID
 }

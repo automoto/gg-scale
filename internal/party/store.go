@@ -52,6 +52,10 @@ func (s *Store) WithCodeLimits(l CodeLimits) *Store {
 // CodeCooldown is how long a blocked code redeemer waits.
 func (s *Store) CodeCooldown() time.Duration { return s.limits.Cooldown }
 
+// selectMembers reads the members of a party. The party ID follows.
+const selectMembers = `SELECT COALESCE(jsonb_agg(to_jsonb(m)||jsonb_build_object('ticket_id',COALESCE((SELECT t.id FROM matchmaking_tickets t WHERE t.party_id=m.party_id AND t.player_id=m.player_id ORDER BY t.created_at DESC,t.id DESC LIMIT 1),0)) ORDER BY joined_at,player_id),'[]') FROM party_members m WHERE party_id=`
+
+// load locks the party for a change.
 func load(ctx context.Context, tx pgx.Tx, project, id int64) (*Party, error) {
 	var raw []byte
 	var tenantID int64
@@ -67,7 +71,7 @@ func load(ctx context.Context, tx pgx.Tx, project, id int64) (*Party, error) {
 		return nil, err
 	}
 	p.TenantID, p.loadedVersion = tenantID, p.Version
-	err = tx.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(m)||jsonb_build_object('ticket_id',COALESCE((SELECT t.id FROM matchmaking_tickets t WHERE t.party_id=m.party_id AND t.player_id=m.player_id ORDER BY t.created_at DESC,t.id DESC LIMIT 1),0)) ORDER BY joined_at,player_id),'[]') FROM party_members m WHERE party_id=$1`, id).Scan(&raw)
+	err = tx.QueryRow(ctx, selectMembers+`$1`, id).Scan(&raw)
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +79,22 @@ func load(ctx context.Context, tx pgx.Tx, project, id int64) (*Party, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// read returns a party of a member without a lock. One statement, so the party
+// and its members are from the same moment.
+func read(ctx context.Context, tx pgx.Tx, project, id, player int64) (*Party, error) {
+	var party, members []byte
+	var p Party
+	err := tx.QueryRow(ctx, `SELECT to_jsonb(p),tenant_id,version,(`+selectMembers+`p.id) FROM parties p WHERE project_id=$1 AND id=$2
+  AND EXISTS(SELECT 1 FROM party_members WHERE party_id=p.id AND player_id=$3)`, project, id, player).Scan(&party, &p.TenantID, &p.loadedVersion, &members)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, errors.Join(json.Unmarshal(party, &p), json.Unmarshal(members, &p.Members))
 }
 
 func memberIndex(p *Party, player int64) int {
@@ -193,14 +213,8 @@ func (s *Store) Get(ctx context.Context, project, id, player int64) (*Party, err
 			}
 		}
 		var err error
-		out, err = load(ctx, tx, project, id)
-		if err != nil {
-			return err
-		}
-		if memberIndex(out, player) < 0 {
-			return ErrNotFound
-		}
-		return nil
+		out, err = read(ctx, tx, project, id, player)
+		return err
 	})
 	return out, err
 }

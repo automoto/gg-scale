@@ -314,6 +314,19 @@ func (q *Queries) DeleteExpiredControlPanelPasswordResets(ctx context.Context) (
 	return result.RowsAffected(), nil
 }
 
+const endControlPanelSignIns = `-- name: EndControlPanelSignIns :exec
+UPDATE control_panel_users
+SET session_epoch = session_epoch + 1
+WHERE id = $1
+`
+
+// Stops each sign-in that is not complete, for example after an unlink of the
+// provider that it used.
+func (q *Queries) EndControlPanelSignIns(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, endControlPanelSignIns, id)
+	return err
+}
+
 const getControlPanelMembership = `-- name: GetControlPanelMembership :one
 SELECT id, role
 FROM control_panel_memberships
@@ -578,6 +591,33 @@ func (q *Queries) InvalidateControlPanelPasswordResets(ctx context.Context, cont
 	return err
 }
 
+const isLiveControlPanelSession = `-- name: IsLiveControlPanelSession :one
+SELECT EXISTS (
+SELECT 1
+FROM control_panel_users u
+JOIN control_panel_sessions s ON s.control_panel_user_id = u.id
+WHERE s.id = $1
+  AND s.revoked_at IS NULL
+  AND u.disabled_at IS NULL
+  AND u.is_platform_admin = $2
+)
+`
+
+type IsLiveControlPanelSessionParams struct {
+	SessionID       int64
+	IsPlatformAdmin bool
+}
+
+// Checks that the session and its user can still act. Call it after
+// LockControlPanelUser as its own statement: a statement that waits for the
+// user row reads the session row from before the wait.
+func (q *Queries) IsLiveControlPanelSession(ctx context.Context, arg IsLiveControlPanelSessionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isLiveControlPanelSession, arg.SessionID, arg.IsPlatformAdmin)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listControlPanelTenantsForPlatformAdmin = `-- name: ListControlPanelTenantsForPlatformAdmin :many
 SELECT
     t.id,
@@ -749,6 +789,21 @@ func (q *Queries) LockControlPanelMembership(ctx context.Context, arg LockContro
 	return id, err
 }
 
+const lockControlPanelUser = `-- name: LockControlPanelUser :exec
+SELECT id
+FROM control_panel_users
+WHERE id = $1
+FOR NO KEY UPDATE
+`
+
+// Holds the user row until the transaction ends, so a disable or a password
+// reset waits for the write or stops it. NO KEY UPDATE, not SHARE: two writes
+// of one user that both change the row would deadlock on a shared lock.
+func (q *Queries) LockControlPanelUser(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, lockControlPanelUser, id)
+	return err
+}
+
 const lockControlPanelUserVerification = `-- name: LockControlPanelUserVerification :exec
 UPDATE control_panel_users
 SET email_verification_locked_until = $1::timestamptz
@@ -797,33 +852,6 @@ func (q *Queries) LockEnabledPlatformAdmins(ctx context.Context) ([]int64, error
 		return nil, err
 	}
 	return items, nil
-}
-
-const lockLiveControlPanelSession = `-- name: LockLiveControlPanelSession :one
-SELECT u.id
-FROM control_panel_users u
-JOIN control_panel_sessions s ON s.control_panel_user_id = u.id
-WHERE s.id = $1
-  AND s.revoked_at IS NULL
-  AND u.disabled_at IS NULL
-  AND u.is_platform_admin = $2
-FOR NO KEY UPDATE OF u
-`
-
-type LockLiveControlPanelSessionParams struct {
-	SessionID       int64
-	IsPlatformAdmin bool
-}
-
-// Checks that the session and its user can still act, and holds the user row
-// until the transaction ends, so a disable waits for the write or stops it.
-// NO KEY UPDATE, not SHARE: two writes of one user that both change the row
-// would deadlock on a shared lock.
-func (q *Queries) LockLiveControlPanelSession(ctx context.Context, arg LockLiveControlPanelSessionParams) (int64, error) {
-	row := q.db.QueryRow(ctx, lockLiveControlPanelSession, arg.SessionID, arg.IsPlatformAdmin)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
 }
 
 const markControlPanelUserVerified = `-- name: MarkControlPanelUserVerified :exec

@@ -262,6 +262,12 @@ func (h *Handler) applyInviteRoles(ctx context.Context, tx pgx.Tx, q *sqlcgen.Qu
 	if row.Role == roleInviteTenantMember {
 		membershipRole = roleMember
 	}
+	// The membership before the tenant, as in removeMember.
+	if _, err := tx.Exec(ctx,
+		`SELECT id FROM control_panel_memberships WHERE tenant_id = $1 AND control_panel_user_id = $2 FOR UPDATE`,
+		*row.TenantID, userID); err != nil {
+		return err
+	}
 	// An invite never grants owner, so the membership upsert below demotes an
 	// owner who accepts one. Refuse that for the last owner.
 	if err := lockTenantOwners(ctx, tx, *row.TenantID); err != nil {

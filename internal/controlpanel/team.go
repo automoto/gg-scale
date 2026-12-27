@@ -262,6 +262,15 @@ func (h *Handler) revokePlatformInvite(ctx context.Context, actorID, inviteID in
 func (h *Handler) removeMember(ctx context.Context, actorID int64, tenantID, membershipID int64) error {
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
+		// The membership before the tenant, as in a write of the member:
+		// guardTenantWrites locks the membership, then the write can lock the
+		// tenant. A missing row is found again below.
+		if _, err := tx.Exec(ctx, `
+SELECT id FROM control_panel_memberships
+WHERE id = $1 AND tenant_id = $2 AND control_panel_user_id <> $3
+FOR UPDATE`, membershipID, tenantID, actorID); err != nil {
+			return err
+		}
 		if err := lockTenantOwners(ctx, tx, tenantID); err != nil {
 			return err
 		}

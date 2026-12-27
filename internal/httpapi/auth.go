@@ -307,7 +307,7 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 		now := apiNow(d)
 		accessExpiresAt := now.Add(accessTokenTTL)
 		var playerID int64
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		err = d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			qc, err := playerQuotaContext(ctx, q)
 			if err != nil {
@@ -565,7 +565,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			badCode            bool
 			lockedAfterAttempt bool
 		)
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		err = d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			var qc sqlcgen.GetTenantQuotaContextRow
 			if !signedIn {
@@ -1083,13 +1083,13 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 		now := apiNow(d)
 
 		var playerID, sessionEpoch int64
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		err = d.tenantWrites.signIn(ctx, d.Pool, func(tx pgx.Tx, create bool) error {
 			q := sqlcgen.New(tx)
 			parsed, err := parseTenantCustomToken(ctx, q, in.Body.Token, now)
 			if err != nil {
 				return err
 			}
-			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, projectID, parsed.External, "auth.custom_token", identityCustom, refreshTok, now)
+			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, create, projectID, parsed.External, "auth.custom_token", identityCustom, refreshTok, now)
 			return err
 		})
 		switch {
@@ -1142,8 +1142,9 @@ func parseTenantCustomToken(ctx context.Context, q *sqlcgen.Queries, token strin
 // the custom-token and Steam handlers, inside the caller's auth transaction:
 // get-or-create the player by external id (respecting the tenant's player
 // quota), enforce bans, read the session epoch, audit, persist the refresh
-// session, and reserve a quota slot when the player is fresh.
-func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, externalID, auditAction, kind, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
+// session, and reserve a quota slot when the player is fresh. Without create, a
+// player that does not exist gives errPlayerIsNew.
+func signInExternalPlayer(ctx context.Context, tx pgx.Tx, create bool, projectID int64, externalID, auditAction, kind, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
 	q := sqlcgen.New(tx)
 	qc, err := playerQuotaContext(ctx, q)
 	if err != nil {
@@ -1163,6 +1164,8 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 		// that commits after it makes this token stale.
 		playerID, sessionEpoch = existing.ID, int64(existing.SessionEpoch)
 		generation = existing.SessionGeneration
+	case errors.Is(err, pgx.ErrNoRows) && !create:
+		return 0, 0, errPlayerIsNew
 	case errors.Is(err, pgx.ErrNoRows):
 		// No new player gets a developer-chosen id in the space of the
 		// identities that the server or Steam makes. A player from before
@@ -1278,6 +1281,7 @@ var (
 	errCustomTokenNotConfigured = errors.New("auth: custom token public key not set")
 	errCustomTokenInvalid       = errors.New("auth: custom token invalid")
 	errCustomTokenReservedID    = errors.New("auth: custom token external_id has a reserved prefix")
+	errPlayerIsNew              = errors.New("auth: the player does not exist yet")
 	errIdentityKindMismatch     = errors.New("auth: the player signs in with another kind of credential")
 	errVerifyBadCode            = errors.New("auth: bad verification code")
 	errVerifyExpired            = errors.New("auth: verification code expired")

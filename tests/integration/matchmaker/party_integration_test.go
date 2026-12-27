@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPartyCodeReadyQueueRematch(t *testing.T) {
@@ -150,6 +151,30 @@ func TestPartyDisconnectCancelsEntryAndPromotesLeader(t *testing.T) {
 	assert.Equal(t, "idle", p.State)
 	assert.Len(t, p.Members, 1)
 	assert.Zero(t, p.Members[0].ReadyVersion)
+}
+
+// A player can read a party many times per second, also as a stranger.
+func TestPartyGet_should_not_wait_for_a_change_of_the_party(t *testing.T) {
+	w := newCleanupWorld(t)
+	store := party.NewStore(w.app)
+	leader, stranger := w.player(t, "leader"), w.player(t, "stranger")
+	p, err := store.Create(w.ctx, w.project, leader, party.Settings{Mode: "match_only", MinCount: 2, MaxCount: 2, CountMultiple: 1})
+	require.NoError(t, err)
+	change, err := w.pool.Begin(w.ctx)
+	require.NoError(t, err)
+	defer func() { _ = change.Rollback(w.ctx) }()
+	_, err = change.Exec(w.ctx, `SELECT 1 FROM parties WHERE id = $1 FOR UPDATE`, p.ID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(w.ctx, 3*time.Second)
+	defer cancel()
+
+	got, err := store.Get(ctx, w.project, p.ID, leader)
+	_, strangerErr := store.Get(ctx, w.project, p.ID, stranger)
+
+	require.NoError(t, err)
+	require.Len(t, got.Members, 1)
+	assert.Equal(t, leader, got.Members[0].PlayerID)
+	assert.ErrorIs(t, strangerErr, party.ErrNotFound)
 }
 
 func TestPartyCodesBlockAfterTenFailures(t *testing.T) {

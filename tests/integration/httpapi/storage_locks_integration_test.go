@@ -6,12 +6,14 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -68,6 +70,109 @@ WHERE datname = current_database() AND wait_event_type = 'Lock'
 		return 0
 	}
 	return got
+}
+
+// setMaxConns gives the cluster an app pool with n connections.
+func setMaxConns(t *testing.T, c *cluster, n int32) {
+	t.Helper()
+	cfg := c.appPool.Config().Copy()
+	cfg.MaxConns = n
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	c.appPool = pool
+}
+
+// The purge holds the row of its tenant. The requests that wait for this row
+// must leave connections for the other tenants.
+func TestTenantLock_waiting_requests_of_one_tenant_should_not_stop_another_tenant(t *testing.T) {
+	const conns = 10
+	for name, request := range map[string]func(base string, player int64, n int) (method, target string){
+		"saves": func(base string, player int64, n int) (string, string) {
+			return http.MethodPut, serverStorageURL(base, player, fmt.Sprint("k", n))
+		},
+		"sign-ups": func(base string, _ int64, _ int) (string, string) {
+			return http.MethodPost, base + "/v1/auth/anonymous"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			tenantA, projectA := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "busy")
+			tenantB, projectB := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "other")
+			busy := insertPlayer(t, c, tenantA, projectA, "busy")
+			reader := insertPlayer(t, c, tenantB, projectB, "reader")
+			setMaxConns(t, c, conns)
+			srv := newQuotaServerWithAllowAllLimiter(t, c)
+			purge, err := c.bootstrapPool.Begin(context.Background())
+			require.NoError(t, err)
+			defer func() { _ = purge.Rollback(context.Background()) }()
+			_, err = purge.Exec(context.Background(), `SELECT 1 FROM tenants WHERE id = $1 FOR NO KEY UPDATE`, tenantA)
+			require.NoError(t, err)
+			var wg sync.WaitGroup
+			for i := range 2 * conns {
+				wg.Go(func() {
+					method, target := request(srv.URL, busy, i)
+					storageRequestStatus(method, target, "busy", "", []byte(`1`), "")
+				})
+			}
+			waitForLockWaiters(t, c, "tenants", 8)
+
+			done := make(chan int, 1)
+			go func() {
+				done <- storageRequestStatus(http.MethodGet, serverStorageURL(srv.URL, reader, ""), "other", "", nil, "").status
+			}()
+			status := 0
+			select {
+			case status = <-done:
+			case <-time.After(3 * time.Second):
+			}
+			require.NoError(t, purge.Rollback(context.Background()))
+			wg.Wait()
+
+			assert.Equal(t, http.StatusOK, status)
+		})
+	}
+}
+
+// A sign-in of a player that exists does not lock the row of the tenant, so
+// it must not wait for the requests that do.
+func TestTenantLock_waiting_saves_should_not_stop_the_sign_in_of_a_player_that_exists(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "busy")
+	priv := seedCustomTokenKey(t, c, tenantID)
+	saver := insertPlayer(t, c, tenantID, projectID, "saver")
+	setMaxConns(t, c, 10)
+	srv := newQuotaServerWithAllowAllLimiter(t, c)
+	signIn := func() int {
+		body, err := json.Marshal(map[string]string{"token": signCustomToken(t, priv, "returning")})
+		require.NoError(t, err)
+		return storageRequestStatus(http.MethodPost, srv.URL+"/v1/auth/custom-token", "busy", "", body, "").status
+	}
+	require.Equal(t, http.StatusOK, signIn())
+	purge, err := c.bootstrapPool.Begin(context.Background())
+	require.NoError(t, err)
+	defer func() { _ = purge.Rollback(context.Background()) }()
+	_, err = purge.Exec(context.Background(), `SELECT 1 FROM tenants WHERE id = $1 FOR NO KEY UPDATE`, tenantID)
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			storageRequestStatus(http.MethodPut, serverStorageURL(srv.URL, saver, fmt.Sprint("k", i)), "busy", "", []byte(`1`), "")
+		})
+	}
+	waitForLockWaiters(t, c, "tenants", 8)
+
+	done := make(chan int, 1)
+	go func() { done <- signIn() }()
+	status := 0
+	select {
+	case status = <-done:
+	case <-time.After(3 * time.Second):
+	}
+	require.NoError(t, purge.Rollback(context.Background()))
+	wg.Wait()
+
+	assert.Equal(t, http.StatusOK, status)
 }
 
 func TestStorage_a_first_save_and_a_leaderboard_create_at_the_same_time_should_both_succeed(t *testing.T) {

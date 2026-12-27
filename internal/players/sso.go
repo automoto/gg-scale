@@ -449,6 +449,20 @@ func (h *Handler) accountSSOUnlink(w http.ResponseWriter, r *http.Request) {
 		if !hasPassword && remaining == 0 {
 			return errSSOLastMethod
 		}
+		// The sessions do not record how they were made, so all the others end.
+		epoch, qerr := q.EndPlayerAccountSignIns(r.Context(), accountID)
+		if qerr != nil {
+			return qerr
+		}
+		if qerr := h.keepAccountSession(r.Context(), q, r, accountID, epoch); qerr != nil {
+			return qerr
+		}
+		if qerr := h.revokeOtherAccountSessions(r.Context(), q, r, accountID); qerr != nil {
+			return qerr
+		}
+		if qerr := q.DeletePlayerAccountTrustedDevicesForAccount(r.Context(), accountID); qerr != nil {
+			return qerr
+		}
 		return auditlog.WritePlatformService(r.Context(), tx, accountSSOAuditActor, "sso.unlink",
 			sess.AccountID.String(), map[string]any{"provider": provider})
 	})

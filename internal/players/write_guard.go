@@ -3,7 +3,6 @@ package players
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -31,10 +30,17 @@ func withLiveAccountSession(r *http.Request) context.Context {
 	}
 	hash := sha256.Sum256([]byte(c.Value))
 	return db.WithTxCheck(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := sqlcgen.New(tx).LockLivePlayerAccountSession(ctx, hash[:])
-		if errors.Is(err, pgx.ErrNoRows) {
+		q := sqlcgen.New(tx)
+		if err := q.LockPlayerAccountOfSession(ctx, hash[:]); err != nil {
+			return err
+		}
+		live, err := q.IsLivePlayerAccountSession(ctx, hash[:])
+		if err != nil {
+			return err
+		}
+		if !live {
 			return db.ErrAccessEnded
 		}
-		return err
+		return nil
 	})
 }

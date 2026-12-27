@@ -595,6 +595,7 @@ func run() error {
 		APIKeyCache:              keyCache,
 		Limiter:                  ratelimit.NewCacheLimiter(store),
 		RateLimitOverrides:       rateLimitOverrides,
+		TenantWritesMaxParallel:  min(cfg.TenantWritesMaxParallel, cfg.DBMaxConns/2),
 		StorageMaxValueBytes:     cfg.StorageMaxValueBytes,
 		StorageValueCeilingBytes: cfg.StorageValueCeilingBytes,
 		DeleteGracePeriod:        cfg.PlayerDeleteGracePeriod,

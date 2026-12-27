@@ -120,6 +120,7 @@ JOIN control_panel_users u ON u.id = m.control_panel_user_id
 WHERE m.tenant_id = sqlc.arg(tenant_id)
   AND m.role IN ('owner', 'admin')
   AND u.email_verified_at IS NOT NULL
+  AND u.disabled_at IS NULL
 ORDER BY u.email;
 
 -- name: ListStorageObjects :many

@@ -28,10 +28,20 @@ func guardWrites(next http.Handler) http.Handler {
 // that writes, such as the return from a sign-in provider, calls it directly.
 func withLiveSession(ctx context.Context, session controlPanelSession) context.Context {
 	return db.WithTxCheck(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := sqlcgen.New(tx).LockLiveControlPanelSession(ctx, sqlcgen.LockLiveControlPanelSessionParams{
+		q := sqlcgen.New(tx)
+		if err := q.LockControlPanelUser(ctx, session.User.ID); err != nil {
+			return err
+		}
+		live, err := q.IsLiveControlPanelSession(ctx, sqlcgen.IsLiveControlPanelSessionParams{
 			SessionID: session.ID, IsPlatformAdmin: session.User.IsPlatformAdmin,
 		})
-		return accessError(err)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return db.ErrAccessEnded
+		}
+		return nil
 	})
 }
 

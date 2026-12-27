@@ -568,6 +568,18 @@ func (h *Handler) ssoUnlink(w http.ResponseWriter, r *http.Request) {
 		if !hasPassword && remaining == 0 {
 			return errSSOLastMethod
 		}
+		// The sessions do not record how they were made, so all the others end.
+		if qerr := q.EndControlPanelSignIns(r.Context(), session.User.ID); qerr != nil {
+			return qerr
+		}
+		if qerr := q.RevokeOtherControlPanelSessionsForUser(r.Context(), sqlcgen.RevokeOtherControlPanelSessionsForUserParams{
+			ControlPanelUserID: session.User.ID, KeepSessionID: session.ID,
+		}); qerr != nil {
+			return qerr
+		}
+		if qerr := h.deleteTrustedDevices(r.Context(), tx, session.User.ID); qerr != nil {
+			return qerr
+		}
 		return auditlog.WritePlatform(r.Context(), tx, session.User.ID, "control_panel.sso_unlink", session.User.Email,
 			map[string]string{"provider": provider})
 	})

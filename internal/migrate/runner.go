@@ -27,6 +27,12 @@ type Runner struct {
 	// minBundled reads schema_compat.min_bundled_version. A field so the stub
 	// tests can set it.
 	minBundled func() (uint, error)
+	// invalidIndexes lists the indexes that Postgres does not use. A field so
+	// the stub tests can set it.
+	invalidIndexes func() ([]string, error)
+	// lock waits until no other server migrates. A field so the stub tests can
+	// set it.
+	lock func() (unlock func(), err error)
 }
 
 // New constructs a Runner reading SQL migrations from migrationsDir and
@@ -40,12 +46,24 @@ func New(databaseURL, migrationsDir string) (*Runner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open migrations: %w", err)
 	}
+	// The library takes its own lock here too, see lockMigrations.
+	unlock, err := lockMigrations(databaseURL)
+	if err != nil {
+		_ = src.Close()
+		return nil, fmt.Errorf("migration lock: %w", err)
+	}
+	defer unlock()
 	m, err := migrate.NewWithSourceInstance("file", src, dsn)
 	if err != nil {
 		_ = src.Close()
 		return nil, fmt.Errorf("init migrate: %w", err)
 	}
-	return &Runner{m: m, src: src, minBundled: func() (uint, error) { return readMinBundled(databaseURL) }}, nil
+	return &Runner{
+		m: m, src: src,
+		minBundled:     func() (uint, error) { return readMinBundled(databaseURL) },
+		invalidIndexes: func() ([]string, error) { return readInvalidIndexes(databaseURL) },
+		lock:           func() (func(), error) { return lockMigrations(databaseURL) },
+	}, nil
 }
 
 // Up applies all pending migrations. ErrNoChange is treated as success. A clean
@@ -53,6 +71,11 @@ func New(databaseURL, migrationsDir string) (*Runner, error) {
 // release must start against a schema a newer release expanded (rollback),
 // unless a later contract migration raised schema_compat above this release.
 func (r *Runner) Up() error {
+	unlock, err := r.lock()
+	if err != nil {
+		return fmt.Errorf("migration lock: %w", err)
+	}
+	defer unlock()
 	v, dirty, err := r.Version()
 	if err != nil {
 		return err
@@ -78,7 +101,22 @@ func (r *Runner) Up() error {
 	if err := r.m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return err
 	}
+	r.warnInvalidIndexes()
 	return nil
+}
+
+// warnInvalidIndexes reports an index that a stopped CREATE INDEX CONCURRENTLY
+// left. The next Up() skips it (IF NOT EXISTS), so queries run without it. It
+// is no error: a REINDEX CONCURRENTLY of the operator also shows one.
+func (r *Runner) warnInvalidIndexes() {
+	names, err := r.invalidIndexes()
+	if err != nil {
+		slog.Warn("migrate: could not look for invalid indexes", "err", err)
+		return
+	}
+	if len(names) > 0 {
+		slog.Warn("the database has invalid indexes that no query uses; run REINDEX INDEX CONCURRENTLY for each one", "indexes", names)
+	}
 }
 
 // Down reverses the most recently applied migration.
@@ -94,8 +132,9 @@ func (r *Runner) Down() error {
 // an Up() aborts mid-way, golang-migrate marks the version dirty and then
 // refuses every subsequent Up/Down. Point the version at the last
 // successfully-applied migration, then redeploy so Up() re-runs the fixed one.
-// Forcing does NOT undo schema changes — our migrations are transactional, so a
-// failed one has already rolled itself back; this only repairs the bookkeeping.
+// Forcing does NOT undo schema changes; this only repairs the bookkeeping. A
+// failed migration has already rolled itself back, with one exception: a stopped
+// CREATE INDEX CONCURRENTLY leaves an invalid index. Drop it before the redeploy.
 func (r *Runner) Force(version int) error {
 	return r.m.Force(version)
 }
@@ -123,25 +162,77 @@ func (r *Runner) Close() error {
 // readMinBundled returns the lowest newest-bundled migration a release needs to
 // start against the database at databaseURL.
 func readMinBundled(databaseURL string) (uint, error) {
+	var v uint
+	err := withConn(databaseURL, func(ctx context.Context, conn *pgx.Conn) error {
+		return conn.QueryRow(ctx, `SELECT min_bundled_version FROM schema_compat`).Scan(&v)
+	})
+	return v, err
+}
+
+// readInvalidIndexes returns the names of the invalid indexes.
+func readInvalidIndexes(databaseURL string) ([]string, error) {
+	var names []string
+	err := withConn(databaseURL, func(ctx context.Context, conn *pgx.Conn) error {
+		rows, err := conn.Query(ctx, `SELECT indexrelid::regclass::text FROM pg_index WHERE NOT indisvalid ORDER BY 1`)
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return names, err
+}
+
+// lockMigrations waits until no other server holds the lock. golang-migrate has
+// a lock too, but waits for it inside a statement. That statement holds a
+// snapshot, CREATE INDEX CONCURRENTLY of the other server waits for the
+// snapshot, and Postgres ends one of the two with a deadlock error.
+func lockMigrations(databaseURL string) (unlock func(), err error) {
+	ctx := context.Background()
+	conn, err := connect(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	unlock = func() { _ = conn.Close(ctx) }
+	for tries := 0; ; tries++ {
+		var locked bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('ggscale_migrate', 0))`).Scan(&locked); err != nil {
+			unlock()
+			return nil, err
+		}
+		if locked {
+			return unlock, nil
+		}
+		if tries%120 == 0 { // each 30 seconds
+			slog.Info("migrate: another server migrates the database; waiting")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// withConn runs fn on a connection of its own.
+func withConn(databaseURL string, fn func(context.Context, *pgx.Conn) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := connect(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return fn(ctx, conn)
+}
+
+func connect(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
 	// pgx cannot parse pgx5:// and sends x- params to Postgres, which refuses them.
 	u, err := url.Parse(databaseURL)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	u = migrate.FilterCustomQuery(u)
 	if u.Scheme == "pgx5" {
 		u.Scheme = "postgres"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	conn, err := pgx.Connect(ctx, u.String())
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	var v uint
-	err = conn.QueryRow(ctx, `SELECT min_bundled_version FROM schema_compat`).Scan(&v)
-	return v, err
+	return pgx.Connect(ctx, u.String())
 }
 
 // newestVersion returns the highest migration version in src.

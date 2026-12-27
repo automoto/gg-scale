@@ -38,7 +38,11 @@ func TestStorageList_should_not_read_the_values_after_the_page(t *testing.T) {
 	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "list")
 	srv := newQuotaServerWithAllowAllLimiter(t, c)
 	access, playerID := anonymousLoginWithID(t, srv.URL, "list")
-	_, err := c.bootstrapPool.Exec(context.Background(), `
+	// An automatic vacuum reads the values too.
+	_, err := c.bootstrapPool.Exec(context.Background(),
+		`ALTER TABLE storage_objects SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)`)
+	require.NoError(t, err)
+	_, err = c.bootstrapPool.Exec(context.Background(), `
 INSERT INTO storage_objects (tenant_id, project_id, owner_user_id, key, value)
 SELECT $1, $2, $3, 'k' || k, to_jsonb((SELECT string_agg(md5(n::text || k::text), '') FROM generate_series(1, 12500) n))
 FROM generate_series(1, 20) k`, tenantID, projectID, playerID)

@@ -5,8 +5,11 @@
 package migrate_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -192,6 +195,76 @@ func TestForce_clears_dirty_flag_and_sets_version(t *testing.T) {
 
 	// And migrations run again afterwards (no-op here, but must not error).
 	assert.NoError(t, r.Up())
+}
+
+// The index build of the first server waits for each older snapshot. A second
+// server that waits for the migration lock inside a statement holds one.
+func TestUp_two_servers_at_the_same_time_should_both_start(t *testing.T) {
+	ctx := context.Background()
+	dsn := startPostgres(t)
+	before := t.TempDir()
+	files, err := filepath.Glob(filepath.Join(migrationsDir(t), "*.sql"))
+	require.NoError(t, err)
+	for _, f := range files {
+		if filepath.Base(f) < "0072" {
+			require.NoError(t, os.Symlink(f, filepath.Join(before, filepath.Base(f))))
+		}
+	}
+	old, err := migrate.New(dsn, before)
+	require.NoError(t, err)
+	require.NoError(t, old.Up())
+	require.NoError(t, old.Close())
+	db := openDB(t, dsn)
+	write, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = write.Exec(`LOCK TABLE storage_objects IN ROW EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	servers := make(chan error, 2)
+	start := func() {
+		go func() {
+			r, err := migrate.New(dsn, migrationsDir(t))
+			if err == nil {
+				err = errors.Join(r.Up(), r.Close())
+			}
+			servers <- err
+		}()
+	}
+	start()
+	require.Eventually(t, func() bool {
+		var n int
+		err := db.QueryRow(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%CONCURRENTLY%'`).Scan(&n)
+		return err == nil && n == 1
+	}, 30*time.Second, 10*time.Millisecond)
+	start()
+	time.Sleep(2 * time.Second) // The second server waits for the lock now.
+	require.NoError(t, write.Rollback())
+
+	assert.NoError(t, errors.Join(<-servers, <-servers))
+}
+
+// A stopped CREATE INDEX CONCURRENTLY keeps an invalid index, and the next try
+// with IF NOT EXISTS skips it.
+func TestUp_should_warn_about_an_invalid_index(t *testing.T) {
+	dsn := startPostgres(t)
+	r, err := migrate.New(dsn, migrationsDir(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+	require.NoError(t, r.Up())
+	db := openDB(t, dsn)
+	_, err = db.Exec(`CREATE TABLE stopped_build (n INT)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO stopped_build VALUES (1), (1)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY stopped_build_idx ON stopped_build (n)`)
+	require.Error(t, err)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	require.NoError(t, r.Up())
+
+	assert.Contains(t, logs.String(), "stopped_build_idx")
 }
 
 func TestUp_creates_all_phase1_tables(t *testing.T) {

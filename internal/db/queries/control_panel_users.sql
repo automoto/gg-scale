@@ -223,6 +223,13 @@ SET session_epoch = session_epoch + 1
 WHERE id = sqlc.arg(id)
   AND password_hash = sqlc.arg(compared_hash)::bytea;
 
+-- name: EndControlPanelSignIns :exec
+-- Stops each sign-in that is not complete, for example after an unlink of the
+-- provider that it used.
+UPDATE control_panel_users
+SET session_epoch = session_epoch + 1
+WHERE id = sqlc.arg(id);
+
 -- name: RevokeAllControlPanelSessionsForUser :exec
 UPDATE control_panel_sessions
 SET revoked_at = now()
@@ -384,19 +391,28 @@ WHERE invited_by_user_id = sqlc.arg(invited_by_user_id)
   AND accepted_at IS NULL
   AND revoked_at IS NULL;
 
--- name: LockLiveControlPanelSession :one
--- Checks that the session and its user can still act, and holds the user row
--- until the transaction ends, so a disable waits for the write or stops it.
--- NO KEY UPDATE, not SHARE: two writes of one user that both change the row
--- would deadlock on a shared lock.
-SELECT u.id
+-- name: LockControlPanelUser :exec
+-- Holds the user row until the transaction ends, so a disable or a password
+-- reset waits for the write or stops it. NO KEY UPDATE, not SHARE: two writes
+-- of one user that both change the row would deadlock on a shared lock.
+SELECT id
+FROM control_panel_users
+WHERE id = sqlc.arg(id)
+FOR NO KEY UPDATE;
+
+-- name: IsLiveControlPanelSession :one
+-- Checks that the session and its user can still act. Call it after
+-- LockControlPanelUser as its own statement: a statement that waits for the
+-- user row reads the session row from before the wait.
+SELECT EXISTS (
+SELECT 1
 FROM control_panel_users u
 JOIN control_panel_sessions s ON s.control_panel_user_id = u.id
 WHERE s.id = sqlc.arg(session_id)
   AND s.revoked_at IS NULL
   AND u.disabled_at IS NULL
   AND u.is_platform_admin = sqlc.arg(is_platform_admin)
-FOR NO KEY UPDATE OF u;
+);
 
 -- name: LockControlPanelMembership :one
 -- Checks that the user is still in the team of the tenant, and stops a remove

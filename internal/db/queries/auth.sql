@@ -335,14 +335,16 @@ WHERE id = sqlc.arg(id)
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: UpdatePlayerPassword :execrows
 -- 0 rows: the password is not the one the caller compared (a reset committed
--- after it). The epoch bump ends every access token of the player, as a
--- password reset does.
+-- after it), or the session ended (session_epoch), for example by a disable.
+-- The epoch bump ends every access token of the player, as a password reset
+-- does.
 UPDATE project_players
 SET password_hash = sqlc.arg(password_hash),
     session_epoch = session_epoch + 1
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
+  AND session_epoch = sqlc.arg(session_epoch)::bigint
   AND password_hash = sqlc.arg(compared_hash)::bytea;
 
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
