@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/database"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	"github.com/golang-migrate/migrate/v4/source"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
@@ -46,15 +47,20 @@ func New(databaseURL, migrationsDir string) (*Runner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open migrations: %w", err)
 	}
-	// The library takes its own lock here too, see lockMigrations.
 	unlock, err := lockMigrations(databaseURL)
 	if err != nil {
 		_ = src.Close()
 		return nil, fmt.Errorf("migration lock: %w", err)
 	}
 	defer unlock()
-	m, err := migrate.NewWithSourceInstance("file", src, dsn)
+	drv, err := database.Open(dsn)
 	if err != nil {
+		_ = src.Close()
+		return nil, fmt.Errorf("init migrate: %w", err)
+	}
+	m, err := migrate.NewWithInstance("file", src, "pgx5", noLibraryLock{drv})
+	if err != nil {
+		_ = drv.Close()
 		_ = src.Close()
 		return nil, fmt.Errorf("init migrate: %w", err)
 	}
@@ -65,6 +71,14 @@ func New(databaseURL, migrationsDir string) (*Runner, error) {
 		lock:           func() (func(), error) { return lockMigrations(databaseURL) },
 	}, nil
 }
+
+// noLibraryLock turns off the lock of golang-migrate. Releases before
+// lockMigrations wait for it inside a statement, and so does each start after a
+// server was killed during an index build. See lockMigrations for the deadlock.
+type noLibraryLock struct{ database.Driver }
+
+func (noLibraryLock) Lock() error   { return nil }
+func (noLibraryLock) Unlock() error { return nil }
 
 // Up applies all pending migrations. ErrNoChange is treated as success. A clean
 // database already past the newest bundled migration is also a no-op: an older
@@ -121,6 +135,11 @@ func (r *Runner) warnInvalidIndexes() {
 
 // Down reverses the most recently applied migration.
 func (r *Runner) Down() error {
+	unlock, err := r.lock()
+	if err != nil {
+		return fmt.Errorf("migration lock: %w", err)
+	}
+	defer unlock()
 	if err := r.m.Down(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return err
 	}
@@ -136,6 +155,11 @@ func (r *Runner) Down() error {
 // failed migration has already rolled itself back, with one exception: a stopped
 // CREATE INDEX CONCURRENTLY leaves an invalid index. Drop it before the redeploy.
 func (r *Runner) Force(version int) error {
+	unlock, err := r.lock()
+	if err != nil {
+		return fmt.Errorf("migration lock: %w", err)
+	}
+	defer unlock()
 	return r.m.Force(version)
 }
 
@@ -186,7 +210,8 @@ func readInvalidIndexes(databaseURL string) ([]string, error) {
 // lockMigrations waits until no other server holds the lock. golang-migrate has
 // a lock too, but waits for it inside a statement. That statement holds a
 // snapshot, CREATE INDEX CONCURRENTLY of the other server waits for the
-// snapshot, and Postgres ends one of the two with a deadlock error.
+// snapshot, and Postgres ends one of the two with a deadlock error. So this lock
+// replaces it, see noLibraryLock.
 func lockMigrations(databaseURL string) (unlock func(), err error) {
 	ctx := context.Background()
 	conn, err := connect(ctx, databaseURL)

@@ -11,6 +11,10 @@ import (
 // ErrSendLimit is returned when the hourly mail ceiling is reached.
 var ErrSendLimit = errors.New("mailer: hourly send limit reached")
 
+// ErrDeliveryUnknown is returned when the connection ended before the answer to
+// the message. The mail server can have it or not.
+var ErrDeliveryUnknown = errors.New("mailer: delivery unknown")
+
 // Capped limits inner to perHour sends, refilled evenly across the hour.
 // perHour <= 0 returns inner unchanged.
 //

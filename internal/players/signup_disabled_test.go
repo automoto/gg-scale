@@ -43,6 +43,23 @@ func TestAccountSignup_should_refuse_when_signup_disabled(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
+func TestAccountSignup_should_refuse_a_display_name_that_does_not_fit(t *testing.T) {
+	for reason, name := range map[string]string{
+		"too long":      strings.Repeat("a", 65),
+		"not printable": "a\x00b",
+	} {
+		form := url.Values{webutil.CSRFFormField: {"tok"}, "email": {"new@example.com"}, "password": {"correct-horse-battery"}, "display_name": {name}}
+		req := httptest.NewRequest(http.MethodPost, "/account/signup", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: webutil.CSRFCookieName, Value: "tok"})
+
+		rec := serveSignupSite(false, req)
+
+		assert.Equal(t, []any{http.StatusUnprocessableEntity, true},
+			[]any{rec.Code, strings.Contains(rec.Body.String(), "1 to 64 printable characters")}, reason)
+	}
+}
+
 func TestAccountLoginPage_should_link_to_signup_only_when_signup_open(t *testing.T) {
 	cases := map[bool]bool{false: true, true: false}
 	for disabled, wantLink := range cases {

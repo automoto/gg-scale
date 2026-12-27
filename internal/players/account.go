@@ -577,6 +577,12 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountSignupPage(view))
 		return
 	}
+	displayPtr := validDisplayName(displayName)
+	if displayName != "" && displayPtr == nil {
+		view.FieldErrors = map[string]string{"display_name": "Display name must be 1 to 64 printable characters."}
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountSignupPage(view))
+		return
+	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	if err != nil {
@@ -592,10 +598,6 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		webutil.InternalError(w, "account signup: salt", err)
 		return
-	}
-	var displayPtr *string
-	if displayName != "" {
-		displayPtr = &displayName
 	}
 
 	codeHash := verifycode.HashCode(h.verifySigningKey, salt, code)

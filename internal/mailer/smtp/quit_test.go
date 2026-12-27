@@ -15,7 +15,8 @@ import (
 )
 
 // countingServer accepts each message and counts it. reject is the start of a
-// command that gets reply; an empty reply closes the connection.
+// command that gets reply, or "." for the end of the message; an empty reply
+// closes the connection.
 func countingServer(t *testing.T, reject, reply string) (string, *atomic.Int32) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -42,7 +43,14 @@ func countingServer(t *testing.T, reject, reply string) (string, *atomic.Int32) 
 				if _, err := tp.ReadDotLines(); err != nil {
 					return
 				}
+				if reject == "." && reply != "" {
+					_ = tp.PrintfLine("%s", reply)
+					continue
+				}
 				accepted.Add(1)
+				if reject == "." {
+					return
+				}
 				_ = tp.PrintfLine("250 queued")
 			case strings.HasPrefix(line, "QUIT"):
 				_ = tp.PrintfLine("221 bye")
@@ -95,4 +103,22 @@ func TestSend_should_deliver_one_mail_when_the_server_fails_after_it_took_the_me
 			assert.Equal(t, int32(1), accepted.Load())
 		})
 	}
+}
+
+// The server can have the message or not, so the caller must decide.
+func TestSend_should_tell_that_the_delivery_is_unknown_when_the_answer_is_lost(t *testing.T) {
+	addr, _ := countingServer(t, ".", "")
+
+	err := sendWithRetry(t, addr, 1, "player@example.org")
+
+	assert.ErrorIs(t, err, mailer.ErrDeliveryUnknown)
+}
+
+func TestSend_should_fail_when_the_server_refuses_the_message(t *testing.T) {
+	addr, _ := countingServer(t, ".", "451 4.3.0 try again later")
+
+	err := sendWithRetry(t, addr, 1, "player@example.org")
+
+	assert.ErrorContains(t, err, "451")
+	assert.NotErrorIs(t, err, mailer.ErrDeliveryUnknown)
 }

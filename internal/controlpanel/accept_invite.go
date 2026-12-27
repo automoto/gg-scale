@@ -1,6 +1,7 @@
 package controlpanel
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -190,12 +191,36 @@ func (h *Handler) resolveInviteUser(ctx context.Context, q *sqlcgen.Queries, row
 	if !webutil.PasswordMatches(user.PasswordHash, dummyControlPanelBcryptHash, in.Password) {
 		return acceptInviteResult{}, errInvalidCredentials
 	}
+	if user, gerr = lockCheckedUser(ctx, q, user); gerr != nil {
+		return acceptInviteResult{}, gerr
+	}
 	if row.Role == roleInvitePlatformAdmin && !user.IsPlatformAdmin {
 		if err := promoteInvitedUser(ctx, q, user.ID); err != nil {
 			return acceptInviteResult{}, err
 		}
 	}
 	return acceptInviteResult{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch}, nil
+}
+
+// lockCheckedUser holds the row of a user whose password was compared, and reads
+// it again. A password reset or a disable that committed after the compare must
+// stop the accept. One that comes later waits for it.
+func lockCheckedUser(ctx context.Context, q *sqlcgen.Queries, checked sqlcgen.GetControlPanelUserAnyStatusByEmailRow) (sqlcgen.GetControlPanelUserAnyStatusByEmailRow, error) {
+	if err := q.LockControlPanelUser(ctx, checked.ID); err != nil {
+		return checked, err
+	}
+	user, err := q.GetControlPanelUserAnyStatusByEmail(ctx, checked.Email)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows): // The address of the user changed.
+		return checked, errInvalidCredentials
+	case err != nil:
+		return checked, err
+	case user.DisabledAt.Valid:
+		return checked, errInviteForDisabledAccount
+	case user.ID != checked.ID || !bytes.Equal(user.PasswordHash, checked.PasswordHash):
+		return checked, errInvalidCredentials
+	}
+	return user, nil
 }
 
 // resolveInviteUserSSO is resolveInviteUser for a person who accepts through

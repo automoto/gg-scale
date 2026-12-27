@@ -35,8 +35,8 @@ const (
 	accountSSOPurpose    = "player-sso"
 	// accountSSOAuditActor is the service actor on platform audit rows:
 	// the actor is a player account, which the user column cannot hold.
-	accountSSOAuditActor  = "player_sso"
-	ssoDisplayNameMaxChar = 64
+	accountSSOAuditActor = "player_sso"
+	displayNameMaxChar   = 64
 
 	msgSSOBadState   = "That sign-in attempt expired or is not valid. Try again."
 	msgSSOEmailTaken = "An account with this email exists. Sign in with your password, then link the provider from your account page."
@@ -302,7 +302,7 @@ func (h *Handler) ssoSignUp(w http.ResponseWriter, r *http.Request, id sso.Ident
 		}
 		accountID, qerr = q.CreateVerifiedPlayerAccount(r.Context(), sqlcgen.CreateVerifiedPlayerAccountParams{
 			Email:       email,
-			DisplayName: ssoDisplayName(id.Name),
+			DisplayName: validDisplayName(id.Name),
 		})
 		if qerr != nil {
 			return qerr
@@ -334,11 +334,11 @@ func (h *Handler) ssoSignUp(w http.ResponseWriter, r *http.Request, id sso.Ident
 	h.finishAccountLogin(w, r, accountID, email, 0)
 }
 
-// ssoDisplayName seeds the display name from the provider profile. A name
-// that does not fit the display-name rules is dropped, not repaired.
-func ssoDisplayName(name string) *string {
+// validDisplayName returns the trimmed name, or nil when it is empty or does not
+// fit the display-name rules. A name of a provider that does not fit is dropped.
+func validDisplayName(name string) *string {
 	name = strings.TrimSpace(name)
-	if name == "" || utf8.RuneCountInString(name) > ssoDisplayNameMaxChar {
+	if name == "" || utf8.RuneCountInString(name) > displayNameMaxChar {
 		return nil
 	}
 	for _, r := range name {

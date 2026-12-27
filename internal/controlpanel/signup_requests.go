@@ -715,6 +715,9 @@ func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string
 	if !webutil.PasswordMatches(user.PasswordHash, dummyControlPanelBcryptHash, password) {
 		return acceptInviteResult{}, errInvalidCredentials
 	}
+	if user, gerr = lockCheckedUser(ctx, q, user); gerr != nil {
+		return acceptInviteResult{}, gerr
+	}
 	return acceptInviteResult{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch}, nil
 }
 

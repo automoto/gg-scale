@@ -442,3 +442,26 @@ func TestForgotPassword_should_mail_a_player_account_once_for_two_requests_in_a_
 	// Assert
 	assert.Len(t, rec.Snapshot(), 1)
 }
+
+// Only the job has the limit of one mail in a minute, so a queue that fails must
+// not lead to a direct mail.
+func TestForgotPassword_should_send_no_mail_when_the_queue_fails(t *testing.T) {
+	c := startCluster(t)
+	seedControlPanelUser(t, c, "cp-queue@example.com", "old-password-123", false)
+	seedVerifiedPlayerAccount(t, c, "player-queue@example.com", "old-account-pass1")
+	cfg := controlpanel.Config{Mount: true, BaseURL: "http://app.example.test", MailFrom: "no-reply@example.test"}
+	srv, rec := newControlPanelAndPlayerServerWithDeps(t, c, cfg, branchAllowAllLimiter{}, func(d *httpapi.Deps) {
+		d.EnqueuePasswordReset = func(context.Context, string, string) error { return context.DeadlineExceeded }
+	})
+	client := jarClient(t)
+	_, page := getPage(t, client, srv.URL+"/v1/players/account/forgot-password")
+
+	resp, err := http.PostForm(srv.URL+"/v1/control-panel/forgot-password", url.Values{"email": {"cp-queue@example.com"}})
+	require.NoError(t, err)
+	resp.Body.Close()
+	status, _ := postAccountForm(t, client, srv.URL+"/v1/players/account/forgot-password",
+		url.Values{"_csrf": {extractCSRFFromForm(t, page)}, "email": {"player-queue@example.com"}})
+
+	assert.Equal(t, []int{http.StatusOK, http.StatusOK}, []int{resp.StatusCode, status})
+	assert.Never(t, func() bool { return len(rec.Snapshot()) > 0 }, time.Second, 50*time.Millisecond)
+}

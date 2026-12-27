@@ -199,9 +199,11 @@ func TestTeam_should_keep_an_owner_when_a_removal_meets_an_invite_accept(t *test
 	done := make(chan error, 1)
 	go func() { done <- postFormHeld(browser, acceptURL, form) }()
 	waitFor(t, gate.reached, "the accept counts the owners")
-	removeTeamMember(t, p.srv.URL, p.tenantID, a, b.membershipID)
+	removed := postAsync(t, a.client, p.tenantURL(fmt.Sprintf("/team/members/%d/remove", b.membershipID)), url.Values{"_csrf": {a.csrf}}, false)
+	waitForLock(t, p.raw, removed)
 	gate.open()
 	require.NoError(t, <-done)
+	<-removed
 
 	assert.Equal(t, int64(1), p.owners(t))
 }
@@ -476,28 +478,60 @@ func TestLogout_should_end_the_session_and_record_it(t *testing.T) {
 	})
 }
 
-// An invite for a user that a platform admin disabled while the accept was
-// open gives no platform rights.
-func TestInvite_should_not_promote_a_user_who_is_disabled_during_the_accept(t *testing.T) {
-	gate := newQueryGate("name: PromoteControlPanelUserToPlatformAdmin")
-	p := newPanel(t, panelPool{tracer: gate}, nil)
-	t.Cleanup(gate.open)
-	admin := p.platformAdmin(t)
-	id := createVerifiedUser(t, p.raw, "promoted@example.com")
-	p.invite(t, nil, "promoted@example.com", "platform_admin", "promote", admin.userID)
-	acceptURL := p.srv.URL + inviteAcceptPath
-	browser := newBrowser(t)
-	form := acceptForm(t, browser, acceptURL, "promote")
-	form.Set("password", tfTestPassword)
+// The user changes while an accept is open that compared the old password.
+func TestAccept_should_be_refused_when_the_user_changes_after_the_password_check(t *testing.T) {
+	const email, code = "invited@example.com", "open-accept"
+	accepts := map[string]struct {
+		path    string
+		prepare func(t *testing.T, p tokenPanel, by int64)
+	}{
+		"platform invite": {inviteAcceptPath, func(t *testing.T, p tokenPanel, by int64) {
+			p.invite(t, nil, email, "platform_admin", code, by)
+		}},
+		"team invite": {inviteAcceptPath, func(t *testing.T, p tokenPanel, by int64) {
+			p.invite(t, &p.tenantID, email, "tenant_admin", code, by)
+		}},
+		"signup": {signupAcceptPath, func(t *testing.T, p tokenPanel, _ int64) {
+			p.exec(t, `INSERT INTO tenant_signup_requests (email, requested_tenant_name, project_description, status, code_hash, code_expires_at)
+				VALUES ($1, 'Studio', 'a game', 'approved', $2, now() + interval '1 hour')`, email, verifycode.HashToken(code))
+		}},
+	}
+	changes := map[string]struct {
+		sql  string
+		want int
+	}{
+		"password reset": {`UPDATE control_panel_users SET password_hash = '\x00' WHERE id = $1`, http.StatusUnauthorized},
+		"disable":        {`UPDATE control_panel_users SET disabled_at = now() WHERE id = $1`, http.StatusForbidden},
+		"new address":    {`UPDATE control_panel_users SET email = 'other@example.com' WHERE id = $1`, http.StatusUnauthorized},
+	}
+	for acceptName, accept := range accepts {
+		for changeName, change := range changes {
+			t.Run(acceptName+", "+changeName, func(t *testing.T) {
+				p := newPanel(t, panelPool{}, nil)
+				id := createVerifiedUser(t, p.raw, email)
+				accept.prepare(t, p, p.platformAdmin(t).userID)
+				browser := newBrowser(t)
+				form := acceptForm(t, browser, p.srv.URL+accept.path, code)
+				form.Set("password", tfTestPassword)
+				open, err := p.raw.Begin(t.Context())
+				require.NoError(t, err)
+				defer func() { _ = open.Rollback(context.Background()) }()
+				_, err = open.Exec(t.Context(), change.sql, id)
+				require.NoError(t, err)
 
-	done := make(chan error, 1)
-	go func() { done <- postFormHeld(browser, acceptURL, form) }()
-	waitFor(t, gate.reached, "the accept is past the disabled check")
-	p.exec(t, `UPDATE control_panel_users SET disabled_at = now() WHERE id = $1`, id)
-	gate.open()
-	require.NoError(t, <-done)
+				done := postAsync(t, browser, p.srv.URL+accept.path, form, false)
+				status, ended := waitForLock(t, p.raw, done)
+				require.NoError(t, open.Commit(t.Context()))
+				if !ended {
+					status = <-done
+				}
 
-	assert.Equal(t, int64(0), p.scalar(t, `SELECT count(*) FROM control_panel_users WHERE id = $1 AND is_platform_admin`, id))
+				rights := p.scalar(t, `SELECT (SELECT count(*) FROM control_panel_memberships WHERE control_panel_user_id = $1)
+					+ (SELECT count(*) FROM control_panel_users WHERE id = $1 AND is_platform_admin)`, id)
+				assert.Equal(t, []int64{int64(change.want), 0}, []int64{int64(status), rights}, "status, rights")
+			})
+		}
+	}
 }
 
 func TestPlayerAccountDisable_should_delete_the_trusted_devices_of_the_account(t *testing.T) {

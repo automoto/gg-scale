@@ -173,6 +173,9 @@ templ AccountSignupPage(vm AccountSignupView) {
 			<label>
 				Display name (optional)
 				<input name="display_name" type="text" value={ vm.DisplayName } autocomplete="nickname" maxlength="64"/>
+				if msg, ok := vm.FieldErrors["display_name"]; ok {
+					<small class="field-error">{ msg }</small>
+				}
 			</label>
 			<label>
 				Password (at least 8 characters)

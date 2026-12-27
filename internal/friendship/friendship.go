@@ -64,11 +64,17 @@ func Request(ctx context.Context, tx pgx.Tx, me, other pgtype.UUID) (string, err
 }
 
 // Resolve accepts or rejects the open request of other. It returns false when
-// there is no open request.
+// there is no open request, and for an accept beside a block.
 func Resolve(ctx context.Context, tx pgx.Tx, me, other pgtype.UUID, status string) (bool, error) {
 	q, err := lock(ctx, tx, me, other)
 	if err != nil {
 		return false, err
+	}
+	if status == statusAccepted {
+		_, err := q.IsBlockedBetweenAccounts(ctx, sqlcgen.IsBlockedBetweenAccountsParams{A: me, B: other})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, err // A block (no error), or the check failed.
+		}
 	}
 	return resolve(ctx, q, me, other, status)
 }

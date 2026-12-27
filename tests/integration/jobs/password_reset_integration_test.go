@@ -4,9 +4,11 @@ package jobs_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -101,4 +103,24 @@ func TestSendPasswordResetEmail_should_send_to_the_stored_address(t *testing.T) 
 			assert.Equal(t, []string{"Stored@Example.test"}, sent[0].To)
 		})
 	}
+}
+
+type failingMailer struct{ err error }
+
+func (m failingMailer) Send(context.Context, mailer.Message) error { return m.err }
+
+// River runs a job again after an error, and each run mails one more link.
+func TestPasswordResetEmailWorker_should_not_try_again_when_the_mail_can_be_delivered(t *testing.T) {
+	pool, raw := startJobsDB(t)
+	_, err := raw.Exec(t.Context(), `INSERT INTO player_accounts (email, password_hash, email_verified_at) VALUES ('known@example.test', '\x00', now())`)
+	require.NoError(t, err)
+	refused := errors.New("451 try again later")
+	work := func(sendErr error) error {
+		w := jobs.NewPasswordResetEmailWorker(jobs.PasswordResetDeps{Pool: pool, Mailer: failingMailer{sendErr}, MailFrom: "no-reply@example.test"})
+		return w.Work(t.Context(), &river.Job[jobs.PasswordResetEmailArgs]{
+			Args: jobs.PasswordResetEmailArgs{Surface: jobs.PasswordResetSurfacePlayerAccount, Email: "known@example.test"}})
+	}
+
+	assert.NoError(t, work(mailer.ErrDeliveryUnknown))
+	assert.ErrorIs(t, work(refused), refused)
 }
