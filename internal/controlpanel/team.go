@@ -96,7 +96,13 @@ func (h *Handler) createInvite(ctx context.Context, in inviteTeammateInput) (inv
 
 	var row sqlcgen.CreateControlPanelInvitationRow
 	err = h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		r, qerr := sqlcgen.New(tx).CreateControlPanelInvitation(ctx, sqlcgen.CreateControlPanelInvitationParams{
+		q := sqlcgen.New(tx)
+		if err := q.EndExpiredControlPanelInvitation(ctx, sqlcgen.EndExpiredControlPanelInvitationParams{
+			Email: email, TenantID: in.TenantID, Now: pgtype.Timestamptz{Time: h.now(), Valid: true},
+		}); err != nil {
+			return err
+		}
+		r, qerr := q.CreateControlPanelInvitation(ctx, sqlcgen.CreateControlPanelInvitationParams{
 			Email:           email,
 			TenantID:        in.TenantID,
 			Role:            in.Role,
@@ -220,11 +226,15 @@ func (h *Handler) listPlatformTeam(ctx context.Context) ([]TeamMemberView, []Pen
 // tenant admin only if the invite's tenant matches).
 func (h *Handler) revokeInvite(ctx context.Context, actorID, tenantID, inviteID int64) error {
 	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		if err := sqlcgen.New(tx).RevokeControlPanelInvitation(ctx, sqlcgen.RevokeControlPanelInvitationParams{
+		n, err := sqlcgen.New(tx).RevokeControlPanelInvitation(ctx, sqlcgen.RevokeControlPanelInvitationParams{
 			ID:       inviteID,
 			TenantID: &tenantID,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if n == 0 {
+			return errInviteNotFound
 		}
 		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.invite.revoke", strconv.FormatInt(inviteID, 10), nil)
 	})
@@ -314,9 +324,20 @@ WHERE id = $1
 // lockTenantOwners makes membership changes that can drop an owner run one at
 // a time in a tenant, so two of them cannot each leave the other as the last
 // owner. NO KEY UPDATE does not block the foreign-key checks of other writes.
+// Row security lets a transaction lock only the tenant of app.tenant_id, and
+// a lock that finds no row is no error in Postgres.
 func lockTenantOwners(ctx context.Context, tx pgx.Tx, tenantID int64) error {
-	_, err := tx.Exec(ctx, `SELECT id FROM tenants WHERE id = $1 FOR NO KEY UPDATE`, tenantID)
-	return err
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, strconv.FormatInt(tenantID, 10)); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `SELECT id FROM tenants WHERE id = $1 FOR NO KEY UPDATE`, tenantID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("control panel: lock tenant %d: %w", tenantID, pgx.ErrNoRows)
+	}
+	return nil
 }
 
 // requireOtherOwner returns errLastOwner when membershipID is the tenant's

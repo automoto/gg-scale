@@ -82,7 +82,11 @@ func (l *streamListener) Accept() (net.Conn, error) {
 	}
 }
 
-// admit returns nil when the client address has too many connections.
+// admit returns nil when the client address has too many connections. It also
+// refuses an address and port whose earlier connection is not closed yet: pion
+// finds an allocation by that address, and deletes it just before it closes
+// the connection, so two connections would lose or delete each other's
+// allocation. The client can connect again a moment later.
 func (l *streamListener) admit(conn net.Conn) *streamConn {
 	client, ok := addrPort(conn.RemoteAddr())
 	if !ok {
@@ -90,6 +94,9 @@ func (l *streamListener) admit(conn net.Conn) *streamConn {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.open[client] != nil {
+		return nil
+	}
 	if l.limits.perIP > 0 && l.perIP[client.Addr()] >= l.limits.perIP {
 		return nil
 	}

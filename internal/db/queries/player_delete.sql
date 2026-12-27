@@ -44,6 +44,17 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND (from_player_id = ANY(sqlc.arg(ids)::bigint[])
        OR to_player_id = ANY(sqlc.arg(ids)::bigint[]));
 
+-- name: DeleteInvitationsOfPlayers :exec
+-- A normal invite has only the address and no player ID, so no cascade
+-- removes it. Run this before the player rows go.
+DELETE FROM player_invitations i
+USING project_players p
+WHERE i.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND p.tenant_id = i.tenant_id
+  AND p.id = ANY(sqlc.arg(ids)::bigint[])
+  AND i.project_id = p.project_id
+  AND i.email = p.email;
+
 -- name: ListPlayersDueForPurge :many
 -- One purge batch for the current tenant. FOR UPDATE serializes against a
 -- racing cancel: the cancel either holds the row first (this batch skips it)
@@ -52,7 +63,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- player row before the tenant, so waiting here could deadlock. A skipped row
 -- waits for the next sweep. deleted_at is returned so the caller only releases quota slots
 -- for rows that ever held one.
-SELECT id, project_id, external_id, delete_requested_at, deleted_at
+SELECT id, project_id, delete_requested_at, deleted_at
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND delete_requested_at IS NOT NULL

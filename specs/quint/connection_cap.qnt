@@ -130,7 +130,8 @@ module connection_cap {
     pure val row = rows.get(h)
     pure val renewable = row.live and row.expiresAt > t
     pure val renewedRows = rows.set(h, { ...row, used: g.used, expiresAt: t + LEASE })
-    pure val s = storeSync(rows, h, g.used, 0, t)
+    // restoreGrant: a Sync with one block, as in Acquire.
+    pure val s = storeSync(rows, h, g.used, BLOCK, t)
     if (g.used == 0)
       { grant: g, rows: rows, enabled: o == Ok, admitted: false, fault: false }
     else if (renewable)
@@ -143,8 +144,8 @@ module connection_cap {
       match o {
         | Ok => { grant: { ...g, allocated: s.allocated, expiresAt: t + VALIDITY }, rows: s.rows,
                   enabled: true, admitted: false, fault: false }
-        | Fail => { grant: g, rows: rows, enabled: true, admitted: false, fault: true }
-        | Ambiguous => { grant: g, rows: s.rows, enabled: true, admitted: false, fault: true }
+        | Fail => { grant: syncFailed(g), rows: rows, enabled: true, admitted: false, fault: true }
+        | Ambiguous => { grant: syncFailed(g), rows: s.rows, enabled: true, admitted: false, fault: true }
       }
     else
       // The row is gone or expired: Renew returns no row and the loop does nothing.
@@ -253,12 +254,12 @@ module connection_cap {
     })
 }
 
-// The Go code as it is.
-module connection_cap_current {
+// The Go code before the two fixes.
+module connection_cap_before {
   import connection_cap(RENEW_RESYNCS = false, SYNC_ERROR_DROPS_HEADROOM = false).*
 }
 
-// The Go code with the two proposed changes.
-module connection_cap_fixed {
+// The Go code as it is.
+module connection_cap_current {
   import connection_cap(RENEW_RESYNCS = true, SYNC_ERROR_DROPS_HEADROOM = true).*
 }

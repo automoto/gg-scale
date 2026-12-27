@@ -213,7 +213,7 @@ func TestPartyMutationsRequireVersionAndLeader(t *testing.T) {
 		return
 	}
 	before := p.RosterVersion
-	p, err = store.Heartbeat(ctx, projectID, p.ID, leader, p.Version)
+	p, err = store.Heartbeat(ctx, projectID, p.ID, leader)
 	if !assert.NoError(t, err) {
 		return
 	}
@@ -730,7 +730,7 @@ func TestPartyMemberRemovalAndCommitStayConsistent(t *testing.T) {
 				case "cancel":
 					_, err = store.Cancel(ctx, projectID, p.ID, leader, p.Version)
 				case "kick":
-					_, err = store.Remove(ctx, projectID, p.ID, leader, p.Version, friend, false)
+					_, err = store.Remove(ctx, projectID, p.ID, leader, friend, false)
 				case "disconnect":
 					err = store.Sweep(ctx)
 				}

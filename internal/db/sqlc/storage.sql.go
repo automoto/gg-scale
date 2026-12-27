@@ -153,16 +153,20 @@ func (q *Queries) ListEnforcedTenantStorage(ctx context.Context) ([]ListEnforced
 }
 
 const listStorageObjects = `-- name: ListStorageObjects :many
-SELECT id, key, octet_length(value::text)::bigint AS size_bytes, version, updated_at
-FROM storage_objects
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND project_id = $1
-  AND owner_user_id = $2
-  AND deleted_at IS NULL
-  AND key LIKE CAST($3 AS text) || '%' ESCAPE '\'
-  AND id > $4
-ORDER BY id ASC
-LIMIT $5
+SELECT page.id, page.key, octet_length(page.value::text)::bigint AS size_bytes, page.version, page.updated_at
+FROM (
+    SELECT o.id, o.key, o.value, o.version, o.updated_at
+    FROM storage_objects o
+    WHERE o.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND o.project_id = $1
+      AND o.owner_user_id = $2
+      AND o.deleted_at IS NULL
+      AND o.key LIKE CAST($3 AS text) || '%' ESCAPE '\'
+      AND o.id > $4
+    ORDER BY o.id ASC
+    LIMIT $5
+) page
+ORDER BY page.id ASC
 `
 
 type ListStorageObjectsParams struct {
@@ -181,6 +185,8 @@ type ListStorageObjectsRow struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
+// The inner query picks the page first: the size needs the whole value, so it
+// must not run for the rows after the page.
 func (q *Queries) ListStorageObjects(ctx context.Context, arg ListStorageObjectsParams) ([]ListStorageObjectsRow, error) {
 	rows, err := q.db.Query(ctx, listStorageObjects,
 		arg.ProjectID,
@@ -273,7 +279,7 @@ INSERT INTO storage_objects (
 )
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3, $4, 1, now()
+    $1, $2, $3, $4, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint, now()
 )
 ON CONFLICT (tenant_id, project_id, owner_user_id, key)
     WHERE deleted_at IS NULL
@@ -296,7 +302,9 @@ type PutStorageObjectRow struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
-// Upsert; bumps version. Caller may pass If-Match via expected_version param.
+// Upsert; bumps version. A new object starts at the time in microseconds, not
+// at 1, so a version from before a delete never matches the object that comes
+// after it. The value stays below 2^53, the limit of a JSON number.
 func (q *Queries) PutStorageObject(ctx context.Context, arg PutStorageObjectParams) (PutStorageObjectRow, error) {
 	row := q.db.QueryRow(ctx, putStorageObject,
 		arg.ProjectID,

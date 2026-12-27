@@ -1602,6 +1602,7 @@ components:
         session_id:
           examples:
             - gs_9f86d081884c7d659a2feaa0c55ad015
+          maxLength: 128
           type: string
         status:
           examples:
@@ -3403,6 +3404,7 @@ components:
             - "2026-01-02T15:04:05Z"
           type: string
         version:
+          description: "Changes on each write. Send it back in If-Match. Do not calculate with it: a new save does not start at 1."
           examples:
             - 7
           format: int64
@@ -3429,6 +3431,7 @@ components:
             - hp: 100
               level: 3
         version:
+          description: "Changes on each write. Send it back in If-Match. Do not calculate with it: a new save does not start at 1."
           examples:
             - 7
           format: int64
@@ -5397,7 +5400,7 @@ paths:
         - Parties
   /v1/parties/{id}:
     delete:
-      description: Leader only. A stale expected_version is 409.
+      description: Leader only. The server does not check expected_version.
       operationId: disbandParty
       parameters:
         - in: path
@@ -5500,7 +5503,7 @@ paths:
         - Parties
   /v1/parties/{id}/heartbeat:
     post:
-      description: Each member must call this within 30 seconds or the sweep removes the member. Returns the full party. A stale expected_version is 409.
+      description: Each member must call this within 30 seconds or the sweep removes the member. Returns the full party. The server does not check expected_version.
       operationId: heartbeatParty
       parameters:
         - in: path
@@ -5655,7 +5658,7 @@ paths:
         - Parties
   /v1/parties/{id}/members/me:
     delete:
-      description: A stale expected_version is 409.
+      description: The server does not check expected_version.
       operationId: leaveParty
       parameters:
         - in: path
@@ -5729,7 +5732,7 @@ paths:
         - Parties
   /v1/parties/{id}/members/{player_id}:
     delete:
-      description: Leader only. A stale expected_version is 409.
+      description: Leader only. The server does not check expected_version.
       operationId: kickPartyMember
       parameters:
         - in: path

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,8 @@ type heldRequestKey struct{}
 // first query that contains match, until the test opens the gate.
 type writeGate struct {
 	match    string
+	after    string // when set, match counts only after a query that contains it
+	passed   atomic.Bool
 	hold     sync.Once
 	release  sync.Once
 	reached  chan struct{}
@@ -66,8 +69,22 @@ func newQueryGate(match string) *writeGate {
 	return &writeGate{match: match, reached: make(chan struct{}), released: make(chan struct{})}
 }
 
+// newGuardGate stops the marked request at the start of the first transaction
+// after the query with the name after. That transaction has no lock yet.
+func newGuardGate(after string) *writeGate {
+	g := newQueryGate("name: LockLiveControlPanelSession")
+	g.after = after
+	return g
+}
+
 func (g *writeGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(heldRequestKey{}) == nil || !strings.Contains(data.SQL, g.match) {
+	if ctx.Value(heldRequestKey{}) == nil {
+		return ctx
+	}
+	if g.after != "" && strings.Contains(data.SQL, g.after) {
+		g.passed.Store(true)
+	}
+	if !strings.Contains(data.SQL, g.match) || (g.after != "" && !g.passed.Load()) {
 		return ctx
 	}
 	g.hold.Do(func() {

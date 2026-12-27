@@ -5,6 +5,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -141,7 +142,11 @@ func featureDefault(feature Feature) bool {
 
 // Authorizer wraps the Casbin enforcer and feature-grant checks.
 type Authorizer struct {
-	enforcer     *casbin.SyncedEnforcer
+	enforcer *casbin.SyncedEnforcer
+	// reloadMu lets one policy load run at a time. Two loads that overlap can
+	// end in the wrong order, and the older rows then win.
+	reloadMu     sync.Mutex
+	stopReload   func()
 	pool         *db.Pool
 	featureCache map[featureCacheKey]featureCacheEntry
 	featureTTL   time.Duration
@@ -191,13 +196,31 @@ func NewAuthorizerWithOptions(pool *db.Pool, opts Options) (*Authorizer, error) 
 	if err != nil {
 		return nil, err
 	}
-	e.StartAutoLoadPolicy(opts.PolicyReloadInterval)
-	return &Authorizer{
+	stop := make(chan struct{})
+	a := &Authorizer{
 		enforcer:     e,
+		stopReload:   sync.OnceFunc(func() { close(stop) }),
 		pool:         pool,
 		featureCache: make(map[featureCacheKey]featureCacheEntry),
 		featureTTL:   opts.FeatureGrantCacheTTL,
-	}, nil
+	}
+	go a.reloadEvery(opts.PolicyReloadInterval, stop)
+	return a, nil
+}
+
+func (a *Authorizer) reloadEvery(interval time.Duration, stop <-chan struct{}) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			if err := a.ReloadPolicy(); err != nil {
+				slog.Warn("rbac: timed policy reload", "err", err)
+			}
+		}
+	}
 }
 
 // NewMemoryAuthorizer builds an authorizer with the default policy in memory.
@@ -215,10 +238,10 @@ func NewMemoryAuthorizer() (*Authorizer, error) {
 
 // Close stops background policy reload.
 func (a *Authorizer) Close() {
-	if a == nil {
+	if a == nil || a.stopReload == nil {
 		return
 	}
-	a.enforcer.StopAutoLoadPolicy()
+	a.stopReload()
 }
 
 // PolicyRules returns the enforcer's p-rules as [subject, domain, object,
@@ -231,11 +254,15 @@ func (a *Authorizer) PolicyRules() ([][]string, error) {
 	return a.enforcer.GetPolicy()
 }
 
-// ReloadPolicy refreshes the in-memory enforcer from persistent policy.
+// ReloadPolicy refreshes the in-memory enforcer from persistent policy. It
+// reads the rows after an earlier load ended, so it always has the changes
+// that were committed before the call.
 func (a *Authorizer) ReloadPolicy() error {
 	if a == nil {
 		return nil
 	}
+	a.reloadMu.Lock()
+	defer a.reloadMu.Unlock()
 	if err := a.enforcer.LoadPolicy(); err != nil {
 		return fmt.Errorf("rbac: reload policy: %w", err)
 	}
@@ -303,6 +330,25 @@ func (a *Authorizer) CanPlayer(tenantID, playerID int64, obj, act string) (bool,
 // FeatureEnabled reports whether a feature is enabled for the tenant/project,
 // falling back to the feature's default when no feature_grants row exists.
 func (a *Authorizer) FeatureEnabled(ctx context.Context, tenantID, projectID int64, feature Feature) (bool, error) {
+	return a.featureEnabled(ctx, tenantID, projectID, feature, func(fn func(pgx.Tx) error) error {
+		return a.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(tenantID, 10)); err != nil {
+				return err
+			}
+			return fn(tx)
+		})
+	})
+}
+
+// FeatureEnabledTx is FeatureEnabled for a caller that already has a
+// transaction of the tenant. Such a caller must not take a second connection:
+// when enough of them wait for one, the pool is empty and nobody continues.
+func (a *Authorizer) FeatureEnabledTx(ctx context.Context, tx pgx.Tx, tenantID, projectID int64, feature Feature) (bool, error) {
+	return a.featureEnabled(ctx, tenantID, projectID, feature, func(fn func(pgx.Tx) error) error { return fn(tx) })
+}
+
+// featureEnabled runs its query with inTx when the answer is not in the cache.
+func (a *Authorizer) featureEnabled(ctx context.Context, tenantID, projectID int64, feature Feature, inTx func(func(pgx.Tx) error) error) (bool, error) {
 	if a == nil {
 		return featureDefault(feature), nil
 	}
@@ -326,10 +372,7 @@ func (a *Authorizer) FeatureEnabled(ctx context.Context, tenantID, projectID int
 	a.featureMu.Unlock()
 
 	var enabled bool
-	err := a.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(tenantID, 10)); err != nil {
-			return err
-		}
+	err := inTx(func(tx pgx.Tx) error {
 		const query = `
 SELECT enabled
 FROM feature_grants

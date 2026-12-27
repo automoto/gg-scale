@@ -268,7 +268,7 @@ func TestControlPanelSignIn_control_should_end_other_sessions_when_two_factor_st
 func TestControlPanelTwoFactorSetup_should_stay_off_when_the_password_is_reset_before_the_confirm_write(t *testing.T) {
 	// Arrange: the attacker has the old password and a session.
 	const email = "confirm-after-reset@example.com"
-	gate := newQueryGate("name: ConfirmControlPanelTOTP")
+	gate := newGuardGate("name: GetControlPanelTOTP")
 	srv, raw, cipher := startGatedControlPanel(t, gate)
 	userID := createVerifiedUser(t, raw, email)
 	attacker := signedInBrowser(t, srv.URL, email)

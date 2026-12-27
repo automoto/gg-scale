@@ -154,9 +154,6 @@ func admitUntilRefused(t *testing.T, holder *LeasedConnectionCap, caps CapLimits
 }
 
 func TestLeasedConnectionCap_region_stays_under_the_ceiling_when_a_sync_response_is_lost(t *testing.T) {
-	t.Skip("known gap: a Sync that commits in the store and returns an error leaves the local " +
-		"allocation above the store row. See specs/quint/README.md.")
-
 	caps := CapLimits{Sustained: 200, Ceiling: 200}
 	tests := []struct {
 		name string
@@ -211,10 +208,6 @@ func TestLeasedConnectionCap_region_stays_under_the_ceiling_when_a_sync_response
 }
 
 func TestLeasedConnectionCap_renewal_restores_a_grant_that_expired_in_the_store(t *testing.T) {
-	t.Skip("known gap: Renew skips a row that expired, and the renew loop does not Sync it again, " +
-		"so other holders get the capacity that this holder still uses. " +
-		"See specs/quint/README.md.")
-
 	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
 	store := newRegionGrantStore(&now)
 	a := newRegionHolder(t, store, "app-a/boot-1", &now)

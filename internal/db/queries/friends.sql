@@ -2,6 +2,14 @@
 -- and no RLS, so these run in either a tenant Pool.Q or a BootstrapQ
 -- transaction. Account ids are UUIDs.
 
+-- name: LockFriendPair :exec
+-- One lock for the two accounts, the same from both sides, until the
+-- transaction ends. The table has no row for a pair with no edge, so a row lock
+-- cannot do this.
+SELECT pg_advisory_xact_lock(hashtextextended('friend_pair:'
+    || LEAST(sqlc.arg('a')::uuid, sqlc.arg('b')::uuid)::text
+    || GREATEST(sqlc.arg('a')::uuid, sqlc.arg('b')::uuid)::text, 0));
+
 -- name: RequestFriendByAccount :one
 -- One current row per directed pair. Re-requests after rejection update in
 -- place; pending/accepted are idempotent (WHERE filters them, DO UPDATE

@@ -431,114 +431,64 @@ func (q *Queries) LeaderboardHasEntries(ctx context.Context, leaderboardID int64
 	return has_entries, err
 }
 
-const leaderboardRangeByRank = `-- name: LeaderboardRangeByRank :many
-WITH ranked AS (
-    SELECT le.player_id, le.score, le.metadata, a.display_name,
-           RANK() OVER (
-             ORDER BY
-               CASE WHEN l.sort_order = 'asc' THEN le.score END ASC,
-               CASE WHEN l.sort_order <> 'asc' THEN le.score END DESC,
-               le.player_id ASC
-           ) AS r
-    FROM leaderboard_entries le
-    JOIN leaderboards l ON l.id = le.leaderboard_id AND l.deleted_at IS NULL
-    LEFT JOIN project_players pp ON pp.id = le.player_id AND pp.deleted_at IS NULL
-    LEFT JOIN player_accounts a ON a.id = pp.player_account_id
-    WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
-      AND le.leaderboard_id = $3
-      AND le.period = $4
-      AND l.tenant_id = le.tenant_id
-      AND l.project_id = $5
-)
-SELECT player_id, score, metadata, display_name, r::bigint AS rank
-FROM ranked
-WHERE r BETWEEN $1::bigint AND $2::bigint
-ORDER BY r
-`
-
-type LeaderboardRangeByRankParams struct {
-	RankLow       int64
-	RankHigh      int64
-	LeaderboardID int64
-	Period        int32
-	ProjectID     int64
-}
-
-type LeaderboardRangeByRankRow struct {
-	PlayerID    int64
-	Score       int64
-	Metadata    []byte
-	DisplayName *string
-	Rank        int64
-}
-
-func (q *Queries) LeaderboardRangeByRank(ctx context.Context, arg LeaderboardRangeByRankParams) ([]LeaderboardRangeByRankRow, error) {
-	rows, err := q.db.Query(ctx, leaderboardRangeByRank,
-		arg.RankLow,
-		arg.RankHigh,
-		arg.LeaderboardID,
-		arg.Period,
-		arg.ProjectID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LeaderboardRangeByRankRow
-	for rows.Next() {
-		var i LeaderboardRangeByRankRow
-		if err := rows.Scan(
-			&i.PlayerID,
-			&i.Score,
-			&i.Metadata,
-			&i.DisplayName,
-			&i.Rank,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const leaderboardUserRank = `-- name: LeaderboardUserRank :one
-WITH ranked AS (
-    SELECT le.player_id,
-           RANK() OVER (
-             ORDER BY
-               CASE WHEN l.sort_order = 'asc' THEN le.score END ASC,
-               CASE WHEN l.sort_order <> 'asc' THEN le.score END DESC,
-               le.player_id ASC
-           ) AS r
+WITH board AS (
+    SELECT l.id, l.sort_order
+    FROM leaderboards l
+    WHERE l.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND l.id = $1
+      AND l.project_id = $3
+      AND l.deleted_at IS NULL
+), me AS (
+    SELECT le.score, le.player_id
     FROM leaderboard_entries le
-    JOIN leaderboards l ON l.id = le.leaderboard_id AND l.deleted_at IS NULL
+    JOIN board ON board.id = le.leaderboard_id
     WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
-      AND le.leaderboard_id = $2
-      AND le.period = $3
-      AND l.tenant_id = le.tenant_id
-      AND l.project_id = $4
+      AND le.period = $2
+      AND le.player_id = $4
 )
-SELECT r::bigint AS rank
-FROM ranked
-WHERE player_id = $1
+SELECT (1 + (
+    SELECT count(*)
+    FROM leaderboard_entries le
+    WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND le.leaderboard_id = $1
+      AND le.period = $2
+      AND (SELECT board.sort_order FROM board) = 'asc'
+      AND le.score < me.score
+) + (
+    SELECT count(*)
+    FROM leaderboard_entries le
+    WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND le.leaderboard_id = $1
+      AND le.period = $2
+      AND (SELECT board.sort_order FROM board) <> 'asc'
+      AND le.score > me.score
+) + (
+    SELECT count(*)
+    FROM leaderboard_entries le
+    WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND le.leaderboard_id = $1
+      AND le.period = $2
+      AND le.score = me.score
+      AND le.player_id < me.player_id
+))::bigint AS rank
+FROM me
 `
 
 type LeaderboardUserRankParams struct {
-	PlayerID      int64
 	LeaderboardID int64
 	Period        int32
 	ProjectID     int64
+	PlayerID      int64
 }
 
+// 1-based. Counts the entries before the player's one in the order of TopN.
 func (q *Queries) LeaderboardUserRank(ctx context.Context, arg LeaderboardUserRankParams) (int64, error) {
 	row := q.db.QueryRow(ctx, leaderboardUserRank,
-		arg.PlayerID,
 		arg.LeaderboardID,
 		arg.Period,
 		arg.ProjectID,
+		arg.PlayerID,
 	)
 	var rank int64
 	err := row.Scan(&rank)
@@ -654,6 +604,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND reset_schedule <> 'none'
   AND next_reset_at IS NOT NULL
   AND next_reset_at <= $1::timestamptz
+ORDER BY id
 FOR UPDATE
 `
 
@@ -884,9 +835,11 @@ ON CONFLICT (leaderboard_id, player_id, period) DO UPDATE SET
         -- out; wrapping COALESCE around either bound would instead feed the
         -- accumulated score back in and cancel the other bound.
         WHEN $6::text = 'incr' THEN GREATEST(
-            $7::bigint,
+            CASE WHEN $7::bigint IS NOT NULL
+                 THEN LEAST($7::bigint, leaderboard_entries.score) END,
             LEAST(
-                $8::bigint,
+                CASE WHEN $8::bigint IS NOT NULL
+                     THEN GREATEST($8::bigint, leaderboard_entries.score) END,
                 leaderboard_entries.score + EXCLUDED.score
             )
         )
@@ -922,7 +875,8 @@ type SubmitScoreParams struct {
 // replaces, 'incr' adds. clamp_min/clamp_max bound the ACCUMULATED 'incr'
 // total (the request-level bounds check only sees the delta, so without this
 // a client could stack in-bounds deltas past score_max); callers pass NULL to
-// leave the total unclamped. Metadata follows the standing score on 'best'
+// leave the total unclamped. A total that is already outside a bound (a game
+// server is not bounded) stays: the clamp never moves it back. Metadata follows the standing score on 'best'
 // (a worse run must not overwrite the record run's metadata) and the latest
 // submission otherwise. Zero rows means the attempt cap blocked the write —
 // the arbiter matched but the DO UPDATE WHERE refused it.
@@ -946,27 +900,48 @@ func (q *Queries) SubmitScore(ctx context.Context, arg SubmitScoreParams) (int64
 }
 
 const topN = `-- name: TopN :many
-SELECT le.player_id, le.score, le.metadata, a.display_name
-FROM leaderboard_entries le
-JOIN leaderboards l ON l.id = le.leaderboard_id AND l.deleted_at IS NULL
-LEFT JOIN project_players pp ON pp.id = le.player_id AND pp.deleted_at IS NULL
+WITH board AS (
+    SELECT l.id, l.sort_order
+    FROM leaderboards l
+    WHERE l.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND l.id = $1
+      AND l.project_id = $2
+      AND l.deleted_at IS NULL
+), page AS (
+    (SELECT le.player_id, le.score, le.metadata
+     FROM leaderboard_entries le
+     WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+       AND le.leaderboard_id = $1
+       AND le.period = $3
+       AND (SELECT board.sort_order FROM board) = 'asc'
+     ORDER BY le.score ASC, le.player_id ASC
+     LIMIT $5 OFFSET $4)
+    UNION ALL
+    (SELECT le.player_id, le.score, le.metadata
+     FROM leaderboard_entries le
+     WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+       AND le.leaderboard_id = $1
+       AND le.period = $3
+       AND (SELECT board.sort_order FROM board) <> 'asc'
+     ORDER BY le.score DESC, le.player_id ASC
+     LIMIT $5 OFFSET $4)
+)
+SELECT page.player_id, page.score, page.metadata, a.display_name
+FROM page
+CROSS JOIN board
+LEFT JOIN project_players pp ON pp.id = page.player_id AND pp.deleted_at IS NULL
 LEFT JOIN player_accounts a ON a.id = pp.player_account_id
-WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND le.leaderboard_id = $1
-  AND le.period = $2
-  AND l.tenant_id = le.tenant_id
-  AND l.project_id = $3
 ORDER BY
-  CASE WHEN l.sort_order = 'asc' THEN le.score END ASC,
-  CASE WHEN l.sort_order <> 'asc' THEN le.score END DESC,
-  le.player_id ASC
-LIMIT $4
+  CASE WHEN board.sort_order = 'asc' THEN page.score END ASC,
+  CASE WHEN board.sort_order <> 'asc' THEN page.score END DESC,
+  page.player_id ASC
 `
 
 type TopNParams struct {
 	LeaderboardID int64
-	Period        int32
 	ProjectID     int64
+	Period        int32
+	RowOffset     int32
 	RowLimit      int32
 }
 
@@ -977,13 +952,17 @@ type TopNRow struct {
 	DisplayName *string
 }
 
+// One page of the board, best score first. Each sort order has its own branch,
+// because a sort on a CASE cannot use the index on score. Postgres runs only
+// the branch of the board's order.
 // display_name rides along from the entry's linked global account (NULL for
 // anonymous players); joining pp/a cannot fan out because pp.id is unique.
 func (q *Queries) TopN(ctx context.Context, arg TopNParams) ([]TopNRow, error) {
 	rows, err := q.db.Query(ctx, topN,
 		arg.LeaderboardID,
-		arg.Period,
 		arg.ProjectID,
+		arg.Period,
+		arg.RowOffset,
 		arg.RowLimit,
 	)
 	if err != nil {

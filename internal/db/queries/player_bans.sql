@@ -46,6 +46,17 @@ LIMIT 1;
 -- foreign-key lock of a row that points at the account.
 SELECT id FROM player_accounts WHERE id = sqlc.arg(id) FOR NO KEY UPDATE;
 
+-- name: LockPlayerAccountByEmail :exec
+-- The same lock for the account of an address, when there is one. A request
+-- that writes the account and the player takes the account first, as a ban
+-- does.
+SELECT id FROM player_accounts WHERE email = sqlc.arg(email) FOR NO KEY UPDATE;
+
+-- name: LockPlayerForBan :exec
+-- The player row, after the accounts of the player: the order of an email
+-- change. With this lock the player keeps its link and its address.
+SELECT id FROM project_players WHERE id = sqlc.arg(id) FOR NO KEY UPDATE;
+
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: BumpPlayerSessionEpoch :exec
 -- Single player (project disable path).

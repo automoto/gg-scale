@@ -173,6 +173,11 @@ func (h *Handler) togglePlayerAccountDisabled(w http.ResponseWriter, r *http.Req
 			if err := q.RevokeAllPlayerAccountSessions(r.Context(), pgID); err != nil {
 				return err
 			}
+			// After an enable, a device that was trusted before needs the code
+			// again.
+			if err := q.DeletePlayerAccountTrustedDevicesForAccount(r.Context(), pgID); err != nil {
+				return err
+			}
 		} else if err := q.SetPlayerAccountEnabled(r.Context(), pgID); err != nil {
 			return err
 		}

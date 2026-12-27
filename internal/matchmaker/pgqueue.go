@@ -593,11 +593,15 @@ func (q *PGQueue) ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl t
 			CreatedAt:         r.CreatedAt.Time,
 		})
 	}
-	tickets, err = q.cancelBlocked(db.WithTenant(ctx, bucket.TenantID), tickets)
+	claim := &Claim{ID: claimUUID.String(), Tickets: tickets}
+	claim.Tickets, err = q.cancelBlocked(db.WithTenant(ctx, bucket.TenantID), tickets)
 	if err != nil {
-		return nil, err
+		// No player did anything wrong, so the claim costs no attempt.
+		settleCtx, cancel := settleContext(ctx)
+		defer cancel()
+		return nil, errors.Join(err, q.ReturnUnmatched(settleCtx, claim))
 	}
-	return &Claim{ID: claimUUID.String(), Tickets: tickets}, nil
+	return claim, nil
 }
 
 // cancelBlocked cancels the entries of players who may not play any more, for

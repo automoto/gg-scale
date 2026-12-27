@@ -45,6 +45,9 @@ type Relay interface {
 }
 
 type relayEnvelope struct {
+	// Origin is the hub that sent the message and that already gave it to its
+	// own sockets.
+	Origin    string  `json:"o,omitempty"`
 	TenantID  int64   `json:"t"`
 	PlayerIDs []int64 `json:"p"`
 	// All sends the message to every socket on every host.
@@ -64,35 +67,42 @@ func (h *Hub) Push(ctx context.Context, tenantID, playerID int64, msg Message) e
 	return h.PushMany(ctx, tenantID, []int64{playerID}, msg)
 }
 
-// PushMany queues msg for each player's socket on this host, and relays it
-// for the other players in as few NOTIFYs as the size limit allows. A nil
-// error means queued or relayed, not delivered. Callers that must know about
+// PushMany queues msg for each player's socket on this host, and relays it in
+// as few NOTIFYs as the size limit allows. The relay has all players: a player
+// who moved to another host can still have the old socket here. A nil error
+// means queued or relayed, not delivered. Callers that must know about
 // delivery use Send.
 func (h *Hub) PushMany(ctx context.Context, tenantID int64, playerIDs []int64, msg Message) error {
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	var remote []int64
-	for _, id := range slices.Compact(slices.Sorted(slices.Values(playerIDs))) {
+	ids := slices.Compact(slices.Sorted(slices.Values(playerIDs)))
+	allHere := true
+	for _, id := range ids {
 		if _, ok := h.writer(tenantID, id); !ok {
-			remote = append(remote, id)
+			allHere = false
 			continue
 		}
 		// The queue goroutine must outlive the request of the sender.
 		h.enqueueRelayed(context.WithoutCancel(ctx), connKey{tenantID, id}, data)
 	}
-	if len(remote) == 0 {
-		return nil
-	}
 	if h.relay == nil {
+		if allHere {
+			return nil
+		}
 		return ErrNotConnected
 	}
-	return h.relayTo(ctx, tenantID, remote, msg)
+	err = h.relayTo(ctx, tenantID, ids, msg)
+	if err != nil && allHere {
+		slog.DebugContext(ctx, "realtime relay: message went only to the sockets on this host", "err", err)
+		return nil
+	}
+	return err
 }
 
 func (h *Hub) relayTo(ctx context.Context, tenantID int64, playerIDs []int64, msg Message) error {
-	empty, err := json.Marshal(relayEnvelope{TenantID: tenantID, Message: msg})
+	empty, err := json.Marshal(relayEnvelope{Origin: h.id, TenantID: tenantID, Message: msg})
 	if err != nil {
 		return err
 	}
@@ -101,7 +111,7 @@ func (h *Hub) relayTo(ctx context.Context, tenantID int64, playerIDs []int64, ms
 		return ErrRelayTooLarge
 	}
 	for chunk := range slices.Chunk(playerIDs, perNotify) {
-		raw, err := json.Marshal(relayEnvelope{TenantID: tenantID, PlayerIDs: chunk, Message: msg})
+		raw, err := json.Marshal(relayEnvelope{Origin: h.id, TenantID: tenantID, PlayerIDs: chunk, Message: msg})
 		if err != nil {
 			return err
 		}
@@ -180,6 +190,9 @@ func (h *Hub) deliverRelayed(ctx context.Context, payload string) {
 	var env relayEnvelope
 	if err := json.Unmarshal([]byte(payload), &env); err != nil {
 		slog.WarnContext(ctx, "realtime relay: malformed payload", "err", err)
+		return
+	}
+	if env.Origin == h.id {
 		return
 	}
 	data, err := json.Marshal(env.Message)

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/automoto/gg-scale/internal/auditlog"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/projectadmin"
@@ -72,9 +74,12 @@ func (h *Handler) listAPIKeys(ctx context.Context, tenantID int64) ([]APIKeyView
 				t := row.RevokedAt.Time
 				key.RevokedAt = &t
 			}
-			key.FleetGrantable = h.scopeGrantable(ctx, tenantID, row.ProjectID, tenant.ScopeFleet)
-			key.RelayGrantable = h.scopeGrantable(ctx, tenantID, row.ProjectID, tenant.ScopeP2PRelay)
-			key.MatchmakerGrantable = h.scopeGrantable(ctx, tenantID, row.ProjectID, tenant.ScopeMatchmaker)
+			grantable := func(scope string) bool {
+				return projectadmin.ScopeGrantableTx(ctx, tx, h.rbac, h.keySwitches(), tenantID, row.ProjectID, scope)
+			}
+			key.FleetGrantable = grantable(tenant.ScopeFleet)
+			key.RelayGrantable = grantable(tenant.ScopeP2PRelay)
+			key.MatchmakerGrantable = grantable(tenant.ScopeMatchmaker)
 			out = append(out, key)
 		}
 		return nil
@@ -153,7 +158,7 @@ func (h *Handler) listProjects(ctx context.Context, tenantID int64) ([]ProjectOp
 	return out, err
 }
 
-func (h *Handler) createProject(ctx context.Context, tenantID int64, name string) (ProjectOption, error) {
+func (h *Handler) createProject(ctx context.Context, actorID, tenantID int64, name string) (ProjectOption, error) {
 	if tenantID <= 0 {
 		return ProjectOption{}, errInvalidTenant
 	}
@@ -183,7 +188,8 @@ func (h *Handler) createProject(ctx context.Context, tenantID int64, name string
 		if row.CreatedAt.Valid {
 			out.CreatedAt = row.CreatedAt.Time
 		}
-		return nil
+		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.project.create", strconv.FormatInt(row.ID, 10),
+			map[string]any{"tenant_id": tenantID, "name": row.Name})
 	})
 	if err != nil {
 		var qe *quota.ErrQuotaExceeded

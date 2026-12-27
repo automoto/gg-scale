@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -92,9 +93,14 @@ func SweepDuePlayerDeletes(ctx context.Context, pool *db.Pool, grace time.Durati
 
 	cutoff := pgtype.Timestamptz{Time: now.Add(-grace), Valid: true}
 	var purged, failed int64
+	// A random order and a part of the time for each tenant: one slow tenant
+	// must not use the whole run each time.
+	rand.Shuffle(len(tenantIDs), func(i, j int) { tenantIDs[i], tenantIDs[j] = tenantIDs[j], tenantIDs[i] }) //nolint:gosec // G404: the order is no secret
 	for _, tenantID := range tenantIDs {
-		tctx := db.WithTenant(ctx, tenantID)
-		n, err := purgeDuePlayersForTenant(tctx, pool, cutoff)
+		if ctx.Err() != nil {
+			break // The next run continues.
+		}
+		n, err := purgeWithTimeShare(db.WithTenant(ctx, tenantID), pool, cutoff)
 		if err != nil {
 			slog.WarnContext(ctx, "player delete purge: tenant failed", "err", err, "tenant_id", tenantID)
 			failed++
@@ -109,6 +115,17 @@ func SweepDuePlayerDeletes(ctx context.Context, pool *db.Pool, grace time.Durati
 		return fmt.Errorf("player delete purge: %d tenant(s) failed", failed)
 	}
 	return nil
+}
+
+// purgeWithTimeShare gives one tenant at most a quarter of the time that is
+// left. The next run continues with the players that are still due.
+func purgeWithTimeShare(ctx context.Context, pool *db.Pool, cutoff pgtype.Timestamptz) (int64, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/4)
+		defer cancel()
+	}
+	return purgeDuePlayersForTenant(ctx, pool, cutoff)
 }
 
 func purgeDuePlayersForTenant(ctx context.Context, pool *db.Pool, cutoff pgtype.Timestamptz) (int64, error) {
@@ -151,9 +168,10 @@ func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz) (i
 		if !p.DeletedAt.Valid {
 			slotsHeld++
 		}
+		// No external ID: a game can use an email address for it, and this
+		// row stays after the player.
 		payload := map[string]any{
 			"project_id":          p.ProjectID,
-			"external_id":         p.ExternalID,
 			"delete_requested_at": p.DeleteRequestedAt.Time,
 		}
 		if err := auditlog.WriteService(ctx, tx, "player_delete_purge", "player.purge",
@@ -164,6 +182,9 @@ func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz) (i
 	// Signals carry no player FKs and survive the row cascade when the
 	// session's host is someone else — remove them explicitly.
 	if err := q.DeletePlayerGameSessionSignals(ctx, ids); err != nil {
+		return 0, err
+	}
+	if err := q.DeleteInvitationsOfPlayers(ctx, ids); err != nil {
 		return 0, err
 	}
 	// The cascade removes the players' storage objects, so take their live

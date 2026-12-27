@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/automoto/gg-scale/internal/auditlog"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/sso"
 	"github.com/automoto/gg-scale/internal/verifycode"
@@ -153,7 +155,11 @@ func (h *Handler) acceptInvite(ctx context.Context, in acceptInviteInput) (accep
 		if n == 0 {
 			return errInviteNotFound
 		}
-		return nil
+		payload := map[string]any{"role": row.Role, "invited_by_user_id": row.InvitedByUserID}
+		if row.TenantID != nil {
+			payload["tenant_id"] = *row.TenantID
+		}
+		return auditlog.WritePlatform(ctx, tx, out.UserID, "control_panel.invite.accept", strconv.FormatInt(row.ID, 10), payload)
 	})
 	if err != nil {
 		return out, err
@@ -185,8 +191,8 @@ func (h *Handler) resolveInviteUser(ctx context.Context, q *sqlcgen.Queries, row
 		return acceptInviteResult{}, errInvalidCredentials
 	}
 	if row.Role == roleInvitePlatformAdmin && !user.IsPlatformAdmin {
-		if err := q.PromoteControlPanelUserToPlatformAdmin(ctx, user.ID); err != nil {
-			return acceptInviteResult{}, fmt.Errorf("invite promote: %w", err)
+		if err := promoteInvitedUser(ctx, q, user.ID); err != nil {
+			return acceptInviteResult{}, err
 		}
 	}
 	return acceptInviteResult{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch}, nil
@@ -201,11 +207,22 @@ func (h *Handler) resolveInviteUserSSO(ctx context.Context, tx pgx.Tx, row sqlcg
 		return acceptInviteResult{}, err
 	}
 	if platformAdmin && !user.IsPlatformAdmin {
-		if err := sqlcgen.New(tx).PromoteControlPanelUserToPlatformAdmin(ctx, user.ID); err != nil {
-			return acceptInviteResult{}, fmt.Errorf("invite promote: %w", err)
+		if err := promoteInvitedUser(ctx, sqlcgen.New(tx), user.ID); err != nil {
+			return acceptInviteResult{}, err
 		}
 	}
 	return acceptInviteResult{UserID: user.ID, Email: user.Email, IsNewUser: user.IsNew, SessionEpoch: user.SessionEpoch}, nil
+}
+
+func promoteInvitedUser(ctx context.Context, q *sqlcgen.Queries, userID int64) error {
+	n, err := q.PromoteControlPanelUserToPlatformAdmin(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("invite promote: %w", err)
+	}
+	if n == 0 {
+		return errInviteForDisabledAccount
+	}
+	return nil
 }
 
 // createInviteUser provisions a verified control_panel_user for a first-time

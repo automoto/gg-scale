@@ -192,21 +192,25 @@ func (t *InviteThrottle) buckets(ctx context.Context, a InviteAttempt) []inviteB
 //
 // Tokens are debited before the invite is created; Refund undoes the debit when
 // the create fails so a duplicate/transient error doesn't burn a real invite's
-// quota.
+// quota. A refused Check gives back the tokens of the earlier buckets, so an
+// invite that was not sent does not block the address for other inviters.
 func (t *InviteThrottle) Check(ctx context.Context, a InviteAttempt) (Decision, error) {
 	if t == nil || t.lim == nil {
 		return Decision{Allowed: true}, nil
 	}
-	for _, b := range t.buckets(ctx, a) {
+	buckets := t.buckets(ctx, a)
+	for i, b := range buckets {
 		if b.burst <= 0 {
 			continue // a zero-burst limit is "unlimited" for this bucket
 		}
 		decision, err := t.lim.Allow(ctx, b.key, b.ratePerSec, b.burst)
 		if err != nil {
+			t.refund(ctx, buckets[:i])
 			return Decision{}, err
 		}
 		if !decision.Allowed {
 			t.throttled.WithLabelValues(b.scope).Inc()
+			t.refund(ctx, buckets[:i])
 			return decision, nil
 		}
 	}
@@ -222,11 +226,15 @@ func (t *InviteThrottle) Refund(ctx context.Context, a InviteAttempt) {
 	if t == nil || t.lim == nil {
 		return
 	}
+	t.refund(ctx, t.buckets(ctx, a))
+}
+
+func (t *InviteThrottle) refund(ctx context.Context, buckets []inviteBucket) {
 	refunder, ok := t.lim.(Refunder)
 	if !ok {
 		return
 	}
-	for _, b := range t.buckets(ctx, a) {
+	for _, b := range buckets {
 		if b.burst <= 0 {
 			continue
 		}

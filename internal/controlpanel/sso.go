@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/sso"
@@ -490,7 +491,7 @@ func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pe
 		return
 	}
 	notice := noticeLinked
-	err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+	err := h.pool.BootstrapQ(withLiveSession(r.Context(), session), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		holder, qerr := q.GetControlPanelUserByConnection(r.Context(), sqlcgen.GetControlPanelUserByConnectionParams{
 			Provider: id.Provider, Subject: id.Subject,
@@ -527,6 +528,10 @@ func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pe
 		return auditlog.WritePlatform(r.Context(), tx, session.User.ID, "control_panel.sso_link", session.User.Email,
 			map[string]string{"provider": id.Provider})
 	})
+	if errors.Is(err, db.ErrAccessEnded) {
+		redirectWithNotice(w, r, pathControlPanelLogin, noticeLinkSession, nil)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "control panel sso link", "err", err)
 		notice = noticeFailed

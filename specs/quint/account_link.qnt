@@ -127,6 +127,12 @@
 // Before the fix of the ban, the query and the bump read the link only, and
 // the ban took no lock.
 //
+// The verify in the code as built also locks an account row that exists
+// before it checks the code (LockPlayerAccountByEmail), so that it takes the
+// account and then the player, as the ban does. The model has no such step:
+// its verify locks the account in the claim. So the model has more orders
+// than the code, and a property that holds in the model holds for the code.
+//
 // The bump of the ban is one step in the model. It waits until no player row
 // of its set is locked, and then takes its set from the committed rows.
 // Postgres takes the set from the snapshot of the statement and checks a

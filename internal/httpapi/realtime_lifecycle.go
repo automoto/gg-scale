@@ -2,9 +2,9 @@ package httpapi
 
 // Lifecycle sweeping for live WebSockets. The per-connection heartbeat check
 // is pure in-memory (an idle socket never touches Postgres); a single
-// per-process sweeper batches the
-// database work into one small query per tenant with open sockets per
-// interval, O(tenants) rather than O(sockets). Definitive answers (revoked
+// per-process sweeper sends the queries of
+// many tenants to the database in one round trip, so the time of a pass does
+// not grow with each tenant. Definitive answers (revoked
 // API key, revoked epoch, disabled/missing tenant, deleted player) mark the connection stale
 // and the next heartbeat closes it. Infrastructure errors do NOT fail open
 // indefinitely: they stop advancing the connection's last-verified stamp, and
@@ -14,14 +14,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/db"
-	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/playerauth"
 	"github.com/automoto/gg-scale/internal/tenant"
@@ -35,6 +36,9 @@ var (
 // wsGraceIntervals bounds how many sweep intervals a connection may go
 // without a successful lifecycle verification before it is closed.
 const wsGraceIntervals = 4
+
+// sweepTenantsPerBatch is how many tenants one round trip checks.
+const sweepTenantsPerBatch = 100
 
 // wsConnState is one live connection's lifecycle view. The sweeper writes,
 // the connection's heartbeat reads; both sides stay lock-free via the
@@ -159,8 +163,8 @@ func (l *wsLifecycle) run() {
 		}
 		l.mu.Unlock()
 
-		for tenantID, conns := range byTenant {
-			l.sweepTenant(tenantID, conns)
+		for tenants := range slices.Chunk(slices.Collect(maps.Keys(byTenant)), sweepTenantsPerBatch) {
+			l.sweepTenants(tenants, byTenant)
 		}
 	}
 }
@@ -175,66 +179,77 @@ func distinctIDs(conns []*wsConnState, id func(*wsConnState) int64) []int64 {
 	return slices.Compact(ids)
 }
 
-// sweepTenant verifies one tenant's connections in a single transaction.
-// On an infrastructure error nothing is marked verified — the bounded grace
-// in check() closes the tenant's sockets if the state stays unverifiable.
-func (l *wsLifecycle) sweepTenant(tenantID int64, conns []*wsConnState) {
+// tenantState is what the database says about the connections of one tenant.
+type tenantState struct {
+	live   bool
+	epochs map[int64]int64
+	keys   []int64
+}
+
+// sweepTenants verifies the connections of some tenants in one transaction
+// and one round trip. Row security still limits each query to its own tenant.
+// On an infrastructure error nothing is marked verified: the bounded grace in
+// check() closes the sockets if the state stays unverifiable.
+func (l *wsLifecycle) sweepTenants(tenants []int64, byTenant map[int64][]*wsConnState) {
 	ctx, cancel := context.WithTimeout(context.Background(), l.interval)
 	defer cancel()
-	ctx = db.WithTenant(ctx, tenantID)
 
-	players := distinctIDs(conns, func(st *wsConnState) int64 { return st.playerID })
-	keys := distinctIDs(conns, func(st *wsConnState) int64 { return st.apiKeyID })
-
-	var (
-		tenantGone bool
-		disabled   bool
-		epochs     = make(map[int64]int32, len(players))
-		liveKeys   []int64
-	)
-	err := l.pool.Q(ctx, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
-		state, serr := q.GetTenantDisabledState(ctx, tenantID)
-		if errors.Is(serr, pgx.ErrNoRows) {
-			tenantGone = true
-			return nil
-		}
-		if serr != nil {
-			return serr
-		}
-		disabled = state.DisabledAt.Valid
-		rows, serr := q.ListPlayerSessionEpochs(ctx, players)
-		if serr != nil {
-			return serr
-		}
-		for _, row := range rows {
-			epochs[row.ID] = row.SessionEpoch
-		}
-		liveKeys, serr = q.ListLiveAPIKeyIDs(ctx, keys)
-		return serr
+	states := make(map[int64]*tenantState, len(tenants))
+	batch := &pgx.Batch{}
+	for _, tenantID := range tenants {
+		state := &tenantState{epochs: map[int64]int64{}}
+		states[tenantID] = state
+		queueTenantState(batch, tenantID, byTenant[tenantID], state)
+	}
+	err := l.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return tx.SendBatch(ctx, batch).Close()
 	})
 	if err != nil {
 		// Infrastructure failure: lastVerified stalls and the bounded grace
-		// closes the tenant's sockets if this persists. Already aggregated —
-		// one log line + counter per tenant per interval, never per socket —
-		// so a schema/permission regression is visible before the closes hit.
+		// closes the sockets if this persists. One log line and one count for
+		// the batch, never per socket, so a schema or permission regression
+		// is visible before the closes hit.
 		l.metrics.RealtimeSweepFailure()
 		slog.Warn("realtime: lifecycle sweep failed; sockets close after bounded grace if this persists",
-			"err", err, "tenant_id", tenantID, "connections", len(conns), "grace", l.grace())
+			"err", err, "tenants", len(tenants), "grace", l.grace())
 		return
 	}
 
 	now := time.Now()
-	for _, st := range conns {
-		if tenantGone || disabled {
-			st.markStale()
-			continue
+	for _, tenantID := range tenants {
+		state := states[tenantID]
+		for _, st := range byTenant[tenantID] {
+			epoch, ok := state.epochs[st.playerID]
+			if !state.live || !ok || epoch != st.claimEpoch || !slices.Contains(state.keys, st.apiKeyID) {
+				st.markStale()
+				continue
+			}
+			st.markVerified(now)
 		}
-		epoch, ok := epochs[st.playerID]
-		if !ok || int64(epoch) != st.claimEpoch || !slices.Contains(liveKeys, st.apiKeyID) {
-			st.markStale()
-			continue
-		}
-		st.markVerified(now)
 	}
+}
+
+// queueTenantState adds the queries of one tenant. A player or a key that is
+// missing from the result reads as revoked.
+func queueTenantState(batch *pgx.Batch, tenantID int64, conns []*wsConnState, state *tenantState) {
+	batch.Queue(`SELECT set_config('app.tenant_id', $1, true)`, strconv.FormatInt(tenantID, 10))
+	batch.Queue(`SELECT EXISTS (SELECT 1 FROM tenants WHERE id = $1 AND deleted_at IS NULL AND disabled_at IS NULL)`, tenantID).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&state.live) })
+	players := distinctIDs(conns, func(st *wsConnState) int64 { return st.playerID })
+	batch.Queue(`SELECT id, session_epoch FROM project_players WHERE tenant_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL`, tenantID, players).
+		Query(func(rows pgx.Rows) error {
+			var id, epoch int64
+			_, err := pgx.ForEachRow(rows, []any{&id, &epoch}, func() error {
+				state.epochs[id] = epoch
+				return nil
+			})
+			return err
+		})
+	keys := distinctIDs(conns, func(st *wsConnState) int64 { return st.apiKeyID })
+	batch.Queue(`SELECT id FROM api_keys WHERE tenant_id = $1 AND id = ANY($2::bigint[]) AND revoked_at IS NULL`, tenantID, keys).
+		Query(func(rows pgx.Rows) error {
+			var err error
+			state.keys, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+			return err
+		})
 }

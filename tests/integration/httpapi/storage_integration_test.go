@@ -7,10 +7,12 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -58,6 +60,16 @@ func storageRequestStatusWithContentType(method, target, apiKey, accessToken str
 		return storageHTTPResult{status: resp.StatusCode, err: readErr}
 	}
 	return storageHTTPResult{status: resp.StatusCode, body: string(raw), err: closeErr}
+}
+
+// savedVersion returns the version in the answer of a save.
+func savedVersion(t *testing.T, r storageHTTPResult) int64 {
+	t.Helper()
+	var out struct {
+		Version int64 `json:"version"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(r.body), &out), r.body)
+	return out.Version
 }
 
 func TestStoragePut_rejects_nonJSON_content_type(t *testing.T) {
@@ -139,6 +151,7 @@ func TestBranchFollowup_storage_failed_writes_roll_back_object_and_counter(t *te
 	created := storageRequestStatus(http.MethodPut, target, "storage-rollback", access, []byte(`{"v":1}`), "")
 	require.NoError(t, created.err)
 	require.Equal(t, http.StatusOK, created.status, created.body)
+	firstVersion := savedVersion(t, created)
 	baseline := assertTenantStorageUsageMatches(t, c, tenantID)
 
 	invalid := storageRequestStatus(http.MethodPut, target, "storage-rollback", access, []byte(`{"v":`), "")
@@ -178,7 +191,7 @@ func TestBranchFollowup_storage_failed_writes_roll_back_object_and_counter(t *te
 	assert.Equal(t, http.StatusInternalServerError, dbFailure.status, dbFailure.body)
 	assert.Equal(t, baseline, assertTenantStorageUsageMatches(t, c, tenantID))
 
-	conditional := storageRequestStatus(http.MethodPut, target, "storage-rollback", access, []byte(`{"v":4}`), "1")
+	conditional := storageRequestStatus(http.MethodPut, target, "storage-rollback", access, []byte(`{"v":4}`), strconv.FormatInt(firstVersion, 10))
 	require.NoError(t, conditional.err)
 	assert.Equal(t, http.StatusOK, conditional.status, conditional.body)
 	assertTenantStorageUsageMatches(t, c, tenantID)
@@ -188,7 +201,7 @@ func TestBranchFollowup_storage_failed_writes_roll_back_object_and_counter(t *te
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(), `
 		SELECT version, value::text FROM storage_objects
 		WHERE tenant_id = $1 AND key = 'save' AND deleted_at IS NULL`, tenantID).Scan(&version, &value))
-	assert.Equal(t, int64(2), version)
+	assert.Greater(t, version, firstVersion)
 	assert.JSONEq(t, `{"v":4}`, value)
 }
 

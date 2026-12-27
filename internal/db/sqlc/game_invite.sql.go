@@ -12,11 +12,19 @@ import (
 )
 
 const countPendingGameInviteForSessionPlayer = `-- name: CountPendingGameInviteForSessionPlayer :one
-SELECT count(*) FROM game_invite
-WHERE tenant_id    = current_setting('app.tenant_id', true)::bigint
-  AND session_id   = $1
-  AND to_player_id = $2
-  AND expires_at   > now()
+SELECT count(*) FROM game_invite gi
+WHERE gi.tenant_id    = current_setting('app.tenant_id', true)::bigint
+  AND gi.session_id   = $1
+  AND gi.to_player_id = $2
+  AND gi.expires_at   > now()
+  AND NOT EXISTS (
+      SELECT 1
+      FROM project_players a
+      JOIN project_players b ON b.id = gi.to_player_id
+      JOIN friend_edges f ON f.status = 'blocked'
+       AND ((f.from_account_id = a.player_account_id AND f.to_account_id = b.player_account_id)
+         OR (f.from_account_id = b.player_account_id AND f.to_account_id = a.player_account_id))
+      WHERE a.id = gi.from_player_id)
 `
 
 type CountPendingGameInviteForSessionPlayerParams struct {
@@ -25,7 +33,8 @@ type CountPendingGameInviteForSessionPlayerParams struct {
 }
 
 // Whether an unexpired invite exists for (session, recipient) in the caller's
-// tenant. Gates joining/resolving a private session by a non-member.
+// tenant. Gates joining/resolving a private session by a non-member. A block
+// after the invite ends its use.
 func (q *Queries) CountPendingGameInviteForSessionPlayer(ctx context.Context, arg CountPendingGameInviteForSessionPlayerParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countPendingGameInviteForSessionPlayer, arg.SessionID, arg.ToPlayerID)
 	var count int64
@@ -144,6 +153,14 @@ LEFT JOIN project_players u ON u.id = gi.from_player_id
 WHERE gi.tenant_id   = current_setting('app.tenant_id', true)::bigint
   AND gi.to_player_id  = $1
   AND gi.expires_at  > now()
+  AND NOT EXISTS (
+      SELECT 1
+      FROM project_players a
+      JOIN project_players b ON b.id = gi.to_player_id
+      JOIN friend_edges f ON f.status = 'blocked'
+       AND ((f.from_account_id = a.player_account_id AND f.to_account_id = b.player_account_id)
+         OR (f.from_account_id = b.player_account_id AND f.to_account_id = a.player_account_id))
+      WHERE a.id = gi.from_player_id)
 ORDER BY gi.id ASC
 `
 
@@ -158,7 +175,8 @@ type ListPendingGameInvitesRow struct {
 }
 
 // Returns unexpired invites for the target user, enriched with the sender's
-// email and optional xuid for display.
+// email and optional xuid for display. An invite between two players of whom
+// one blocked the other is left out.
 func (q *Queries) ListPendingGameInvites(ctx context.Context, toPlayerID int64) ([]ListPendingGameInvitesRow, error) {
 	rows, err := q.db.Query(ctx, listPendingGameInvites, toPlayerID)
 	if err != nil {

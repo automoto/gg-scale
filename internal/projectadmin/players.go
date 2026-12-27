@@ -202,6 +202,15 @@ func (i *PlayerInviter) Invite(ctx context.Context, tenantID, projectID int64, e
 	if _, err := webutil.ValidateEmail(email); err != nil {
 		return PlayerInvite{}, ErrInvalidPlayerEmail
 	}
+	// Before the limits: a caller must not use up the limits of a project of
+	// another tenant.
+	err := i.Pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
+		_, err := projectOfTenant(ctx, sqlcgen.New(tx), tenantID, projectID)
+		return err
+	})
+	if err != nil {
+		return PlayerInvite{}, err
+	}
 	inviterID := actor.authzUserID()
 	attempt := ratelimit.InviteAttempt{
 		InviterID: inviterID, TenantID: tenantID, ProjectID: projectID,
@@ -221,6 +230,15 @@ func (i *PlayerInviter) Invite(ctx context.Context, tenantID, projectID int64, e
 	i.Metrics.InviteSent(observability.InvitePlayer)
 	i.send(ctx, res, mail, projectID)
 	return res, nil
+}
+
+// projectOfTenant returns the project, or ErrProjectNotInTenant.
+func projectOfTenant(ctx context.Context, q *sqlcgen.Queries, tenantID, projectID int64) (sqlcgen.GetProjectTenantRow, error) {
+	proj, err := q.GetProjectTenant(ctx, projectID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && proj.TenantID != tenantID) {
+		return sqlcgen.GetProjectTenantRow{}, ErrProjectNotInTenant
+	}
+	return proj, err
 }
 
 // throttled returns the Retry-After seconds and true when the send is
@@ -263,15 +281,9 @@ func (i *PlayerInviter) create(ctx context.Context, tenantID, projectID int64, e
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(tenantID, 10)); err != nil {
 			return fmt.Errorf("set app.tenant_id: %w", err)
 		}
-		proj, err := q.GetProjectTenant(ctx, projectID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrProjectNotInTenant
-		}
+		proj, err := projectOfTenant(ctx, q, tenantID, projectID)
 		if err != nil {
 			return err
-		}
-		if proj.TenantID != tenantID {
-			return ErrProjectNotInTenant
 		}
 		if name := MailSafeName(proj.Name); name != "" {
 			mail.gameName = `"` + name + `" on GG Scale`
@@ -281,6 +293,11 @@ func (i *PlayerInviter) create(ctx context.Context, tenantID, projectID int64, e
 			return err
 		}
 		mail.inviterEmail = inviter.Email
+		if err := q.EndExpiredPlayerInvitation(ctx, sqlcgen.EndExpiredPlayerInvitationParams{
+			ProjectID: projectID, Email: email, Now: pgtype.Timestamptz{Time: at, Valid: true},
+		}); err != nil {
+			return err
+		}
 		if targetPlayer != nil {
 			if err := checkLinkTarget(ctx, q, tenantID, projectID, *targetPlayer, email); err != nil {
 				return err

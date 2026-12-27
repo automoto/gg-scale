@@ -185,6 +185,10 @@ type Config struct {
 	// single player so one misbehaving player can't drain the per-tenant
 	// budget. 0 disables. Default 4.
 	RealtimeMaxPerPlayer int64 `env:"REALTIME_MAX_PER_PLAYER" envDefault:"4"`
+	// RealtimeCapTimeout limits one database call of the per-tenant connection
+	// cap. A call needs about five round trips to the primary database. After
+	// an error, only a few emergency connections of the tenant are admitted.
+	RealtimeCapTimeout time.Duration `env:"REALTIME_CAP_TIMEOUT" envDefault:"2s"`
 
 	// MatchmakerRelaxAfter is how long the oldest member of a below-max
 	// group waits before the group commits at a smaller (still valid)

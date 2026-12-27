@@ -358,7 +358,8 @@ func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pe
 		h.renderAccountLogin(w, r, http.StatusForbidden, "", "Sign in, then start the link again.")
 		return
 	}
-	outcome, err := h.linkAccountConnection(r.Context(), toPgUUID(sess.AccountID), id)
+	// This GET writes, so it checks the session again with the write.
+	outcome, err := h.linkAccountConnection(withLiveAccountSession(r), toPgUUID(sess.AccountID), id)
 	switch {
 	case webutil.IsUniqueViolation(err):
 		redirectAccountHome(w, r, flashSSORetry)

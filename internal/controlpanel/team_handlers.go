@@ -168,8 +168,13 @@ func (h *Handler) revokeInviteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := sessionFromContext(r.Context())
-	if err := h.revokeInvite(r.Context(), session.User.ID, tenantID, inviteID); err != nil {
-		http.Error(w, "revoke failed", http.StatusInternalServerError)
+	err := h.revokeInvite(r.Context(), session.User.ID, tenantID, inviteID)
+	if errors.Is(err, errInviteNotFound) {
+		http.Error(w, "invite not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		webutil.InternalError(w, "invite revoke", err)
 		return
 	}
 	htmxRedirect(w, r, withFlash(tenantTeamPath(tenantID), flashInviteRevoked))

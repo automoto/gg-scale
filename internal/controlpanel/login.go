@@ -175,8 +175,10 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	session, ok := sessionFromContext(r.Context())
 	if ok {
-		_ = h.revokeSession(r.Context(), session.ID)
 		_ = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+			if err := sqlcgen.New(tx).RevokeControlPanelSession(r.Context(), session.ID); err != nil {
+				return err
+			}
 			return auditlog.WritePlatform(r.Context(), tx, session.User.ID, "control_panel.logout", session.User.Email, nil)
 		})
 	}

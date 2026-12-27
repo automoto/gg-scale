@@ -195,6 +195,17 @@ func friendRemoteAddrGet(d Deps) func(context.Context, *friendRemoteAddrInput) (
 			if !friends {
 				return errNotFriends
 			}
+			// A disabled player, also one who asked for deletion, shares nothing.
+			projectID, _ := playerauth.ProjectIDFromContext(ctx)
+			active, err := q.ResolvePlayersForAccountsInProject(ctx, sqlcgen.ResolvePlayersForAccountsInProjectParams{
+				ProjectID: projectID, AccountIds: []pgtype.UUID{targetAcc},
+			})
+			if err != nil {
+				return err
+			}
+			if len(active) == 0 {
+				return errTargetNoAccount
+			}
 			return nil
 		})
 		switch {

@@ -727,6 +727,28 @@ func (q *Queries) ListControlPanelUsersForPlatformAdmin(ctx context.Context, arg
 	return items, nil
 }
 
+const lockControlPanelMembership = `-- name: LockControlPanelMembership :one
+SELECT id
+FROM control_panel_memberships
+WHERE control_panel_user_id = $1
+  AND tenant_id = $2
+FOR SHARE
+`
+
+type LockControlPanelMembershipParams struct {
+	UserID   int64
+	TenantID int64
+}
+
+// Checks that the user is still in the team of the tenant, and stops a remove
+// until the transaction ends.
+func (q *Queries) LockControlPanelMembership(ctx context.Context, arg LockControlPanelMembershipParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockControlPanelMembership, arg.UserID, arg.TenantID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockControlPanelUserVerification = `-- name: LockControlPanelUserVerification :exec
 UPDATE control_panel_users
 SET email_verification_locked_until = $1::timestamptz
@@ -775,6 +797,33 @@ func (q *Queries) LockEnabledPlatformAdmins(ctx context.Context) ([]int64, error
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockLiveControlPanelSession = `-- name: LockLiveControlPanelSession :one
+SELECT u.id
+FROM control_panel_users u
+JOIN control_panel_sessions s ON s.control_panel_user_id = u.id
+WHERE s.id = $1
+  AND s.revoked_at IS NULL
+  AND u.disabled_at IS NULL
+  AND u.is_platform_admin = $2
+FOR NO KEY UPDATE OF u
+`
+
+type LockLiveControlPanelSessionParams struct {
+	SessionID       int64
+	IsPlatformAdmin bool
+}
+
+// Checks that the session and its user can still act, and holds the user row
+// until the transaction ends, so a disable waits for the write or stops it.
+// NO KEY UPDATE, not SHARE: two writes of one user that both change the row
+// would deadlock on a shared lock.
+func (q *Queries) LockLiveControlPanelSession(ctx context.Context, arg LockLiveControlPanelSessionParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockLiveControlPanelSession, arg.SessionID, arg.IsPlatformAdmin)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const markControlPanelUserVerified = `-- name: MarkControlPanelUserVerified :exec

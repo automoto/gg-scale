@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,4 +237,66 @@ func TestPostgresStore_ReleasePendingWithoutRef(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []any{true, nil, fleet.StatusShutdown, false, nil, fleet.StatusReady},
 		[]any{releasedPending, errPending, p.Status, releasedReady, errReady, r.Status})
+}
+
+// endingBackend ends the access of the caller while the server starts, and
+// while it stops.
+type endingBackend struct {
+	fakeBackend
+	ended atomic.Bool
+}
+
+func (b *endingBackend) Allocate(ctx context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+	b.ended.Store(true)
+	return b.fakeBackend.Allocate(ctx, req)
+}
+
+func (b *endingBackend) Deallocate(context.Context, fleet.AllocationID, string) error {
+	b.ended.Store(true)
+	return nil
+}
+
+// startedServer allocates a server for a caller whose access ends during the
+// start. It returns a context whose checks use the state of the backend.
+func startedServer(t *testing.T) (*fleet.Manager, *endingBackend, context.Context, *fleet.Allocation) {
+	t.Helper()
+	pool, tenantID, projectID := startMigratedDB(t)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	backend := &endingBackend{fakeBackend: fakeBackend{name: "agones"}}
+	checked := db.WithTxCheck(ctx, func(context.Context, pgx.Tx) error {
+		if backend.ended.Load() {
+			return db.ErrAccessEnded
+		}
+		return nil
+	})
+	fleets := fleet.NewPostgresFleetStore(pool, nil)
+	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleets, backend, fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+	tmpl, err := fleets.CreateFleet(ctx, tenantID, fleet.FleetCreate{
+		ProjectID: projectID, Name: "ending", Backend: "agones", Config: map[string]string{"fleet_name": "ending"},
+	}, actor)
+	require.NoError(t, err)
+	alloc, err := fleet.AllocateServer(checked, mgr, tenantID, fleet.ServerAllocate{Fleet: tmpl, Region: "local", Capacity: 1}, actor)
+	require.NoError(t, err)
+	return mgr, backend, checked, alloc
+}
+
+func TestAllocateServer_should_record_the_server_when_the_access_of_the_caller_ends_during_the_start(t *testing.T) {
+	mgr, _, _, alloc := startedServer(t)
+
+	persisted, err := mgr.Get(db.WithTenant(context.Background(), alloc.TenantID), alloc.ID)
+
+	require.NoError(t, err)
+	assert.Equal(t, fleet.StatusReady, persisted.Status)
+}
+
+func TestDeallocateServer_should_release_the_row_when_the_access_of_the_caller_ends_during_the_stop(t *testing.T) {
+	mgr, backend, checked, alloc := startedServer(t)
+	backend.ended.Store(false)
+
+	_, err := fleet.DeallocateServer(checked, mgr, alloc.TenantID, alloc.ProjectID, alloc.ID, actor)
+
+	require.NoError(t, err)
+	persisted, err := mgr.Get(db.WithTenant(context.Background(), alloc.TenantID), alloc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, fleet.StatusShutdown, persisted.Status)
 }

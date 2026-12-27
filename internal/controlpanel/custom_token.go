@@ -6,13 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/automoto/gg-scale/internal/auditlog"
 	"github.com/automoto/gg-scale/internal/customtoken"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
@@ -45,27 +45,13 @@ func (h *Handler) updateCustomTokenKeyHandler(w http.ResponseWriter, r *http.Req
 		pemKey += "\n"
 	}
 
-	if err := h.updateCustomTokenKey(r.Context(), tenantID, pemKey); errors.Is(err, pgx.ErrNoRows) {
+	session, _ := sessionFromContext(r.Context())
+	if err := h.updateCustomTokenKey(r.Context(), session.User.ID, tenantID, pemKey); errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
 	} else if err != nil {
 		webutil.InternalError(w, "custom token key: update", err)
 		return
-	}
-
-	session, _ := sessionFromContext(r.Context())
-	fingerprint := ""
-	if pemKey != "" {
-		sum := sha256.Sum256([]byte(pemKey))
-		fingerprint = hex.EncodeToString(sum[:])
-	}
-	if err := h.writePlatformAudit(r.Context(), tenantID, session.User.ID,
-		"control_panel.custom_token_key.update", strconv.FormatInt(tenantID, 10), map[string]any{
-			"tenant_id":       tenantID,
-			"cleared":         pemKey == "",
-			"key_fingerprint": fingerprint,
-		}); err != nil {
-		slog.WarnContext(r.Context(), "audit log: custom token key update", "err", err)
 	}
 
 	code := flashCustomTokenSaved
@@ -107,7 +93,12 @@ func customTokenKeyErrorMessage(pemKey string) string {
 	return "Paste a PEM-encoded Ed25519 or RSA (2048-bit or larger) public key."
 }
 
-func (h *Handler) updateCustomTokenKey(ctx context.Context, tenantID int64, pemKey string) error {
+func (h *Handler) updateCustomTokenKey(ctx context.Context, actorID, tenantID int64, pemKey string) error {
+	fingerprint := ""
+	if pemKey != "" {
+		sum := sha256.Sum256([]byte(pemKey))
+		fingerprint = hex.EncodeToString(sum[:])
+	}
 	// tenants RLS only admits UPDATEs under the tenant GUC (the bootstrap
 	// policy is SELECT-only), so run in the tenant's scope like the tier
 	// handler does.
@@ -123,6 +114,10 @@ func (h *Handler) updateCustomTokenKey(ctx context.Context, tenantID int64, pemK
 		if rows == 0 {
 			return pgx.ErrNoRows
 		}
-		return nil
+		return auditlog.WritePlatform(tctx, tx, actorID, "control_panel.custom_token_key.update", strconv.FormatInt(tenantID, 10), map[string]any{
+			"tenant_id":       tenantID,
+			"cleared":         pemKey == "",
+			"key_fingerprint": fingerprint,
+		})
 	})
 }

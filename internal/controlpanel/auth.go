@@ -138,12 +138,6 @@ func (h *Handler) lookupSession(ctx context.Context, cookieValue string) (contro
 	return out, nil
 }
 
-func (h *Handler) revokeSession(ctx context.Context, sessionID int64) error {
-	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).RevokeControlPanelSession(ctx, sessionID)
-	})
-}
-
 func (h *Handler) sessionFromRequest(r *http.Request) (controlPanelSession, bool) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {

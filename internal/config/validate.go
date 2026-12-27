@@ -539,6 +539,7 @@ func (c *Config) checkFields() error {
 		{"MATCHMAKER_TICKET_TTL", c.MatchmakerTicketTTL},
 		{"MATCHMAKER_ALLOCATE_TIMEOUT", c.MatchmakerAllocateTimeout},
 		{"MANAGEMENT_TOKEN_CACHE_TTL", c.ManagementTokenCacheTTL},
+		{"REALTIME_CAP_TIMEOUT", c.RealtimeCapTimeout},
 	} {
 		if d.val < 0 {
 			return fmt.Errorf("%s %q: must be a non-negative duration", d.name, d.val)

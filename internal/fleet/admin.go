@@ -437,6 +437,9 @@ func DeallocateServer(ctx context.Context, m *Manager, tenantID, projectID int64
 	if a.ProjectID != projectID {
 		return nil, ErrNotFound
 	}
+	// The read above checked the caller. The release must follow the stop of
+	// the server, also when the session of the caller ends in between.
+	ctx = db.WithoutTxCheck(ctx)
 	hooked := WithCommitHook(ctx, func(ctx context.Context, tx pgx.Tx, id AllocationID) error {
 		return actor.Audit(ctx, tx, tenantID, projectID, actionDeallocate, strconv.FormatInt(int64(id), 10), nil)
 	})

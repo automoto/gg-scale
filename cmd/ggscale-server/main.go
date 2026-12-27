@@ -328,7 +328,7 @@ func run() error {
 
 	appPool := db.NewPoolWithTimeout(pool, cfg.DBStatementTimeout)
 	observability.RegisterPoolStats(registry, "primary", appPool.Stat)
-	tenantCap := ratelimit.NewPostgresConnectionCap(appPool, cfg.AppRegion, registry)
+	tenantCap := ratelimit.NewPostgresConnectionCap(appPool, cfg.AppRegion, registry, cfg.RealtimeCapTimeout)
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -498,7 +498,7 @@ func run() error {
 	// never cancels.
 	relayMonitor := relaynode.NewMonitor(relayNodes, relaynode.NewProber(cfg.RelayProbeToken, relaynode.DefaultProbeTimeout), logger).
 		WithDrainNotifier(relayDrainBroadcaster{hub: hub, logger: logger})
-	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, fleetMgr, m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
+	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, matchReleaser(fleetMgr), m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
 	if stopRiver != nil {
 		defer stopRiver()
 	}
@@ -837,14 +837,23 @@ func (g queueGauge) SetQueueStats(stats []matchmaker.BucketStat) {
 
 // riverPeriodicJobs maps the schedule in jobs.PeriodicRegistrations onto
 // River's periodic-job type.
+// matchReleaser returns nil, and not an interface that holds a nil manager,
+// when fleets are off. The cleanup job then keeps the server rows.
+func matchReleaser(m *fleet.Manager) jobs.MatchmakerAllocationReleaser {
+	if m == nil {
+		return nil
+	}
+	return m
+}
+
 func riverPeriodicJobs() []*river.PeriodicJob {
 	regs := jobs.PeriodicRegistrations()
 	periodic := make([]*river.PeriodicJob, 0, len(regs))
 	for _, r := range regs {
-		args := r.Args
+		args, opts := r.Args, r.InsertOpts()
 		periodic = append(periodic, river.NewPeriodicJob(
 			river.PeriodicInterval(r.Interval),
-			func() (river.JobArgs, *river.InsertOpts) { return args, nil },
+			func() (river.JobArgs, *river.InsertOpts) { return args, opts },
 			&river.PeriodicJobOpts{RunOnStart: true},
 		))
 	}
@@ -856,13 +865,13 @@ func riverPeriodicJobs() []*river.PeriodicJob {
 // nil if River couldn't start. River runs under the app DB role via the
 // pool's SET ROLE; its tables are granted in migration 0055. Failures are
 // logged and swallowed so a River problem never blocks boot.
-func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, matchReleaser jobs.MatchmakerAllocationReleaser, m mailer.Mailer, mailFrom string, resetDeps jobs.PasswordResetDeps, deleteGrace time.Duration, relayProber jobs.RelayNodeProber, logger *slog.Logger) (*river.Client[pgx.Tx], func()) {
+func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, releaser jobs.MatchmakerAllocationReleaser, m mailer.Mailer, mailFrom string, resetDeps jobs.PasswordResetDeps, deleteGrace time.Duration, relayProber jobs.RelayNodeProber, logger *slog.Logger) (*river.Client[pgx.Tx], func()) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, jobs.NewGameSessionGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewTrustedDeviceGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewRealtimeTicketGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewConnectionGrantGCWorker(appPool))
-	river.AddWorker(workers, jobs.NewMatchmakerGCWorker(appPool, matchReleaser))
+	river.AddWorker(workers, jobs.NewMatchmakerGCWorker(appPool, releaser))
 	river.AddWorker(workers, jobs.NewStorageWarnWorker(appPool, m, mailFrom))
 	river.AddWorker(workers, jobs.NewPasswordResetEmailWorker(resetDeps))
 	river.AddWorker(workers, jobs.NewPasswordResetGCWorker(appPool))
@@ -885,6 +894,10 @@ func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, m
 		// after 8 s and sets them to retry at once. Without it, a job cut
 		// off at exit stays "running" until the 1 h rescuer.
 		SoftStopTimeout: 8 * time.Second,
+		// A job of a server that stopped without a clean exit stays "running"
+		// and keeps the next run of its kind out until River rescues it. The
+		// default is 1 h; no job here runs longer than River's limit of 1 min.
+		RescueStuckJobsAfter: 5 * time.Minute,
 	})
 	if err != nil {
 		logger.Error("river: client init failed; background jobs disabled", "error", err)

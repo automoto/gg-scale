@@ -75,15 +75,49 @@ func (s *Store) List(ctx context.Context) ([]Node, error) {
 	return nodes, nil
 }
 
-// Draining reports whether a known node that is draining lists turnURL.
+// freeMoveWindow is how long after the start of a drain a move is free. It is
+// longer than MoveWindow for players who start their move at the last moment.
+const freeMoveWindow = MoveWindow + 5*time.Minute
+
+// Draining reports whether a node that started to drain in the last
+// freeMoveWindow lists turnURL.
 func (s *Store) Draining(ctx context.Context, turnURL string) (bool, error) {
 	var draining bool
 	err := s.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		var qerr error
-		draining, qerr = sqlcgen.New(tx).RelayNodeDraining(ctx, turnURL)
+		draining, qerr = sqlcgen.New(tx).RelayNodeDraining(ctx, sqlcgen.RelayNodeDrainingParams{
+			WindowSeconds: freeMoveWindow.Seconds(), TurnUrl: turnURL,
+		})
 		return qerr
 	})
 	return draining, err
+}
+
+// DrainNotice says that the players of Node must leave it before MoveBy.
+type DrainNotice struct {
+	Node   Node
+	MoveBy time.Time
+}
+
+// ClaimDrainNotices returns the notices to send now. Each one comes back every
+// noticeInterval until its MoveBy, to one caller at a time.
+func (s *Store) ClaimDrainNotices(ctx context.Context) ([]DrainNotice, error) {
+	var rows []sqlcgen.RelayNode
+	err := s.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		var qerr error
+		rows, qerr = sqlcgen.New(tx).ClaimRelayDrainNotices(ctx, sqlcgen.ClaimRelayDrainNoticesParams{
+			WindowSeconds: MoveWindow.Seconds(), IntervalSeconds: noticeInterval.Seconds(),
+		})
+		return qerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DrainNotice, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, DrainNotice{Node: toNode(row), MoveBy: row.DrainingSince.Time.Add(MoveWindow)})
+	}
+	return out, nil
 }
 
 // Known returns the nodes the probe job reads.
@@ -161,10 +195,9 @@ func (s *Store) SetWeight(ctx context.Context, id int64, weight int) (Node, erro
 // PriorProbe is a node's stored probe result just before a new one replaced
 // it.
 type PriorProbe struct {
-	At             *time.Time
-	OK             bool
-	Error          *string
-	LifecycleState *string
+	At    *time.Time
+	OK    bool
+	Error *string
 }
 
 // RecordProbe stores one probe result and returns the result it replaced,
@@ -177,7 +210,8 @@ func (s *Store) RecordProbe(ctx context.Context, id int64, r Result) (prior Prio
 		failure := r.Failure
 		params.ProbeError = &failure
 	}
-	if r.State != "" {
+	// The state of a process that is no relay says nothing about the relay.
+	if r.State != "" && r.OK {
 		state := r.State
 		params.LifecycleState = &state
 	}
@@ -193,7 +227,7 @@ func (s *Store) RecordProbe(ctx context.Context, id int64, r Result) (prior Prio
 	if err != nil {
 		return PriorProbe{}, false, err
 	}
-	return PriorProbe{At: timePtr(row.PrevProbeAt), OK: row.PrevProbeOk, Error: row.PrevProbeError, LifecycleState: row.PrevLifecycleState}, true, nil
+	return PriorProbe{At: timePtr(row.PrevProbeAt), OK: row.PrevProbeOk, Error: row.PrevProbeError}, true, nil
 }
 
 // toNode converts a row. Eligible is left false: only a query that computes

@@ -354,6 +354,21 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 	if !webutil.ParseForm(w, r) {
 		return
 	}
+	// The account must be active and its password still the one of the first
+	// step. This comes before the code: a person who knew the old password
+	// must not use up the attempts of the owner. The session insert checks the
+	// epoch again.
+	var row sqlcgen.GetControlPanelUserByEmailRow
+	err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+		var qerr error
+		row, qerr = sqlcgen.New(tx).GetControlPanelUserByEmail(r.Context(), user.Email)
+		return qerr
+	})
+	if err != nil || row.ID != user.ID || row.SessionEpoch != user.SessionEpoch {
+		h.clearTwoFactorPendingCookie(w)
+		http.Redirect(w, r, pathControlPanelLogin, http.StatusSeeOther)
+		return
+	}
 	method, err := h.verifyTwoFactorCode(r.Context(), user.ID, r.Form.Get("code"), true)
 	switch {
 	case errors.Is(err, errTwoFactorLocked):
@@ -372,19 +387,6 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-check the account is still active and its password is still the one
-	// of the first step; the query filters disabled rows.
-	var row sqlcgen.GetControlPanelUserByEmailRow
-	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-		var qerr error
-		row, qerr = sqlcgen.New(tx).GetControlPanelUserByEmail(r.Context(), user.Email)
-		return qerr
-	})
-	if err != nil || row.ID != user.ID || row.SessionEpoch != user.SessionEpoch {
-		h.clearTwoFactorPendingCookie(w)
-		http.Redirect(w, r, pathControlPanelLogin, http.StatusSeeOther)
-		return
-	}
 	h.clearTwoFactorPendingCookie(w)
 	if r.Form.Get("trust_device") != "" {
 		if err := h.mintTrustedDevice(r.Context(), w, user, h.clientIP(r), r.UserAgent()); err != nil {

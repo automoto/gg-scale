@@ -69,6 +69,23 @@ func (q *Queries) CancelPlayerDeleteByAccount(ctx context.Context, arg CancelPla
 	return result.RowsAffected(), nil
 }
 
+const deleteInvitationsOfPlayers = `-- name: DeleteInvitationsOfPlayers :exec
+DELETE FROM player_invitations i
+USING project_players p
+WHERE i.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND p.tenant_id = i.tenant_id
+  AND p.id = ANY($1::bigint[])
+  AND i.project_id = p.project_id
+  AND i.email = p.email
+`
+
+// A normal invite has only the address and no player ID, so no cascade
+// removes it. Run this before the player rows go.
+func (q *Queries) DeleteInvitationsOfPlayers(ctx context.Context, ids []int64) error {
+	_, err := q.db.Exec(ctx, deleteInvitationsOfPlayers, ids)
+	return err
+}
+
 const deletePlayerGameSessionSignals = `-- name: DeletePlayerGameSessionSignals :exec
 DELETE FROM game_session_signal
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
@@ -104,7 +121,7 @@ func (q *Queries) HardDeletePlayers(ctx context.Context, ids []int64) (int64, er
 }
 
 const listPlayersDueForPurge = `-- name: ListPlayersDueForPurge :many
-SELECT id, project_id, external_id, delete_requested_at, deleted_at
+SELECT id, project_id, delete_requested_at, deleted_at
 FROM project_players
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND delete_requested_at IS NOT NULL
@@ -122,7 +139,6 @@ type ListPlayersDueForPurgeParams struct {
 type ListPlayersDueForPurgeRow struct {
 	ID                int64
 	ProjectID         int64
-	ExternalID        string
 	DeleteRequestedAt pgtype.Timestamptz
 	DeletedAt         pgtype.Timestamptz
 }
@@ -146,7 +162,6 @@ func (q *Queries) ListPlayersDueForPurge(ctx context.Context, arg ListPlayersDue
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProjectID,
-			&i.ExternalID,
 			&i.DeleteRequestedAt,
 			&i.DeletedAt,
 		); err != nil {

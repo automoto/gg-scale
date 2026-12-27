@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+	"github.com/automoto/gg-scale/internal/friendship"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/playerauth"
 )
@@ -211,7 +212,6 @@ func friendRequest(d Deps) func(context.Context, *friendTargetInput) (*friendSta
 
 		var status string
 		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			q := sqlcgen.New(tx)
 			fromAcc, err := callerAccount(ctx, tx, fromUser)
 			if err != nil {
 				return err
@@ -223,35 +223,13 @@ func friendRequest(d Deps) func(context.Context, *friendTargetInput) (*friendSta
 			if fromAcc == toAcc {
 				return errFriendSelf
 			}
-			// Block gate (either direction).
-			if _, berr := q.IsBlockedBetweenAccounts(ctx, sqlcgen.IsBlockedBetweenAccountsParams{A: fromAcc, B: toAcc}); berr == nil {
-				return errFriendBlocked
-			} else if !errors.Is(berr, pgx.ErrNoRows) {
-				return berr
-			}
-			row, err := q.RequestFriendByAccount(ctx, sqlcgen.RequestFriendByAccountParams{
-				FromAccountID: fromAcc, ToAccountID: toAcc,
-			})
-			if err == nil {
-				status = row.Status
-				return nil
-			}
-			if errors.Is(err, pgx.ErrNoRows) {
-				existing, gerr := q.GetFriendEdgeByAccount(ctx, sqlcgen.GetFriendEdgeByAccountParams{
-					FromAccountID: fromAcc, ToAccountID: toAcc,
-				})
-				if gerr != nil {
-					return gerr
-				}
-				status = existing.Status
-				return nil
-			}
+			status, err = friendship.Request(ctx, tx, fromAcc, toAcc)
 			return err
 		})
 		switch {
 		case errors.Is(err, errNoAccount):
 			return nil, huma.Error403Forbidden(linkAccountMsg)
-		case errors.Is(err, errTargetNoAccount), errors.Is(err, pgx.ErrNoRows), errors.Is(err, errFriendBlocked):
+		case errors.Is(err, errTargetNoAccount), errors.Is(err, pgx.ErrNoRows), errors.Is(err, friendship.ErrBlocked):
 			// A block never reveals itself to the blockee: a blocked request is
 			// indistinguishable from one to a non-existent target.
 			return nil, huma.Error404NotFound("target not found")
@@ -259,9 +237,6 @@ func friendRequest(d Deps) func(context.Context, *friendTargetInput) (*friendSta
 			return nil, huma.Error400BadRequest("cannot friend self")
 		case err != nil:
 			return nil, serverError(ctx, "friend request: tx", err)
-		}
-		if status == "blocked" {
-			return nil, huma.Error404NotFound("target not found")
 		}
 		d.Metrics.FriendRequest(observability.FriendRequestSent)
 		return &friendStatusOutput{Body: friendStatusResult{Status: status}}, nil
@@ -290,7 +265,6 @@ func friendDelete(d Deps) func(context.Context, *friendTargetInput) (*struct{}, 
 
 		var affected int64
 		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			q := sqlcgen.New(tx)
 			fromAcc, err := callerAccount(ctx, tx, fromUser)
 			if err != nil {
 				return err
@@ -299,11 +273,8 @@ func friendDelete(d Deps) func(context.Context, *friendTargetInput) (*struct{}, 
 			if err != nil {
 				return err
 			}
-			n, qerr := q.DeleteFriendEdgeByAccount(ctx, sqlcgen.DeleteFriendEdgeByAccountParams{
-				Me: fromAcc, Other: toAcc,
-			})
-			affected = n
-			return qerr
+			affected, err = friendship.Remove(ctx, tx, fromAcc, toAcc)
+			return err
 		})
 		switch {
 		case errors.Is(err, errNoAccount):
@@ -322,21 +293,13 @@ func friendDelete(d Deps) func(context.Context, *friendTargetInput) (*struct{}, 
 
 func friendDeleteByAccount(d Deps) func(context.Context, *friendAccountInput) (*struct{}, error) {
 	return func(ctx context.Context, in *friendAccountInput) (*struct{}, error) {
-		err := removeEdgeByAccount(ctx, d, in.AccountID, func(q *sqlcgen.Queries, me, other pgtype.UUID) (int64, error) {
-			return q.DeleteFriendEdgeByAccount(ctx, sqlcgen.DeleteFriendEdgeByAccountParams{Me: me, Other: other})
-		})
-		return nil, err
+		return nil, removeEdgeByAccount(ctx, d, in.AccountID, friendship.Remove)
 	}
 }
 
 func friendUnblockByAccount(d Deps) func(context.Context, *friendAccountInput) (*friendStatusOutput, error) {
 	return func(ctx context.Context, in *friendAccountInput) (*friendStatusOutput, error) {
-		err := removeEdgeByAccount(ctx, d, in.AccountID, func(q *sqlcgen.Queries, me, other pgtype.UUID) (int64, error) {
-			return q.DeleteFriendEdgeDirected(ctx, sqlcgen.DeleteFriendEdgeDirectedParams{
-				FromAccountID: me, ToAccountID: other, Status: "blocked",
-			})
-		})
-		if err != nil {
+		if err := removeEdgeByAccount(ctx, d, in.AccountID, friendship.Unblock); err != nil {
 			return nil, err
 		}
 		return &friendStatusOutput{Body: friendStatusResult{Status: "unblocked"}}, nil
@@ -346,7 +309,7 @@ func friendUnblockByAccount(d Deps) func(context.Context, *friendAccountInput) (
 // removeEdgeByAccount runs remove for the caller and another account. With no
 // edge to remove it answers 404, also when the account does not exist or has
 // blocked the caller.
-func removeEdgeByAccount(ctx context.Context, d Deps, accountID string, remove func(q *sqlcgen.Queries, me, other pgtype.UUID) (int64, error)) error {
+func removeEdgeByAccount(ctx context.Context, d Deps, accountID string, remove func(ctx context.Context, tx pgx.Tx, me, other pgtype.UUID) (int64, error)) error {
 	fromUser, ok := playerauth.IDFromContext(ctx)
 	if !ok {
 		return huma.Error401Unauthorized("no player")
@@ -362,7 +325,7 @@ func removeEdgeByAccount(ctx context.Context, d Deps, accountID string, remove f
 		if err != nil {
 			return err
 		}
-		affected, err = remove(sqlcgen.New(tx), me, pgtype.UUID{Bytes: other, Valid: true})
+		affected, err = remove(ctx, tx, me, pgtype.UUID{Bytes: other, Valid: true})
 		return err
 	})
 	switch {
@@ -398,7 +361,6 @@ func friendBlockToggle(ctx context.Context, d Deps, toUser int64, block bool) (*
 	}
 
 	err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
 		fromAcc, err := callerAccount(ctx, tx, fromUser)
 		if err != nil {
 			return err
@@ -411,24 +373,10 @@ func friendBlockToggle(ctx context.Context, d Deps, toUser int64, block bool) (*
 			return errFriendSelf
 		}
 		if block {
-			// Overwrite any prior edge; also clear the reverse edge so a
-			// blocked pair shares no accepted/pending state.
-			if _, derr := q.DeleteFriendEdgeDirected(ctx, sqlcgen.DeleteFriendEdgeDirectedParams{
-				FromAccountID: toAcc, ToAccountID: fromAcc, Status: "accepted",
-			}); derr != nil {
-				return derr
-			}
-			_, _ = q.DeleteFriendEdgeDirected(ctx, sqlcgen.DeleteFriendEdgeDirectedParams{
-				FromAccountID: toAcc, ToAccountID: fromAcc, Status: "pending",
-			})
-			return q.UpsertFriendEdgeStatusByAccount(ctx, sqlcgen.UpsertFriendEdgeStatusByAccountParams{
-				FromAccountID: fromAcc, ToAccountID: toAcc, Status: "blocked",
-			})
+			return friendship.Block(ctx, tx, fromAcc, toAcc)
 		}
-		_, derr := q.DeleteFriendEdgeDirected(ctx, sqlcgen.DeleteFriendEdgeDirectedParams{
-			FromAccountID: fromAcc, ToAccountID: toAcc, Status: "blocked",
-		})
-		return derr
+		_, err = friendship.Unblock(ctx, tx, fromAcc, toAcc)
+		return err
 	})
 	switch {
 	case errors.Is(err, errNoAccount):
@@ -459,7 +407,6 @@ func changeFriendStatus(ctx context.Context, d Deps, other int64, newStatus stri
 	}
 
 	err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
 		myAcc, err := callerAccount(ctx, tx, me)
 		if err != nil {
 			return err
@@ -468,17 +415,12 @@ func changeFriendStatus(ctx context.Context, d Deps, other int64, newStatus stri
 		if err != nil {
 			return err
 		}
-		n, err := q.ResolvePendingFriendEdge(ctx, sqlcgen.ResolvePendingFriendEdgeParams{
-			FromAccountID: otherAcc, ToAccountID: myAcc, Status: newStatus,
-		})
-		if err != nil {
+		resolved, err := friendship.Resolve(ctx, tx, myAcc, otherAcc, newStatus)
+		if err != nil || resolved {
 			return err
 		}
-		if n > 0 {
-			return nil
-		}
 		// Nothing moved: 404 when no edge exists, 409 when it is not pending.
-		edge, err := q.GetFriendEdgeByAccount(ctx, sqlcgen.GetFriendEdgeByAccountParams{
+		edge, err := sqlcgen.New(tx).GetFriendEdgeByAccount(ctx, sqlcgen.GetFriendEdgeByAccountParams{
 			FromAccountID: otherAcc, ToAccountID: myAcc,
 		})
 		if err != nil {

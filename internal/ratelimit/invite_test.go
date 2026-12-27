@@ -256,3 +256,29 @@ func TestInviteThrottle_nil_allows(t *testing.T) {
 func uniqueEmail(i int) string {
 	return string(rune('a'+i)) + "@example.com"
 }
+
+// inviteAfterRefusals: inviter 1 sends `refused` invites to the address while
+// over its own hourly limit. Then inviter 2 sends one to the same address.
+func inviteAfterRefusals(t *testing.T, refused int) bool {
+	t.Helper()
+	ctx := context.Background()
+	th := newInviteThrottle(t, ratelimit.InviteLimits{InviterPerHour: 1, DomainPerDay: 100, RecipientCooldown: 10 * time.Minute, RecipientBurst: 2})
+	send := func(inviter int64, to string) bool {
+		d, err := th.Check(ctx, ratelimit.InviteAttempt{InviterID: inviter, TenantID: 1, ProjectID: 7, DomainKey: "project:7", Recipient: to})
+		require.NoError(t, err)
+		return d.Allowed
+	}
+	require.True(t, send(1, "first@example.com"))
+	for range refused {
+		require.False(t, send(1, "friend@example.com"))
+	}
+	return send(2, "friend@example.com")
+}
+
+func TestInviteThrottle_should_not_charge_the_recipient_when_the_invite_is_refused(t *testing.T) {
+	assert.True(t, inviteAfterRefusals(t, 2), "no invite was sent to this address, yet it is in cooldown")
+}
+
+func TestInviteThrottle_control_should_allow_an_invite_when_none_was_refused(t *testing.T) {
+	assert.True(t, inviteAfterRefusals(t, 0))
+}

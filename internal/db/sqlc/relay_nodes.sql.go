@@ -11,10 +11,66 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimRelayDrainNotices = `-- name: ClaimRelayDrainNotices :many
+UPDATE relay_nodes AS n
+SET drain_notified_at = now()
+WHERE n.draining_since > now() - make_interval(secs => $1::double precision)
+  AND (n.drain_notified_at IS NULL
+    OR n.drain_notified_at < GREATEST(n.draining_since, now() - make_interval(secs => $2::double precision)))
+  AND NOT EXISTS (SELECT 1 FROM relay_nodes k
+    WHERE k.state = 'known' AND k.draining_since IS NULL AND k.turn_urls && n.turn_urls)
+RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight, draining_since, drain_notified_at
+`
+
+type ClaimRelayDrainNoticesParams struct {
+	WindowSeconds   float64
+	IntervalSeconds float64
+}
+
+// The nodes whose drain notice is due: they started to drain inside the
+// window, and the last notice of this drain is older than the interval. The
+// notice goes out again and again, because a send can fail and a player can
+// connect later. The update claims it, so one API server sends it.
+func (q *Queries) ClaimRelayDrainNotices(ctx context.Context, arg ClaimRelayDrainNoticesParams) ([]RelayNode, error) {
+	rows, err := q.db.Query(ctx, claimRelayDrainNotices, arg.WindowSeconds, arg.IntervalSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RelayNode
+	for rows.Next() {
+		var i RelayNode
+		if err := rows.Scan(
+			&i.ID,
+			&i.Region,
+			&i.TurnUrls,
+			&i.LifecycleUrl,
+			&i.State,
+			&i.LastProbeAt,
+			&i.LastProbeOk,
+			&i.LastProbeError,
+			&i.LastLifecycleState,
+			&i.LastActiveAllocations,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Weight,
+			&i.DrainingSince,
+			&i.DrainNotifiedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createRelayNode = `-- name: CreateRelayNode :one
 INSERT INTO relay_nodes (region, turn_urls, lifecycle_url, weight)
 VALUES ($1, $2::text[], $3, $4)
-RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
+RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight, draining_since, drain_notified_at
 `
 
 type CreateRelayNodeParams struct {
@@ -46,12 +102,14 @@ func (q *Queries) CreateRelayNode(ctx context.Context, arg CreateRelayNodeParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Weight,
+		&i.DrainingSince,
+		&i.DrainNotifiedAt,
 	)
 	return i, err
 }
 
 const listEligibleRelayNodes = `-- name: ListEligibleRelayNodes :many
-SELECT id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
+SELECT id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight, draining_since, drain_notified_at
 FROM relay_nodes
 WHERE state = 'known'
   AND last_probe_ok
@@ -85,6 +143,8 @@ func (q *Queries) ListEligibleRelayNodes(ctx context.Context, maxAgeSeconds floa
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Weight,
+			&i.DrainingSince,
+			&i.DrainNotifiedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -97,7 +157,7 @@ func (q *Queries) ListEligibleRelayNodes(ctx context.Context, maxAgeSeconds floa
 }
 
 const listKnownRelayNodes = `-- name: ListKnownRelayNodes :many
-SELECT id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
+SELECT id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight, draining_since, drain_notified_at
 FROM relay_nodes
 WHERE state = 'known'
 ORDER BY id
@@ -126,6 +186,8 @@ func (q *Queries) ListKnownRelayNodes(ctx context.Context) ([]RelayNode, error) 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Weight,
+			&i.DrainingSince,
+			&i.DrainNotifiedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -138,7 +200,7 @@ func (q *Queries) ListKnownRelayNodes(ctx context.Context) ([]RelayNode, error) 
 }
 
 const listRelayNodes = `-- name: ListRelayNodes :many
-SELECT relay_nodes.id, relay_nodes.region, relay_nodes.turn_urls, relay_nodes.lifecycle_url, relay_nodes.state, relay_nodes.last_probe_at, relay_nodes.last_probe_ok, relay_nodes.last_probe_error, relay_nodes.last_lifecycle_state, relay_nodes.last_active_allocations, relay_nodes.created_at, relay_nodes.updated_at, relay_nodes.weight,
+SELECT relay_nodes.id, relay_nodes.region, relay_nodes.turn_urls, relay_nodes.lifecycle_url, relay_nodes.state, relay_nodes.last_probe_at, relay_nodes.last_probe_ok, relay_nodes.last_probe_error, relay_nodes.last_lifecycle_state, relay_nodes.last_active_allocations, relay_nodes.created_at, relay_nodes.updated_at, relay_nodes.weight, relay_nodes.draining_since, relay_nodes.drain_notified_at,
        (state = 'known'
         AND last_probe_ok
         AND last_lifecycle_state = 'active'
@@ -177,6 +239,8 @@ func (q *Queries) ListRelayNodes(ctx context.Context, maxAgeSeconds float64) ([]
 			&i.RelayNode.CreatedAt,
 			&i.RelayNode.UpdatedAt,
 			&i.RelayNode.Weight,
+			&i.RelayNode.DrainingSince,
+			&i.RelayNode.DrainNotifiedAt,
 			&i.Eligible,
 		); err != nil {
 			return nil, err
@@ -191,7 +255,7 @@ func (q *Queries) ListRelayNodes(ctx context.Context, maxAgeSeconds float64) ([]
 
 const recordRelayNodeProbe = `-- name: RecordRelayNodeProbe :one
 WITH prev AS (
-    SELECT n.id, n.last_probe_at, n.last_probe_ok, n.last_probe_error, n.last_lifecycle_state
+    SELECT n.id, n.last_probe_at, n.last_probe_ok, n.last_probe_error
     FROM relay_nodes AS n
     WHERE n.id = $5
       AND n.state = 'known'
@@ -203,13 +267,15 @@ SET last_probe_at = now(),
     last_probe_error = $2,
     last_lifecycle_state = COALESCE($3, r.last_lifecycle_state),
     last_active_allocations = $4,
+    draining_since = CASE
+        WHEN COALESCE($3, r.last_lifecycle_state) = 'draining' THEN COALESCE(r.draining_since, now())
+    END,
     updated_at = now()
 FROM prev
 WHERE r.id = prev.id
 RETURNING prev.last_probe_at AS prev_probe_at,
           prev.last_probe_ok AS prev_probe_ok,
-          prev.last_probe_error AS prev_probe_error,
-          prev.last_lifecycle_state AS prev_lifecycle_state
+          prev.last_probe_error AS prev_probe_error
 `
 
 type RecordRelayNodeProbeParams struct {
@@ -221,17 +287,16 @@ type RecordRelayNodeProbeParams struct {
 }
 
 type RecordRelayNodeProbeRow struct {
-	PrevProbeAt        pgtype.Timestamptz
-	PrevProbeOk        bool
-	PrevProbeError     *string
-	PrevLifecycleState *string
+	PrevProbeAt    pgtype.Timestamptz
+	PrevProbeOk    bool
+	PrevProbeError *string
 }
 
 // Stores what the probe read and returns the previous probe result, read under
 // a row lock, so concurrent probers each see the result the other wrote and a
 // change is logged once. No row when the node was retired since it was listed.
-// A probe that read no state keeps the last known one, so one failed probe does
-// not hide a drain from the drain notice or from RelayNodeDraining.
+// A probe that read no state keeps the last known one and the start of the
+// drain, so one failed probe does not hide a drain.
 // last_probe_ok tells if the state is current.
 func (q *Queries) RecordRelayNodeProbe(ctx context.Context, arg RecordRelayNodeProbeParams) (RecordRelayNodeProbeRow, error) {
 	row := q.db.QueryRow(ctx, recordRelayNodeProbe,
@@ -242,24 +307,29 @@ func (q *Queries) RecordRelayNodeProbe(ctx context.Context, arg RecordRelayNodeP
 		arg.NodeID,
 	)
 	var i RecordRelayNodeProbeRow
-	err := row.Scan(
-		&i.PrevProbeAt,
-		&i.PrevProbeOk,
-		&i.PrevProbeError,
-		&i.PrevLifecycleState,
-	)
+	err := row.Scan(&i.PrevProbeAt, &i.PrevProbeOk, &i.PrevProbeError)
 	return i, err
 }
 
 const relayNodeDraining = `-- name: RelayNodeDraining :one
-SELECT EXISTS (SELECT 1 FROM relay_nodes
-  WHERE state = 'known' AND last_lifecycle_state = 'draining'
-    AND $1::text = ANY(turn_urls))
+SELECT EXISTS (SELECT 1 FROM relay_nodes n
+  WHERE n.draining_since > now() - make_interval(secs => $1::double precision)
+    AND $2::text = ANY(n.turn_urls)
+    AND NOT EXISTS (SELECT 1 FROM relay_nodes k
+      WHERE k.state = 'known' AND k.draining_since IS NULL AND k.turn_urls && n.turn_urls))
 `
 
-// True when a known node whose last known state is draining lists the TURN URL.
-func (q *Queries) RelayNodeDraining(ctx context.Context, turnUrl string) (bool, error) {
-	row := q.db.QueryRow(ctx, relayNodeDraining, turnUrl)
+type RelayNodeDrainingParams struct {
+	WindowSeconds float64
+	TurnUrl       string
+}
+
+// True when a node that started to drain inside the window lists the TURN URL.
+// The window ends the free moves off a relay that is gone and that nobody
+// retired. A URL that a node in service has does not count: the address was
+// registered again.
+func (q *Queries) RelayNodeDraining(ctx context.Context, arg RelayNodeDrainingParams) (bool, error) {
+	row := q.db.QueryRow(ctx, relayNodeDraining, arg.WindowSeconds, arg.TurnUrl)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -268,13 +338,15 @@ func (q *Queries) RelayNodeDraining(ctx context.Context, turnUrl string) (bool, 
 const retireRelayNode = `-- name: RetireRelayNode :one
 UPDATE relay_nodes
 SET state = 'retired',
+    draining_since = CASE WHEN state = 'retired' THEN draining_since ELSE COALESCE(draining_since, now()) END,
     updated_at = CASE WHEN state = 'retired' THEN updated_at ELSE now() END
 WHERE id = $1
-RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
+RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight, draining_since, drain_notified_at
 `
 
 // Retiring is idempotent and keeps the row. A retired node is never probed
-// or advertised again.
+// or advertised again. Its players must move too, so a retire starts the drain
+// window when no probe saw a drain.
 func (q *Queries) RetireRelayNode(ctx context.Context, id int64) (RelayNode, error) {
 	row := q.db.QueryRow(ctx, retireRelayNode, id)
 	var i RelayNode
@@ -292,6 +364,8 @@ func (q *Queries) RetireRelayNode(ctx context.Context, id int64) (RelayNode, err
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Weight,
+		&i.DrainingSince,
+		&i.DrainNotifiedAt,
 	)
 	return i, err
 }
@@ -302,7 +376,7 @@ SET weight = $1,
     updated_at = now()
 WHERE id = $2
   AND state = 'known'
-RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight
+RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight, draining_since, drain_notified_at
 `
 
 type SetRelayNodeWeightParams struct {
@@ -328,6 +402,8 @@ func (q *Queries) SetRelayNodeWeight(ctx context.Context, arg SetRelayNodeWeight
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Weight,
+		&i.DrainingSince,
+		&i.DrainNotifiedAt,
 	)
 	return i, err
 }

@@ -292,6 +292,18 @@ FROM player_account_sessions s
 JOIN player_accounts a ON a.id = s.player_account_id
 WHERE s.refresh_hash = sqlc.arg(refresh_hash);
 
+-- name: LockLivePlayerAccountSession :one
+-- Checks that the session can still act, and holds the account row until the
+-- transaction ends, so a reset or a disable waits for the write or stops it.
+SELECT a.id
+FROM player_accounts a
+JOIN player_account_sessions s ON s.player_account_id = a.id
+WHERE s.refresh_hash = sqlc.arg(refresh_hash)
+  AND s.revoked_at IS NULL
+  AND s.session_epoch = a.session_epoch
+  AND a.disabled_at IS NULL
+FOR NO KEY UPDATE OF a;
+
 -- name: RevokePlayerAccountSession :exec
 UPDATE player_account_sessions
 SET revoked_at = now()

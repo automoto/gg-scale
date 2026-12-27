@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/riverqueue/river"
 
 	"github.com/automoto/gg-scale/internal/db"
@@ -85,7 +84,7 @@ func ResetDueLeaderboardPeriods(ctx context.Context, pool *db.Pool, now time.Tim
 		var n int64
 		if err := pool.Q(tctx, func(tx pgx.Tx) error {
 			var qerr error
-			n, qerr = resetDueBoardsForTenant(tctx, sqlcgen.New(tx), now)
+			n, qerr = period.CloseDue(tctx, sqlcgen.New(tx), now)
 			return qerr
 		}); err != nil {
 			slog.WarnContext(ctx, "leaderboard period reset: tenant failed", "err", err, "tenant_id", tenantID)
@@ -101,46 +100,4 @@ func ResetDueLeaderboardPeriods(ctx context.Context, pool *db.Pool, now time.Tim
 		return fmt.Errorf("leaderboard period reset: %d tenant(s) failed", failed)
 	}
 	return nil
-}
-
-func resetDueBoardsForTenant(ctx context.Context, q *sqlcgen.Queries, now time.Time) (int64, error) {
-	due, err := q.ListDueLeaderboardResets(ctx, pgtype.Timestamptz{Time: now, Valid: true})
-	if err != nil {
-		return 0, err
-	}
-	var resets int64
-	for _, board := range due {
-		next, ok := period.NextReset(board.ResetSchedule, now)
-		if !ok {
-			// The query filters schedule <> 'none'; an unknown schedule can
-			// only mean schema drift, so skip rather than corrupt state.
-			slog.WarnContext(ctx, "leaderboard period reset: unknown schedule",
-				"leaderboard_id", board.ID, "schedule", board.ResetSchedule)
-			continue
-		}
-		startedAt := board.PeriodStartedAt
-		if !startedAt.Valid {
-			startedAt = board.CreatedAt
-		}
-		if err := q.ArchiveLeaderboardPeriod(ctx, sqlcgen.ArchiveLeaderboardPeriodParams{
-			LeaderboardID: board.ID,
-			Period:        board.CurrentPeriod,
-			StartedAt:     startedAt,
-			EndedAt:       board.NextResetAt,
-		}); err != nil {
-			return resets, err
-		}
-		n, err := q.AdvanceLeaderboardPeriod(ctx, sqlcgen.AdvanceLeaderboardPeriodParams{
-			// The new period begins at the boundary that just passed, not at
-			// the job's run time, so periods stay calendar-aligned.
-			PeriodStartedAt: board.NextResetAt,
-			NextResetAt:     pgtype.Timestamptz{Time: next, Valid: true},
-			ID:              board.ID,
-		})
-		if err != nil {
-			return resets, err
-		}
-		resets += n
-	}
-	return resets, nil
 }

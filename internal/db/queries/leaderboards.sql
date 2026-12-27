@@ -50,7 +50,8 @@ RETURNING id;
 -- replaces, 'incr' adds. clamp_min/clamp_max bound the ACCUMULATED 'incr'
 -- total (the request-level bounds check only sees the delta, so without this
 -- a client could stack in-bounds deltas past score_max); callers pass NULL to
--- leave the total unclamped. Metadata follows the standing score on 'best'
+-- leave the total unclamped. A total that is already outside a bound (a game
+-- server is not bounded) stays: the clamp never moves it back. Metadata follows the standing score on 'best'
 -- (a worse run must not overwrite the record run's metadata) and the latest
 -- submission otherwise. Zero rows means the attempt cap blocked the write —
 -- the arbiter matched but the DO UPDATE WHERE refused it.
@@ -70,9 +71,11 @@ ON CONFLICT (leaderboard_id, player_id, period) DO UPDATE SET
         -- out; wrapping COALESCE around either bound would instead feed the
         -- accumulated score back in and cancel the other bound.
         WHEN sqlc.arg(score_operator)::text = 'incr' THEN GREATEST(
-            sqlc.narg(clamp_min)::bigint,
+            CASE WHEN sqlc.narg(clamp_min)::bigint IS NOT NULL
+                 THEN LEAST(sqlc.narg(clamp_min)::bigint, leaderboard_entries.score) END,
             LEAST(
-                sqlc.narg(clamp_max)::bigint,
+                CASE WHEN sqlc.narg(clamp_max)::bigint IS NOT NULL
+                     THEN GREATEST(sqlc.narg(clamp_max)::bigint, leaderboard_entries.score) END,
                 leaderboard_entries.score + EXCLUDED.score
             )
         )
@@ -91,68 +94,90 @@ WHERE sqlc.narg(attempt_cap)::integer IS NULL
    OR leaderboard_entries.attempts < sqlc.narg(attempt_cap)::integer;
 
 -- name: TopN :many
+-- One page of the board, best score first. Each sort order has its own branch,
+-- because a sort on a CASE cannot use the index on score. Postgres runs only
+-- the branch of the board's order.
 -- display_name rides along from the entry's linked global account (NULL for
 -- anonymous players); joining pp/a cannot fan out because pp.id is unique.
-SELECT le.player_id, le.score, le.metadata, a.display_name
-FROM leaderboard_entries le
-JOIN leaderboards l ON l.id = le.leaderboard_id AND l.deleted_at IS NULL
-LEFT JOIN project_players pp ON pp.id = le.player_id AND pp.deleted_at IS NULL
+WITH board AS (
+    SELECT l.id, l.sort_order
+    FROM leaderboards l
+    WHERE l.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND l.id = sqlc.arg(leaderboard_id)
+      AND l.project_id = sqlc.arg(project_id)
+      AND l.deleted_at IS NULL
+), page AS (
+    (SELECT le.player_id, le.score, le.metadata
+     FROM leaderboard_entries le
+     WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+       AND le.leaderboard_id = sqlc.arg(leaderboard_id)
+       AND le.period = sqlc.arg(period)
+       AND (SELECT board.sort_order FROM board) = 'asc'
+     ORDER BY le.score ASC, le.player_id ASC
+     LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset))
+    UNION ALL
+    (SELECT le.player_id, le.score, le.metadata
+     FROM leaderboard_entries le
+     WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+       AND le.leaderboard_id = sqlc.arg(leaderboard_id)
+       AND le.period = sqlc.arg(period)
+       AND (SELECT board.sort_order FROM board) <> 'asc'
+     ORDER BY le.score DESC, le.player_id ASC
+     LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset))
+)
+SELECT page.player_id, page.score, page.metadata, a.display_name
+FROM page
+CROSS JOIN board
+LEFT JOIN project_players pp ON pp.id = page.player_id AND pp.deleted_at IS NULL
 LEFT JOIN player_accounts a ON a.id = pp.player_account_id
-WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND le.leaderboard_id = sqlc.arg(leaderboard_id)
-  AND le.period = sqlc.arg(period)
-  AND l.tenant_id = le.tenant_id
-  AND l.project_id = sqlc.arg(project_id)
 ORDER BY
-  CASE WHEN l.sort_order = 'asc' THEN le.score END ASC,
-  CASE WHEN l.sort_order <> 'asc' THEN le.score END DESC,
-  le.player_id ASC
-LIMIT sqlc.arg(row_limit);
+  CASE WHEN board.sort_order = 'asc' THEN page.score END ASC,
+  CASE WHEN board.sort_order <> 'asc' THEN page.score END DESC,
+  page.player_id ASC;
 
 -- name: LeaderboardUserRank :one
-WITH ranked AS (
-    SELECT le.player_id,
-           RANK() OVER (
-             ORDER BY
-               CASE WHEN l.sort_order = 'asc' THEN le.score END ASC,
-               CASE WHEN l.sort_order <> 'asc' THEN le.score END DESC,
-               le.player_id ASC
-           ) AS r
+-- 1-based. Counts the entries before the player's one in the order of TopN.
+WITH board AS (
+    SELECT l.id, l.sort_order
+    FROM leaderboards l
+    WHERE l.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND l.id = sqlc.arg(leaderboard_id)
+      AND l.project_id = sqlc.arg(project_id)
+      AND l.deleted_at IS NULL
+), me AS (
+    SELECT le.score, le.player_id
     FROM leaderboard_entries le
-    JOIN leaderboards l ON l.id = le.leaderboard_id AND l.deleted_at IS NULL
+    JOIN board ON board.id = le.leaderboard_id
+    WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND le.period = sqlc.arg(period)
+      AND le.player_id = sqlc.arg(player_id)
+)
+SELECT (1 + (
+    SELECT count(*)
+    FROM leaderboard_entries le
     WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
       AND le.leaderboard_id = sqlc.arg(leaderboard_id)
       AND le.period = sqlc.arg(period)
-      AND l.tenant_id = le.tenant_id
-      AND l.project_id = sqlc.arg(project_id)
-)
-SELECT r::bigint AS rank
-FROM ranked
-WHERE player_id = sqlc.arg(player_id);
-
--- name: LeaderboardRangeByRank :many
-WITH ranked AS (
-    SELECT le.player_id, le.score, le.metadata, a.display_name,
-           RANK() OVER (
-             ORDER BY
-               CASE WHEN l.sort_order = 'asc' THEN le.score END ASC,
-               CASE WHEN l.sort_order <> 'asc' THEN le.score END DESC,
-               le.player_id ASC
-           ) AS r
+      AND (SELECT board.sort_order FROM board) = 'asc'
+      AND le.score < me.score
+) + (
+    SELECT count(*)
     FROM leaderboard_entries le
-    JOIN leaderboards l ON l.id = le.leaderboard_id AND l.deleted_at IS NULL
-    LEFT JOIN project_players pp ON pp.id = le.player_id AND pp.deleted_at IS NULL
-    LEFT JOIN player_accounts a ON a.id = pp.player_account_id
     WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
       AND le.leaderboard_id = sqlc.arg(leaderboard_id)
       AND le.period = sqlc.arg(period)
-      AND l.tenant_id = le.tenant_id
-      AND l.project_id = sqlc.arg(project_id)
-)
-SELECT player_id, score, metadata, display_name, r::bigint AS rank
-FROM ranked
-WHERE r BETWEEN sqlc.arg(rank_low)::bigint AND sqlc.arg(rank_high)::bigint
-ORDER BY r;
+      AND (SELECT board.sort_order FROM board) <> 'asc'
+      AND le.score > me.score
+) + (
+    SELECT count(*)
+    FROM leaderboard_entries le
+    WHERE le.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND le.leaderboard_id = sqlc.arg(leaderboard_id)
+      AND le.period = sqlc.arg(period)
+      AND le.score = me.score
+      AND le.player_id < me.player_id
+))::bigint AS rank
+FROM me;
 
 -- name: LeaderboardEntriesForPlayers :many
 -- Friends view: current-period entries for an explicit player set, in rank
@@ -279,6 +304,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND reset_schedule <> 'none'
   AND next_reset_at IS NOT NULL
   AND next_reset_at <= sqlc.arg(as_of)::timestamptz
+ORDER BY id
 FOR UPDATE;
 
 -- name: ArchiveLeaderboardPeriod :exec

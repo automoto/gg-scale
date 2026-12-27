@@ -182,11 +182,11 @@ func TestMatchmakerGCRetainsLiveEntriesAndDeletesOldClosedParties(t *testing.T) 
 	if !assert.NoError(t, err) {
 		return
 	}
-	code, err := store.CreateCode(ctx, project, p.ID, leader, p.Version, 1)
+	_, err = store.CreateCode(ctx, project, p.ID, leader, p.Version, 1)
 	if !assert.NoError(t, err) {
 		return
 	}
-	p, err = store.Remove(ctx, project, p.ID, leader, code.PartyVersion, leader, true)
+	p, err = store.Remove(ctx, project, p.ID, leader, leader, true)
 	if !assert.NoError(t, err) {
 		return
 	}

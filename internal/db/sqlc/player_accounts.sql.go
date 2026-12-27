@@ -641,6 +641,26 @@ func (q *Queries) LinkPlayerToAccount(ctx context.Context, arg LinkPlayerToAccou
 	return err
 }
 
+const lockLivePlayerAccountSession = `-- name: LockLivePlayerAccountSession :one
+SELECT a.id
+FROM player_accounts a
+JOIN player_account_sessions s ON s.player_account_id = a.id
+WHERE s.refresh_hash = $1
+  AND s.revoked_at IS NULL
+  AND s.session_epoch = a.session_epoch
+  AND a.disabled_at IS NULL
+FOR NO KEY UPDATE OF a
+`
+
+// Checks that the session can still act, and holds the account row until the
+// transaction ends, so a reset or a disable waits for the write or stops it.
+func (q *Queries) LockLivePlayerAccountSession(ctx context.Context, refreshHash []byte) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockLivePlayerAccountSession, refreshHash)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockPlayerAccountVerification = `-- name: LockPlayerAccountVerification :exec
 UPDATE player_accounts
 SET email_verification_locked_until = $1::timestamptz

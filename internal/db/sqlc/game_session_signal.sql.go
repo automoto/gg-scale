@@ -154,3 +154,14 @@ func (q *Queries) ListGameSessionSignalsForRecipient(ctx context.Context, arg Li
 	}
 	return items, nil
 }
+
+const lockSignalRecipient = `-- name: LockSignalRecipient :exec
+SELECT pg_advisory_xact_lock(hashtextextended('game_session_signal', $1::bigint))
+`
+
+// Take this before the insert. The recipient reads with the highest id as its
+// position, so the ids of one recipient must commit in their order.
+func (q *Queries) LockSignalRecipient(ctx context.Context, toPlayerID int64) error {
+	_, err := q.db.Exec(ctx, lockSignalRecipient, toPlayerID)
+	return err
+}

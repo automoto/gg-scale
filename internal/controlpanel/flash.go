@@ -75,6 +75,7 @@ const (
 	flashTenantNameInvalid       flashCode = "tenant_name_invalid"
 	flashTenantNameTaken         flashCode = "tenant_name_taken"
 	flashSignupApproved          flashCode = "signup_approved"
+	flashSignupMailFailed        flashCode = "signup_mail_failed"
 	flashInviteSent              flashCode = "invite_sent"
 	flashInviteRevoked           flashCode = "invite_revoked"
 	flashRolesUpdated            flashCode = "roles_updated"
@@ -181,6 +182,7 @@ var flashMessages = map[flashCode]string{ //nolint:gosec // page message texts, 
 		tenantNameMin, tenantNameMax),
 	flashTenantNameTaken:        "That Account Tenant name is taken; edit it and try again.",
 	flashSignupApproved:         "Request approved. Invite emailed.",
+	flashSignupMailFailed:       "The approval email could not be sent, so the request is open again. Check the mail settings, then approve it again.",
 	flashInviteSent:             "Invite sent.",
 	flashInviteRevoked:          "Invite revoked.",
 	flashRolesUpdated:           "Roles updated.",

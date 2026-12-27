@@ -157,6 +157,53 @@ func (q *Queries) DeleteControlPanelMembershipUnlessSelf(ctx context.Context, ar
 	return result.RowsAffected(), nil
 }
 
+const endExpiredControlPanelInvitation = `-- name: EndExpiredControlPanelInvitation :exec
+UPDATE control_panel_invitations
+SET revoked_at = $1
+WHERE email = $2
+  AND COALESCE(tenant_id, 0) = COALESCE($3::bigint, 0)
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL
+  AND expires_at <= $1
+`
+
+type EndExpiredControlPanelInvitationParams struct {
+	Now      pgtype.Timestamptz
+	Email    string
+	TenantID *int64
+}
+
+// An expired invite is still open for the unique index on open invites, so it
+// would block a new invite to the address.
+func (q *Queries) EndExpiredControlPanelInvitation(ctx context.Context, arg EndExpiredControlPanelInvitationParams) error {
+	_, err := q.db.Exec(ctx, endExpiredControlPanelInvitation, arg.Now, arg.Email, arg.TenantID)
+	return err
+}
+
+const endExpiredPlayerInvitation = `-- name: EndExpiredPlayerInvitation :exec
+UPDATE player_invitations
+SET revoked_at = $1
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $2
+  AND email = $3
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL
+  AND expires_at <= $1
+`
+
+type EndExpiredPlayerInvitationParams struct {
+	Now       pgtype.Timestamptz
+	ProjectID int64
+	Email     string
+}
+
+// An expired invite is still open for the unique index on open invites, so it
+// would block a new invite to the address.
+func (q *Queries) EndExpiredPlayerInvitation(ctx context.Context, arg EndExpiredPlayerInvitationParams) error {
+	_, err := q.db.Exec(ctx, endExpiredPlayerInvitation, arg.Now, arg.ProjectID, arg.Email)
+	return err
+}
+
 const getControlPanelInvitationByCodeHash = `-- name: GetControlPanelInvitationByCodeHash :one
 SELECT
     i.id,
@@ -586,18 +633,23 @@ func (q *Queries) PlayerInviteLookup(ctx context.Context, codeHash []byte) (Play
 	return i, err
 }
 
-const promoteControlPanelUserToPlatformAdmin = `-- name: PromoteControlPanelUserToPlatformAdmin :exec
+const promoteControlPanelUserToPlatformAdmin = `-- name: PromoteControlPanelUserToPlatformAdmin :execrows
 UPDATE control_panel_users
 SET is_platform_admin = true
 WHERE id = $1
+  AND disabled_at IS NULL
 `
 
-func (q *Queries) PromoteControlPanelUserToPlatformAdmin(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, promoteControlPanelUserToPlatformAdmin, id)
-	return err
+// 0 rows: a disable committed after the caller read the user.
+func (q *Queries) PromoteControlPanelUserToPlatformAdmin(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, promoteControlPanelUserToPlatformAdmin, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const revokeControlPanelInvitation = `-- name: RevokeControlPanelInvitation :exec
+const revokeControlPanelInvitation = `-- name: RevokeControlPanelInvitation :execrows
 UPDATE control_panel_invitations
 SET revoked_at = now()
 WHERE id = $1
@@ -613,9 +665,12 @@ type RevokeControlPanelInvitationParams struct {
 
 // Runs under the RLS-bypassing bootstrap role, so scope to the tenant in SQL
 // rather than relying solely on the caller's precheck.
-func (q *Queries) RevokeControlPanelInvitation(ctx context.Context, arg RevokeControlPanelInvitationParams) error {
-	_, err := q.db.Exec(ctx, revokeControlPanelInvitation, arg.ID, arg.TenantID)
-	return err
+func (q *Queries) RevokeControlPanelInvitation(ctx context.Context, arg RevokeControlPanelInvitationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeControlPanelInvitation, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const revokePlatformAdminInvitation = `-- name: RevokePlatformAdminInvitation :execrows

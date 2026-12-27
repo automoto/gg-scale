@@ -33,7 +33,7 @@ func TestControlPanelMail_should_use_the_product_name(t *testing.T) {
 	deniedSubject, _ := changeRequestDecisionEmail(sqlcgen.GetTenantChangeRequestByIDRow{}, false)
 	recorder := &mailer.Recorder{}
 	h := &Handler{cfg: Config{BaseURL: "https://example.com", MailFrom: "a@example.com"}, mailer: recorder}
-	h.sendSignupApprovalEmail(context.Background(), "d@example.com", "Abyssal", "code", time.Unix(0, 0))
+	require.NoError(t, h.sendSignupApprovalEmail(context.Background(), "d@example.com", "Abyssal", "code", time.Unix(0, 0)))
 	h.sendSignupDenialEmail(context.Background(), "d@example.com", "")
 	require.Len(t, recorder.Sent, 2)
 

@@ -21,6 +21,18 @@ import (
 
 func startConnectionCapPostgres(t *testing.T) *db.Pool {
 	t.Helper()
+	dsn := capDSN(t)
+	raw, err := pgxpool.New(context.Background(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(raw.Close)
+	_, err = raw.Exec(context.Background(), "INSERT INTO tenants (id, name) VALUES (7001, 'cap test'), (7002, 'lease test'), (7003, 'burst test'), (7004, 'shrink test')")
+	require.NoError(t, err)
+	return capPool(t, dsn)
+}
+
+// capDSN starts a migrated database and gives the DSN of its owner.
+func capDSN(t *testing.T) string {
+	t.Helper()
 	ctx := context.Background()
 	ctr, err := tcpostgres.Run(ctx,
 		"postgres:17",
@@ -45,12 +57,13 @@ func startConnectionCapPostgres(t *testing.T) *db.Pool {
 	require.NoError(t, runner.Up())
 	require.NoError(t, runner.Close())
 
-	raw, err := pgxpool.New(ctx, dsn)
-	require.NoError(t, err)
-	t.Cleanup(raw.Close)
-	_, err = raw.Exec(ctx, "INSERT INTO tenants (id, name) VALUES (7001, 'cap test'), (7002, 'lease test'), (7003, 'burst test'), (7004, 'shrink test')")
-	require.NoError(t, err)
+	return dsn
+}
 
+// capPool connects as the application role, as the server does.
+func capPool(t *testing.T, dsn string) *db.Pool {
+	t.Helper()
+	ctx := context.Background()
 	appConfig, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
 	appConfig.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {

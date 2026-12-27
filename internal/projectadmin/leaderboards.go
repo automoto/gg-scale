@@ -166,6 +166,11 @@ func writeLeaderboard(ctx context.Context, pool *db.Pool, tenantID, projectID, i
 	ctx = db.WithTenant(ctx, tenantID)
 	err := pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
+		// A new schedule replaces the end of the period, so a period that has
+		// ended must close first.
+		if _, err := period.CloseDue(ctx, q, time.Now()); err != nil {
+			return err
+		}
 		cur, err := q.GetLeaderboardForUpdate(ctx, sqlcgen.GetLeaderboardForUpdateParams{ProjectID: projectID, ID: id})
 		if err != nil {
 			return err

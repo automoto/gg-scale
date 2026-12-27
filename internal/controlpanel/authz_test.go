@@ -2,7 +2,6 @@ package controlpanel
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/rbac"
-	"github.com/automoto/gg-scale/internal/storagelimit"
 )
 
 // roleHandlerRequest builds a request carrying a session with the given
@@ -150,28 +148,15 @@ func TestUpdateSteamAuthHandler_member_denied(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rr.Code, "steam auth settings require project config permission")
 }
 
-type recordingStorageLimits struct {
-	storagelimit.LimitStore
-	set []int64
-}
-
-func (s *recordingStorageLimits) Set(_ context.Context, _, _ int64, _ *int64, maxBytes int64) error {
-	s.set = append(s.set, maxBytes)
-	return errors.New("stop before the audit row")
-}
-
 func TestUpdateTenantStorageLimitHandler_should_refuse_a_limit_above_the_platform_ceiling(t *testing.T) {
 	tests := []struct {
-		name     string
-		mb       string
-		def      int64
-		ceiling  int64
-		wantSets []int64
+		name    string
+		mb      string
+		def     int64
+		ceiling int64
 	}{
-		{"at_the_ceiling", "2", 1048576, 2097152, []int64{2097152}},
-		{"above_the_ceiling", "3", 1048576, 2097152, nil},
-		{"above_the_compiled_ceiling", "17", 0, 0, nil},
-		{"a_higher_platform_default_raises_the_ceiling", "3", 4194304, 2097152, []int64{3145728}},
+		{"above_the_ceiling", "3", 1048576, 2097152},
+		{"above_the_compiled_ceiling", "17", 0, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,12 +164,25 @@ func TestUpdateTenantStorageLimitHandler_should_refuse_a_limit_above_the_platfor
 			session, _ := sessionFromContext(req.Context())
 			session.User.IsPlatformAdmin = true
 			req = req.WithContext(contextWithSession(req.Context(), session))
-			store := &recordingStorageLimits{}
-			h := &Handler{storageLimits: store, cfg: Config{StorageMaxValueBytes: tc.def, StorageValueCeilingBytes: tc.ceiling}}
+			h := &Handler{cfg: Config{StorageMaxValueBytes: tc.def, StorageValueCeilingBytes: tc.ceiling}}
+			rr := httptest.NewRecorder()
 
-			h.updateTenantStorageLimitHandler(httptest.NewRecorder(), req)
+			h.updateTenantStorageLimitHandler(rr, req)
 
-			assert.Equal(t, tc.wantSets, store.set)
+			assert.Contains(t, rr.Header().Get("Location"), string(flashStorageAboveCeiling))
+		})
+	}
+}
+
+func TestStorageCeiling_should_be_the_higher_of_the_ceiling_and_the_platform_default(t *testing.T) {
+	for name, tc := range map[string]struct{ def, ceiling, want int64 }{
+		"ceiling":          {1048576, 2097152, 2097152},
+		"platform default": {4194304, 2097152, 4194304},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &Handler{cfg: Config{StorageMaxValueBytes: tc.def, StorageValueCeilingBytes: tc.ceiling}}
+
+			assert.Equal(t, tc.want, h.storageCeiling())
 		})
 	}
 }

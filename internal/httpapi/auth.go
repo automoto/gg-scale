@@ -583,6 +583,12 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			if err != nil {
 				return err
 			}
+			// The account row first, then the challenge and the player: the
+			// order of a ban and of a profile change. The other order
+			// deadlocks.
+			if err := q.LockPlayerAccountByEmail(ctx, email); err != nil {
+				return err
+			}
 			// A wrong code / lockout trip must COMMIT, not error out: an
 			// error would roll the attempt bump back with the rest of the
 			// tx, handing an attacker unlimited guesses at the 10^8 code

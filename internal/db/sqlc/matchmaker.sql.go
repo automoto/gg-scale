@@ -63,6 +63,7 @@ WITH candidates AS MATERIALIZED (
       AND e.tenant_id=$4 AND e.project_id=$5
       AND EXISTS (
         SELECT 1 FROM matchmaking_tickets mt WHERE mt.entry_id=e.id
+         AND mt.tenant_id=$4 AND mt.project_id=$5
          AND mt.status='queued' AND mt.claim_id IS NULL
          AND (mt.expires_at IS NULL OR mt.expires_at>now())
          AND mt.mode=$6
@@ -207,7 +208,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND expires_at > now()
 RETURNING id, tenant_id, project_id, mode, fleet_id, address, protocol,
           session_id, join_code, roster, created_at, expires_at, allocation_id,
-          claimed_at, host_player_id
+          claimed_at, host_player_id, release_attempted_at
 `
 
 // Poll/realtime delivery claims only live matches. The expiry guard prevents a
@@ -231,6 +232,7 @@ func (q *Queries) ClaimMatchmakerMatch(ctx context.Context, id string) (Matchmak
 		&i.AllocationID,
 		&i.ClaimedAt,
 		&i.HostPlayerID,
+		&i.ReleaseAttemptedAt,
 	)
 	return i, err
 }
@@ -555,7 +557,7 @@ func (q *Queries) ExpirePlayerQueuedTicket(ctx context.Context, arg ExpirePlayer
 const getMatchmakerMatch = `-- name: GetMatchmakerMatch :one
 SELECT id, tenant_id, project_id, mode, fleet_id, address, protocol,
        session_id, join_code, roster, created_at, expires_at, allocation_id,
-       claimed_at, host_player_id
+       claimed_at, host_player_id, release_attempted_at
 FROM matchmaker_matches
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
@@ -580,6 +582,7 @@ func (q *Queries) GetMatchmakerMatch(ctx context.Context, id string) (Matchmaker
 		&i.AllocationID,
 		&i.ClaimedAt,
 		&i.HostPlayerID,
+		&i.ReleaseAttemptedAt,
 	)
 	return i, err
 }
@@ -921,7 +924,7 @@ FROM matchmaker_matches
 WHERE allocation_id IS NOT NULL
   AND claimed_at IS NULL
   AND expires_at < now()
-ORDER BY expires_at, id
+ORDER BY release_attempted_at NULLS FIRST, expires_at, id
 `
 
 type ListExpiredUnclaimedMatchmakerAllocationsRow struct {
@@ -931,7 +934,8 @@ type ListExpiredUnclaimedMatchmakerAllocationsRow struct {
 }
 
 // GC candidates whose allocation lease elapsed without a poll or realtime
-// delivery. Privileged — runs without a tenant GUC.
+// delivery, the longest wait since the last attempt first. Privileged — runs
+// without a tenant GUC.
 func (q *Queries) ListExpiredUnclaimedMatchmakerAllocations(ctx context.Context) ([]ListExpiredUnclaimedMatchmakerAllocationsRow, error) {
 	rows, err := q.db.Query(ctx, listExpiredUnclaimedMatchmakerAllocations)
 	if err != nil {
@@ -1104,6 +1108,7 @@ WHERE status = 'queued'
 GROUP BY tenant_id, project_id, mode, fleet_id,
          CASE WHEN mode = 'fleet_allocation' THEN region ELSE '' END,
          game_mode
+HAVING count(*) >= min(min_count)
 ORDER BY tenant_id, project_id, mode, fleet_id, region, game_mode
 `
 
@@ -1120,6 +1125,8 @@ type ListReadyMatchmakerBucketsRow struct {
 // Region is a bucket dimension only for fleet_allocation (the server must
 // be placed in a concrete region); non-fleet modes mix regions inside one
 // bucket and the worker applies the soft-region grouping rules in Go.
+// HAVING leaves out the buckets that have too few players for any match, so
+// players who wait alone in their own game_mode cost no claim in each pass.
 func (q *Queries) ListReadyMatchmakerBuckets(ctx context.Context) ([]ListReadyMatchmakerBucketsRow, error) {
 	rows, err := q.db.Query(ctx, listReadyMatchmakerBuckets)
 	if err != nil {
@@ -1173,6 +1180,19 @@ SELECT pg_advisory_xact_lock(hashtextextended('fleet_alloc_cap', $1))
 // allocating counts a stale total and both commit. Released on commit/rollback.
 func (q *Queries) LockPlayerForFleetAllocation(ctx context.Context, playerID int64) error {
 	_, err := q.db.Exec(ctx, lockPlayerForFleetAllocation, playerID)
+	return err
+}
+
+const markMatchmakerReleaseAttempt = `-- name: MarkMatchmakerReleaseAttempt :exec
+UPDATE matchmaker_matches
+SET release_attempted_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+`
+
+// Written before the call to the backend, which can use all the time of the run.
+func (q *Queries) MarkMatchmakerReleaseAttempt(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, markMatchmakerReleaseAttempt, id)
 	return err
 }
 

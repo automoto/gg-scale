@@ -2,13 +2,12 @@ package jobs
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
 	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/ratelimit"
 )
 
 // ConnectionGrantGCKind is the River job kind for expired regional
@@ -37,25 +36,12 @@ func (w *ConnectionGrantGCWorker) Work(ctx context.Context, _ *river.Job[Connect
 	return SweepExpiredConnectionGrants(ctx, w.pool)
 }
 
-// SweepExpiredConnectionGrants deletes expired rows across all tenants and
-// regions. Expired grants are already ignored by admission, so this is safe to
-// retry and only bounds table growth after a process disappears.
+// SweepExpiredConnectionGrants removes expired rows across all tenants and
+// regions. Admission ignores them already, so this is safe to retry.
 func SweepExpiredConnectionGrants(ctx context.Context, pool *db.Pool) error {
-	var deleted int64
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		result, err := tx.Exec(ctx, `
-DELETE FROM realtime_connection_grants
-WHERE expires_at <= transaction_timestamp()`)
-		if err != nil {
-			return fmt.Errorf("delete expired connection grants: %w", err)
-		}
-		deleted = result.RowsAffected()
-		return nil
-	}); err != nil {
-		return err
+	swept, err := ratelimit.SweepExpiredConnectionGrants(ctx, pool)
+	if swept > 0 {
+		slog.InfoContext(ctx, "connection grant GC", "tenant_regions", swept)
 	}
-	if deleted > 0 {
-		slog.InfoContext(ctx, "connection grant GC", "deleted", deleted)
-	}
-	return nil
+	return err
 }

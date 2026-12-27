@@ -1,11 +1,13 @@
 package matchmaker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -200,9 +202,22 @@ func (e bucketEvents) queue(b Bucket) chan Bucket {
 const eventsBuffer = 1024
 const listenerReconnectMaxBackoff = 30 * time.Second
 
-// maxClaimBatch caps how many tickets one bucket pass claims for group
-// formation. Anything beyond the cap stays queued for the next pass.
+// maxClaimBatch is how many new tickets one claim of a bucket reads for group
+// formation.
 const maxClaimBatch = 128
+
+// maxClaimPasses is how many claims one event makes for a bucket. Each claim
+// after a full one reads maxClaimBatch tickets more than the last one left
+// over, so old tickets that fit no group do not hide the newer ones.
+const maxClaimPasses = 8
+
+// settleTimeout is the time to give tickets back. It also applies when the
+// server stops: a claim that is not given back blocks its tickets.
+const settleTimeout = 10 * time.Second
+
+// errNoRoom tells processBucket that a group went back to the queue because
+// the backend had no room. Another claim would only take the same group.
+var errNoRoom = errors.New("matchmaker: no room for the group")
 
 // Run drives the worker until ctx is cancelled. Returns only after every
 // internal goroutine (listener, sweeper, consumer pool) has exited so the
@@ -271,6 +286,21 @@ func (w *Worker) Tick(ctx context.Context) error {
 	return nil
 }
 
+// fairOrder puts the first bucket of each tenant before the second bucket of
+// any tenant, in a random order. game_mode is free text, so one tenant can
+// have more buckets than the events channel holds.
+func fairOrder(buckets []Bucket) []Bucket {
+	rand.Shuffle(len(buckets), func(i, j int) { buckets[i], buckets[j] = buckets[j], buckets[i] }) //nolint:gosec // G404: the order is no secret
+	seen := make(map[int64]int)
+	turn := make(map[Bucket]int, len(buckets))
+	for _, b := range buckets {
+		turn[b] = seen[b.TenantID]
+		seen[b.TenantID]++
+	}
+	slices.SortStableFunc(buckets, func(a, b Bucket) int { return cmp.Compare(turn[a], turn[b]) })
+	return buckets
+}
+
 // drain enumerates ready buckets and hands each to the consumer pool. On a
 // full events channel the bucket is dropped and metered — the next tick or
 // notify will pick it up.
@@ -282,14 +312,22 @@ func (w *Worker) drain(ctx context.Context, events bucketEvents) {
 		}
 		return
 	}
-	for _, b := range buckets {
+	dropped := 0
+	for _, b := range fairOrder(buckets) {
 		select {
 		case events.queue(b) <- b:
 		case <-ctx.Done():
 			return
 		default:
-			w.dropEvent(b, "drain")
+			dropped++
+			if w.cfg.EventDropCounter != nil {
+				w.cfg.EventDropCounter.Inc()
+			}
 		}
+	}
+	if dropped > 0 {
+		w.log.Warn("matchmaker: buckets wait for the next drain (consumer pool saturated)",
+			"dropped", dropped, "buckets", len(buckets))
 	}
 }
 
@@ -469,13 +507,29 @@ func (w *Worker) observeMatched(group []*Ticket) {
 	}
 }
 
-func (w *Worker) processBucket(ctx context.Context, b Bucket) (err error) {
-	claim, err := w.queue.ClaimBucket(ctx, b, maxClaimBatch, w.cfg.ClaimTTL)
+func (w *Worker) processBucket(ctx context.Context, b Bucket) error {
+	left := 0
+	for range maxClaimPasses {
+		stillLeft, more, err := w.processClaim(ctx, b, left)
+		if err != nil || !more || ctx.Err() != nil {
+			return err
+		}
+		left = stillLeft
+	}
+	return nil
+}
+
+// processClaim claims the tickets of b that the last claim left over and up to
+// maxClaimBatch new ones, and matches them. It returns how many tickets fit no
+// group, and if there can be more tickets behind them.
+func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int) (left int, more bool, err error) {
+	limit := lastLeft + maxClaimBatch
+	claim, err := w.queue.ClaimBucket(ctx, b, limit, w.cfg.ClaimTTL)
 	if err != nil {
-		return fmt.Errorf("claim bucket: %w", err)
+		return 0, false, fmt.Errorf("claim bucket: %w", err)
 	}
 	if claim == nil {
-		return nil
+		return 0, false, nil
 	}
 	// Tickets that fit no group this pass go straight back to waiting —
 	// group formation is retried on every tick/notify. Every grouped ticket
@@ -492,8 +546,11 @@ func (w *Worker) processBucket(ctx context.Context, b Bucket) (err error) {
 		if allGrouped {
 			return
 		}
-		if rerr := w.queue.ReturnUnmatched(ctx, claim); rerr != nil {
+		settleCtx, cancel := settleContext(ctx)
+		defer cancel()
+		if rerr := w.queue.ReturnUnmatched(settleCtx, claim); rerr != nil {
 			w.log.Warn("matchmaker: return unmatched failed", "err", rerr)
+			more = false
 		}
 	}()
 
@@ -506,6 +563,7 @@ func (w *Worker) processBucket(ctx context.Context, b Bucket) (err error) {
 		onQueryReject:    w.countQueryReject,
 	})
 	var firstErr error
+	noRoom := false
 	grouped := 0
 	for _, group := range groups {
 		grouped += len(group)
@@ -522,12 +580,38 @@ func (w *Worker) processBucket(ctx context.Context, b Bucket) (err error) {
 			// rather than starving them silently.
 			gerr = w.releaseOnError(ctx, claim, group, fmt.Errorf("no matching path for mode %q", b.Mode))
 		}
+		if errors.Is(gerr, errNoRoom) {
+			noRoom = true
+			continue
+		}
 		if gerr != nil && firstErr == nil {
 			firstErr = gerr
 		}
 	}
 	allGrouped = grouped == len(claim.Tickets)
-	return firstErr
+	// A claim stops before an entry that does not fit, so one that is not
+	// quite full can also have tickets behind it. A claim with no new ticket
+	// reached the end.
+	more = len(claim.Tickets) > max(limit/2, lastLeft) && !noRoom
+	return len(claim.Tickets) - grouped, more, firstErr
+}
+
+// settleContext is for the writes that give tickets back. They must also run
+// after ctx has ended.
+func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+}
+
+func (w *Worker) releaseTickets(ctx context.Context, claim *Claim, ids []int64) error {
+	settleCtx, cancel := settleContext(ctx)
+	defer cancel()
+	return w.queue.ReleaseTickets(settleCtx, claim, ids, w.cfg.MaxAttempts)
+}
+
+func (w *Worker) returnTickets(ctx context.Context, claim *Claim, ids []int64) error {
+	settleCtx, cancel := settleContext(ctx)
+	defer cancel()
+	return w.queue.ReturnTickets(settleCtx, claim, ids)
 }
 
 // parseQueries compiles each ticket's criteria once per bucket pass. The
@@ -565,9 +649,14 @@ func ticketIDs(group []*Ticket) []int64 {
 
 // releaseOnError is the shared failure path for a claimed-but-uncommitted
 // group: release its tickets (bumping allocation_attempts) and return the
-// step error, folding in a release failure when one happens.
+// step error, folding in a release failure when one happens. When the server
+// stops, the group did nothing wrong and goes back without an attempt.
 func (w *Worker) releaseOnError(ctx context.Context, claim *Claim, group []*Ticket, err error) error {
-	if relErr := w.queue.ReleaseTickets(ctx, claim, ticketIDs(group), w.cfg.MaxAttempts); relErr != nil {
+	giveBack := w.releaseTickets
+	if ctx.Err() != nil {
+		giveBack = w.returnTickets
+	}
+	if relErr := giveBack(ctx, claim, ticketIDs(group)); relErr != nil {
 		return fmt.Errorf("%w (and release tickets: %v)", err, relErr)
 	}
 	return err
@@ -583,10 +672,10 @@ func (w *Worker) returnOnCapacity(ctx context.Context, claim *Claim, group []*Ti
 		w.cfg.CapacityReturnCounter.Inc()
 	}
 	w.log.Warn("matchmaker: backend at capacity, group returned to queue", "err", err, "tickets", len(group))
-	if retErr := w.queue.ReturnTickets(ctx, claim, ticketIDs(group)); retErr != nil {
+	if retErr := w.returnTickets(ctx, claim, ticketIDs(group)); retErr != nil {
 		return fmt.Errorf("return tickets after capacity error: %w", retErr)
 	}
-	return nil
+	return errNoRoom
 }
 
 // finalizeMatch persists the match, commits the claimed group, meters it, and
@@ -626,7 +715,7 @@ func (w *Worker) returnAfterShortCommit(ctx context.Context, claim *Claim, group
 	if w.cfg.ShortCommitCounter != nil {
 		w.cfg.ShortCommitCounter.Inc()
 	}
-	if err := w.queue.ReturnTickets(ctx, claim, ticketIDs(group)); err != nil {
+	if err := w.returnTickets(ctx, claim, ticketIDs(group)); err != nil {
 		return fmt.Errorf("return survivors after short commit: %w", err)
 	}
 	return nil
@@ -661,9 +750,9 @@ func (w *Worker) commitGameSession(ctx, tenantCtx context.Context, b Bucket, cla
 	for _, t := range group {
 		players = append(players, t.PlayerID)
 	}
-	if err := w.beginResolution(tenantCtx, match); err != nil {
-		return w.releaseOnError(ctx, claim, group, err)
-	}
+	// No resolution row: it exists to find a server after a crash, and a
+	// session ends on its own. A project at its session limit would leave one
+	// row for each pass.
 	sessionID, joinCode, err := w.cfg.Sessions.CreateMatchSession(tenantCtx, b.ProjectID, b.GameMode, players)
 	if errors.Is(err, ErrCapacity) {
 		return w.returnOnCapacity(ctx, claim, group, err)
@@ -720,16 +809,16 @@ func (w *Worker) holdCappedPlayers(ctx, tenantCtx context.Context, claim *Claim,
 	w.log.Warn("matchmaker: per-player fleet cap reached, no server started",
 		"hourly_capped", len(hourly), "unclaimed_capped", len(unclaimed), "tickets", len(group))
 	if len(failing) > 0 {
-		if err := w.queue.ReleaseTickets(ctx, claim, ticketIDs(failing), w.cfg.MaxAttempts); err != nil {
+		if err := w.releaseTickets(ctx, claim, ticketIDs(failing)); err != nil {
 			return true, fmt.Errorf("release capped tickets: %w", err)
 		}
 	}
 	if len(waiting) > 0 {
-		if err := w.queue.ReturnTickets(ctx, claim, ticketIDs(waiting)); err != nil {
+		if err := w.returnTickets(ctx, claim, ticketIDs(waiting)); err != nil {
 			return true, fmt.Errorf("return tickets after cap: %w", err)
 		}
 	}
-	return true, nil
+	return true, errNoRoom
 }
 
 // abortedStartRecorder is implemented by queues that count, for the hourly

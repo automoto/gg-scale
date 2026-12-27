@@ -191,7 +191,7 @@ func TestPlayerAccountTwoFactor_control_should_delete_a_trusted_device_that_is_o
 func confirmAroundReset(t *testing.T, during bool) bool {
 	t.Helper()
 	const email = "confirm-after-reset@example.com"
-	gate := newQueryGate("name: ConfirmPlayerAccountTOTP")
+	gate := newGuardGate("name: GetPlayerAccountTOTP")
 	srv, raw, cipher := startGatedPlayers(t, gate)
 	createVerifiedAccount(t, raw, email)
 	attacker, csrf := signedInBrowser(t, srv.URL, email)

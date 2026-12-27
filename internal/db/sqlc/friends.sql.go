@@ -325,8 +325,30 @@ func (q *Queries) ListFriendsByStatusForAccount(ctx context.Context, arg ListFri
 	return items, nil
 }
 
-const requestFriendByAccount = `-- name: RequestFriendByAccount :one
+const lockFriendPair = `-- name: LockFriendPair :exec
 
+SELECT pg_advisory_xact_lock(hashtextextended('friend_pair:'
+    || LEAST($1::uuid, $2::uuid)::text
+    || GREATEST($1::uuid, $2::uuid)::text, 0))
+`
+
+type LockFriendPairParams struct {
+	A pgtype.UUID
+	B pgtype.UUID
+}
+
+// Friend edges between GLOBAL player_accounts. friend_edges has no tenant_id
+// and no RLS, so these run in either a tenant Pool.Q or a BootstrapQ
+// transaction. Account ids are UUIDs.
+// One lock for the two accounts, the same from both sides, until the
+// transaction ends. The table has no row for a pair with no edge, so a row lock
+// cannot do this.
+func (q *Queries) LockFriendPair(ctx context.Context, arg LockFriendPairParams) error {
+	_, err := q.db.Exec(ctx, lockFriendPair, arg.A, arg.B)
+	return err
+}
+
+const requestFriendByAccount = `-- name: RequestFriendByAccount :one
 INSERT INTO friend_edges (from_account_id, to_account_id, status)
 VALUES ($1, $2, 'pending')
 ON CONFLICT (from_account_id, to_account_id)
@@ -345,9 +367,6 @@ type RequestFriendByAccountRow struct {
 	Status string
 }
 
-// Friend edges between GLOBAL player_accounts. friend_edges has no tenant_id
-// and no RLS, so these run in either a tenant Pool.Q or a BootstrapQ
-// transaction. Account ids are UUIDs.
 // One current row per directed pair. Re-requests after rejection update in
 // place; pending/accepted are idempotent (WHERE filters them, DO UPDATE
 // no-ops); blocked is terminal (WHERE omits it).

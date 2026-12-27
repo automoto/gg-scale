@@ -50,3 +50,34 @@ func TestStreamListener_should_end_when_it_is_closed(t *testing.T) {
 
 	assert.ErrorIs(t, err, net.ErrClosed)
 }
+
+// fixedAddrConn is a client connection from the same address and port each time.
+type fixedAddrConn struct{ net.Conn }
+
+func (fixedAddrConn) RemoteAddr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 40000}
+}
+
+func reconnect(t *testing.T, l *streamListener) *streamConn {
+	t.Helper()
+	server, client := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	return l.admit(fixedAddrConn{server})
+}
+
+// Pion knows an allocation by its client address. The end of the old
+// connection would delete the allocation of the new one, or lose its own.
+func TestStreamListener_should_refuse_a_client_address_while_its_old_connection_is_open(t *testing.T) {
+	l := newStreamListener(nil, nil, streamLimits{}, slog.New(slog.DiscardHandler))
+	require.NotNil(t, reconnect(t, l))
+
+	assert.Nil(t, reconnect(t, l))
+}
+
+func TestStreamListener_should_admit_a_client_address_after_its_old_connection_closed(t *testing.T) {
+	l := newStreamListener(nil, nil, streamLimits{}, slog.New(slog.DiscardHandler))
+	first := reconnect(t, l)
+	require.NoError(t, first.Close())
+
+	assert.NotNil(t, reconnect(t, l))
+}

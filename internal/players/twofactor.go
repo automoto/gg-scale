@@ -339,7 +339,22 @@ func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Reque
 	if !webutil.ParseForm(w, r) {
 		return
 	}
-	err := h.verifyAccountTwoFactorCode(r.Context(), toPgUUID(pending.AccountID), r.Form.Get("code"), true)
+	// The account must be active and its password still the one of the first
+	// step. This comes before the code: a person who knew the old password
+	// must not use up the attempts of the owner. The session insert checks the
+	// epoch again.
+	var row sqlcgen.GetPlayerAccountByEmailRow
+	err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+		var qerr error
+		row, qerr = sqlcgen.New(tx).GetPlayerAccountByEmail(r.Context(), pending.Email)
+		return qerr
+	})
+	if err != nil || fromPgUUID(row.ID) != pending.AccountID || row.DisabledAt.Valid || row.SessionEpoch != pending.SessionEpoch {
+		h.clearAccountTwoFactorCookie(w)
+		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
+		return
+	}
+	err = h.verifyAccountTwoFactorCode(r.Context(), toPgUUID(pending.AccountID), r.Form.Get("code"), true)
 	switch {
 	case errors.Is(err, errTwoFactorLocked):
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginLocked)
@@ -357,19 +372,6 @@ func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Re-check the account is still active, and its password is still the one
-	// of the first step, before minting the session.
-	var row sqlcgen.GetPlayerAccountByEmailRow
-	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-		var qerr error
-		row, qerr = sqlcgen.New(tx).GetPlayerAccountByEmail(r.Context(), pending.Email)
-		return qerr
-	})
-	if err != nil || fromPgUUID(row.ID) != pending.AccountID || row.DisabledAt.Valid || row.SessionEpoch != pending.SessionEpoch {
-		h.clearAccountTwoFactorCookie(w)
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
-		return
-	}
 	h.clearAccountTwoFactorCookie(w)
 	if r.Form.Get("trust_device") != "" {
 		if err := h.mintAccountTrustedDevice(r.Context(), w, row.ID, pending.SessionEpoch); err != nil {

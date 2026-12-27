@@ -14,11 +14,18 @@ import (
 const (
 	defaultGrantLease              = 45 * time.Second
 	defaultRenewInterval           = 15 * time.Second
-	defaultGrantOpTimeout          = 500 * time.Millisecond
+	defaultGrantOpTimeout          = 2 * time.Second
 	defaultGrantRenewTimeout       = 5 * time.Second
 	minimumGrantBlock        int64 = 32
 	maximumGrantBlock        int64 = 512
+	// smallestGrantShare is the part of the ceiling that one block may take, so
+	// one server does not hold all places of a small tenant.
+	smallestGrantShare int64 = 16
+	// concurrentGrantRestores bounds the store calls after an outage.
+	concurrentGrantRestores = 8
 )
+
+var errGrantStorePaused = errors.New("connection cap: the last store call failed a moment ago")
 
 type grantRequest struct {
 	TenantID  int64
@@ -36,9 +43,11 @@ type grantRelease struct {
 	HolderID string
 }
 
+// grantRenewal has the open connections now and the count in the store row.
 type grantRenewal struct {
 	TenantID int64
 	Used     int64
+	Reported int64
 }
 
 type grantRenewRequest struct {
@@ -80,6 +89,13 @@ type localGrant struct {
 	reportedUsed    int64
 	regionalCurrent int64
 	expiresAt       time.Time
+	// retryAt is set after a failed store call. Until then no caller of the
+	// tenant contacts the store, so callers that wait for mu do not each wait
+	// for one more timeout.
+	retryAt time.Time
+	// storeWrites counts the calls that write the store row. A renewal compares
+	// it to find out that its count is old.
+	storeWrites uint64
 }
 
 // LeasedConnectionCap keeps connection admissions in process memory and only
@@ -181,27 +197,11 @@ func (c *LeasedConnectionCap) Acquire(ctx context.Context, tenantID int64, caps 
 		return CapDecision{Allowed: true, Current: grant.current()}, nil
 	}
 
-	reportedUsed := grant.used
-	result, err := c.sync(ctx, grantRequest{
-		TenantID:  tenantID,
-		Region:    c.region,
-		HolderID:  c.holderID,
-		Used:      reportedUsed,
-		Requested: grantBlockSize(caps.Ceiling),
-		Caps:      caps,
-		Lease:     c.lease,
-	})
+	reason, err := c.sync(ctx, tenantID, grant, caps)
 	if err != nil {
 		return c.acquireEmergency(grant, caps), nil
 	}
-
-	grant.caps = caps
-	grant.allocated = result.Allocated
-	grant.reportedUsed = reportedUsed
-	grant.regionalCurrent = result.Current
-	grant.expiresAt = c.now().Add(c.localGrantValidity())
 	if grant.used >= grant.allocated {
-		reason := result.Reason
 		if reason == "" {
 			reason = CapRejectCeiling
 		}
@@ -246,7 +246,8 @@ func (c *LeasedConnectionCap) Release(ctx context.Context, tenantID int64) error
 	}
 	if grant.used+grant.emergency > 0 {
 		if c.shouldReclaim(grant) {
-			return c.reclaim(ctx, tenantID, grant)
+			_, err := c.sync(ctx, tenantID, grant, grant.caps)
+			return err
 		}
 		return nil
 	}
@@ -257,7 +258,14 @@ func (c *LeasedConnectionCap) Release(ctx context.Context, tenantID int64) error
 	grant.reportedUsed = 0
 	grant.regionalCurrent = 0
 	grant.expiresAt = time.Time{}
-	return c.releaseStore(ctx, tenantID)
+	if c.now().Before(grant.retryAt) {
+		// The row stays until its lease ends, as after a failed release.
+		return errGrantStorePaused
+	}
+	grant.storeWrites++
+	err := c.releaseStore(ctx, tenantID)
+	c.noteStoreResult(ctx, grant, err)
+	return err
 }
 
 func (c *LeasedConnectionCap) shouldReclaim(grant *localGrant) bool {
@@ -266,26 +274,6 @@ func (c *LeasedConnectionCap) shouldReclaim(grant *localGrant) bool {
 	}
 	block := grantBlockSize(grant.caps.Ceiling)
 	return grant.allocated-grant.used > 2*block
-}
-
-func (c *LeasedConnectionCap) reclaim(ctx context.Context, tenantID int64, grant *localGrant) error {
-	result, err := c.sync(ctx, grantRequest{
-		TenantID:  tenantID,
-		Region:    c.region,
-		HolderID:  c.holderID,
-		Used:      grant.used,
-		Requested: grantBlockSize(grant.caps.Ceiling),
-		Caps:      grant.caps,
-		Lease:     c.lease,
-	})
-	if err != nil {
-		return err
-	}
-	grant.allocated = result.Allocated
-	grant.reportedUsed = grant.used
-	grant.regionalCurrent = result.Current
-	grant.expiresAt = c.now().Add(c.localGrantValidity())
-	return nil
 }
 
 func (c *LeasedConnectionCap) retainGrant(tenantID int64) *localGrant {
@@ -314,10 +302,27 @@ func (c *LeasedConnectionCap) releaseGrantRef(tenantID int64, grant *localGrant)
 	}
 }
 
-func (c *LeasedConnectionCap) sync(ctx context.Context, req grantRequest) (grantResult, error) {
+// sync writes the open connections of the tenant to the store and gets a new
+// allocation. The caller holds grant.mu. The reason tells why the store gave
+// no free place.
+func (c *LeasedConnectionCap) sync(ctx context.Context, tenantID int64, grant *localGrant, caps CapLimits) (string, error) {
+	if c.now().Before(grant.retryAt) {
+		return "", errGrantStorePaused
+	}
 	opCtx, cancel := c.operationContext(ctx)
 	defer cancel()
-	result, err := c.store.Sync(opCtx, req)
+	used := grant.used
+	grant.storeWrites++
+	result, err := c.store.Sync(opCtx, grantRequest{
+		TenantID:  tenantID,
+		Region:    c.region,
+		HolderID:  c.holderID,
+		Used:      used,
+		Requested: max(grantBlockSize(caps.Ceiling), c.waitingFor(grant)),
+		Caps:      caps,
+		Lease:     c.lease,
+	})
+	c.noteStoreResult(ctx, grant, err)
 	if c.storeSyncs != nil {
 		label := "ok"
 		if err != nil {
@@ -326,9 +331,35 @@ func (c *LeasedConnectionCap) sync(ctx context.Context, req grantRequest) (grant
 		c.storeSyncs.WithLabelValues(label).Inc()
 	}
 	if err != nil {
-		return grantResult{}, fmt.Errorf("connection cap grant sync: %w", err)
+		// The store can have committed a smaller allocation before the error,
+		// but never one below used. Drop only the free places.
+		grant.allocated = used
+		return "", fmt.Errorf("connection cap grant sync: %w", err)
 	}
-	return result, nil
+	grant.caps = caps
+	grant.allocated = result.Allocated
+	grant.reportedUsed = used
+	grant.regionalCurrent = result.Current
+	grant.expiresAt = c.now().Add(c.localGrantValidity())
+	return result.Reason, nil
+}
+
+// noteStoreResult stops the store calls of a tenant for a moment after an
+// error. The pause is long enough for the callers that wait for the grant, and
+// short, because one error does not show that the store is down. A call that
+// its own caller cancelled says nothing about the store.
+func (c *LeasedConnectionCap) noteStoreResult(ctx context.Context, grant *localGrant, err error) {
+	if err != nil && ctx.Err() == nil {
+		grant.retryAt = c.now().Add(c.operationTimeout / 4)
+	}
+}
+
+// waitingFor counts the callers that hold or wait for the grant, up to the
+// largest block. One store call then serves all of them.
+func (c *LeasedConnectionCap) waitingFor(grant *localGrant) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return min(maximumGrantBlock, int64(grant.refs))
 }
 
 func (c *LeasedConnectionCap) releaseStore(ctx context.Context, tenantID int64) error {
@@ -375,10 +406,12 @@ func (c *LeasedConnectionCap) renewAll() {
 	c.mu.Unlock()
 
 	renewals := make([]grantRenewal, 0, len(grants))
+	storeWrites := make(map[int64]uint64, len(grants))
 	for tenantID, grant := range grants {
 		grant.mu.Lock()
 		if grant.used > 0 {
-			renewals = append(renewals, grantRenewal{TenantID: tenantID, Used: grant.used})
+			renewals = append(renewals, grantRenewal{TenantID: tenantID, Used: grant.used, Reported: grant.reportedUsed})
+			storeWrites[tenantID] = grant.storeWrites
 		} else {
 			c.releaseGrantRef(tenantID, grant)
 			delete(grants, tenantID)
@@ -407,17 +440,47 @@ func (c *LeasedConnectionCap) renewAll() {
 		c.storeSyncs.WithLabelValues(label).Inc()
 	}
 	localExpiresAt := c.now().Add(c.localGrantValidity())
+	var restores sync.WaitGroup
+	free := make(chan struct{}, concurrentGrantRestores)
 	for _, renewal := range renewals {
 		grant := grants[renewal.TenantID]
 		grant.mu.Lock()
 		_, ok := renewed[renewal.TenantID]
-		if err == nil && ok && grant.used > 0 {
+		written := grant.storeWrites != storeWrites[renewal.TenantID]
+		if err == nil && ok && !written && grant.used > 0 {
 			grant.reportedUsed = renewal.Used
 			grant.expiresAt = localExpiresAt
 		}
-		c.releaseGrantRef(renewal.TenantID, grant)
+		restore := err == nil && grant.used > 0 && (!ok || written)
+		if !restore {
+			c.releaseGrantRef(renewal.TenantID, grant)
+		}
 		grant.mu.Unlock()
+		if !restore {
+			continue
+		}
+		free <- struct{}{}
+		restores.Go(func() {
+			defer func() { <-free }()
+			c.restoreGrant(renewal.TenantID, grant)
+		})
 	}
+	restores.Wait()
+}
+
+// restoreGrant writes the store row again when it expired while the store was
+// away, or when the renewal put an older count over a newer one. The next
+// renewal repairs a failure. It gives back the reference of the caller.
+func (c *LeasedConnectionCap) restoreGrant(tenantID int64, grant *localGrant) {
+	grant.mu.Lock()
+	defer func() {
+		c.releaseGrantRef(tenantID, grant)
+		grant.mu.Unlock()
+	}()
+	if grant.used == 0 {
+		return
+	}
+	_, _ = c.sync(context.Background(), tenantID, grant, grant.caps)
 }
 
 // Close stops renewal and releases this process's grants. Failed releases are
@@ -466,7 +529,8 @@ func (g *localGrant) current() int64 {
 }
 
 func grantBlockSize(ceiling int64) int64 {
-	return min(maximumGrantBlock, max(minimumGrantBlock, ceiling/200))
+	block := min(maximumGrantBlock, max(minimumGrantBlock, ceiling/200))
+	return min(block, max(1, ceiling/smallestGrantShare))
 }
 
 func emergencyAllowance(sustained int64) int64 {

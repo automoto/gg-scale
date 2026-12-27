@@ -15,6 +15,11 @@ WHERE s.id = sqlc.arg('session_id')
   AND p.last_seen > now() - interval '30 seconds'
   AND p.player_id = ANY(sqlc.arg('player_ids')::bigint[]);
 
+-- name: LockSignalRecipient :exec
+-- Take this before the insert. The recipient reads with the highest id as its
+-- position, so the ids of one recipient must commit in their order.
+SELECT pg_advisory_xact_lock(hashtextextended('game_session_signal', sqlc.arg('to_player_id')::bigint));
+
 -- name: InsertGameSessionSignal :one
 INSERT INTO game_session_signal
     (tenant_id, session_id, from_player_id, to_player_id, negotiation_id, kind, payload)

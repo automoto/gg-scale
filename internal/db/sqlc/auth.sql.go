@@ -609,42 +609,6 @@ func (q *Queries) LinkPlayerProvenEmail(ctx context.Context, arg LinkPlayerProve
 	return result.RowsAffected(), nil
 }
 
-const listPlayerSessionEpochs = `-- name: ListPlayerSessionEpochs :many
-SELECT id, session_epoch
-FROM project_players
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = ANY($1::bigint[])
-  AND deleted_at IS NULL
-`
-
-type ListPlayerSessionEpochsRow struct {
-	ID           int64
-	SessionEpoch int32
-}
-
-// Batched lifecycle sweep for live WebSockets: one query per tenant with
-// open sockets per sweep interval (O(tenants), not O(sockets)). A player
-// missing from the result (deleted) reads as revoked.
-func (q *Queries) ListPlayerSessionEpochs(ctx context.Context, ids []int64) ([]ListPlayerSessionEpochsRow, error) {
-	rows, err := q.db.Query(ctx, listPlayerSessionEpochs, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPlayerSessionEpochsRow
-	for rows.Next() {
-		var i ListPlayerSessionEpochsRow
-		if err := rows.Scan(&i.ID, &i.SessionEpoch); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockPlayerPasswordReset = `-- name: LockPlayerPasswordReset :exec
 UPDATE project_players
 SET password_reset_locked_until = $1

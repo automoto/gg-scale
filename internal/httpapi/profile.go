@@ -306,14 +306,7 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 		emailSent := false
 		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			// The mint is the first write: verify takes the challenge and then
-			// the player row, and the two must take them in the same order.
-			if req.Email != nil {
-				var qerr error
-				if emailSent, qerr = mintProfileEmail(ctx, tx, projectID, me, *req.Email, codeHash, salt, now); qerr != nil {
-					return qerr
-				}
-			}
+			// The account row first, as in a ban. The other order deadlocks.
 			if req.DisplayName != nil {
 				acc, qerr := q.GetPlayerLinkedAccountID(ctx, me)
 				if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
@@ -333,6 +326,14 @@ func profilePatch(d Deps) func(context.Context, *profilePatchInput) (*profilePat
 					}); qerr != nil {
 						return qerr
 					}
+				}
+			}
+			// Verify takes the challenge and then the player row, so the mint
+			// comes before the other writes to that row.
+			if req.Email != nil {
+				var qerr error
+				if emailSent, qerr = mintProfileEmail(ctx, tx, projectID, me, *req.Email, codeHash, salt, now); qerr != nil {
+					return qerr
 				}
 			}
 			if req.XUID != nil {

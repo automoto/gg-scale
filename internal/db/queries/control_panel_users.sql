@@ -383,3 +383,26 @@ SET revoked_at = now()
 WHERE invited_by_user_id = sqlc.arg(invited_by_user_id)
   AND accepted_at IS NULL
   AND revoked_at IS NULL;
+
+-- name: LockLiveControlPanelSession :one
+-- Checks that the session and its user can still act, and holds the user row
+-- until the transaction ends, so a disable waits for the write or stops it.
+-- NO KEY UPDATE, not SHARE: two writes of one user that both change the row
+-- would deadlock on a shared lock.
+SELECT u.id
+FROM control_panel_users u
+JOIN control_panel_sessions s ON s.control_panel_user_id = u.id
+WHERE s.id = sqlc.arg(session_id)
+  AND s.revoked_at IS NULL
+  AND u.disabled_at IS NULL
+  AND u.is_platform_admin = sqlc.arg(is_platform_admin)
+FOR NO KEY UPDATE OF u;
+
+-- name: LockControlPanelMembership :one
+-- Checks that the user is still in the team of the tenant, and stops a remove
+-- until the transaction ends.
+SELECT id
+FROM control_panel_memberships
+WHERE control_panel_user_id = sqlc.arg(user_id)
+  AND tenant_id = sqlc.arg(tenant_id)
+FOR SHARE;

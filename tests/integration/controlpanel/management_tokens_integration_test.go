@@ -79,9 +79,19 @@ func newTokenPanelWithFleet(t *testing.T, enabled, fleetEnabled bool) tokenPanel
 func (p tokenPanel) member(t *testing.T, email, role string) (*http.Client, string, int64) {
 	t.Helper()
 	id := createVerifiedUser(t, p.raw, email)
-	require.NoError(t, p.authz.SetControlPanelMembershipRole(id, p.tenantID, role))
+	addMembership(t, p.raw, p.authz, id, p.tenantID, role)
 	c, csrf := loginAsAdmin(t, p.srv, p.raw, id, email)
 	return c, csrf, id
+}
+
+// addMembership makes the user a member of the tenant, as an accepted invite
+// does: the team row and the Casbin role.
+func addMembership(t *testing.T, raw *pgxpool.Pool, authz *rbac.Authorizer, userID, tenantID int64, role string) {
+	t.Helper()
+	_, err := raw.Exec(context.Background(),
+		`INSERT INTO control_panel_memberships (control_panel_user_id, tenant_id, role) VALUES ($1, $2, $3)`, userID, tenantID, role)
+	require.NoError(t, err)
+	require.NoError(t, authz.SetControlPanelMembershipRole(userID, tenantID, role))
 }
 
 func (p tokenPanel) tokensURL() string {
@@ -396,7 +406,7 @@ func TestMatchmakerQueue_admin_can_open_queue_but_not_fleets(t *testing.T) {
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)
 	id := createVerifiedUser(t, raw, "admin@example.com")
-	require.NoError(t, authz.SetControlPanelMembershipRole(id, tenantID, "admin"))
+	addMembership(t, raw, authz, id, tenantID, "admin")
 	c, _ := loginAsAdmin(t, srv, raw, id, "admin@example.com")
 	base := srv.URL + pathControlPanel + "/tenants/" + strconv.FormatInt(tenantID, 10) +
 		"/projects/" + strconv.FormatInt(project, 10)

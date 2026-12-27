@@ -1,0 +1,40 @@
+package players
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/automoto/gg-scale/internal/db"
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+)
+
+// guardAccountWrites checks the account session again in each transaction of
+// a request. It is for the requests that change how the account signs in: the
+// first check runs before the body arrives, and a password reset can end the
+// session in between.
+func guardAccountWrites(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(withLiveAccountSession(r)))
+	})
+}
+
+// withLiveAccountSession makes each transaction of the context need the
+// session of the request.
+func withLiveAccountSession(r *http.Request) context.Context {
+	c, err := r.Cookie(accountSessionCookieName)
+	if err != nil {
+		return r.Context()
+	}
+	hash := sha256.Sum256([]byte(c.Value))
+	return db.WithTxCheck(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := sqlcgen.New(tx).LockLivePlayerAccountSession(ctx, hash[:])
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.ErrAccessEnded
+		}
+		return err
+	})
+}

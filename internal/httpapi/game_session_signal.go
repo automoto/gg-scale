@@ -173,6 +173,9 @@ func gameSessionSignalSend(d Deps) func(context.Context, *gameSessionSignalSendI
 			if active != 2 {
 				return errGameSessionForbidden
 			}
+			if qerr = q.LockSignalRecipient(ctx, in.Body.ToPlayerID); qerr != nil {
+				return qerr
+			}
 			signalID, qerr = q.InsertGameSessionSignal(ctx, sqlcgen.InsertGameSessionSignalParams{
 				SessionID:     in.ID,
 				FromPlayerID:  fromID,

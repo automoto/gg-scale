@@ -454,7 +454,8 @@ func TestStorage_put_get_delete_round_trip(t *testing.T) {
 		Version int64 `json:"version"`
 	}
 	require.NoError(t, json.Unmarshal(body, &put))
-	assert.Equal(t, int64(1), put.Version)
+	first := put.Version
+	assert.Positive(t, first)
 
 	resp, body = authedReq(t, http.MethodGet, srv.URL+"/v1/storage/objects/save", "k", access, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -464,13 +465,13 @@ func TestStorage_put_get_delete_round_trip(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(body, &got))
 	assert.JSONEq(t, `{"hp":100}`, string(got.Value))
-	assert.Equal(t, int64(1), got.Version)
+	assert.Equal(t, first, got.Version)
 
 	resp, body = authedReq(t, http.MethodPut, srv.URL+"/v1/storage/objects/save", "k", access,
 		map[string]any{"hp": 50})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, json.Unmarshal(body, &put))
-	assert.Equal(t, int64(2), put.Version)
+	assert.Greater(t, put.Version, first)
 
 	resp, _ = authedReq(t, http.MethodDelete, srv.URL+"/v1/storage/objects/save", "k", access, nil)
 	require.Equal(t, http.StatusNoContent, resp.StatusCode)
@@ -505,7 +506,7 @@ func TestStorage_list_returns_metadata_without_values(t *testing.T) {
 	require.Len(t, listed.Items, 1)
 	assert.Equal(t, "metadata", listed.Items[0].Key)
 	assert.Empty(t, listed.Items[0].Value)
-	assert.Equal(t, int64(1), listed.Items[0].Version)
+	assert.Positive(t, listed.Items[0].Version)
 	assert.NotEmpty(t, listed.Items[0].UpdatedAt)
 	assert.Equal(t, int64(len(`{"hp": 100}`)), listed.Items[0].SizeBytes)
 }

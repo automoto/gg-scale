@@ -224,7 +224,7 @@ func UpdateAPIKeyFeatures(ctx context.Context, pool *db.Pool, authz *rbac.Author
 		}
 		changes := managedScopeChanges(row.Scopes, desired)
 		for _, change := range changes {
-			if change.Grant && !ScopeGrantable(ctx, authz, sw, tenantID, row.ProjectID, change.Scope) {
+			if change.Grant && !ScopeGrantableTx(ctx, tx, authz, sw, tenantID, row.ProjectID, change.Scope) {
 				return fmt.Errorf("%w: %q", ErrScopeNotGrantable, change.Scope)
 			}
 		}
@@ -317,15 +317,36 @@ var keyScopeFeatures = map[string]rbac.Feature{
 // feature for the key's tenant and project. A key with no project uses the
 // tenant-level grant.
 func ScopeGrantable(ctx context.Context, authz *rbac.Authorizer, sw KeySwitches, tenantID int64, projectID *int64, scope string) bool {
-	feature, ok := keyScopeFeatures[scope]
-	if !ok || authz == nil {
-		return false
-	}
-	if (scope == tenant.ScopeFleet && !sw.FleetEnabled) || (scope == tenant.ScopeP2PRelay && !sw.RelayEnabled) {
+	feature, ok := grantableFeature(authz, sw, scope)
+	if !ok {
 		return false
 	}
 	enabled, err := authz.FeatureEnabled(ctx, tenantID, derefID(projectID), feature)
 	return err == nil && enabled
+}
+
+// ScopeGrantableTx is ScopeGrantable for a caller that already has a
+// transaction of the tenant.
+func ScopeGrantableTx(ctx context.Context, tx pgx.Tx, authz *rbac.Authorizer, sw KeySwitches, tenantID int64, projectID *int64, scope string) bool {
+	feature, ok := grantableFeature(authz, sw, scope)
+	if !ok {
+		return false
+	}
+	enabled, err := authz.FeatureEnabledTx(ctx, tx, tenantID, derefID(projectID), feature)
+	return err == nil && enabled
+}
+
+// grantableFeature returns the feature of a key scope. ok is false when the
+// scope is unknown or its server switch is off.
+func grantableFeature(authz *rbac.Authorizer, sw KeySwitches, scope string) (rbac.Feature, bool) {
+	feature, ok := keyScopeFeatures[scope]
+	if !ok || authz == nil {
+		return "", false
+	}
+	if (scope == tenant.ScopeFleet && !sw.FleetEnabled) || (scope == tenant.ScopeP2PRelay && !sw.RelayEnabled) {
+		return "", false
+	}
+	return feature, true
 }
 
 // NewAPIKey is the input of CreateAPIKey.

@@ -130,16 +130,6 @@ WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND s.player_id = bumped.id
   AND s.revoked_at IS NULL;
 
--- name: ListPlayerSessionEpochs :many
--- Batched lifecycle sweep for live WebSockets: one query per tenant with
--- open sockets per sweep interval (O(tenants), not O(sockets)). A player
--- missing from the result (deleted) reads as revoked.
-SELECT id, session_epoch
-FROM project_players
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = ANY(sqlc.arg(ids)::bigint[])
-  AND deleted_at IS NULL;
-
 -- name: LinkPlayerProvenEmail :execrows
 -- POST /v1/auth/verify with the session of a player that has no password:
 -- the proven email and this password become its sign-in. 0 rows means the

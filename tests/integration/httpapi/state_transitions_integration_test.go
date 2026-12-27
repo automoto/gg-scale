@@ -45,7 +45,7 @@ func raceAgainstCommit(t *testing.T, c *cluster, table, lockSQL string, act func
 			`SELECT count(*) FROM pg_stat_activity
 			 WHERE datname = current_database()
 			   AND wait_event_type = 'Lock'
-			   AND query ILIKE '%UPDATE ' || $1 || '%'`, table).Scan(&waiting)
+			   AND query ILIKE '%' || $1 || '%'`, table).Scan(&waiting)
 		return err == nil && waiting > 0
 	}, 30*time.Second, 20*time.Millisecond, "write to %s never blocked on the row lock", table)
 

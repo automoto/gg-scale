@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/automoto/gg-scale/internal/db"
 )
 
 // Store is the persistence dependency the Manager owns. Implementations live
@@ -138,6 +140,9 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 	if err != nil {
 		return nil, fmt.Errorf("fleet: insert pending: %w", err)
 	}
+	// The insert checked the caller. A server can start now, so the writes that
+	// follow must work also when the session of the caller ends.
+	ctx = db.WithoutTxCheck(ctx)
 	m.appendEvent(ctx, id, StatusPending, "", "")
 
 	var lastErr error

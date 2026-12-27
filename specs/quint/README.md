@@ -16,7 +16,7 @@ is a small model to start from.
 | --- | --- | --- |
 | `connection_cap.qnt` | `internal/ratelimit/leased_connection_cap.go`, `postgres_connection_cap.go` | Two processes share a CCU ceiling through leased grants in Postgres. |
 | `player_sessions.qnt` | `internal/httpapi/auth.go`, `auth_account.go`, `auth_password_reset.go`, `internal/db/queries/auth.sql` | Login, refresh-token rotation, logout and the paths that revoke every session, as interleaved READ COMMITTED transactions. |
-| `matchmaker.qnt` | `internal/matchmaker/worker.go`, `pgqueue.go`, `internal/db/queries/matchmaker.sql`, `internal/jobs/matchmaker_gc.go`, `matchmaker_resolutions.go` | Two workers claim tickets, start a server and commit a match, with cancel, the claim sweeper, crashes and the two cleanup jobs. |
+| `matchmaker.qnt` | `internal/matchmaker/worker.go`, `pgqueue.go`, `internal/db/queries/matchmaker.sql`, `internal/jobs/matchmaker_gc.go`, `matchmaker_resolutions.go` | Two workers claim tickets, start a server and commit a match, with cancel, a ban, the claim sweeper, crashes and the two cleanup jobs. |
 | `credential_budget.qnt` | `internal/tenant/middleware.go`, `cache.go`, `internal/ratelimit/badkey.go`, `internal/httpapi/realtime_ticket.go` | The budget of one source address for API keys and realtime tickets that do not exist, with requests at the same time. |
 | `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
 | `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
@@ -52,7 +52,7 @@ To see a counterexample:
 
 ```sh
 npx @informalsystems/quint@0.35.0 verify connection_cap.qnt \
-  --main=connection_cap_current --invariant=leaseCoversLocalGrant \
+  --main=connection_cap_before --invariant=leaseCoversLocalGrant \
   --backend=tlc --verbosity=3
 ```
 
@@ -68,52 +68,40 @@ for the open email takeover paths. A fixed finding keeps its number and says
 how it was fixed. Its test runs, and a module with the constant of the fix
 off keeps the code before the fix.
 
-### 1. A lost `Sync` response leaves the local allocation above the store row
+### 1. Fixed: a lost `Sync` response left the local allocation above the store row
 
-`LeasedConnectionCap` keeps `grant.allocated` when `store.Sync` returns an
-error. If the transaction committed and only the response was lost (the 500 ms
-operation timeout, or a dropped connection after `COMMIT`), the store row now
-has a smaller allocation than the process. The store gives the difference to
-other processes, and the first process continues to admit from its old
-allocation. A later `Renew` extends the stale local grant, because `Renew`
-does not compare allocations.
+`LeasedConnectionCap` kept `grant.allocated` when `store.Sync` returned an
+error. If the transaction committed and only the response was lost (the
+operation timeout, or a dropped connection after `COMMIT`), the store row had a
+smaller allocation than the process. The store gave the difference to other
+processes, and the first process continued to admit from its old allocation.
+TLC found two paths: the `Sync` in `Release` (8 steps), and the `Sync` in
+`Acquire` after the local grant expired, then a good renewal (12 steps).
 
-TLC finds two paths:
+Effect: the region admitted more than the ceiling, by about one grant block for
+each process and tenant.
 
-- `reclaim` in `Release` (8 steps).
-- `Sync` in `Acquire` after the local grant expired, then a good renewal
-  (12 steps). The first version of the proposed fix covered only `reclaim`,
-  and TLC found this second path in the fixed model.
-
-Effect: the region admits more than the ceiling, by about one grant block for
-each process and tenant. It does not correct itself until the process uses
-all of the stale headroom.
+Fix (`SYNC_ERROR_DROPS_HEADROOM`): when `Sync` returns an error, `sync` sets
+`grant.allocated` to the used count. The store never allocates less than that,
+so this is safe for each outcome. `connection_cap_before` is the code before
+the fix.
 
 Test: `TestLeasedConnectionCap_region_stays_under_the_ceiling_when_a_sync_response_is_lost`
-admits 233 and 226 connections against a ceiling of 200.
+runs. Before the fix it admitted 233 and 226 connections against a ceiling of
+200.
 
-Proposed fix (`SYNC_ERROR_DROPS_HEADROOM`): when `Sync` returns an error, set
-`grant.allocated = grant.used`. The store never allocates less than `used`,
-so this is safe for each outcome. The cost is one more `Sync` on the next
-admission.
+### 2. Fixed: `Renew` did not restore a grant that expired in the store
 
-### 2. `Renew` does not restore a grant that expired in the store
+`Renew` updates only a row that is still live. When the store was away for
+longer than the lease (45 s), the row expired, `Renew` returned no row for it,
+and `renewAll` did nothing. The next `Sync` of another process deleted the row.
+From then on the store did not count the connections of the first process.
 
-`postgresGrantStore.Renew` updates only rows with `expires_at > now`. If a
-process could not reach the store for longer than the lease (45 s), its row
-is expired, `Renew` returns no row for it, and `renewAll` does nothing. The
-next `Sync` of another process deletes the row. From then on the store does
-not count the connections of the first process, and other processes can admit
-up to the full ceiling again. The row comes back only when the first process
-runs `Acquire` for that tenant.
+Fix (`RENEW_RESYNCS`): for each tenant that `Renew` did not return, `renewAll`
+runs a full `Sync` (`restoreGrant`).
 
 Test: `TestLeasedConnectionCap_renewal_restores_a_grant_that_expired_in_the_store`
-admits 300 connections against a ceiling of 200.
-
-Proposed fix (`RENEW_RESYNCS`): in `renewAll`, for each tenant that `Renew`
-did not return, call `Sync` with `Requested: 0` and take its result. The
-`partial` label of `ggscale_connection_cap_grant_sync_total` already counts
-this case.
+runs. Before the fix it admitted 300 connections against a ceiling of 200.
 
 ### 3. Fixed: logout with a rotated refresh token left the successor token live
 

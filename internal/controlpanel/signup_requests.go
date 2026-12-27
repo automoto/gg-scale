@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/sso"
@@ -38,6 +39,8 @@ const (
 	tenantNameMax          = 60
 	projectDescriptionMax  = 2000
 	studioNameMax          = 120
+
+	signupReopenTimeout = 10 * time.Second
 )
 
 var errSignupNameTaken = errors.New("control panel: tenant name is taken")
@@ -445,8 +448,31 @@ func (h *Handler) approveTenantSignupHandler(w http.ResponseWriter, r *http.Requ
 		h.redirectSignupAdmin(w, r, flashRequestHandled)
 		return
 	}
-	h.sendSignupApprovalEmail(r.Context(), reqEmail, finalName, code, expires)
+	if err := h.sendSignupApprovalEmail(r.Context(), reqEmail, finalName, code, expires); err != nil {
+		slog.ErrorContext(r.Context(), "tenant signup approval mail", "err", err)
+		if err := h.reopenSignupRequest(r.Context(), session.User.ID, id, codeHash); err != nil {
+			webutil.InternalError(w, "tenant signup: reopen", err)
+			return
+		}
+		h.redirectSignupAdmin(w, r, flashSignupMailFailed)
+		return
+	}
 	h.redirectSignupAdmin(w, r, flashSignupApproved)
+}
+
+// reopenSignupRequest undoes an approval whose mail was not sent. It also
+// works when the admin closed the page.
+func (h *Handler) reopenSignupRequest(ctx context.Context, actorID, id int64, codeHash []byte) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(db.WithoutTxCheck(ctx)), signupReopenTimeout)
+	defer cancel()
+	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		n, err := sqlcgen.New(tx).ReopenTenantSignupRequest(ctx, sqlcgen.ReopenTenantSignupRequestParams{ID: id, CodeHash: codeHash})
+		if err != nil || n == 0 {
+			return err
+		}
+		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.tenant_signup.reopen",
+			strconv.FormatInt(id, 10), map[string]any{"reason": "the approval mail was not sent"})
+	})
 }
 
 func (h *Handler) denyTenantSignupHandler(w http.ResponseWriter, r *http.Request) {
@@ -802,23 +828,20 @@ func (h *Handler) signupAcceptURL(code string) string {
 	return base + "/v1/control-panel/request-access/accept?code=" + url.QueryEscape(code)
 }
 
-func (h *Handler) sendSignupApprovalEmail(ctx context.Context, email, tenantName, code string, expires time.Time) {
+func (h *Handler) sendSignupApprovalEmail(ctx context.Context, email, tenantName, code string, expires time.Time) error {
 	if h.mailer == nil || h.cfg.MailFrom == "" {
-		slog.WarnContext(ctx, "tenant signup approval: no mailer configured", "email", email)
-		return
+		return errors.New("control panel: no mailer configured")
 	}
 	body := strings.TrimSpace(fmt.Sprintf(
 		"Your GG Scale Account Tenant request for %q was approved.\n\nClick to set up your account and create the Account Tenant (expires %s):\n%s",
 		tenantName, expires.UTC().Format("2006-01-02 15:04 UTC"), h.signupAcceptURL(code),
 	))
-	if err := h.mailer.Send(ctx, mailer.Message{
+	return h.mailer.Send(ctx, mailer.Message{
 		From:    h.cfg.MailFrom,
 		To:      []string{email},
 		Subject: "Your GG Scale Account Tenant request was approved",
 		Body:    body,
-	}); err != nil {
-		slog.ErrorContext(ctx, "tenant signup approval mailer", "err", err)
-	}
+	})
 }
 
 func (h *Handler) sendSignupDenialEmail(ctx context.Context, email, reason string) {

@@ -104,13 +104,16 @@ type projectRemoteConfig struct {
 func getRemoteConfig(ctx context.Context, d Deps, p managementtoken.Principal, _ *struct{}) (projectRemoteConfig, error) {
 	var out projectRemoteConfig
 	err := projectQ(ctx, d, p, func(ctx context.Context, q *sqlcgen.Queries) error {
+		// The revision first. A save that commits between the two reads then
+		// gives the new config with an old revision, and a write with that
+		// revision is refused. The other order would lose the save.
 		var err error
-		if out.Config, err = q.GetRemoteConfig(ctx, p.ProjectID); err != nil {
+		if out.Revision, err = q.LatestSettingsRevision(ctx, sqlcgen.LatestSettingsRevisionParams{
+			ProjectID: p.ProjectID, ResourceKind: projectadmin.KindRemoteConfig, ResourceID: p.ProjectID,
+		}); err != nil {
 			return err
 		}
-		out.Revision, err = q.LatestSettingsRevision(ctx, sqlcgen.LatestSettingsRevisionParams{
-			ProjectID: p.ProjectID, ResourceKind: projectadmin.KindRemoteConfig, ResourceID: p.ProjectID,
-		})
+		out.Config, err = q.GetRemoteConfig(ctx, p.ProjectID)
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -205,15 +208,19 @@ type projectLeaderboardPath struct {
 func getLeaderboard(ctx context.Context, d Deps, p managementtoken.Principal, in *projectLeaderboardPath) (projectLeaderboard, error) {
 	var out projectLeaderboard
 	err := projectQ(ctx, d, p, func(ctx context.Context, q *sqlcgen.Queries) error {
+		// The revision first, as in getRemoteConfig.
+		rev, err := q.LatestSettingsRevision(ctx, sqlcgen.LatestSettingsRevisionParams{
+			ProjectID: p.ProjectID, ResourceKind: projectadmin.KindLeaderboard, ResourceID: in.LeaderboardID,
+		})
+		if err != nil {
+			return err
+		}
 		r, err := q.GetLeaderboardForControlPanel(ctx, sqlcgen.GetLeaderboardForControlPanelParams{
 			ProjectID: p.ProjectID, ID: in.LeaderboardID,
 		})
 		if err != nil {
 			return err
 		}
-		rev, err := q.LatestSettingsRevision(ctx, sqlcgen.LatestSettingsRevisionParams{
-			ProjectID: p.ProjectID, ResourceKind: projectadmin.KindLeaderboard, ResourceID: r.ID,
-		})
 		out = projectLeaderboard{
 			ID: r.ID, Name: r.Name, SortOrder: r.SortOrder, ScoreOperator: r.ScoreOperator,
 			ClientSubmissions: r.ClientSubmissions, ScoreMin: r.ScoreMin, ScoreMax: r.ScoreMax,

@@ -15,6 +15,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+	"github.com/automoto/gg-scale/internal/period"
 	"github.com/automoto/gg-scale/internal/playerauth"
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/tenant"
@@ -235,6 +236,10 @@ func requireClientSubmission(board sqlcgen.GetLeaderboardForSubmitRow, score int
 // player-miss can never be mislabeled as a board-miss.
 var errLeaderboardNotFound = errors.New("leaderboard: not found")
 
+// errPeriodEnded marks a submit to a period whose end has passed but that the
+// reset job has not closed yet.
+var errPeriodEnded = errors.New("leaderboard: period ended")
+
 // errAttemptCapReached marks a submission the board's attempt cap refused.
 var errAttemptCapReached = errors.New("leaderboard: attempt cap reached")
 
@@ -299,8 +304,25 @@ type scoreSubmission struct {
 // and attempt cap are read in the same transaction the upsert runs in, so a
 // concurrent period reset can never split a submission across periods.
 func submitScoreToBoard(ctx context.Context, d Deps, boardID, projectID int64, sub scoreSubmission, gate func(q *sqlcgen.Queries) error) error {
+	err := submitScoreToPeriod(ctx, d, boardID, projectID, sub, gate)
+	if !errors.Is(err, errPeriodEnded) {
+		return err
+	}
+	// The period ended and the reset job did not run yet. Close it in its own
+	// transaction: the submit holds a shared lock on the board, and two
+	// submits that both want the full lock would deadlock.
+	if err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		_, cerr := period.CloseDue(ctx, sqlcgen.New(tx), apiNow(d))
+		return cerr
+	}); err != nil {
+		return err
+	}
+	return submitScoreToPeriod(ctx, d, boardID, projectID, sub, gate)
+}
+
+func submitScoreToPeriod(ctx context.Context, d Deps, boardID, projectID int64, sub scoreSubmission, gate func(q *sqlcgen.Queries) error) error {
 	tenantID, _ := db.TenantFromContext(ctx)
-	var period int32
+	var currentPeriod int32
 	err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if gate != nil {
@@ -319,7 +341,10 @@ func submitScoreToBoard(ctx context.Context, d Deps, boardID, projectID int64, s
 			}
 			return err
 		}
-		period = board.CurrentPeriod
+		if board.NextResetAt.Valid && !apiNow(d).Before(board.NextResetAt.Time) {
+			return errPeriodEnded
+		}
+		currentPeriod = board.CurrentPeriod
 		params := sqlcgen.SubmitScoreParams{
 			LeaderboardID: boardID,
 			PlayerID:      sub.playerID,
@@ -355,7 +380,7 @@ func submitScoreToBoard(ctx context.Context, d Deps, boardID, projectID int64, s
 	// fresh-query cost rather than serving a stale snapshot.
 	// Best-effort: on Delete failure the TTL still bounds staleness.
 	if d.Cache != nil {
-		_ = d.Cache.Delete(ctx, leaderboardTopCacheKey(tenantID, boardID, period, leaderboardTopCachedLimit))
+		_ = d.Cache.Delete(ctx, leaderboardTopCacheKey(tenantID, boardID, currentPeriod, leaderboardTopCachedLimit))
 	}
 	return nil
 }
@@ -456,29 +481,38 @@ func entryMetadata(raw []byte) json.RawMessage {
 }
 
 func topFromPostgres(ctx context.Context, d Deps, leaderboardID, projectID int64, period int32, limit int32) ([]leaderboardEntry, error) {
-	out := make([]leaderboardEntry, 0)
+	var out []leaderboardEntry
 	err := d.ReadPool.Q(ctx, func(tx pgx.Tx) error {
-		rows, qerr := sqlcgen.New(tx).TopN(ctx, sqlcgen.TopNParams{
+		var qerr error
+		out, qerr = leaderboardPage(ctx, sqlcgen.New(tx), sqlcgen.TopNParams{
 			LeaderboardID: leaderboardID, Period: period, ProjectID: projectID, RowLimit: limit,
 		})
-		if qerr != nil {
-			return qerr
-		}
-		for i, row := range rows {
-			e := leaderboardEntry{
-				PlayerID: row.PlayerID,
-				Score:    row.Score,
-				Rank:     int64(i),
-				Metadata: entryMetadata(row.Metadata),
-			}
-			if row.DisplayName != nil {
-				e.DisplayName = *row.DisplayName
-			}
-			out = append(out, e)
-		}
-		return nil
+		return qerr
 	})
 	return out, err
+}
+
+// leaderboardPage reads one page of a board. The rank is 0-based, as the SDKs
+// have always seen it.
+func leaderboardPage(ctx context.Context, q *sqlcgen.Queries, page sqlcgen.TopNParams) ([]leaderboardEntry, error) {
+	rows, err := q.TopN(ctx, page)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]leaderboardEntry, 0, len(rows))
+	for i, row := range rows {
+		e := leaderboardEntry{
+			PlayerID: row.PlayerID,
+			Score:    row.Score,
+			Rank:     int64(page.RowOffset) + int64(i),
+			Metadata: entryMetadata(row.Metadata),
+		}
+		if row.DisplayName != nil {
+			e.DisplayName = *row.DisplayName
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 func aroundMeFromPostgres(ctx context.Context, d Deps, leaderboardID, projectID int64, period int32, userID, radius int64) ([]leaderboardEntry, int64, error) {
@@ -496,45 +530,16 @@ func aroundMeFromPostgres(ctx context.Context, d Deps, leaderboardID, projectID 
 		if rerr != nil {
 			return rerr
 		}
-		selfRank = rank
-
-		low := rank - radius
-		if low < 1 {
-			low = 1
-		}
-		rows, qerr := q.LeaderboardRangeByRank(ctx, sqlcgen.LeaderboardRangeByRankParams{
-			LeaderboardID: leaderboardID,
-			Period:        period,
-			ProjectID:     projectID,
-			RankLow:       low,
-			RankHigh:      rank + radius,
+		selfRank = rank - 1
+		first := max(selfRank-radius, 0)
+		entries, rerr = leaderboardPage(ctx, q, sqlcgen.TopNParams{
+			LeaderboardID: leaderboardID, Period: period, ProjectID: projectID,
+			RowOffset: int32(first), RowLimit: int32(selfRank + radius + 1 - first), //nolint:gosec // G115: a board has at most one row for each player, far below the limit
 		})
-		if qerr != nil {
-			return qerr
-		}
-		for _, row := range rows {
-			e := leaderboardEntry{
-				PlayerID: row.PlayerID,
-				Score:    row.Score,
-				// Internal rank is 1-based per RANK(); convert to the
-				// 0-based rank the SDK has historically seen from ZREVRANK.
-				Rank:     row.Rank - 1,
-				Metadata: entryMetadata(row.Metadata),
-			}
-			if row.DisplayName != nil {
-				e.DisplayName = *row.DisplayName
-			}
-			entries = append(entries, e)
-		}
-		return nil
+		return rerr
 	})
 	if err != nil {
 		return nil, -1, err
-	}
-
-	if selfRank > 0 {
-		// Externalise as 0-based to match the historical Valkey semantics.
-		selfRank--
 	}
 	return entries, selfRank, nil
 }
