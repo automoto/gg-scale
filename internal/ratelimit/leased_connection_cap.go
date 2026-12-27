@@ -43,11 +43,10 @@ type grantRelease struct {
 	HolderID string
 }
 
-// grantRenewal has the open connections now and the count in the store row.
+// grantRenewal has the open connections now.
 type grantRenewal struct {
 	TenantID int64
 	Used     int64
-	Reported int64
 }
 
 type grantRenewRequest struct {
@@ -410,7 +409,7 @@ func (c *LeasedConnectionCap) renewAll() {
 	for tenantID, grant := range grants {
 		grant.mu.Lock()
 		if grant.used > 0 {
-			renewals = append(renewals, grantRenewal{TenantID: tenantID, Used: grant.used, Reported: grant.reportedUsed})
+			renewals = append(renewals, grantRenewal{TenantID: tenantID, Used: grant.used})
 			storeWrites[tenantID] = grant.storeWrites
 		} else {
 			c.releaseGrantRef(tenantID, grant)

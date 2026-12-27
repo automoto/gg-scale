@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -200,12 +201,16 @@ WHERE expires_at <= transaction_timestamp()`)
 		return 0, fmt.Errorf("list expired connection grants: %w", err)
 	}
 	store := newPostgresGrantStore(pool)
-	for i, k := range expired {
+	swept := 0
+	var errs []error
+	for _, k := range expired {
 		if err := store.chargeAndPrune(ctx, k.TenantID, k.Region, nil); err != nil {
-			return i, err
+			errs = append(errs, fmt.Errorf("tenant %d: %w", k.TenantID, err))
+			continue
 		}
+		swept++
 	}
-	return len(expired), nil
+	return swept, errors.Join(errs...)
 }
 
 type capGrant struct {
@@ -323,32 +328,28 @@ func (s *postgresGrantStore) Renew(ctx context.Context, req grantRenewRequest) (
 	}
 	tenantIDs := make([]int64, 0, len(req.Grants))
 	used := make([]int64, 0, len(req.Grants))
-	var changed []int64
 	for _, grant := range req.Grants {
 		if grant.TenantID <= 0 || grant.Used < 0 {
 			return nil, fmt.Errorf("invalid connection grant renewal entry")
 		}
 		tenantIDs = append(tenantIDs, grant.TenantID)
 		used = append(used, grant.Used)
-		if grant.Used != grant.Reported {
-			changed = append(changed, grant.TenantID)
-		}
 	}
 
 	renewed := make(map[int64]struct{}, len(req.Grants))
 	err := s.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		write := &pgx.Batch{}
-		if len(changed) > 0 {
-			// The time until now belongs to the old count.
-			states, now, err := lockCapStates(ctx, tx, &pgx.Batch{}, req.Region, changed)
-			if err != nil {
-				return err
-			}
-			for _, state := range states {
-				state.charge(now)
-			}
-			queueCharges(write, req.Region, states)
+		// Without the lock, a Sync of another server could read the old end of
+		// a lease that this renewal extends, and give its places away.
+		states, now, err := lockCapStates(ctx, tx, &pgx.Batch{}, req.Region, tenantIDs)
+		if err != nil {
+			return err
 		}
+		// The time until now belongs to the old count.
+		for _, state := range states {
+			state.charge(now)
+		}
+		write := &pgx.Batch{}
+		queueCharges(write, req.Region, states)
 		write.Queue(`
 UPDATE realtime_connection_grants AS g
 SET used = r.used,

@@ -124,7 +124,9 @@ module connection_cap {
       }
   }
 
-  // renewAll for one tenant, with postgresGrantStore.Renew. Renew updates
+  // renewAll for one tenant, with postgresGrantStore.Renew. It is one step
+  // here because Sync, Renew and Release all lock the state row of the tenant
+  // before they read a grant. Renew updates
   // only a row that is still live; it does not change `allocated`.
   pure def renewEffect(g: Grant, rows: str -> Row, h: str, t: int, o: Outcome): Effect = {
     pure val row = rows.get(h)

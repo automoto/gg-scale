@@ -140,7 +140,7 @@ func burstAfterQuietHour(t *testing.T, renewBeforeSync bool) (time.Duration, gra
 	require.NoError(t, err)
 	if renewBeforeSync {
 		// 30 more players connect now; the local grant covers them.
-		renewed, err := store.Renew(ctx, grantRenewRequest{Region: "us-east", HolderID: "a", Lease: time.Minute, Grants: []grantRenewal{{TenantID: 7001, Used: 120, Reported: 90}}})
+		renewed, err := store.Renew(ctx, grantRenewRequest{Region: "us-east", HolderID: "a", Lease: time.Minute, Grants: []grantRenewal{{TenantID: 7001, Used: 120}}})
 		require.NoError(t, err)
 		require.Len(t, renewed, 1)
 	}
@@ -175,6 +175,45 @@ func capTenant(t *testing.T) (*pgx.Conn, *postgresGrantStore) {
 	_, err = admin.Exec(ctx, "INSERT INTO tenants (id, name) VALUES (7001, 'cap')")
 	require.NoError(t, err)
 	return admin, newPostgresGrantStore(capPool(t, dsn))
+}
+
+// Server a has 60 of 100 places, and its lease is about to end. Its renewal
+// writes the row in time but commits after the end. A Sync of server b in
+// between must see the renewed row.
+func TestPostgresGrantStore_should_stay_under_the_ceiling_when_a_renewal_commits_after_the_lease_end(t *testing.T) {
+	ctx := context.Background()
+	admin, store := capTenant(t)
+	_, err := admin.Exec(ctx, "INSERT INTO tenants (id, name) VALUES (7002, 'second')")
+	require.NoError(t, err)
+	sync := func(tenantID int64, holder string, used, requested int64) error {
+		_, err := store.Sync(ctx, grantRequest{TenantID: tenantID, Region: "us-east", HolderID: holder, Used: used, Requested: requested, Caps: CapLimits{Sustained: 100, Ceiling: 100}, Lease: time.Minute})
+		return err
+	}
+	require.NoError(t, sync(7001, "a", 60, 4))
+	require.NoError(t, sync(7002, "a", 60, 4))
+	_, err = admin.Exec(ctx, "UPDATE realtime_connection_grants SET expires_at = clock_timestamp() + interval '1 second'")
+	require.NoError(t, err)
+	// The row of the second tenant keeps the renewal open.
+	blocker, err := admin.Begin(ctx)
+	require.NoError(t, err)
+	_, err = blocker.Exec(ctx, "SELECT 1 FROM realtime_connection_grants WHERE tenant_id = 7002 FOR UPDATE")
+	require.NoError(t, err)
+	renewed := make(chan error, 1)
+	go func() {
+		_, err := store.Renew(ctx, grantRenewRequest{Region: "us-east", HolderID: "a", Lease: time.Minute, Grants: []grantRenewal{{TenantID: 7001, Used: 60}, {TenantID: 7002, Used: 60}}})
+		renewed <- err
+	}()
+	time.Sleep(1200 * time.Millisecond)
+	synced := make(chan error, 1)
+	go func() { synced <- sync(7001, "b", 0, 100) }()
+	time.Sleep(300 * time.Millisecond)
+	require.NoError(t, blocker.Rollback(ctx))
+	require.NoError(t, <-renewed)
+	require.NoError(t, <-synced)
+
+	var allocated int64
+	require.NoError(t, admin.QueryRow(ctx, "SELECT sum(allocated) FROM realtime_connection_grants WHERE tenant_id = 7001").Scan(&allocated))
+	assert.Equal(t, int64(100), allocated)
 }
 
 // budgetAfterBurstHour: server a holds 200 sockets (2 x sustained) for one hour

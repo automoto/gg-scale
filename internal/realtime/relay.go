@@ -217,6 +217,25 @@ func (h *Hub) deliverRelayed(ctx context.Context, payload string) {
 func (h *Hub) enqueueRelayed(ctx context.Context, key connKey, data []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.enqueueLocked(ctx, key, data)
+}
+
+// moveQueue gives the waiting frames of a player to a new queue. The goroutine
+// of the old queue can wait on the old socket, and ends after that. The caller
+// holds h.mu.
+func (h *Hub) moveQueue(key connKey) {
+	old, ok := h.queues[key]
+	if !ok {
+		return
+	}
+	delete(h.queues, key)
+	close(old)
+	for data := range old {
+		h.enqueueLocked(context.Background(), key, data)
+	}
+}
+
+func (h *Hub) enqueueLocked(ctx context.Context, key connKey, data []byte) {
 	q, ok := h.queues[key]
 	if !ok {
 		q = make(chan []byte, relayQueueSize)
@@ -233,7 +252,10 @@ func (h *Hub) enqueueRelayed(ctx context.Context, key connKey, data []byte) {
 func (h *Hub) drainRelayed(ctx context.Context, key connKey, q chan []byte) {
 	for {
 		select {
-		case data := <-q:
+		case data, open := <-q:
+			if !open {
+				return
+			}
 			w, ok := h.writer(key.tenantID, key.playerID)
 			if !ok {
 				continue
@@ -247,7 +269,9 @@ func (h *Hub) drainRelayed(ctx context.Context, key connKey, q chan []byte) {
 				h.mu.Unlock()
 				continue
 			}
-			delete(h.queues, key)
+			if h.queues[key] == q {
+				delete(h.queues, key)
+			}
 			h.mu.Unlock()
 			return
 		case <-ctx.Done():

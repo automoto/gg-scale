@@ -66,11 +66,12 @@ func (h *Hub) Register(tenantID, playerID int64, w Writer) func() {
 	h.mu.Lock()
 	old, ok := h.writers[k]
 	h.writers[k] = w
+	h.moveQueue(k)
 	h.mu.Unlock()
-	// Close after the unlock: a socket close can wait seconds on a stuck
-	// peer, and every other player's Send needs h.mu.
+	// Close in the background: a socket close can wait seconds on a stuck
+	// peer, and the new socket must start its read loop now.
 	if ok {
-		_ = old.Close()
+		go func() { _ = old.Close() }()
 	}
 	return func() {
 		h.mu.Lock()
