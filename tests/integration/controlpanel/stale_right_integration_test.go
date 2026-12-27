@@ -302,3 +302,18 @@ func TestCustomTokenKey_control_should_not_change_when_the_member_was_removed_be
 
 	assert.False(t, hasCustomTokenKey(t, p.raw, p.tenantID))
 }
+
+func TestCustomTokenKey_should_not_change_when_the_role_goes_down_while_the_body_arrives(t *testing.T) {
+	p := newTokenPanel(t, false)
+	addTeamOwner(t, p, "owner-a@example.com")
+	b := addTeamOwner(t, p, "owner-b@example.com")
+
+	finish := slowForm(t, b.client, customTokenURL(p.srv.URL, p.tenantID), b.csrf,
+		url.Values{"custom_token_public_key": {newPublicKeyPEM(t)}})
+	_, err := p.raw.Exec(context.Background(),
+		`UPDATE control_panel_memberships SET role = 'member' WHERE id = $1`, b.membershipID)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusForbidden, finish())
+	assert.False(t, hasCustomTokenKey(t, p.raw, p.tenantID), "the key of a person who is only a member signs players in")
+}

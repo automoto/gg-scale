@@ -905,7 +905,7 @@ func (h *Handler) requireTenantAccess(minRole string) func(http.Handler) http.Ha
 					return
 				}
 			}
-			next.ServeHTTP(w, guardTenantWrites(r, session.User, tenantID))
+			next.ServeHTTP(w, guardTenantWrites(r, session.User, tenantID, minRole))
 		})
 	}
 }

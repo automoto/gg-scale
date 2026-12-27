@@ -768,7 +768,7 @@ func (q *Queries) ListControlPanelUsersForPlatformAdmin(ctx context.Context, arg
 }
 
 const lockControlPanelMembership = `-- name: LockControlPanelMembership :one
-SELECT id
+SELECT role
 FROM control_panel_memberships
 WHERE control_panel_user_id = $1
   AND tenant_id = $2
@@ -780,13 +780,13 @@ type LockControlPanelMembershipParams struct {
 	TenantID int64
 }
 
-// Checks that the user is still in the team of the tenant, and stops a remove
-// until the transaction ends.
-func (q *Queries) LockControlPanelMembership(ctx context.Context, arg LockControlPanelMembershipParams) (int64, error) {
+// Reads the role of the user in the team of the tenant, and stops a remove or
+// a change of the role until the transaction ends.
+func (q *Queries) LockControlPanelMembership(ctx context.Context, arg LockControlPanelMembershipParams) (string, error) {
 	row := q.db.QueryRow(ctx, lockControlPanelMembership, arg.UserID, arg.TenantID)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	var role string
+	err := row.Scan(&role)
+	return role, err
 }
 
 const lockControlPanelUser = `-- name: LockControlPanelUser :exec

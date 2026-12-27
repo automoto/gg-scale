@@ -12,9 +12,9 @@ import (
 )
 
 // guardAccountWrites checks the account session again in each transaction of
-// a request. It is for the requests that change how the account signs in: the
-// first check runs before the body arrives, and a password reset can end the
-// session in between.
+// a request. It is for each request that writes with a session: the first
+// check runs before the body arrives, and a password reset can end the session
+// in between.
 func guardAccountWrites(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r.WithContext(withLiveAccountSession(r)))

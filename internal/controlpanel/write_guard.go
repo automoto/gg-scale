@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -45,18 +46,31 @@ func withLiveSession(ctx context.Context, session controlPanelSession) context.C
 	})
 }
 
-// guardTenantWrites adds the team membership to guardWrites. The Casbin policy
-// of this process can be some seconds old after a remove on another one.
-func guardTenantWrites(r *http.Request, user controlPanelUser, tenantID int64) *http.Request {
+// guardTenantWrites adds the team role to guardWrites. The role can go down
+// while the body arrives, and the Casbin policy of this process can be some
+// seconds old after a change on another one.
+func guardTenantWrites(r *http.Request, user controlPanelUser, tenantID int64, minRole string) *http.Request {
 	if user.IsPlatformAdmin || !canWrite(r) {
 		return r
 	}
 	return r.WithContext(db.WithTxCheck(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := sqlcgen.New(tx).LockControlPanelMembership(ctx, sqlcgen.LockControlPanelMembershipParams{
+		role, err := sqlcgen.New(tx).LockControlPanelMembership(ctx, sqlcgen.LockControlPanelMembershipParams{
 			UserID: user.ID, TenantID: tenantID,
 		})
-		return accessError(err)
+		if err != nil {
+			return accessError(err)
+		}
+		if !roleReaches(role, minRole) {
+			return db.ErrAccessEnded
+		}
+		return nil
 	}))
+}
+
+// roleReaches reports whether role has at least the rights of minRole.
+func roleReaches(role, minRole string) bool {
+	order := []string{roleMember, roleAdmin, roleOwner}
+	return slices.Index(order, role) >= slices.Index(order, minRole)
 }
 
 func canWrite(r *http.Request) bool {

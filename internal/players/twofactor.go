@@ -349,6 +349,10 @@ func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Reque
 		row, qerr = sqlcgen.New(tx).GetPlayerAccountByEmail(r.Context(), pending.Email)
 		return qerr
 	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		webutil.InternalError(w, "account 2fa challenge: account", err)
+		return
+	}
 	if err != nil || fromPgUUID(row.ID) != pending.AccountID || row.DisabledAt.Valid || row.SessionEpoch != pending.SessionEpoch {
 		h.clearAccountTwoFactorCookie(w)
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)

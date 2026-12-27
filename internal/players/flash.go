@@ -29,6 +29,7 @@ const (
 	flashSSONotLinked      flashCode = "sso_not_linked"
 	flashSSOLastMethod     flashCode = "sso_last_method"
 	flashUnlinkBlocked     flashCode = "unlink_blocked"
+	flashUnlinkBanned      flashCode = "unlink_banned"
 	flashProjectUnlinked   flashCode = "project_unlinked"
 	flashDeleteScheduled   flashCode = "delete_scheduled"
 	flashDeleteCancelled   flashCode = "delete_cancelled"
@@ -73,6 +74,7 @@ var flashNotices = map[flashCode]flashNotice{
 		text: "A data deletion is scheduled for this game. Cancel the deletion before unlinking.",
 		err:  true,
 	},
+	flashUnlinkBanned:      {text: "The game's team banned you. You cannot unlink this game during the ban.", err: true},
 	flashProjectUnlinked:   {text: "Unlinked from the game. Your game data is kept; accepting a new invite restores it."},
 	flashDeleteScheduled:   {text: "Deletion of your game data is scheduled. You can cancel until the purge runs."},
 	flashDeleteCancelled:   {text: "Deletion cancelled. Your game data is kept."},

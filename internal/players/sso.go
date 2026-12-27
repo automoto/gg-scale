@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -192,7 +193,13 @@ func (h *Handler) accountSSOLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.startAccountSSO(w, r, provider, sso.ModeLink, sess.AccountID.String())
+	h.startAccountSSO(w, r, provider, sso.ModeLink, linkActor(sess))
+}
+
+// linkActor names the account and the session that passed the identity check. A
+// reset ends the session, so a link from before it cannot be completed.
+func linkActor(sess accountSession) string {
+	return sess.AccountID.String() + ":" + strconv.FormatInt(sess.SessionID, 10)
 }
 
 func (h *Handler) accountSSOCallback(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +361,7 @@ const (
 
 func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pending, id sso.Identity) {
 	sess, ok := h.accountSessionFromRequest(r)
-	if !ok || sess.AccountID.String() != pending.Actor {
+	if !ok || linkActor(sess) != pending.Actor {
 		h.renderAccountLogin(w, r, http.StatusForbidden, "", "Sign in, then start the link again.")
 		return
 	}

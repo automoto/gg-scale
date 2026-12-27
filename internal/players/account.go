@@ -53,6 +53,7 @@ func fromPgUUID(p pgtype.UUID) uuid.UUID {
 // accountSession is the public view of a signed-in global account.
 type accountSession struct {
 	AccountID   uuid.UUID
+	SessionID   int64
 	Email       string
 	DisplayName string
 	// HasPassword is false for an account that signs in only through a
@@ -1118,7 +1119,7 @@ func (h *Handler) accountSessionFromRequest(r *http.Request) (accountSession, bo
 	if row.SnapshotEpoch != row.AccountEpoch {
 		return accountSession{}, false
 	}
-	out := accountSession{AccountID: fromPgUUID(row.PlayerAccountID), Email: row.Email, HasPassword: row.HasPassword}
+	out := accountSession{AccountID: fromPgUUID(row.PlayerAccountID), SessionID: row.ID, Email: row.Email, HasPassword: row.HasPassword}
 	if row.DisplayName != nil {
 		out.DisplayName = *row.DisplayName
 	}
@@ -1286,7 +1287,12 @@ func (h *Handler) accountProjectUnlink(w http.ResponseWriter, r *http.Request) {
 		h.redirectUnlinkBlockedByDelete(w, r, lp)
 		return
 	}
-	if err := h.unlinkProjectPlayer(r.Context(), sess.AccountID, lp); err != nil {
+	err = h.unlinkProjectPlayer(r.Context(), sess.AccountID, lp)
+	if errors.Is(err, errUnlinkBanned) {
+		redirectFlash(w, r, accountBasePath+"/", flashUnlinkBanned)
+		return
+	}
+	if err != nil {
 		webutil.InternalError(w, "account unlink", err)
 		return
 	}
@@ -1437,16 +1443,33 @@ func (h *Handler) cancelProjectPlayerDelete(ctx context.Context, accountID uuid.
 	return cancelled, err
 }
 
+var errUnlinkBanned = errors.New("players: the player is banned")
+
 // unlinkProjectPlayer marks the link inactive and revokes the player's live
 // game sessions in one transaction under the project's tenant scope. The
 // account guard inside UnlinkPlayerFromAccount makes a lost race (admin
 // re-linked meanwhile, or a double submit) a no-op rather than an error.
+//
+// A ban is for the account, and it can find the player only through this
+// link. So the link stays while the ban stands.
 func (h *Handler) unlinkProjectPlayer(ctx context.Context, accountID uuid.UUID, lp LinkedProject) error {
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(lp.TenantID, 10)); err != nil {
 			return err
 		}
 		q := sqlcgen.New(tx)
+		// A ban takes the same lock, so it is before the check or after the
+		// unlink.
+		if err := q.LockPlayerAccount(ctx, toPgUUID(accountID)); err != nil {
+			return err
+		}
+		_, err := q.IsPlayerBannedByTenant(ctx, lp.PlayerID)
+		if err == nil {
+			return errUnlinkBanned
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		n, err := q.UnlinkPlayerFromAccount(ctx, sqlcgen.UnlinkPlayerFromAccountParams{
 			ID:              lp.PlayerID,
 			PlayerAccountID: toPgUUID(accountID),

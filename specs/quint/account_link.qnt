@@ -77,8 +77,9 @@
 //   LinkPlayerToAccount      inviteAcceptHandler: the studio and the mail.
 //   CreateLinkedPlayer       inviteAcceptHandler: the studio and the mail.
 //   UnlinkPlayerFromAccount  The owner, signed in on the player website. It
-//                            removes a link and blocks the player. Not in the
-//                            model.
+//                            removes a link and blocks the player. It locks the
+//                            account and refuses while a ban of the studio is
+//                            in force. Not in the model.
 //   ON DELETE SET NULL       The only DELETE of player_accounts
 //                            (DeleteUndeliveredPlayerAccount) removes a row
 //                            that is not verified. Such a row has no link.

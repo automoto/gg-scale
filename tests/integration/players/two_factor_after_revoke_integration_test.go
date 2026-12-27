@@ -222,3 +222,19 @@ func TestPlayerAccountTwoFactor_control_should_let_the_owner_in_when_the_old_pas
 
 	assert.Equal(t, http.StatusSeeOther, ownerPassesTwoFactor(t, raw, srv.URL, email, secret))
 }
+
+// A database error is not an ended sign-in: the person keeps the first step.
+func TestPlayerAccountTwoFactor_should_answer_500_when_the_database_fails_before_the_code(t *testing.T) {
+	const email = "outage@example.com"
+	srv, raw, cipher := startGatedPlayers(t, newQueryGate("no query"))
+	createVerifiedAccount(t, raw, email)
+	secret := enrollTwoFactor(t, raw, cipher, email)
+	c, csrf := challengeBrowser(t, srv.URL, email)
+	_, err := raw.Exec(context.Background(), `ALTER TABLE player_accounts RENAME TO player_accounts_away`)
+	require.NoError(t, err)
+
+	resp, _ := tfPostForm(t, c, srv.URL+accountChallengePath, url.Values{"_csrf": {csrf}, "code": {totpNow(t, secret)}})
+
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"), "the cookie of the first step must stay")
+}

@@ -415,9 +415,9 @@ WHERE s.id = sqlc.arg(session_id)
 );
 
 -- name: LockControlPanelMembership :one
--- Checks that the user is still in the team of the tenant, and stops a remove
--- until the transaction ends.
-SELECT id
+-- Reads the role of the user in the team of the tenant, and stops a remove or
+-- a change of the role until the transaction ends.
+SELECT role
 FROM control_panel_memberships
 WHERE control_panel_user_id = sqlc.arg(user_id)
   AND tenant_id = sqlc.arg(tenant_id)

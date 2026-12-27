@@ -364,6 +364,10 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 		row, qerr = sqlcgen.New(tx).GetControlPanelUserByEmail(r.Context(), user.Email)
 		return qerr
 	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		webutil.InternalError(w, "control panel 2fa challenge: user", err)
+		return
+	}
 	if err != nil || row.ID != user.ID || row.SessionEpoch != user.SessionEpoch {
 		h.clearTwoFactorPendingCookie(w)
 		http.Redirect(w, r, pathControlPanelLogin, http.StatusSeeOther)
