@@ -192,3 +192,33 @@ func TestRelay_should_limit_the_permissions_of_one_allocation(t *testing.T) {
 	ok, refused := stun.ClassSuccessResponse, stun.ClassErrorResponse
 	assert.Equal(t, []stun.MessageClass{ok, ok, ok, refused, ok}, got)
 }
+
+type channelNumber uint16
+
+func (n channelNumber) AddTo(m *stun.Message) error {
+	m.Add(stun.AttrChannelNumber, []byte{byte(n >> 8), byte(n), 0, 0})
+	return nil
+}
+
+func TestRelay_should_limit_the_channels_of_one_allocation(t *testing.T) {
+	addr, _ := startLimitedRelay(t, relay.ServerConfig{MaxPermissions: 2, Issuer: testIssuer()})
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	dst, err := net.ResolveUDPAddr("udp4", addr)
+	require.NoError(t, err)
+	creds, err := testIssuer().Issue(1, 1)
+	require.NoError(t, err)
+	realm, nonce := authenticatedAllocate(t, conn, dst, creds)
+
+	bound := 0
+	for i := range 20 {
+		peer := xorPeerAddress{IP: net.IP{10, 0, 0, 1}, Port: 1024 + i}
+		resp := transactSTUN(t, conn, dst, authenticatedRequest(stun.MethodChannelBind, creds, realm, nonce, channelNumber(0x4000+i), peer))
+		if resp.Type.Class == stun.ClassSuccessResponse {
+			bound++
+		}
+	}
+
+	assert.Equal(t, 8, bound)
+}

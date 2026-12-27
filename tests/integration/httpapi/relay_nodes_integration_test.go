@@ -632,7 +632,9 @@ func TestRelayNodes_should_issue_a_move_at_the_cap_after_the_draining_relay_is_r
 	assert.Equal(t, http.StatusOK, code)
 }
 
-func TestRelayNodes_should_refuse_a_move_from_an_address_that_is_registered_again(t *testing.T) {
+// The players were told to move, so the move is free, also when the operator
+// registers the replacement early.
+func TestRelayNodes_should_issue_a_move_at_the_cap_after_the_address_is_registered_again(t *testing.T) {
 	f, _, _ := newAtCapFixture(t, "relay-move-registered-again")
 	id := f.register(t, "us-east", newFakeLifecycle(t, "active").url(), goneRelayURL)
 	f.admin(t, http.MethodPost, fmt.Sprintf("/v1/admin/relay-nodes/%d/retire", id), "")
@@ -641,7 +643,56 @@ func TestRelayNodes_should_refuse_a_move_from_an_address_that_is_registered_agai
 
 	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+url.QueryEscape(goneRelayURL))
 
-	assert.Equal(t, http.StatusForbidden, code)
+	assert.Equal(t, http.StatusOK, code)
+}
+
+func TestRelayNodes_should_issue_a_move_after_a_retire_long_after_an_earlier_drain(t *testing.T) {
+	f, _, _ := newAtCapFixture(t, "relay-move-retire-later")
+	lc := newFakeLifecycle(t, "draining")
+	id := f.register(t, "us-east", lc.url(), goneRelayURL)
+	f.probe(t)
+	lc.state.Store("active")
+	f.probe(t)
+	f.drainAge(t, id, 24*time.Hour)
+	f.admin(t, http.MethodPost, fmt.Sprintf("/v1/admin/relay-nodes/%d/retire", id), "")
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+url.QueryEscape(goneRelayURL))
+
+	assert.Equal(t, http.StatusOK, code)
+}
+
+// A probe can miss the draining state of a relay that stops at once.
+func TestRelayNodes_should_issue_a_move_when_the_first_probe_of_a_drain_reads_stopping(t *testing.T) {
+	f, _, _ := newAtCapFixture(t, "relay-move-stopping")
+	lc := newFakeLifecycle(t, "draining")
+	id := f.register(t, "us-east", lc.url(), goneRelayURL)
+	f.probe(t)
+	lc.state.Store("active")
+	f.probe(t)
+	f.drainAge(t, id, 24*time.Hour)
+	lc.state.Store("stopping")
+	f.probe(t)
+
+	code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+url.QueryEscape(goneRelayURL))
+
+	assert.Equal(t, http.StatusOK, code)
+}
+
+func TestRelayNodes_should_issue_a_move_at_the_cap_after_the_drain_changed(t *testing.T) {
+	for _, state := range []string{"active", "stopping"} {
+		t.Run(state, func(t *testing.T) {
+			f, _, _ := newAtCapFixture(t, "relay-move-then-"+state)
+			lc := newFakeLifecycle(t, "draining")
+			f.register(t, "us-east", lc.url(), goneRelayURL)
+			f.probe(t)
+			lc.state.Store(state)
+			f.probe(t)
+
+			code, _ := f.credentialsAt(t, "/v1/relay/credentials?move_from="+url.QueryEscape(goneRelayURL))
+
+			assert.Equal(t, http.StatusOK, code)
+		})
+	}
 }
 
 // drainFunc is a relaynode.DrainNotifier.
@@ -718,6 +769,87 @@ func TestRelayNodes_should_notify_when_a_node_is_retired_before_a_probe_sees_the
 	f.probe(t)
 
 	assert.Equal(t, []int64{id}, got.nodes)
+}
+
+// nextNotice makes the next notice of a drain due.
+func (f *relayNodesFixture) nextNotice(t *testing.T, id int64) {
+	t.Helper()
+	_, err := f.c.bootstrapPool.Exec(t.Context(),
+		`UPDATE relay_nodes SET draining_since = draining_since - interval '2 minutes', drain_notified_at = drain_notified_at - interval '2 minutes' WHERE id = $1`, id)
+	require.NoError(t, err)
+}
+
+func TestRelayNodes_should_notify_a_drain_again_after_the_replacement_is_registered(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-notice-replacement")
+	id := f.register(t, "us-east", newFakeLifecycle(t, "draining").url(), goneRelayURL)
+	f.probe(t)
+	f.register(t, "us-east", newFakeLifecycle(t, "active").url(), goneRelayURL)
+	f.nextNotice(t, id)
+	got := f.recordNotices()
+
+	f.probe(t)
+
+	assert.Equal(t, []int64{id}, got.nodes)
+}
+
+func TestRelayNodes_should_not_notify_after_the_same_relay_is_registered_again(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-notice-same-relay")
+	lc := newFakeLifecycle(t, "active")
+	id := f.register(t, "us-east", lc.url(), goneRelayURL)
+	f.admin(t, http.MethodPost, fmt.Sprintf("/v1/admin/relay-nodes/%d/retire", id), "")
+	f.register(t, "eu-west", lc.url(), goneRelayURL)
+	got := f.recordNotices()
+
+	f.probe(t)
+
+	assert.Empty(t, got.nodes)
+}
+
+// A node that an earlier release retired has no drain time.
+func TestRelayNodes_should_not_notify_when_an_old_retired_node_is_retired_again(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-notice-old-retired")
+	id := f.register(t, "us-east", newFakeLifecycle(t, "active").url(), goneRelayURL)
+	retire := fmt.Sprintf("/v1/admin/relay-nodes/%d/retire", id)
+	f.admin(t, http.MethodPost, retire, "")
+	_, err := f.c.bootstrapPool.Exec(t.Context(), `UPDATE relay_nodes SET draining_since = NULL WHERE id = $1`, id)
+	require.NoError(t, err)
+	got := f.recordNotices()
+
+	f.admin(t, http.MethodPost, retire, "")
+	f.probe(t)
+
+	assert.Empty(t, got.nodes)
+}
+
+func TestRelayNodes_should_not_notify_after_the_relay_is_back(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-notice-back")
+	lc := newFakeLifecycle(t, "draining")
+	id := f.register(t, "us-east", lc.url(), goneRelayURL)
+	f.probe(t)
+	lc.state.Store("active")
+	f.nextNotice(t, id)
+	got := f.recordNotices()
+
+	f.probe(t)
+
+	assert.Empty(t, got.nodes)
+}
+
+func TestRelayNodes_should_give_the_full_time_for_a_second_drain(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-notice-second-drain")
+	lc := newFakeLifecycle(t, "draining")
+	id := f.register(t, "us-east", lc.url(), goneRelayURL)
+	f.probe(t)
+	lc.state.Store("active")
+	f.probe(t)
+	f.nextNotice(t, id)
+	lc.state.Store("draining")
+	got := f.recordNotices()
+
+	f.probe(t)
+
+	require.Len(t, got.moveBy, 1)
+	assert.WithinDuration(t, time.Now().Add(relaynode.MoveWindow), got.moveBy[0], 30*time.Second)
 }
 
 func TestRelayNodes_should_not_notify_a_drain_of_a_process_that_is_no_relay(t *testing.T) {

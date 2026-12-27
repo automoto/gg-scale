@@ -50,13 +50,17 @@ type ServerConfig struct {
 	// second, in each direction. Packets over it are dropped. 0 = unlimited.
 	AllocationMaxBPS int64
 	// MaxPermissions caps the peer addresses one allocation can have a
-	// permission for. 0 = unlimited.
+	// permission for, and its channels at channelsPerPermission times that.
+	// 0 = unlimited.
 	MaxPermissions int
 	// StreamAuthTimeout is how long a TCP or TLS client has to send its first
 	// valid credential. StreamIdleTimeout ends a connection with no traffic
 	// from the client after that. 0 uses the defaults, 30 s and 15 min.
 	StreamAuthTimeout time.Duration
 	StreamIdleTimeout time.Duration
+	// StreamWriteTimeout ends a TCP or TLS connection whose client does not read
+	// its answers. 0 uses the default, 30 s.
+	StreamWriteTimeout time.Duration
 	// MaxStreamsPerIP caps the open TCP and TLS connections of one client
 	// address on each of the two ports. 0 = unlimited.
 	MaxStreamsPerIP int
@@ -202,7 +206,7 @@ func relayGenerator(ip net.IP, bindAddr string, minPort, maxPort int) pionturn.R
 func (s *Server) buildTCPListeners(cfg ServerConfig, bindAddr string, relayGen pionturn.RelayAddressGenerator) ([]pionturn.ListenerConfig, error) {
 	var configs []pionturn.ListenerConfig
 	add := func(ln net.Listener, tlsConfig *tls.Config, transport string) {
-		limits := streamLimits{auth: cfg.StreamAuthTimeout, idle: cfg.StreamIdleTimeout, perIP: cfg.MaxStreamsPerIP}
+		limits := streamLimits{auth: cfg.StreamAuthTimeout, idle: cfg.StreamIdleTimeout, write: cfg.StreamWriteTimeout, perIP: cfg.MaxStreamsPerIP}
 		streams := newStreamListener(ln, tlsConfig, limits, cfg.Logger)
 		if addr, ok := addrPort(ln.Addr()); ok {
 			s.streams[addr.Port()] = streams

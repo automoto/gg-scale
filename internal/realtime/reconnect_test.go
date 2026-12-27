@@ -99,3 +99,41 @@ func TestServeWS_new_socket_should_answer_a_ping_when_the_old_client_is_silent(t
 
 	assert.NoError(t, second.Ping(ctx))
 }
+
+// The goroutine of the old socket can hold one event when the player connects
+// again. The new socket must not get it after a later event.
+func TestHub_should_not_send_an_event_of_the_old_socket_to_the_new_one(t *testing.T) {
+	t.Parallel()
+	hub := NewHub()
+	old, newest := &frameWriter{}, &frameWriter{}
+	hub.Register(1, 1, old)
+	key := connKey{1, 1}
+	hub.mu.Lock()
+	hub.enqueueLocked(context.Background(), key, []byte("first"))
+	q := hub.queues[key]
+	for range 1000 {
+		if len(q) == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	hub.writers[key] = newest
+	hub.moveQueue(key)
+	hub.enqueueLocked(context.Background(), key, []byte("second"))
+	hub.mu.Unlock()
+
+	assert.Eventually(t, func() bool { return len(old.got())+len(newest.got()) == 2 }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, []string{"second"}, newest.got())
+}
+
+// The player disconnects after the push looked for the socket.
+func TestHub_should_drop_an_event_for_a_player_that_just_disconnected(t *testing.T) {
+	t.Parallel()
+	hub := NewHub()
+
+	hub.enqueueRelayed(context.Background(), connKey{1, 1}, []byte("late"))
+
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	assert.Empty(t, hub.queues)
+}

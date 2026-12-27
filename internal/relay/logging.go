@@ -6,30 +6,48 @@ import (
 	"log/slog"
 
 	"github.com/pion/logging"
+	"golang.org/x/time/rate"
 )
+
+// Pion writes a line for many bad packets, so a stranger decides how many lines
+// there are. Each level has its own limit of one line per second after a burst.
+const logBurst = 20
 
 // slogLoggerFactory adapts pion's LoggerFactory to slog so the TURN server's
 // internal events (bind failures, malformed packets, allocation errors) land in
 // the process log instead of being silently dropped — pion logs nothing unless
 // a factory is wired. Scope tags the emitting pion subsystem.
-type slogLoggerFactory struct{ base *slog.Logger }
+type slogLoggerFactory struct {
+	base   *slog.Logger
+	limits map[slog.Level]*rate.Limiter
+}
 
 func newSlogLoggerFactory(base *slog.Logger) logging.LoggerFactory {
 	if base == nil {
 		base = slog.Default()
 	}
-	return &slogLoggerFactory{base: base}
+	limits := make(map[slog.Level]*rate.Limiter)
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelWarn, slog.LevelError} {
+		limits[level] = rate.NewLimiter(1, logBurst)
+	}
+	return &slogLoggerFactory{base: base, limits: limits}
 }
 
 func (f *slogLoggerFactory) NewLogger(scope string) logging.LeveledLogger {
-	return &slogLeveledLogger{l: f.base.With("pion_scope", scope)}
+	return &slogLeveledLogger{l: f.base.With("pion_scope", scope), limits: f.limits}
 }
 
 // slogLeveledLogger maps pion's leveled logger onto slog. pion Trace/Debug both
 // map to slog Debug; Warn maps to slog Warn.
-type slogLeveledLogger struct{ l *slog.Logger }
+type slogLeveledLogger struct {
+	l      *slog.Logger
+	limits map[slog.Level]*rate.Limiter
+}
 
 func (s *slogLeveledLogger) log(level slog.Level, msg string) {
+	if limit := s.limits[level]; limit != nil && !limit.Allow() {
+		return
+	}
 	s.l.LogAttrs(context.Background(), level, msg)
 }
 

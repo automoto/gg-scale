@@ -63,6 +63,7 @@ func runRelayCommand() error {
 		MaxPermissions:          rc.MaxPermissions,
 		StreamAuthTimeout:       rc.StreamAuthTimeout,
 		StreamIdleTimeout:       rc.StreamIdleTimeout,
+		StreamWriteTimeout:      rc.StreamWriteTimeout,
 		MaxStreamsPerIP:         rc.MaxStreamsPerIP,
 	})
 	if err != nil {

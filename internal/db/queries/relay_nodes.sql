@@ -32,10 +32,14 @@ ORDER BY id;
 -- name: RetireRelayNode :one
 -- Retiring is idempotent and keeps the row. A retired node is never probed
 -- or advertised again. Its players must move too, so a retire starts the drain
--- window when no probe saw a drain.
+-- window when the node does not drain now.
 UPDATE relay_nodes
 SET state = 'retired',
-    draining_since = CASE WHEN state = 'retired' THEN draining_since ELSE COALESCE(draining_since, now()) END,
+    draining_since = CASE
+        WHEN state = 'retired' THEN draining_since
+        WHEN last_lifecycle_state IN ('draining', 'stopping') THEN COALESCE(draining_since, now())
+        ELSE now()
+    END,
     updated_at = CASE WHEN state = 'retired' THEN updated_at ELSE now() END
 WHERE id = sqlc.arg(id)
 RETURNING *;
@@ -44,8 +48,9 @@ RETURNING *;
 -- Stores what the probe read and returns the previous probe result, read under
 -- a row lock, so concurrent probers each see the result the other wrote and a
 -- change is logged once. No row when the node was retired since it was listed.
--- A probe that read no state keeps the last known one and the start of the
--- drain, so one failed probe does not hide a drain.
+-- A probe that read no state keeps the last known one, so one failed probe does
+-- not hide a drain. draining_since stays when the node is active again, because
+-- the players of that drain still move for free. A new drain sets it again.
 -- last_probe_ok tells if the state is current.
 WITH prev AS (
     SELECT n.id, n.last_probe_at, n.last_probe_ok, n.last_probe_error
@@ -61,7 +66,9 @@ SET last_probe_at = now(),
     last_lifecycle_state = COALESCE(sqlc.narg(lifecycle_state), r.last_lifecycle_state),
     last_active_allocations = sqlc.narg(active_allocations),
     draining_since = CASE
-        WHEN COALESCE(sqlc.narg(lifecycle_state), r.last_lifecycle_state) = 'draining' THEN COALESCE(r.draining_since, now())
+        WHEN sqlc.narg(lifecycle_state) IN ('draining', 'stopping')
+            AND (r.draining_since IS NULL OR r.last_lifecycle_state IN ('starting', 'active')) THEN now()
+        ELSE r.draining_since
     END,
     updated_at = now()
 FROM prev
@@ -84,24 +91,26 @@ ORDER BY id;
 -- name: RelayNodeDraining :one
 -- True when a node that started to drain inside the window lists the TURN URL.
 -- The window ends the free moves off a relay that is gone and that nobody
--- retired. A URL that a node in service has does not count: the address was
--- registered again.
-SELECT EXISTS (SELECT 1 FROM relay_nodes n
-  WHERE n.draining_since > now() - make_interval(secs => sqlc.arg(window_seconds)::double precision)
-    AND sqlc.arg(turn_url)::text = ANY(n.turn_urls)
-    AND NOT EXISTS (SELECT 1 FROM relay_nodes k
-      WHERE k.state = 'known' AND k.draining_since IS NULL AND k.turn_urls && n.turn_urls));
+-- retired. The move stays free when the relay is back or its URL is registered
+-- again: the players were told to move.
+SELECT EXISTS (SELECT 1 FROM relay_nodes
+  WHERE draining_since > now() - make_interval(secs => sqlc.arg(window_seconds)::double precision)
+    AND sqlc.arg(turn_url)::text = ANY(turn_urls));
 
 -- name: ClaimRelayDrainNotices :many
 -- The nodes whose drain notice is due: they started to drain inside the
 -- window, and the last notice of this drain is older than the interval. The
 -- notice goes out again and again, because a send can fail and a player can
--- connect later. The update claims it, so one API server sends it.
+-- connect later. The update claims it, so one API server sends it. It stops when
+-- the relay is active again, also as a new node with the same lifecycle URL.
 UPDATE relay_nodes AS n
 SET drain_notified_at = now()
 WHERE n.draining_since > now() - make_interval(secs => sqlc.arg(window_seconds)::double precision)
   AND (n.drain_notified_at IS NULL
     OR n.drain_notified_at < GREATEST(n.draining_since, now() - make_interval(secs => sqlc.arg(interval_seconds)::double precision)))
-  AND NOT EXISTS (SELECT 1 FROM relay_nodes k
-    WHERE k.state = 'known' AND k.draining_since IS NULL AND k.turn_urls && n.turn_urls)
+  AND CASE n.state
+    WHEN 'known' THEN n.last_lifecycle_state IN ('draining', 'stopping')
+    ELSE NOT EXISTS (SELECT 1 FROM relay_nodes k
+      WHERE k.state = 'known' AND k.lifecycle_url = n.lifecycle_url)
+  END
 RETURNING *;

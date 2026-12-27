@@ -9,14 +9,16 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 const (
-	defaultStreamAuthTimeout = 30 * time.Second
-	defaultStreamIdleTimeout = 15 * time.Minute
+	defaultStreamAuthTimeout  = 30 * time.Second
+	defaultStreamIdleTimeout  = 15 * time.Minute
+	defaultStreamWriteTimeout = 30 * time.Second
 
 	acceptMinBackoff = 5 * time.Millisecond
 	acceptMaxBackoff = time.Second
@@ -28,6 +30,8 @@ type streamLimits struct {
 	auth time.Duration
 	// idle is the longest time between two frames after that.
 	idle time.Duration
+	// write is the longest time that one write to the client can wait.
+	write time.Duration
 	// perIP is the most open connections of one client address. 0 = no limit.
 	perIP int
 }
@@ -52,6 +56,9 @@ func newStreamListener(ln net.Listener, tlsConfig *tls.Config, limits streamLimi
 	}
 	if limits.idle <= 0 {
 		limits.idle = defaultStreamIdleTimeout
+	}
+	if limits.write <= 0 {
+		limits.write = defaultStreamWriteTimeout
 	}
 	return &streamListener{
 		Listener: ln, tls: tlsConfig, limits: limits, log: log,
@@ -100,6 +107,7 @@ func (l *streamListener) admit(conn net.Conn) *streamConn {
 	if l.limits.perIP > 0 && l.perIP[client.Addr()] >= l.limits.perIP {
 		return nil
 	}
+	conn = &writeLimitConn{Conn: conn, limit: l.limits.write}
 	if l.tls != nil {
 		// The handshake runs in the first Read, under its deadline.
 		conn = tls.Server(conn, l.tls)
@@ -137,6 +145,33 @@ func (l *streamListener) signedIn(client net.Addr) {
 	}
 }
 
+// writeLimitConn closes the connection of a client that does not read. Pion
+// answers in its read loop, so a write that waits also stops the read
+// deadlines. It is below TLS, which writes during a read too.
+type writeLimitConn struct {
+	net.Conn
+	limit time.Duration
+	mu    sync.Mutex // one write at a time, so each has its own deadline
+}
+
+func (c *writeLimitConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.SetWriteDeadline(time.Now().Add(c.limit)); err != nil {
+		return 0, err
+	}
+	n, err := c.Conn.Write(p)
+	if err == nil {
+		return n, nil
+	}
+	// Discard the data that the client did not read, or the kernel keeps it.
+	if tcp, ok := c.Conn.(*net.TCPConn); ok {
+		_ = tcp.SetLinger(0)
+	}
+	_ = c.Close()
+	return n, err
+}
+
 var errStreamFrame = errors.New("relay: not a TURN frame, or too large")
 
 // streamConn is one client connection. Each Read returns one whole TURN frame:
@@ -157,6 +192,10 @@ func (c *streamConn) Read(p []byte) (int, error) {
 	deadline := c.authBy
 	if c.signedIn.Load() {
 		deadline = time.Now().Add(c.idle)
+	}
+	// The buffer can hold more frames, and those need no read from the socket.
+	if time.Now().After(deadline) {
+		return 0, os.ErrDeadlineExceeded
 	}
 	if err := c.SetReadDeadline(deadline); err != nil {
 		return 0, err

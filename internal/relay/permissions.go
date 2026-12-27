@@ -8,6 +8,11 @@ import (
 	pionturn "github.com/pion/turn/v5"
 )
 
+// channelsPerPermission sets the channel limit of an allocation from its
+// permission limit. A peer address can have a channel for each of its ports,
+// and pion searches the channels one by one for each packet.
+const channelsPerPermission = 4
+
 // permittedConn is the relayed socket of one allocation. It drops the packets
 // of hosts that the player gave no permission. Pion drops them too, but only
 // after the bandwidth limit counted them, so a stranger could use up the
@@ -20,6 +25,7 @@ type permittedConn struct {
 	mu       sync.RWMutex
 	perms    map[netip.Addr]struct{}
 	channels map[netip.Addr]int
+	bound    int // all channels
 }
 
 func (c *permittedConn) ReadFrom(p []byte) (int, net.Addr, error) {
@@ -41,13 +47,34 @@ func (c *permittedConn) permits(peer netip.Addr) bool {
 	return ok || c.channels[peer] > 0
 }
 
-// mayAdd reports whether the allocation can get a permission for peer. limit 0
-// means no limit.
+// mayAdd reports whether the allocation can get a permission or a channel for
+// peer. limit 0 means no limit. Pion does not tell a new channel from the
+// refresh of an old one, so an allocation at the channel limit gets neither.
 func (c *permittedConn) mayAdd(peer netip.Addr, limit int) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if limit <= 0 {
+		return true
+	}
+	if c.bound >= limit*channelsPerPermission {
+		return false
+	}
 	_, ok := c.perms[peer]
-	return ok || limit <= 0 || len(c.perms) < limit
+	return ok || len(c.perms) < limit
+}
+
+// addChannel and removeChannel run with c.mu held.
+func (c *permittedConn) addChannel(peer netip.Addr) {
+	c.channels[peer]++
+	c.bound++
+}
+
+func (c *permittedConn) removeChannel(peer netip.Addr) {
+	c.bound--
+	c.channels[peer]--
+	if c.channels[peer] == 0 {
+		delete(c.channels, peer)
+	}
 }
 
 // Close leaves the registry first: after the close another allocation can get
@@ -169,12 +196,12 @@ func (r *permissionRegistry) addEvents(h *pionturn.EventHandler) {
 	}
 	h.OnChannelCreated = func(_, _ net.Addr, _, _, _ string, relayed, peer net.Addr, _ uint16) {
 		if p, ok := addrPort(peer); ok {
-			r.change(relayed, p.Addr().AsSlice(), func(c *permittedConn, peer netip.Addr) { c.channels[peer]++ })
+			r.change(relayed, p.Addr().AsSlice(), (*permittedConn).addChannel)
 		}
 	}
 	h.OnChannelDeleted = func(_, _ net.Addr, _, _, _ string, relayed, peer net.Addr, _ uint16) {
 		if p, ok := addrPort(peer); ok {
-			r.change(relayed, p.Addr().AsSlice(), func(c *permittedConn, peer netip.Addr) { c.channels[peer]-- })
+			r.change(relayed, p.Addr().AsSlice(), (*permittedConn).removeChannel)
 		}
 	}
 }

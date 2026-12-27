@@ -238,9 +238,13 @@ func (h *Hub) moveQueue(key connKey) {
 func (h *Hub) enqueueLocked(ctx context.Context, key connKey, data []byte) {
 	q, ok := h.queues[key]
 	if !ok {
+		w, connected := h.writers[key]
+		if !connected {
+			return
+		}
 		q = make(chan []byte, relayQueueSize)
 		h.queues[key] = q
-		go h.drainRelayed(ctx, key, q)
+		go h.drainRelayed(ctx, key, w, q)
 	}
 	select {
 	case q <- data:
@@ -249,16 +253,14 @@ func (h *Hub) enqueueLocked(ctx context.Context, key connKey, data []byte) {
 	}
 }
 
-func (h *Hub) drainRelayed(ctx context.Context, key connKey, q chan []byte) {
+// drainRelayed writes the frames of q to w only. A frame that it holds when the
+// player connects again must not come after a later frame on the new socket.
+func (h *Hub) drainRelayed(ctx context.Context, key connKey, w Writer, q chan []byte) {
 	for {
 		select {
 		case data, open := <-q:
 			if !open {
 				return
-			}
-			w, ok := h.writer(key.tenantID, key.playerID)
-			if !ok {
-				continue
 			}
 			if err := w.Write(ctx, data); err != nil {
 				slog.WarnContext(ctx, "realtime relay: deliver failed", "player_id", key.playerID, "err", err)
