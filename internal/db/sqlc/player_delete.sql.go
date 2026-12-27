@@ -72,15 +72,18 @@ func (q *Queries) CancelPlayerDeleteByAccount(ctx context.Context, arg CancelPla
 const deleteInvitationsOfPlayers = `-- name: DeleteInvitationsOfPlayers :exec
 DELETE FROM player_invitations i
 USING project_players p
+CROSS JOIN LATERAL (VALUES (p.email), (p.external_id::citext)) AS address(email)
 WHERE i.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND p.tenant_id = i.tenant_id
   AND p.id = ANY($1::bigint[])
   AND i.project_id = p.project_id
-  AND i.email = p.email
+  AND i.email = address.email
 `
 
 // A normal invite has only the address and no player ID, so no cascade
-// removes it. Run this before the player rows go.
+// removes it. A custom token can have the address only in the external ID; the
+// cast makes the comparison ignore case, as for email. Run this before the
+// player rows go.
 func (q *Queries) DeleteInvitationsOfPlayers(ctx context.Context, ids []int64) error {
 	_, err := q.db.Exec(ctx, deleteInvitationsOfPlayers, ids)
 	return err

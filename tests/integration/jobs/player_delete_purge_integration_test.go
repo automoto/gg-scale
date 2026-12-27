@@ -374,3 +374,30 @@ VALUES (1, 1, 'player@example.test', '\x01', now() - interval '40 days', 1, now(
 		(SELECT count(*) FROM player_invitations)`).Scan(&players, &audits, &invites))
 	assert.Equal(t, []int{0, 0, 2}, []int{players, audits, invites}, "the invites of others and of other projects stay")
 }
+
+// A custom-token player can have the address only in the external ID, in the
+// upper and lower case that the game uses.
+func TestSweepDuePlayerDeletes_should_remove_the_invites_to_an_address_in_the_external_id(t *testing.T) {
+	_, raw := startJobsDB(t)
+	ctx := context.Background()
+	_, err := raw.Exec(ctx, `
+INSERT INTO tenants (id, name, player_count) VALUES (1, 'a', 1);
+INSERT INTO projects (id, tenant_id, name) VALUES (1, 1, 'pa'), (2, 1, 'pb');
+INSERT INTO control_panel_users (id, email, password_hash, email_verified_at) VALUES (1, 'admin@example.test', '\x01', now());
+INSERT INTO project_players (id, tenant_id, project_id, external_id, identity_kind, disabled_at, delete_requested_at)
+VALUES (11, 1, 1, 'Player@Example.test', 'custom', now() - interval '31 days', now() - interval '31 days');
+INSERT INTO player_invitations (tenant_id, project_id, email, code_hash, expires_at, invited_by_user_id, accepted_at)
+VALUES (1, 1, 'Player@Example.test', '\x01', now() - interval '40 days', 1, now() - interval '45 days'),
+       (1, 1, 'player@example.test', '\x02', now() + interval '1 day', 1, NULL),
+       (1, 1, 'other@example.test', '\x03', now() + interval '1 day', 1, NULL),
+       (1, 2, 'player@example.test', '\x04', now() + interval '1 day', 1, NULL);`)
+	require.NoError(t, err)
+
+	require.NoError(t, jobs.SweepDuePlayerDeletes(ctx, appRolePool(t, raw), 30*24*time.Hour, time.Now()))
+
+	rows, err := raw.Query(ctx, `SELECT project_id || ' ' || email FROM player_invitations ORDER BY 1`)
+	require.NoError(t, err)
+	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1 other@example.test", "2 player@example.test"}, left)
+}
