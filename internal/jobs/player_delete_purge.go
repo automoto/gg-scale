@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -83,23 +82,9 @@ func (w *PlayerDeletePurgeWorker) Work(ctx context.Context, _ *river.Job[PlayerD
 // BYPASSRLS. The FOR UPDATE in ListPlayersDueForPurge serializes against a
 // racing cancel: the cancel lands first or reports "no pending deletion".
 func SweepDuePlayerDeletes(ctx context.Context, pool *db.Pool, grace time.Duration, now time.Time) error {
-	var tenantIDs []int64
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT id FROM tenants ORDER BY id")
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			tenantIDs = append(tenantIDs, id)
-		}
-		return rows.Err()
-	}); err != nil {
-		return fmt.Errorf("list tenants: %w", err)
+	tenantIDs, err := shuffledTenantIDs(ctx, pool)
+	if err != nil {
+		return err
 	}
 
 	cutoff := pgtype.Timestamptz{Time: now.Add(-grace), Valid: true}
@@ -112,9 +97,8 @@ func SweepDuePlayerDeletes(ctx context.Context, pool *db.Pool, grace time.Durati
 			failed++
 		}
 	}
-	// A random order and a part of the time for each tenant: one slow tenant
-	// must not use the whole run each time.
-	rand.Shuffle(len(tenantIDs), func(i, j int) { tenantIDs[i], tenantIDs[j] = tenantIDs[j], tenantIDs[i] }) //nolint:gosec // G404: the order is no secret
+	// Each tenant gets only a part of the time: one slow tenant must not use the
+	// whole run.
 	for _, tenantID := range tenantIDs {
 		if ctx.Err() != nil {
 			break // The next run continues.

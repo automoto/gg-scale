@@ -39,7 +39,9 @@ RETURNING (old.last_seen <= clock_timestamp() - interval '30 seconds')::boolean 
 -- name: ListGameSessionPeers :many
 -- Returns active peers (last_seen within 30 s) with each peer's optional
 -- xuid and display name (from the linked global account, when present).
--- RLS on game_session_peer scopes rows to the current tenant.
+-- RLS on game_session_peer scopes rows to the current tenant. The list shows
+-- network addresses, so it leaves out a peer when it or the viewer blocked the
+-- other.
 SELECT
     p.player_id,
     p.ip,
@@ -53,6 +55,13 @@ LEFT JOIN project_players u ON u.id = p.player_id
 LEFT JOIN player_accounts a ON a.id = u.player_account_id
 WHERE p.session_id = sqlc.arg('session_id')
   AND p.last_seen  > now() - interval '30 seconds'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM project_players v
+      JOIN friend_edges f ON f.status = 'blocked'
+       AND ((f.from_account_id = v.player_account_id AND f.to_account_id = u.player_account_id)
+         OR (f.from_account_id = u.player_account_id AND f.to_account_id = v.player_account_id))
+      WHERE v.id = sqlc.arg('viewer_id'))
 ORDER BY p.last_seen ASC;
 
 -- name: IsGameSessionMember :one

@@ -312,7 +312,7 @@ func submitScoreToBoard(ctx context.Context, d Deps, boardID, projectID int64, s
 	// transaction: the submit holds a shared lock on the board, and two
 	// submits that both want the full lock would deadlock.
 	if err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
-		_, cerr := period.CloseDue(ctx, sqlcgen.New(tx), apiNow(d))
+		_, cerr := period.CloseDue(ctx, sqlcgen.New(tx), apiNow(d), &boardID)
 		return cerr
 	}); err != nil {
 		return err

@@ -227,7 +227,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Created, error) 
 					return qerr
 				}
 			}
-			peers, qerr = q.ListGameSessionPeers(ctx, sessionID)
+			peers, qerr = q.ListGameSessionPeers(ctx, sqlcgen.ListGameSessionPeersParams{SessionID: sessionID, ViewerID: p.HostPlayerID})
 			return qerr
 		})
 		if err != nil && webutil.IsUniqueViolation(err) && attempt < joinCodeMaxAttempts {

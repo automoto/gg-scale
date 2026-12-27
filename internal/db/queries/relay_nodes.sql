@@ -102,7 +102,8 @@ SELECT EXISTS (SELECT 1 FROM relay_nodes
 -- window, and the last notice of this drain is older than the interval. The
 -- notice goes out again and again, because a send can fail and a player can
 -- connect later. The update claims it, so one API server sends it. It stops when
--- the relay is active again, also as a new node with the same lifecycle URL.
+-- the relay is active again. A new node with the same lifecycle URL takes over
+-- with its first answer.
 UPDATE relay_nodes AS n
 SET drain_notified_at = now()
 WHERE n.draining_since > now() - make_interval(secs => sqlc.arg(window_seconds)::double precision)
@@ -111,6 +112,7 @@ WHERE n.draining_since > now() - make_interval(secs => sqlc.arg(window_seconds):
   AND CASE n.state
     WHEN 'known' THEN n.last_lifecycle_state IN ('draining', 'stopping')
     ELSE NOT EXISTS (SELECT 1 FROM relay_nodes k
-      WHERE k.state = 'known' AND k.lifecycle_url = n.lifecycle_url)
+      WHERE k.state = 'known' AND k.lifecycle_url = n.lifecycle_url
+        AND k.last_lifecycle_state IN ('active', 'draining', 'stopping'))
   END
 RETURNING *;

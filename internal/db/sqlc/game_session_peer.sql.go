@@ -93,8 +93,20 @@ LEFT JOIN project_players u ON u.id = p.player_id
 LEFT JOIN player_accounts a ON a.id = u.player_account_id
 WHERE p.session_id = $1
   AND p.last_seen  > now() - interval '30 seconds'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM project_players v
+      JOIN friend_edges f ON f.status = 'blocked'
+       AND ((f.from_account_id = v.player_account_id AND f.to_account_id = u.player_account_id)
+         OR (f.from_account_id = u.player_account_id AND f.to_account_id = v.player_account_id))
+      WHERE v.id = $2)
 ORDER BY p.last_seen ASC
 `
+
+type ListGameSessionPeersParams struct {
+	SessionID string
+	ViewerID  int64
+}
 
 type ListGameSessionPeersRow struct {
 	PlayerID    int64
@@ -108,9 +120,11 @@ type ListGameSessionPeersRow struct {
 
 // Returns active peers (last_seen within 30 s) with each peer's optional
 // xuid and display name (from the linked global account, when present).
-// RLS on game_session_peer scopes rows to the current tenant.
-func (q *Queries) ListGameSessionPeers(ctx context.Context, sessionID string) ([]ListGameSessionPeersRow, error) {
-	rows, err := q.db.Query(ctx, listGameSessionPeers, sessionID)
+// RLS on game_session_peer scopes rows to the current tenant. The list shows
+// network addresses, so it leaves out a peer when it or the viewer blocked the
+// other.
+func (q *Queries) ListGameSessionPeers(ctx context.Context, arg ListGameSessionPeersParams) ([]ListGameSessionPeersRow, error) {
+	rows, err := q.db.Query(ctx, listGameSessionPeers, arg.SessionID, arg.ViewerID)
 	if err != nil {
 		return nil, err
 	}

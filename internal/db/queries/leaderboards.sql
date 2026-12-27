@@ -296,7 +296,8 @@ LIMIT sqlc.arg(row_limit);
 -- Boards whose scheduled reset boundary has passed, locked for the reset
 -- transaction so two job runs can never double-archive a period. as_of is the
 -- job's clock — the same instant it computes the next boundary from, so the
--- due filter and the new boundary can never disagree.
+-- due filter and the new boundary can never disagree. leaderboard_id NULL means
+-- each board of the tenant.
 SELECT id, current_period, period_started_at, next_reset_at, reset_schedule, created_at
 FROM leaderboards
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
@@ -304,6 +305,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND reset_schedule <> 'none'
   AND next_reset_at IS NOT NULL
   AND next_reset_at <= sqlc.arg(as_of)::timestamptz
+  AND (sqlc.narg(leaderboard_id)::bigint IS NULL OR id = sqlc.narg(leaderboard_id))
 ORDER BY id
 FOR UPDATE;
 

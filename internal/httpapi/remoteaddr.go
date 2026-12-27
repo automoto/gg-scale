@@ -250,7 +250,11 @@ func serverRemoteAddrGet(d Deps) func(context.Context, *serverRemoteAddrInput) (
 		}
 		var acc pgtype.UUID
 		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			a, e := sqlcgen.New(tx).GetPlayerAccountForProjectRead(ctx, sqlcgen.GetPlayerAccountForProjectReadParams{
+			q := sqlcgen.New(tx)
+			if e := requireServerTierPlayer(ctx, q, in.PlayerID, projectID); e != nil {
+				return e
+			}
+			a, e := q.GetPlayerAccountForProjectRead(ctx, sqlcgen.GetPlayerAccountForProjectReadParams{
 				ID: in.PlayerID, ProjectID: projectID,
 			})
 			if e != nil {
@@ -264,6 +268,9 @@ func serverRemoteAddrGet(d Deps) func(context.Context, *serverRemoteAddrInput) (
 		})
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errTargetNoAccount) {
 			return nil, huma.Error404NotFound("not found")
+		}
+		if refused := serverTierPlayerError(err); refused != nil {
+			return nil, refused
 		}
 		if err != nil {
 			return nil, serverError(ctx, "server remote-addr", err)

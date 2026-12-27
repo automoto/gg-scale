@@ -12,10 +12,13 @@ import (
 
 // CloseDue archives each period of the tenant whose end has passed and starts the
 // next one. The caller runs it in a transaction of the tenant. The reset job
-// calls it, and so does each write that must not go into a finished period: the
-// job runs only every few minutes. It returns the number of boards.
-func CloseDue(ctx context.Context, q *sqlcgen.Queries, now time.Time) (int64, error) {
-	due, err := q.ListDueLeaderboardResets(ctx, pgtype.Timestamptz{Time: now, Valid: true})
+// calls it for each board. A write that must not go into a finished period calls
+// it for its own board: the job runs only every few minutes, and to close all
+// boards would make other writes wait. It returns the number of boards.
+func CloseDue(ctx context.Context, q *sqlcgen.Queries, now time.Time, board *int64) (int64, error) {
+	due, err := q.ListDueLeaderboardResets(ctx, sqlcgen.ListDueLeaderboardResetsParams{
+		AsOf: pgtype.Timestamptz{Time: now, Valid: true}, LeaderboardID: board,
+	})
 	if err != nil {
 		return 0, err
 	}

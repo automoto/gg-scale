@@ -604,9 +604,15 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND reset_schedule <> 'none'
   AND next_reset_at IS NOT NULL
   AND next_reset_at <= $1::timestamptz
+  AND ($2::bigint IS NULL OR id = $2)
 ORDER BY id
 FOR UPDATE
 `
+
+type ListDueLeaderboardResetsParams struct {
+	AsOf          pgtype.Timestamptz
+	LeaderboardID *int64
+}
 
 type ListDueLeaderboardResetsRow struct {
 	ID              int64
@@ -620,9 +626,10 @@ type ListDueLeaderboardResetsRow struct {
 // Boards whose scheduled reset boundary has passed, locked for the reset
 // transaction so two job runs can never double-archive a period. as_of is the
 // job's clock — the same instant it computes the next boundary from, so the
-// due filter and the new boundary can never disagree.
-func (q *Queries) ListDueLeaderboardResets(ctx context.Context, asOf pgtype.Timestamptz) ([]ListDueLeaderboardResetsRow, error) {
-	rows, err := q.db.Query(ctx, listDueLeaderboardResets, asOf)
+// due filter and the new boundary can never disagree. leaderboard_id NULL means
+// each board of the tenant.
+func (q *Queries) ListDueLeaderboardResets(ctx context.Context, arg ListDueLeaderboardResetsParams) ([]ListDueLeaderboardResetsRow, error) {
+	rows, err := q.db.Query(ctx, listDueLeaderboardResets, arg.AsOf, arg.LeaderboardID)
 	if err != nil {
 		return nil, err
 	}

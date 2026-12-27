@@ -59,32 +59,21 @@ func (w *LeaderboardPeriodResetWorker) Work(ctx context.Context, _ *river.Job[Le
 // tenant GUC sees zero rows. One indexed query per tenant per sweep is the
 // price of that isolation (the same shape as every other GC job here).
 func ResetDueLeaderboardPeriods(ctx context.Context, pool *db.Pool, now time.Time) error {
-	var tenantIDs []int64
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT id FROM tenants ORDER BY id")
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			tenantIDs = append(tenantIDs, id)
-		}
-		return rows.Err()
-	}); err != nil {
-		return fmt.Errorf("list tenants: %w", err)
+	tenantIDs, err := shuffledTenantIDs(ctx, pool)
+	if err != nil {
+		return err
 	}
 
 	var resets, failed int64
 	for _, tenantID := range tenantIDs {
+		if ctx.Err() != nil {
+			break // The next run continues.
+		}
 		tctx := db.WithTenant(ctx, tenantID)
 		var n int64
 		if err := pool.Q(tctx, func(tx pgx.Tx) error {
 			var qerr error
-			n, qerr = period.CloseDue(tctx, sqlcgen.New(tx), now)
+			n, qerr = period.CloseDue(tctx, sqlcgen.New(tx), now, nil)
 			return qerr
 		}); err != nil {
 			slog.WarnContext(ctx, "leaderboard period reset: tenant failed", "err", err, "tenant_id", tenantID)

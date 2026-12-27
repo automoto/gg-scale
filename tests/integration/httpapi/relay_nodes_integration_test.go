@@ -878,3 +878,27 @@ func TestRelayNodes_should_not_advertise_an_active_node_after_a_failed_probe(t *
 
 	assert.Equal(t, http.StatusServiceUnavailable, code)
 }
+
+// The relay restarts on the same address. Until its first answer, the players of
+// the old node must still hear that they have to move.
+func TestRelayNodes_should_notify_a_drain_until_the_new_node_answers(t *testing.T) {
+	f := newRelayNodesFixture(t, "relay-notice-restart")
+	lc := newFakeLifecycle(t, "draining")
+	id := f.register(t, "us-east", lc.url(), goneRelayURL)
+	f.probe(t)
+	f.admin(t, http.MethodPost, fmt.Sprintf("/v1/admin/relay-nodes/%d/retire", id), "")
+	lc.code.Store(http.StatusServiceUnavailable)
+	f.register(t, "us-east", lc.url(), goneRelayURL)
+	f.nextNotice(t, id)
+	got := f.recordNotices()
+	f.probe(t)
+	whileDown := len(got.nodes)
+	lc.code.Store(http.StatusOK)
+	lc.state.Store("active")
+	f.probe(t)
+	f.nextNotice(t, id)
+
+	f.probe(t)
+
+	assert.Equal(t, []int{1, 1}, []int{whileDown, len(got.nodes)}, "notices: before the answer, after it")
+}

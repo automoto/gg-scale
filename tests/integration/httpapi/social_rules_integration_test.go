@@ -324,6 +324,55 @@ func TestSubmitScore_control_should_count_a_score_after_the_reset_job_in_the_new
 	assert.Equal(t, map[int]int64{0: 500, 1: 400}, lateScore(t, true, false))
 }
 
+func TestSubmitScore_should_close_only_the_period_of_its_own_board(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 2, "k")
+	boardID, _ := seedOverdueBoard(t, c, tenantID, projectID, "best")
+	var otherProject int64
+	require.NoError(t, c.bootstrapPool.QueryRow(t.Context(),
+		`INSERT INTO projects (tenant_id, name) VALUES ($1, 'other game') RETURNING id`, tenantID).Scan(&otherProject))
+	otherBoard, _ := seedOverdueBoard(t, c, tenantID, otherProject, "best")
+	srv := newServerForCluster(t, c)
+	token, _ := anonymousLoginWithID(t, srv.URL, "k")
+
+	resp, body := submitScore(t, srv.URL, "k", token, boardID, map[string]int64{"score": 400})
+
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(body))
+	assert.Equal(t, []int{1, 0}, []int{currentPeriod(t, c, boardID), currentPeriod(t, c, otherBoard)})
+}
+
+func currentPeriod(t *testing.T, c *cluster, boardID int64) int {
+	t.Helper()
+	var period int
+	require.NoError(t, c.bootstrapPool.QueryRow(t.Context(), `SELECT current_period FROM leaderboards WHERE id = $1`, boardID).Scan(&period))
+	return period
+}
+
+// The period ends while the change waits for the row of the board.
+func TestLeaderboardUpdate_should_close_a_period_that_ends_while_it_waits(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 2, "k")
+	boardID, _ := seedOverdueBoard(t, c, tenantID, projectID, "best")
+	_, err := c.bootstrapPool.Exec(t.Context(), `UPDATE leaderboards SET next_reset_at = now() + interval '1 second' WHERE id = $1`, boardID)
+	require.NoError(t, err)
+	hold, err := c.bootstrapPool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = hold.Exec(t.Context(), `SELECT 1 FROM leaderboards WHERE id = $1 FOR UPDATE`, boardID)
+	require.NoError(t, err)
+	actor := seedActor(t, c)
+	changed := make(chan error, 1)
+	go func() {
+		_, err := projectadmin.UpdateLeaderboard(t.Context(), db.NewPool(c.appPool), tenantID, projectID, boardID,
+			projectadmin.LeaderboardSettings{Name: "cup", SortOrder: "desc", ScoreOperator: "best", ResetSchedule: "monthly"}, nil, actor)
+		changed <- err
+	}()
+	time.Sleep(1500 * time.Millisecond) // The period ends now.
+	require.NoError(t, hold.Rollback(t.Context()))
+	require.NoError(t, <-changed)
+
+	assert.Equal(t, 1, currentPeriod(t, c, boardID))
+}
+
 // ---- a client submission lowers a total above score_max ----
 
 func totalAfterClientSubmit(t *testing.T, serverTotal int64) int64 {
@@ -573,4 +622,107 @@ func TestIndexes_should_cover_the_social_paths(t *testing.T) {
 			assert.True(t, hasIndexThatStartsWith(t, c, tc.table, tc.column))
 		})
 	}
+}
+
+// ---- a block and the other ways to meet the player ----
+
+func TestFriendAccept_should_be_refused_beside_a_block(t *testing.T) {
+	p := newSocialPair(t)
+	p.setEdge(t, p.accB, p.accA, "pending")
+	p.setEdge(t, p.accA, p.accB, "blocked")
+
+	status := p.friend(t, p.tokA, p.idB, "accept")
+
+	assert.Equal(t, []any{http.StatusConflict, "pending"}, []any{status, p.edge(t, p.accB, p.accA)})
+}
+
+// sessionWithBlock puts A and B in the session of a third player. It returns the
+// address of the session.
+func sessionWithBlock(t *testing.T, p *socialPair, blocker, blocked string) string {
+	t.Helper()
+	host, _ := anonymousLoginWithID(t, p.url, "k")
+	session := p.url + "/v1/game-session/" + createSession(t, p.url, "k", host, 4).SessionID
+	if blocker != "" {
+		p.setEdge(t, blocker, blocked, "blocked")
+	}
+	for _, token := range []string{p.tokA, p.tokB} {
+		resp, body := authedReq(t, http.MethodPost, session+"/join", "k", token, map[string]any{"public_addr": addr("5.6.7.8", 9001)})
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	}
+	return session
+}
+
+func TestGameSession_should_not_show_a_member_to_the_other_side_of_a_block(t *testing.T) {
+	for name, c := range map[string]struct {
+		edge func(*socialPair) (string, string)
+		want int
+	}{
+		"A blocked B":       {func(p *socialPair) (string, string) { return p.accA, p.accB }, 2},
+		"B blocked A":       {func(p *socialPair) (string, string) { return p.accB, p.accA }, 2},
+		"control: no block": {func(*socialPair) (string, string) { return "", "" }, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSocialPair(t)
+			blocker, blocked := c.edge(p)
+			session := sessionWithBlock(t, p, blocker, blocked)
+
+			var got []int
+			for _, call := range []struct {
+				method, path string
+				body         any
+			}{
+				{http.MethodGet, "", nil},
+				{http.MethodPost, "/heartbeat", map[string]any{}},
+				{http.MethodPost, "/join", map[string]any{"public_addr": addr("5.6.7.8", 9001)}},
+			} {
+				resp, body := authedReq(t, call.method, session+call.path, "k", p.tokB, call.body)
+				require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+				var out sessionResp
+				require.NoError(t, json.Unmarshal(body, &out))
+				got = append(got, len(out.Peers))
+			}
+
+			assert.Equal(t, []int{c.want, c.want, c.want}, got, "members that B sees: get, heartbeat, join")
+		})
+	}
+}
+
+func TestGameSessionSignals_should_not_pass_a_block(t *testing.T) {
+	for name, c := range map[string]struct {
+		block bool
+		want  int
+	}{"block": {true, http.StatusNotFound}, "control: no block": {false, http.StatusCreated}} {
+		t.Run(name, func(t *testing.T) {
+			p := newSocialPair(t)
+			blocker := ""
+			if c.block {
+				blocker = p.accA
+			}
+			session := sessionWithBlock(t, p, blocker, p.accB)
+
+			resp, _ := authedReq(t, http.MethodPost, session+"/signals", "k", p.tokB, map[string]any{
+				"to_player_id": p.idA, "negotiation_id": "neg-1", "kind": "offer", "payload": "v=0"})
+
+			assert.Equal(t, c.want, resp.StatusCode)
+		})
+	}
+}
+
+func TestGameSessionSignals_should_not_deliver_an_old_signal_after_a_block(t *testing.T) {
+	p := newSocialPair(t)
+	session := sessionWithBlock(t, p, "", "")
+	resp, body := authedReq(t, http.MethodPost, session+"/signals", "k", p.tokB, map[string]any{
+		"to_player_id": p.idA, "negotiation_id": "neg-1", "kind": "offer", "payload": "v=0"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(body))
+	poll := func() int {
+		resp, body := authedReq(t, http.MethodGet, session+"/signals", "k", p.tokA, nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+		var out signalPollResponse
+		require.NoError(t, json.Unmarshal(body, &out))
+		return len(out.Signals)
+	}
+	before := poll()
+	p.setEdge(t, p.accB, p.accA, "blocked")
+
+	assert.Equal(t, []int{1, 0}, []int{before, poll()})
 }

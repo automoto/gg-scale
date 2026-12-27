@@ -20,7 +20,8 @@ WHERE n.draining_since > now() - make_interval(secs => $1::double precision)
   AND CASE n.state
     WHEN 'known' THEN n.last_lifecycle_state IN ('draining', 'stopping')
     ELSE NOT EXISTS (SELECT 1 FROM relay_nodes k
-      WHERE k.state = 'known' AND k.lifecycle_url = n.lifecycle_url)
+      WHERE k.state = 'known' AND k.lifecycle_url = n.lifecycle_url
+        AND k.last_lifecycle_state IN ('active', 'draining', 'stopping'))
   END
 RETURNING id, region, turn_urls, lifecycle_url, state, last_probe_at, last_probe_ok, last_probe_error, last_lifecycle_state, last_active_allocations, created_at, updated_at, weight, draining_since, drain_notified_at
 `
@@ -34,7 +35,8 @@ type ClaimRelayDrainNoticesParams struct {
 // window, and the last notice of this drain is older than the interval. The
 // notice goes out again and again, because a send can fail and a player can
 // connect later. The update claims it, so one API server sends it. It stops when
-// the relay is active again, also as a new node with the same lifecycle URL.
+// the relay is active again. A new node with the same lifecycle URL takes over
+// with its first answer.
 func (q *Queries) ClaimRelayDrainNotices(ctx context.Context, arg ClaimRelayDrainNoticesParams) ([]RelayNode, error) {
 	rows, err := q.db.Query(ctx, claimRelayDrainNotices, arg.WindowSeconds, arg.IntervalSeconds)
 	if err != nil {
