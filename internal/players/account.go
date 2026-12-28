@@ -53,6 +53,7 @@ func fromPgUUID(p pgtype.UUID) uuid.UUID {
 // accountSession is the public view of a signed-in global account.
 type accountSession struct {
 	AccountID   uuid.UUID
+	SessionID   int64
 	Email       string
 	DisplayName string
 	// HasPassword is false for an account that signs in only through a
@@ -576,6 +577,12 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountSignupPage(view))
 		return
 	}
+	displayPtr := validDisplayName(displayName)
+	if displayName != "" && displayPtr == nil {
+		view.FieldErrors = map[string]string{"display_name": "Display name must be 1 to 64 printable characters."}
+		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountSignupPage(view))
+		return
+	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	if err != nil {
@@ -591,10 +598,6 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		webutil.InternalError(w, "account signup: salt", err)
 		return
-	}
-	var displayPtr *string
-	if displayName != "" {
-		displayPtr = &displayName
 	}
 
 	codeHash := verifycode.HashCode(h.verifySigningKey, salt, code)
@@ -635,7 +638,7 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 	}
 	h.metrics.Signup(observability.SignupAccount)
 
-	if sendErr := h.sendAccountVerifyEmail(r.Context(), email, code); sendErr != nil {
+	if sendErr := h.sendAccountVerifyEmail(r.Context(), email, verifyBodyTmpl, code); sendErr != nil {
 		// No code reached the address. Keeping the row would send a retry down
 		// the duplicate path, which mails the same address again.
 		ctx := context.WithoutCancel(r.Context())
@@ -699,7 +702,7 @@ func (h *Handler) accountLogin(w http.ResponseWriter, r *http.Request) {
 		// Same contract as the control panel / per-project login: forward to the
 		// verify screen with a fresh code. Cooldown and lockout are not
 		// 500s — the verify screen surfaces the lockout on submit.
-		if verr := h.startAccountVerification(r.Context(), row.ID, email); verr != nil &&
+		if verr := h.startAccountVerification(r.Context(), row.ID, email, verifyBodyTmpl); verr != nil &&
 			!errors.Is(verr, errVerifyAccountLocked) && !errors.Is(verr, errAccountVerifyResendTooSoon) {
 			if errors.Is(verr, errAccountVerificationDelivery) {
 				slog.ErrorContext(r.Context(), "player account login verification delivery", "err", verr)
@@ -744,7 +747,7 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountVerifyPage(view))
 		return
 	}
-	err := h.confirmAccountCode(r.Context(), toPgUUID(p.AccountID), code)
+	epoch, err := h.confirmAccountCode(r.Context(), toPgUUID(p.AccountID), code)
 	switch {
 	case errors.Is(err, errBadVerifyCode), errors.Is(err, errVerifyExpired):
 		h.metrics.Verification(observability.VerifyInvalid)
@@ -775,19 +778,6 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.clearAccountVerifyCookie(w)
-	// Fetch the (now verified) account for its current epoch before issuing.
-	var epoch int32
-	if lookupErr := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-		acc, qerr := sqlcgen.New(tx).GetPlayerAccountByID(r.Context(), toPgUUID(p.AccountID))
-		if qerr != nil {
-			return qerr
-		}
-		epoch = acc.SessionEpoch
-		return nil
-	}); lookupErr != nil {
-		webutil.InternalError(w, "account verify: reload", lookupErr)
-		return
-	}
 	// Finish through the shared gate so a 2FA-enabled account is still
 	// challenged after email verification.
 	h.finishAccountLogin(w, r, toPgUUID(p.AccountID), p.Email, epoch)
@@ -802,7 +792,7 @@ func (h *Handler) accountVerifyResend(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
-	err := h.startAccountVerification(r.Context(), toPgUUID(p.AccountID), p.Email)
+	err := h.startAccountVerification(r.Context(), toPgUUID(p.AccountID), p.Email, verifyBodyTmpl)
 	switch {
 	case err == nil,
 		errors.Is(err, errVerifyAccountLocked),
@@ -830,7 +820,7 @@ func (h *Handler) accountLogout(w http.ResponseWriter, r *http.Request) {
 
 // --- verification helpers (mirror players/control-panel) -----------------------
 
-func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype.UUID, email string) error {
+func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype.UUID, email, bodyTmpl string) error {
 	code, err := verifycode.GenerateCode()
 	if err != nil {
 		return err
@@ -869,8 +859,9 @@ func (h *Handler) startAccountVerification(ctx context.Context, accountID pgtype
 	if err != nil {
 		return err
 	}
-	if sendErr := h.sendAccountVerifyEmail(ctx, email, code); sendErr != nil {
-		restoreErr := h.restorePlayerAccountVerification(ctx, state, codeHash)
+	if sendErr := h.sendAccountVerifyEmail(ctx, email, bodyTmpl, code); sendErr != nil {
+		// The mail can fail because the request ended.
+		restoreErr := h.restorePlayerAccountVerification(context.WithoutCancel(ctx), state, codeHash)
 		if restoreErr != nil {
 			return errors.Join(sendErr, fmt.Errorf("restore verification state: %w", restoreErr))
 		}
@@ -893,8 +884,9 @@ func (h *Handler) restorePlayerAccountVerification(ctx context.Context, state sq
 	})
 }
 
-func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID, code string) error {
+func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID, code string) (int32, error) {
 	var locked, bad bool
+	var epoch int32
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		state, err := q.GetPlayerAccountVerificationState(ctx, accountID)
@@ -906,6 +898,7 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 		if err != nil {
 			return err
 		}
+		epoch = state.SessionEpoch
 		if state.EmailVerifiedAt.Valid {
 			return errAlreadyVerified
 		}
@@ -962,18 +955,18 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 		return nil
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if locked {
-		return errVerifyAccountLocked
+		return 0, errVerifyAccountLocked
 	}
 	if bad {
-		return errBadVerifyCode
+		return 0, errBadVerifyCode
 	}
-	return nil
+	return epoch, nil
 }
 
-func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, code string) error {
+func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, bodyTmpl, code string) error {
 	if h.mailer == nil || h.mailFrom == "" {
 		return nil
 	}
@@ -981,7 +974,7 @@ func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, code string
 		From:    h.mailFrom,
 		To:      []string{email},
 		Subject: verifySubject,
-		Body:    fmt.Sprintf(verifyBodyTmpl, code),
+		Body:    fmt.Sprintf(bodyTmpl, code),
 	}); err != nil {
 		return fmt.Errorf("%w: %v", errAccountVerificationDelivery, err)
 	}
@@ -1006,6 +999,9 @@ func (h *Handler) sendAccountExistsEmail(ctx context.Context, email string) erro
 	return nil
 }
 
+// notifyDuplicateAccountSignup mails a new code when nobody verified the
+// account. The page of this sign-up has a decoy id and refuses each code, so
+// the mail tells the owner to log in first.
 func (h *Handler) notifyDuplicateAccountSignup(ctx context.Context, email string) error {
 	var account sqlcgen.GetPlayerAccountByEmailRow
 	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
@@ -1018,7 +1014,7 @@ func (h *Handler) notifyDuplicateAccountSignup(ctx context.Context, email string
 	if account.EmailVerifiedAt.Valid {
 		return h.noticeAccountExists(ctx, account.ID, email)
 	}
-	err := h.startAccountVerification(ctx, account.ID, email)
+	err := h.startAccountVerification(ctx, account.ID, email, verifyAgainBodyTmpl)
 	if errors.Is(err, errVerifyAccountLocked) || errors.Is(err, errAccountVerifyResendTooSoon) {
 		return h.noticeAccountExists(ctx, account.ID, email)
 	}
@@ -1125,7 +1121,7 @@ func (h *Handler) accountSessionFromRequest(r *http.Request) (accountSession, bo
 	if row.SnapshotEpoch != row.AccountEpoch {
 		return accountSession{}, false
 	}
-	out := accountSession{AccountID: fromPgUUID(row.PlayerAccountID), Email: row.Email, HasPassword: row.HasPassword}
+	out := accountSession{AccountID: fromPgUUID(row.PlayerAccountID), SessionID: row.ID, Email: row.Email, HasPassword: row.HasPassword}
 	if row.DisplayName != nil {
 		out.DisplayName = *row.DisplayName
 	}
@@ -1293,7 +1289,12 @@ func (h *Handler) accountProjectUnlink(w http.ResponseWriter, r *http.Request) {
 		h.redirectUnlinkBlockedByDelete(w, r, lp)
 		return
 	}
-	if err := h.unlinkProjectPlayer(r.Context(), sess.AccountID, lp); err != nil {
+	err = h.unlinkProjectPlayer(r.Context(), sess.AccountID, lp)
+	if errors.Is(err, errUnlinkBanned) {
+		redirectFlash(w, r, accountBasePath+"/", flashUnlinkBanned)
+		return
+	}
+	if err != nil {
 		webutil.InternalError(w, "account unlink", err)
 		return
 	}
@@ -1444,16 +1445,33 @@ func (h *Handler) cancelProjectPlayerDelete(ctx context.Context, accountID uuid.
 	return cancelled, err
 }
 
+var errUnlinkBanned = errors.New("players: the player is banned")
+
 // unlinkProjectPlayer marks the link inactive and revokes the player's live
 // game sessions in one transaction under the project's tenant scope. The
 // account guard inside UnlinkPlayerFromAccount makes a lost race (admin
 // re-linked meanwhile, or a double submit) a no-op rather than an error.
+//
+// A ban is for the account, and it can find the player only through this
+// link. So the link stays while the ban stands.
 func (h *Handler) unlinkProjectPlayer(ctx context.Context, accountID uuid.UUID, lp LinkedProject) error {
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(lp.TenantID, 10)); err != nil {
 			return err
 		}
 		q := sqlcgen.New(tx)
+		// A ban takes the same lock, so it is before the check or after the
+		// unlink.
+		if err := q.LockPlayerAccount(ctx, toPgUUID(accountID)); err != nil {
+			return err
+		}
+		_, err := q.IsPlayerBannedByTenant(ctx, lp.PlayerID)
+		if err == nil {
+			return errUnlinkBanned
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		n, err := q.UnlinkPlayerFromAccount(ctx, sqlcgen.UnlinkPlayerFromAccountParams{
 			ID:              lp.PlayerID,
 			PlayerAccountID: toPgUUID(accountID),

@@ -7,18 +7,22 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/db"
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/jobs"
 	"github.com/automoto/gg-scale/internal/mailer"
@@ -58,6 +62,16 @@ func storageRequestStatusWithContentType(method, target, apiKey, accessToken str
 		return storageHTTPResult{status: resp.StatusCode, err: readErr}
 	}
 	return storageHTTPResult{status: resp.StatusCode, body: string(raw), err: closeErr}
+}
+
+// savedVersion returns the version in the answer of a save.
+func savedVersion(t *testing.T, r storageHTTPResult) int64 {
+	t.Helper()
+	var out struct {
+		Version int64 `json:"version"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(r.body), &out), r.body)
+	return out.Version
 }
 
 func TestStoragePut_rejects_nonJSON_content_type(t *testing.T) {
@@ -139,6 +153,7 @@ func TestBranchFollowup_storage_failed_writes_roll_back_object_and_counter(t *te
 	created := storageRequestStatus(http.MethodPut, target, "storage-rollback", access, []byte(`{"v":1}`), "")
 	require.NoError(t, created.err)
 	require.Equal(t, http.StatusOK, created.status, created.body)
+	firstVersion := savedVersion(t, created)
 	baseline := assertTenantStorageUsageMatches(t, c, tenantID)
 
 	invalid := storageRequestStatus(http.MethodPut, target, "storage-rollback", access, []byte(`{"v":`), "")
@@ -178,7 +193,7 @@ func TestBranchFollowup_storage_failed_writes_roll_back_object_and_counter(t *te
 	assert.Equal(t, http.StatusInternalServerError, dbFailure.status, dbFailure.body)
 	assert.Equal(t, baseline, assertTenantStorageUsageMatches(t, c, tenantID))
 
-	conditional := storageRequestStatus(http.MethodPut, target, "storage-rollback", access, []byte(`{"v":4}`), "1")
+	conditional := storageRequestStatus(http.MethodPut, target, "storage-rollback", access, []byte(`{"v":4}`), strconv.FormatInt(firstVersion, 10))
 	require.NoError(t, conditional.err)
 	assert.Equal(t, http.StatusOK, conditional.status, conditional.body)
 	assertTenantStorageUsageMatches(t, c, tenantID)
@@ -188,7 +203,7 @@ func TestBranchFollowup_storage_failed_writes_roll_back_object_and_counter(t *te
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(), `
 		SELECT version, value::text FROM storage_objects
 		WHERE tenant_id = $1 AND key = 'save' AND deleted_at IS NULL`, tenantID).Scan(&version, &value))
-	assert.Equal(t, int64(2), version)
+	assert.Greater(t, version, firstVersion)
 	assert.JSONEq(t, `{"v":4}`, value)
 }
 
@@ -391,15 +406,20 @@ func TestBranchFollowup_storage_warning_transitions_recipients_and_deduplication
 	memberID := seedControlPanelUser(t, c, "warning-member@example.test", "correct-horse-battery-staple", false)
 	unverifiedID := seedControlPanelUser(t, c, "warning-unverified@example.test", "correct-horse-battery-staple", false)
 	removedID := seedControlPanelUser(t, c, "warning-removed@example.test", "correct-horse-battery-staple", false)
+	disabledID := seedControlPanelUser(t, c, "warning-disabled@example.test", "correct-horse-battery-staple", false)
 	otherOwnerID := seedControlPanelUser(t, c, "warning-other@example.test", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedControlPanelMembership(t, c, adminID, tenantID, "admin")
 	seedControlPanelMembership(t, c, memberID, tenantID, "member")
 	seedControlPanelMembership(t, c, unverifiedID, tenantID, "admin")
 	seedControlPanelMembership(t, c, removedID, tenantID, "admin")
+	seedControlPanelMembership(t, c, disabledID, tenantID, "admin")
 	seedControlPanelMembership(t, c, otherOwnerID, otherTenantID, "owner")
 	_, err := c.bootstrapPool.Exec(context.Background(),
 		`UPDATE control_panel_users SET email_verified_at = NULL WHERE id = $1`, unverifiedID)
+	require.NoError(t, err)
+	_, err = c.bootstrapPool.Exec(context.Background(),
+		`UPDATE control_panel_users SET disabled_at = now() WHERE id = $1`, disabledID)
 	require.NoError(t, err)
 	_, err = c.bootstrapPool.Exec(context.Background(),
 		`DELETE FROM control_panel_memberships WHERE tenant_id = $1 AND control_panel_user_id = $2`, tenantID, removedID)
@@ -523,6 +543,38 @@ func TestStorageKey_rejects_control_characters_and_overlong_keys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStorageList_should_read_only_the_rows_of_the_page(t *testing.T) {
+	c := startCluster(t)
+	otherTenant, otherProject := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "list-other")
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "list")
+	other := insertPlayer(t, c, otherTenant, otherProject, "other")
+	playerID := insertPlayer(t, c, tenantID, projectID, "player")
+	for _, owner := range [][]any{{otherTenant, otherProject, other}, {tenantID, projectID, playerID}} {
+		_, err := c.bootstrapPool.Exec(context.Background(),
+			`INSERT INTO storage_objects (tenant_id, project_id, owner_user_id, key, value)
+			 SELECT $1, $2, $3, 'k' || n, '1' FROM generate_series(1, 5000) n`, owner...)
+		require.NoError(t, err)
+	}
+	_, err := c.bootstrapPool.Exec(context.Background(), `ANALYZE storage_objects`)
+	require.NoError(t, err)
+
+	var read int64
+	ctx := db.WithTenant(context.Background(), tenantID)
+	require.NoError(t, db.NewPool(c.appPool).Q(ctx, func(tx pgx.Tx) error {
+		page, err := sqlcgen.New(tx).ListStorageObjects(ctx, sqlcgen.ListStorageObjectsParams{
+			ProjectID: projectID, OwnerUserID: playerID, RowLimit: 1,
+		})
+		if err != nil {
+			return err
+		}
+		require.Len(t, page, 1)
+		return tx.QueryRow(ctx, `SELECT coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)
+			FROM pg_stat_xact_user_tables WHERE relname = 'storage_objects'`).Scan(&read)
+	}))
+
+	assert.LessOrEqual(t, read, int64(10))
 }
 
 func TestStorage_a_raised_tenant_limit_should_let_a_larger_save_in(t *testing.T) {

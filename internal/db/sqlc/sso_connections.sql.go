@@ -81,6 +81,7 @@ SELECT
     u.email::text AS email,
     u.is_platform_admin,
     u.email_verified_at,
+    u.session_epoch,
     u.disabled_at
 FROM control_panel_user_connections c
 JOIN control_panel_users u ON u.id = c.control_panel_user_id
@@ -98,6 +99,7 @@ type GetControlPanelUserByConnectionRow struct {
 	Email           string
 	IsPlatformAdmin bool
 	EmailVerifiedAt pgtype.Timestamptz
+	SessionEpoch    int32
 	DisabledAt      pgtype.Timestamptz
 }
 
@@ -111,6 +113,7 @@ func (q *Queries) GetControlPanelUserByConnection(ctx context.Context, arg GetCo
 		&i.Email,
 		&i.IsPlatformAdmin,
 		&i.EmailVerifiedAt,
+		&i.SessionEpoch,
 		&i.DisabledAt,
 	)
 	return i, err

@@ -78,7 +78,7 @@ type partyRematchInput struct {
 	}
 }
 
-func partyError(err error, cooldown time.Duration) error {
+func partyError(ctx context.Context, err error, cooldown time.Duration) error {
 	if err == nil {
 		return nil
 	}
@@ -96,7 +96,7 @@ func partyError(err error, cooldown time.Duration) error {
 	case errors.Is(err, party.ErrFull), errors.Is(err, party.ErrBusy), errors.Is(err, party.ErrStale), errors.Is(err, party.ErrNotReady), errors.Is(err, party.ErrModeCapacity), errors.Is(err, party.ErrActive), errors.Is(err, party.ErrMembership):
 		return huma.Error409Conflict(err.Error())
 	default:
-		return huma.Error500InternalServerError("internal error")
+		return serverError(ctx, "party request", err)
 	}
 }
 
@@ -105,11 +105,11 @@ func partyError(err error, cooldown time.Duration) error {
 var partyDescriptions = map[string]string{
 	"getParty":           "404 when the party does not exist or the caller is not a member, for example after a kick.",
 	"updateParty":        "Leader only. A stale expected_version is 409.",
-	"disbandParty":       "Leader only. A stale expected_version is 409.",
-	"leaveParty":         "A stale expected_version is 409.",
-	"kickPartyMember":    "Leader only. A stale expected_version is 409.",
+	"disbandParty":       "Leader only. The server does not check expected_version.",
+	"leaveParty":         "The server does not check expected_version.",
+	"kickPartyMember":    "Leader only. The server does not check expected_version.",
 	"readyPartyMember":   "properties.attributes are returned raw to the other members; escape them before you show them. A stale expected_version is 409.",
-	"heartbeatParty":     "Each member must call this within 30 seconds or the sweep removes the member. Returns the full party. A stale expected_version is 409.",
+	"heartbeatParty":     "Each member must call this within 30 seconds or the sweep removes the member. Returns the full party. The server does not check expected_version.",
 	"invitePartyFriend":  "Leader only. The target must be an accepted friend. A re-invite of a pending invite only refreshes its expiry and sends no new party_invite event. A stale expected_version is 409.",
 	"acceptPartyInvite":  "404 when the invite is unknown, expired, or not for the caller. A stale expected_version is 409.",
 	"declinePartyInvite": "The invited player declines, or the leader revokes. 404 for any other player, and when the invite is unknown or expired. A stale expected_version is 409.",
@@ -138,7 +138,7 @@ func registerPartyOperation[I, O any](api huma.API, d Deps, id, method, path, su
 		s := partyStore(d)
 		result, err := fn(ctx, s, mc, in)
 		if err != nil {
-			return nil, partyError(err, s.CodeCooldown())
+			return nil, partyError(ctx, err, s.CodeCooldown())
 		}
 		return &partyOutput[O]{Body: result}, nil
 	})
@@ -196,13 +196,13 @@ func registerPartyRoutes(api huma.API, d Deps) {
 		return s.Update(ctx, mc.projectID, in.ID, mc.playerID, in.Body.ExpectedVersion, settings)
 	})
 	registerPartyOperation(api, d, "disbandParty", http.MethodDelete, "/v1/parties/{id}", "Disband a party", func(ctx context.Context, s *party.Store, mc matchmakerContext, in *partyInput[partyVersion]) (*party.Party, error) {
-		return s.Remove(ctx, mc.projectID, in.ID, mc.playerID, in.Body.ExpectedVersion, mc.playerID, true)
+		return s.Remove(ctx, mc.projectID, in.ID, mc.playerID, mc.playerID, true)
 	})
 	registerPartyOperation(api, d, "leaveParty", http.MethodDelete, "/v1/parties/{id}/members/me", "Leave a party", func(ctx context.Context, s *party.Store, mc matchmakerContext, in *partyInput[partyVersion]) (*party.Party, error) {
-		return s.Remove(ctx, mc.projectID, in.ID, mc.playerID, in.Body.ExpectedVersion, mc.playerID, false)
+		return s.Remove(ctx, mc.projectID, in.ID, mc.playerID, mc.playerID, false)
 	})
 	registerPartyOperation(api, d, "kickPartyMember", http.MethodDelete, "/v1/parties/{id}/members/{player_id}", "Remove a party member", func(ctx context.Context, s *party.Store, mc matchmakerContext, in *partyKickInput) (*party.Party, error) {
-		return s.Remove(ctx, mc.projectID, in.ID, mc.playerID, in.Body.ExpectedVersion, in.PlayerID, false)
+		return s.Remove(ctx, mc.projectID, in.ID, mc.playerID, in.PlayerID, false)
 	})
 	registerPartyOperation(api, d, "readyPartyMember", http.MethodPut, "/v1/parties/{id}/members/me/ready", "Set your readiness and properties", func(ctx context.Context, s *party.Store, mc matchmakerContext, in *partyReadyInput) (*party.Party, error) {
 		req := matchmakerTicketRequest{StringProperties: in.Body.Properties.StringProperties, NumericProperties: in.Body.Properties.NumericProperties, Attributes: in.Body.Properties.Attributes}
@@ -215,7 +215,7 @@ func registerPartyRoutes(api huma.API, d Deps) {
 		return s.Ready(ctx, mc.projectID, in.ID, mc.playerID, in.Body.ExpectedVersion, in.Body.Ready, party.Member{StringProperties: req.StringProperties, NumericProperties: req.NumericProperties, Attributes: req.Attributes})
 	})
 	registerPartyOperation(api, d, "heartbeatParty", http.MethodPost, "/v1/parties/{id}/heartbeat", "Extend party presence", func(ctx context.Context, s *party.Store, mc matchmakerContext, in *partyInput[partyVersion]) (*party.Party, error) {
-		return s.Heartbeat(ctx, mc.projectID, in.ID, mc.playerID, in.Body.ExpectedVersion)
+		return s.Heartbeat(ctx, mc.projectID, in.ID, mc.playerID)
 	})
 	registerPartyOperation(api, d, "invitePartyFriend", http.MethodPost, "/v1/parties/{id}/invites", "Invite a friend to the party", func(ctx context.Context, s *party.Store, mc matchmakerContext, in *partyInput[partyInviteBody]) (*party.Invite, error) {
 		return s.InviteFriend(ctx, mc.projectID, in.ID, mc.playerID, in.Body.ExpectedVersion, in.Body.PlayerID)

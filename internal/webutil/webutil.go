@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/a-h/templ"
+	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/turnstile"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -133,8 +134,13 @@ func RenderStatus(r *http.Request, w http.ResponseWriter, status int, c templ.Co
 }
 
 // InternalError slogs the underlying err and writes a generic 500 so
-// internals are not leaked to the user.
+// internals are not leaked to the user. A person who lost the right during the
+// request gets a 403: that is no error of the server.
 func InternalError(w http.ResponseWriter, msg string, err error) {
+	if errors.Is(err, db.ErrAccessEnded) {
+		http.Error(w, "Your access ended. Sign in again.", http.StatusForbidden)
+		return
+	}
 	slog.Error(msg, "error", err)
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }

@@ -10,10 +10,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/automoto/gg-scale/internal/auditlog"
 	"github.com/automoto/gg-scale/internal/cache"
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/fleet"
@@ -191,6 +189,7 @@ func New(d Deps) http.Handler {
 	r.Group(func(r chi.Router) {
 		r.Use(h.requireSession)
 		r.Use(h.requireCSRF)
+		r.Use(guardWrites)
 		r.Get("/", h.home)
 		r.Get("/help", h.helpPage)
 		// Tenant creation is platform-admin only; everyone else gets tenants
@@ -336,6 +335,7 @@ func New(d Deps) http.Handler {
 			r.Get("/team", h.platformTeamPage)
 			r.Get(segTeamInvite, h.invitePlatformAdminPage)
 			r.Post(segTeamInvite, h.invitePlatformAdminHandler)
+			r.Post("/team/invites/{inviteID}/revoke", h.revokePlatformInviteHandler)
 			r.Get("/users", h.platformUsersPage)
 			r.Post("/users/{userID}/disable", h.disableControlPanelUserHandler)
 			r.Post("/users/{userID}/enable", h.enableControlPanelUserHandler)
@@ -457,20 +457,6 @@ func (h *Handler) assetHandler(w http.ResponseWriter, r *http.Request) {
 	webassets.Serve(w, r, staticFS, "static", controlPanelAssetVersions)
 }
 
-// writePlatformAudit records a control panel-user action in platform_audit_log —
-// the correct table when the actor is a control_panel_user (not a player); the
-// tenant FK on audit_log would reject it. tenant_id is folded into the
-// payload so the row is still correlatable to a tenant.
-func (h *Handler) writePlatformAudit(ctx context.Context, tenantID, actorUserID int64, action, target string, payload map[string]any) error {
-	if payload == nil {
-		payload = map[string]any{}
-	}
-	payload["tenant_id"] = tenantID
-	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return auditlog.WritePlatform(ctx, tx, actorUserID, action, target, payload)
-	})
-}
-
 func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
 	session, _ := sessionFromContext(r.Context())
 	tenants, err := h.listTenants(r.Context(), session.User)
@@ -546,9 +532,9 @@ func (h *Handler) createProjectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.Form.Get("name")
-	_, err := h.createProject(r.Context(), tenantID, name)
+	session, _ := sessionFromContext(r.Context())
+	_, err := h.createProject(r.Context(), session.User.ID, tenantID, name)
 	if err != nil {
-		session, _ := sessionFromContext(r.Context())
 		view := NewProjectView{
 			UserEmail: session.User.Email,
 			CSRFToken: session.CSRFToken,
@@ -919,7 +905,7 @@ func (h *Handler) requireTenantAccess(minRole string) func(http.Handler) http.Ha
 					return
 				}
 			}
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, guardTenantWrites(r, session.User, tenantID, minRole))
 		})
 	}
 }

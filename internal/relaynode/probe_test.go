@@ -156,12 +156,17 @@ type fakeProbeStore struct {
 	mu      sync.Mutex
 	nodes   []relaynode.Node
 	results map[int64]relaynode.Result
+	notices []relaynode.DrainNotice
 }
 
 func (s *fakeProbeStore) Known(context.Context) ([]relaynode.Node, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.nodes), nil
+}
+
+func (s *fakeProbeStore) ClaimDrainNotices(context.Context) ([]relaynode.DrainNotice, error) {
+	return s.notices, nil
 }
 
 func (s *fakeProbeStore) RecordProbe(_ context.Context, id int64, r relaynode.Result) (relaynode.PriorProbe, bool, error) {
@@ -175,7 +180,7 @@ func (s *fakeProbeStore) RecordProbe(_ context.Context, id int64, r relaynode.Re
 		if s.nodes[i].ID != id {
 			continue
 		}
-		prior := relaynode.PriorProbe{At: s.nodes[i].LastProbeAt, OK: s.nodes[i].LastProbeOK, Error: s.nodes[i].LastProbeError, LifecycleState: s.nodes[i].LastLifecycleState}
+		prior := relaynode.PriorProbe{At: s.nodes[i].LastProbeAt, OK: s.nodes[i].LastProbeOK, Error: s.nodes[i].LastProbeError}
 		at := time.Now()
 		s.nodes[i].LastProbeAt = &at
 		s.nodes[i].LastProbeOK = r.OK
@@ -395,56 +400,19 @@ func (*retiringProbeStore) RecordProbe(context.Context, int64, relaynode.Result)
 	return relaynode.PriorProbe{}, false, nil
 }
 
-const drainingRelayBody = `{"role":"relay","state":"draining","active_work":1}`
-
 // fakeDrainNotifier records each RelayDraining call.
-type fakeDrainNotifier struct {
-	mu     sync.Mutex
-	nodes  []int64
-	moveBy []time.Time
-}
+type fakeDrainNotifier struct{ got []relaynode.DrainNotice }
 
 func (f *fakeDrainNotifier) RelayDraining(_ context.Context, n relaynode.Node, moveBy time.Time) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.nodes = append(f.nodes, n.ID)
-	f.moveBy = append(f.moveBy, moveBy)
+	f.got = append(f.got, relaynode.DrainNotice{Node: n, MoveBy: moveBy})
 }
 
-func drainMonitor(t *testing.T, prior *string) (*relaynode.Monitor, *fakeDrainNotifier) {
-	t.Helper()
-	srv := lifecycleServer(t, http.StatusOK, drainingRelayBody)
-	store := &fakeProbeStore{nodes: []relaynode.Node{{ID: 1, LifecycleURL: srv.URL, LastLifecycleState: prior}}}
+func TestProbeAll_should_send_the_notices_that_are_due(t *testing.T) {
+	due := []relaynode.DrainNotice{{Node: relaynode.Node{ID: 1}, MoveBy: time.Unix(1000, 0)}}
 	notifier := &fakeDrainNotifier{}
-	m := relaynode.NewMonitor(store, relaynode.NewProber("", time.Second), slog.New(slog.DiscardHandler)).WithDrainNotifier(notifier)
-	return m, notifier
-}
-
-func TestProbeAll_should_notify_once_when_a_node_starts_draining(t *testing.T) {
-	active := "active"
-	m, notifier := drainMonitor(t, &active)
-
-	for range 3 {
-		require.NoError(t, m.ProbeAll(t.Context()))
-	}
-
-	require.Equal(t, []int64{1}, notifier.nodes)
-	assert.WithinDuration(t, time.Now().Add(relaynode.MoveWindow), notifier.moveBy[0], 5*time.Second)
-}
-
-func TestProbeAll_should_not_notify_while_a_node_stays_draining(t *testing.T) {
-	draining := "draining"
-	m, notifier := drainMonitor(t, &draining)
+	m := relaynode.NewMonitor(&fakeProbeStore{notices: due}, relaynode.NewProber("", time.Second), slog.New(slog.DiscardHandler)).WithDrainNotifier(notifier)
 
 	require.NoError(t, m.ProbeAll(t.Context()))
 
-	assert.Empty(t, notifier.nodes)
-}
-
-func TestProbeAll_should_not_notify_a_node_with_no_prior_state(t *testing.T) {
-	m, notifier := drainMonitor(t, nil)
-
-	require.NoError(t, m.ProbeAll(t.Context()))
-
-	assert.Empty(t, notifier.nodes)
+	assert.Equal(t, due, notifier.got)
 }

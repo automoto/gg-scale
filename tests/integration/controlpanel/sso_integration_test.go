@@ -689,3 +689,24 @@ func TestControlPanelSSO_unlink(t *testing.T) {
 		assert.NotContains(t, body, `name="new_password"`)
 	})
 }
+
+// The link was confirmed with the old password. A new session of the same
+// user must not complete it.
+func TestControlPanelSSOLink_should_not_be_made_when_the_identity_check_is_older_than_the_password(t *testing.T) {
+	const email = "victim@example.com"
+	s := startSSOPanel(t)
+	userID := createVerifiedUser(t, s.raw, email)
+	c, csrf := s.passwordSession(t, email, userID)
+	s.setGoogleUser("g-attacker", "attacker@example.net")
+	resp, body := tfPostForm(t, c, s.url+accountSSOPath+"/google/link", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode, body)
+	resp, _ = browserGet(t, c, resp.Header.Get("Location"))
+	callback := resp.Header.Get("Location")
+	resetPassword(t, s.raw, s.url, userID)
+	resp, _ = tfPostForm(t, c, s.url+tfLoginPath, url.Values{"email": {email}, "password": {newTestPassword}})
+	require.Equal(t, pathControlPanel, resp.Header.Get("Location"))
+
+	browserGet(t, c, callback)
+
+	assert.Equal(t, 0, s.connections(t, userID))
+}

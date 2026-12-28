@@ -32,6 +32,9 @@ type controlPanelUser struct {
 	ID              int64
 	Email           string
 	IsPlatformAdmin bool
+	// SessionEpoch is the epoch that a sign-in read with its proof. It is not
+	// set on the user of a session.
+	SessionEpoch int32
 }
 
 type controlPanelSession struct {

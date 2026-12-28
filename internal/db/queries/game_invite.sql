@@ -30,7 +30,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: ListPendingGameInvites :many
 -- Returns unexpired invites for the target user, enriched with the sender's
--- email and optional xuid for display.
+-- email and optional xuid for display. An invite between two players of whom
+-- one blocked the other is left out.
 SELECT
     gi.id,
     gi.from_player_id,
@@ -44,16 +45,36 @@ LEFT JOIN project_players u ON u.id = gi.from_player_id
 WHERE gi.tenant_id   = current_setting('app.tenant_id', true)::bigint
   AND gi.to_player_id  = sqlc.arg('to_player_id')
   AND gi.expires_at  > now()
+  AND NOT EXISTS (
+      SELECT 1
+      FROM project_players a
+      JOIN project_players b ON b.id = gi.to_player_id
+      JOIN friend_edges f ON f.status = 'blocked'
+       AND ((f.from_account_id = a.player_account_id AND f.to_account_id = b.player_account_id)
+         OR (f.from_account_id = b.player_account_id AND f.to_account_id = a.player_account_id))
+      WHERE a.id = gi.from_player_id)
 ORDER BY gi.id ASC;
 
 -- name: CountPendingGameInviteForSessionPlayer :one
 -- Whether an unexpired invite exists for (session, recipient) in the caller's
--- tenant. Gates joining/resolving a private session by a non-member.
-SELECT count(*) FROM game_invite
-WHERE tenant_id    = current_setting('app.tenant_id', true)::bigint
-  AND session_id   = sqlc.arg('session_id')
-  AND to_player_id = sqlc.arg('to_player_id')
-  AND expires_at   > now();
+-- tenant. Gates joining/resolving a private session by a non-member. A block
+-- after the invite ends its use, and so does a block between the recipient and
+-- the host: another member can send the invite, and the session shows the
+-- network address of the host.
+SELECT count(*) FROM game_invite gi
+WHERE gi.tenant_id    = current_setting('app.tenant_id', true)::bigint
+  AND gi.session_id   = sqlc.arg('session_id')
+  AND gi.to_player_id = sqlc.arg('to_player_id')
+  AND gi.expires_at   > now()
+  AND NOT EXISTS (
+      SELECT 1
+      FROM project_players a
+      JOIN project_players b ON b.id = gi.to_player_id
+      JOIN friend_edges f ON f.status = 'blocked'
+       AND ((f.from_account_id = a.player_account_id AND f.to_account_id = b.player_account_id)
+         OR (f.from_account_id = b.player_account_id AND f.to_account_id = a.player_account_id))
+      WHERE a.id = gi.from_player_id
+         OR a.id = (SELECT gs.host_player_id FROM game_session gs WHERE gs.id = gi.session_id));
 
 -- name: DeleteExpiredGameInvitesForTenant :execrows
 -- Removes invites past their expiry for the current tenant. Called per

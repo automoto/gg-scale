@@ -53,7 +53,6 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "password hash failed", http.StatusInternalServerError)
 		return
 	}
-	errPasswordMoved := errors.New("password changed after the compare")
 	if err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		n, err := q.ChangeControlPanelPassword(r.Context(), sqlcgen.ChangeControlPanelPasswordParams{

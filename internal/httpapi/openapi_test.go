@@ -39,6 +39,8 @@ var expectedV1Paths = []string{
 	"/v1/fleets/heartbeat",
 	"/v1/fleets/{fleet}/servers",
 	"/v1/friends",
+	"/v1/friends/accounts/{account_id}",
+	"/v1/friends/accounts/{account_id}/unblock",
 	"/v1/friends/{player_id}",
 	"/v1/friends/{player_id}/accept",
 	"/v1/friends/{player_id}/block",

@@ -70,6 +70,7 @@ var postRouteGuards = map[string]guardTier{
 
 	"/tenants":                                   tierPlatformAdmin,
 	"/admin/team/invite":                         tierPlatformAdmin,
+	"/admin/team/invites/{inviteID}/revoke":      tierPlatformAdmin,
 	"/admin/tenant-signups/config":               tierPlatformAdmin,
 	"/admin/tenant-signups/{id}/approve":         tierPlatformAdmin,
 	"/admin/tenant-signups/{id}/deny":            tierPlatformAdmin,

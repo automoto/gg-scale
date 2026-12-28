@@ -52,6 +52,10 @@ func (s *Store) WithCodeLimits(l CodeLimits) *Store {
 // CodeCooldown is how long a blocked code redeemer waits.
 func (s *Store) CodeCooldown() time.Duration { return s.limits.Cooldown }
 
+// selectMembers reads the members of a party. The party ID follows.
+const selectMembers = `SELECT COALESCE(jsonb_agg(to_jsonb(m)||jsonb_build_object('ticket_id',COALESCE((SELECT t.id FROM matchmaking_tickets t WHERE t.party_id=m.party_id AND t.player_id=m.player_id ORDER BY t.created_at DESC,t.id DESC LIMIT 1),0)) ORDER BY joined_at,player_id),'[]') FROM party_members m WHERE party_id=`
+
+// load locks the party for a change.
 func load(ctx context.Context, tx pgx.Tx, project, id int64) (*Party, error) {
 	var raw []byte
 	var tenantID int64
@@ -67,7 +71,7 @@ func load(ctx context.Context, tx pgx.Tx, project, id int64) (*Party, error) {
 		return nil, err
 	}
 	p.TenantID, p.loadedVersion = tenantID, p.Version
-	err = tx.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(m)||jsonb_build_object('ticket_id',COALESCE((SELECT t.id FROM matchmaking_tickets t WHERE t.party_id=m.party_id AND t.player_id=m.player_id ORDER BY t.created_at DESC,t.id DESC LIMIT 1),0)) ORDER BY joined_at,player_id),'[]') FROM party_members m WHERE party_id=$1`, id).Scan(&raw)
+	err = tx.QueryRow(ctx, selectMembers+`$1`, id).Scan(&raw)
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +79,22 @@ func load(ctx context.Context, tx pgx.Tx, project, id int64) (*Party, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// read returns a party of a member without a lock. One statement, so the party
+// and its members are from the same moment.
+func read(ctx context.Context, tx pgx.Tx, project, id, player int64) (*Party, error) {
+	var party, members []byte
+	var p Party
+	err := tx.QueryRow(ctx, `SELECT to_jsonb(p),tenant_id,version,(`+selectMembers+`p.id) FROM parties p WHERE project_id=$1 AND id=$2
+  AND EXISTS(SELECT 1 FROM party_members WHERE party_id=p.id AND player_id=$3)`, project, id, player).Scan(&party, &p.TenantID, &p.loadedVersion, &members)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, errors.Join(json.Unmarshal(party, &p), json.Unmarshal(members, &p.Members))
 }
 
 func memberIndex(p *Party, player int64) int {
@@ -193,19 +213,13 @@ func (s *Store) Get(ctx context.Context, project, id, player int64) (*Party, err
 			}
 		}
 		var err error
-		out, err = load(ctx, tx, project, id)
-		if err != nil {
-			return err
-		}
-		if memberIndex(out, player) < 0 {
-			return ErrNotFound
-		}
-		return nil
+		out, err = read(ctx, tx, project, id, player)
+		return err
 	})
 	return out, err
 }
 
-func (s *Store) mutate(ctx context.Context, project, id, player, version int64, leader bool, fn func(pgx.Tx, *Party) error) (*Party, error) {
+func (s *Store) mutate(ctx context.Context, project, id, player int64, version *int64, leader bool, fn func(pgx.Tx, *Party) error) (*Party, error) {
 	var out *Party
 	err := s.write(ctx, false, func(tx pgx.Tx, w *writes) error {
 		var err error
@@ -219,7 +233,7 @@ func (s *Store) mutate(ctx context.Context, project, id, player, version int64, 
 		if leader && out.LeaderID != player {
 			return ErrNotLeader
 		}
-		if out.Version != version {
+		if version != nil && out.Version != *version {
 			return ErrStale
 		}
 		if err = fn(tx, out); err != nil {
@@ -241,7 +255,7 @@ func (s *Store) Update(ctx context.Context, project, id, player, version int64, 
 	if settings.Query == "" {
 		settings.Query = "*"
 	}
-	return s.mutate(ctx, project, id, player, version, true, func(_ pgx.Tx, p *Party) error {
+	return s.mutate(ctx, project, id, player, &version, true, func(_ pgx.Tx, p *Party) error {
 		if p.State != "idle" {
 			return ErrBusy
 		}
@@ -253,7 +267,7 @@ func (s *Store) Update(ctx context.Context, project, id, player, version int64, 
 
 // Ready changes only the caller's readiness and player properties.
 func (s *Store) Ready(ctx context.Context, project, id, player, version int64, ready bool, properties Member) (*Party, error) {
-	return s.mutate(ctx, project, id, player, version, false, func(_ pgx.Tx, p *Party) error {
+	return s.mutate(ctx, project, id, player, &version, false, func(_ pgx.Tx, p *Party) error {
 		if p.State != "idle" && p.State != "matched" {
 			return ErrBusy
 		}
@@ -270,9 +284,11 @@ func (s *Store) Ready(ctx context.Context, project, id, player, version int64, r
 	})
 }
 
-// Heartbeat extends only presence. It never resets readiness.
-func (s *Store) Heartbeat(ctx context.Context, project, id, player, version int64) (*Party, error) {
-	return s.mutate(ctx, project, id, player, version, false, func(_ pgx.Tx, p *Party) error {
+// Heartbeat extends only presence. It never resets readiness. It does not
+// check the version: another member who changes often would make each
+// heartbeat stale, and the sweep would then remove the caller.
+func (s *Store) Heartbeat(ctx context.Context, project, id, player int64) (*Party, error) {
+	return s.mutate(ctx, project, id, player, nil, false, func(_ pgx.Tx, p *Party) error {
 		m := &p.Members[memberIndex(p, player)]
 		now := time.Now().UTC()
 		if !m.DisconnectDeadline.After(now) {
@@ -301,8 +317,10 @@ func cancel(ctx context.Context, tx pgx.Tx, p *Party) error {
 }
 
 // Remove leaves, kicks, or disbands without altering the active game session.
-func (s *Store) Remove(ctx context.Context, project, id, player, version, target int64, disband bool) (*Party, error) {
-	return s.mutate(ctx, project, id, player, version, disband || target != player, func(tx pgx.Tx, p *Party) error {
+// It does not check the version, so a member who changes often cannot stop
+// the leader.
+func (s *Store) Remove(ctx context.Context, project, id, player, target int64, disband bool) (*Party, error) {
+	return s.mutate(ctx, project, id, player, nil, disband || target != player, func(tx pgx.Tx, p *Party) error {
 		if err := cancel(ctx, tx, p); err != nil {
 			return err
 		}
@@ -314,6 +332,11 @@ func (s *Store) Remove(ctx context.Context, project, id, player, version, target
 				return ErrNotFound
 			}
 			p.Members = slices.Delete(p.Members, index, index+1)
+			if target != player {
+				if err := endWaysBack(ctx, tx, p.ID, target); err != nil {
+					return err
+				}
+			}
 		}
 		if len(p.Members) == 0 {
 			p.State = "closed"
@@ -328,9 +351,19 @@ func (s *Store) Remove(ctx context.Context, project, id, player, version, target
 	})
 }
 
+// endWaysBack stops a player that the leader removed from coming back: with an
+// open invite, or with a code of the party that the player can know.
+func endWaysBack(ctx context.Context, tx pgx.Tx, party, target int64) error {
+	if err := endInvites(ctx, tx, party, target); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE party_invite_codes SET revoked_at=now() WHERE party_id=$1 AND revoked_at IS NULL`, party)
+	return err
+}
+
 // Cancel stops queued tickets or returns a matched party to idle.
 func (s *Store) Cancel(ctx context.Context, project, id, player, version int64) (*Party, error) {
-	return s.mutate(ctx, project, id, player, version, true, func(tx pgx.Tx, p *Party) error {
+	return s.mutate(ctx, project, id, player, &version, true, func(tx pgx.Tx, p *Party) error {
 		if p.State != "queued" && p.State != "matched" {
 			return ErrBusy
 		}

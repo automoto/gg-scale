@@ -96,7 +96,13 @@ func (h *Handler) createInvite(ctx context.Context, in inviteTeammateInput) (inv
 
 	var row sqlcgen.CreateControlPanelInvitationRow
 	err = h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		r, qerr := sqlcgen.New(tx).CreateControlPanelInvitation(ctx, sqlcgen.CreateControlPanelInvitationParams{
+		q := sqlcgen.New(tx)
+		if err := q.EndExpiredControlPanelInvitation(ctx, sqlcgen.EndExpiredControlPanelInvitationParams{
+			Email: email, TenantID: in.TenantID, Now: pgtype.Timestamptz{Time: h.now(), Valid: true},
+		}); err != nil {
+			return err
+		}
+		r, qerr := q.CreateControlPanelInvitation(ctx, sqlcgen.CreateControlPanelInvitationParams{
 			Email:           email,
 			TenantID:        in.TenantID,
 			Role:            in.Role,
@@ -220,22 +226,51 @@ func (h *Handler) listPlatformTeam(ctx context.Context) ([]TeamMemberView, []Pen
 // tenant admin only if the invite's tenant matches).
 func (h *Handler) revokeInvite(ctx context.Context, actorID, tenantID, inviteID int64) error {
 	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		if err := sqlcgen.New(tx).RevokeControlPanelInvitation(ctx, sqlcgen.RevokeControlPanelInvitationParams{
+		n, err := sqlcgen.New(tx).RevokeControlPanelInvitation(ctx, sqlcgen.RevokeControlPanelInvitationParams{
 			ID:       inviteID,
 			TenantID: &tenantID,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if n == 0 {
+			return errInviteNotFound
 		}
 		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.invite.revoke", strconv.FormatInt(inviteID, 10), nil)
 	})
 }
 
-// removeMember deletes a tenant membership. Refuses to remove the actor's
+// revokePlatformInvite marks a platform-admin invite revoked. The caller must
+// be a platform admin.
+func (h *Handler) revokePlatformInvite(ctx context.Context, actorID, inviteID int64) error {
+	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		n, err := sqlcgen.New(tx).RevokePlatformAdminInvitation(ctx, inviteID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errInviteNotFound
+		}
+		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.invite.revoke", strconv.FormatInt(inviteID, 10), nil)
+	})
+}
+
+// removeMember deletes a tenant membership and revokes the open invites that
+// the member made for the tenant. Refuses to remove the actor's
 // own row — the SQL WHERE clause folds the self-check into a single
 // statement so we don't have to scan every member row to enforce it.
 func (h *Handler) removeMember(ctx context.Context, actorID int64, tenantID, membershipID int64) error {
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
+		// The membership before the tenant, as in a write of the member:
+		// guardTenantWrites locks the membership, then the write can lock the
+		// tenant. A missing row is found again below.
+		if _, err := tx.Exec(ctx, `
+SELECT id FROM control_panel_memberships
+WHERE id = $1 AND tenant_id = $2 AND control_panel_user_id <> $3
+FOR UPDATE`, membershipID, tenantID, actorID); err != nil {
+			return err
+		}
 		if err := lockTenantOwners(ctx, tx, tenantID); err != nil {
 			return err
 		}
@@ -279,6 +314,13 @@ WHERE id = $1
 			// the same message.
 			return errCannotRemoveSelf
 		}
+		// An invite to a second address would let the member come back.
+		if err := q.RevokeOpenTenantInvitationsByInviter(ctx, sqlcgen.RevokeOpenTenantInvitationsByInviterParams{
+			InvitedByUserID: targetUserID,
+			TenantID:        tenantID,
+		}); err != nil {
+			return err
+		}
 		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.membership.remove", strconv.FormatInt(membershipID, 10), map[string]any{"tenant_id": tenantID})
 	})
 	if err != nil {
@@ -291,9 +333,20 @@ WHERE id = $1
 // lockTenantOwners makes membership changes that can drop an owner run one at
 // a time in a tenant, so two of them cannot each leave the other as the last
 // owner. NO KEY UPDATE does not block the foreign-key checks of other writes.
+// Row security lets a transaction lock only the tenant of app.tenant_id, and
+// a lock that finds no row is no error in Postgres.
 func lockTenantOwners(ctx context.Context, tx pgx.Tx, tenantID int64) error {
-	_, err := tx.Exec(ctx, `SELECT id FROM tenants WHERE id = $1 FOR NO KEY UPDATE`, tenantID)
-	return err
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, strconv.FormatInt(tenantID, 10)); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `SELECT id FROM tenants WHERE id = $1 FOR NO KEY UPDATE`, tenantID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("control panel: lock tenant %d: %w", tenantID, pgx.ErrNoRows)
+	}
+	return nil
 }
 
 // requireOtherOwner returns errLastOwner when membershipID is the tenant's

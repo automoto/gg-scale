@@ -12,6 +12,8 @@ import (
 	"github.com/automoto/gg-scale/internal/serverlist"
 )
 
+const testProject int64 = 10
+
 func mkHB(tenant int64, fleet, name string, players int) serverlist.Heartbeat {
 	return serverlist.Heartbeat{
 		AgonesName:     name,
@@ -25,6 +27,7 @@ func mkHB(tenant int64, fleet, name string, players int) serverlist.Heartbeat {
 		Level:          "arena_battle_starter",
 		Version:        "v0.2.0",
 		TenantID:       tenant,
+		ProjectID:      testProject,
 	}
 }
 
@@ -33,7 +36,7 @@ func TestSubmitAndList(t *testing.T) {
 	r.Submit(mkHB(1, "doomerang-east", "gs-1", 2))
 	r.Submit(mkHB(1, "doomerang-east", "gs-2", 4))
 
-	got := r.List(1, "doomerang-east")
+	got := r.List(1, testProject, "doomerang-east")
 	require.Len(t, got, 2)
 	assert.Equal(t, "gs-1", got[0].Name)
 	assert.Equal(t, 2, got[0].CurrentPlayers)
@@ -45,7 +48,7 @@ func TestSubmitUpsertsExistingEntry(t *testing.T) {
 	r.Submit(mkHB(1, "f", "gs-1", 1))
 	r.Submit(mkHB(1, "f", "gs-1", 3)) // same AgonesName — should update, not double
 
-	got := r.List(1, "f")
+	got := r.List(1, testProject, "f")
 	require.Len(t, got, 1, "duplicate AgonesName must upsert, not append")
 	assert.Equal(t, 3, got[0].CurrentPlayers)
 }
@@ -66,7 +69,7 @@ func TestSubmitAllowsUpdateAtTenantLimit(t *testing.T) {
 	err := r.Submit(mkHB(1, "f", "gs-1", 2))
 
 	require.NoError(t, err)
-	got := r.List(1, "f")
+	got := r.List(1, testProject, "f")
 	require.Len(t, got, 1)
 	assert.Equal(t, 2, got[0].CurrentPlayers)
 }
@@ -76,12 +79,25 @@ func TestListIsolatesTenants(t *testing.T) {
 	r.Submit(mkHB(1, "f", "gs-tenant-1", 1))
 	r.Submit(mkHB(2, "f", "gs-tenant-2", 1))
 
-	t1 := r.List(1, "f")
-	t2 := r.List(2, "f")
+	t1 := r.List(1, testProject, "f")
+	t2 := r.List(2, testProject, "f")
 	require.Len(t, t1, 1)
 	require.Len(t, t2, 1)
 	assert.Equal(t, "gs-tenant-1", t1[0].Name)
 	assert.Equal(t, "gs-tenant-2", t2[0].Name)
+}
+
+func TestListIsolatesProjectsOfOneTenant(t *testing.T) {
+	r := serverlist.New(30 * time.Second)
+	other := mkHB(1, "f", "gs-1", 3)
+	other.ProjectID = testProject + 1
+	require.NoError(t, r.Submit(mkHB(1, "f", "gs-1", 1)))
+	require.NoError(t, r.Submit(other))
+
+	got := r.List(1, testProject, "f")
+
+	require.Len(t, got, 1)
+	assert.Equal(t, 1, got[0].CurrentPlayers)
 }
 
 func TestListIsolatesFleets(t *testing.T) {
@@ -89,7 +105,7 @@ func TestListIsolatesFleets(t *testing.T) {
 	r.Submit(mkHB(1, "doomerang-east", "gs-east", 1))
 	r.Submit(mkHB(1, "doomerang-west", "gs-west", 1))
 
-	east := r.List(1, "doomerang-east")
+	east := r.List(1, testProject, "doomerang-east")
 	require.Len(t, east, 1)
 	assert.Equal(t, "gs-east", east[0].Name)
 }
@@ -107,7 +123,7 @@ func TestListFiltersStaleEntries(t *testing.T) {
 	clock.Advance(20 * time.Second)
 	r.Submit(mkHB(1, "f", "gs-newer", 1))
 
-	got := r.List(1, "f")
+	got := r.List(1, testProject, "f")
 	require.Len(t, got, 1, "stale entry must be filtered from List output")
 	assert.Equal(t, "gs-newer", got[0].Name)
 }
@@ -120,7 +136,7 @@ func TestSweepRemovesStaleEntries(t *testing.T) {
 	r.Submit(mkHB(1, "f", "gs-1", 1))
 	clock.Advance(20 * time.Second)
 	r.Sweep()
-	got := r.List(1, "f")
+	got := r.List(1, testProject, "f")
 	assert.Empty(t, got, "Sweep must remove entries older than TTL")
 }
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -395,6 +396,12 @@ func TestAuthLinkSteam_upgrades_anonymous_identity(t *testing.T) {
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT external_id FROM project_players WHERE id = $1`, anonID).Scan(&externalID))
 	assert.Equal(t, "steam:"+steamTestID, externalID)
+
+	// The audit row stays after a deletion of the player, so it has no Steam ID.
+	var auditTarget string
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT target FROM audit_log WHERE action = 'auth.link_steam'`).Scan(&auditTarget))
+	assert.Equal(t, strconv.FormatInt(anonID, 10), auditTarget)
 
 	// A later native Steam sign-in resolves to the linked player.
 	resp, body = postSteamAuth(t, srv.URL, "lk", steamTestTicket)

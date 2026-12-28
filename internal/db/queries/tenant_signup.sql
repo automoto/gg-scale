@@ -37,6 +37,20 @@ SET status = 'approved',
 WHERE id = sqlc.arg(id)
   AND status = 'pending';
 
+-- name: ReopenTenantSignupRequest :execrows
+-- Undoes an approval whose mail was not sent: only the mail has the code. The
+-- code hash stops it from undoing a later approval. final_tenant_name stays,
+-- so the request keeps the tenant name that it holds.
+UPDATE tenant_signup_requests
+SET status = 'pending',
+    code_hash = NULL,
+    code_expires_at = NULL,
+    reviewed_by_user_id = NULL,
+    reviewed_at = NULL
+WHERE id = sqlc.arg(id)
+  AND status = 'approved'
+  AND code_hash = sqlc.arg(code_hash);
+
 -- name: DenyTenantSignupRequest :execrows
 UPDATE tenant_signup_requests
 SET status = 'denied',

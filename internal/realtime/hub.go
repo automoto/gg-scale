@@ -8,6 +8,7 @@ package realtime
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -41,6 +42,8 @@ type connKey struct {
 // Hub tracks active sockets keyed by (tenant, player). One Hub per
 // process; safe for concurrent use.
 type Hub struct {
+	// id tells the messages of this hub from those of other hosts.
+	id      string
 	mu      sync.RWMutex
 	writers map[connKey]Writer
 	relay   Relay
@@ -50,7 +53,7 @@ type Hub struct {
 
 // NewHub returns an empty hub.
 func NewHub() *Hub {
-	return &Hub{writers: make(map[connKey]Writer), queues: make(map[connKey]chan []byte)}
+	return &Hub{id: rand.Text(), writers: make(map[connKey]Writer), queues: make(map[connKey]chan []byte)}
 }
 
 // Register attaches w as the active socket for (tenantID, playerID). A
@@ -63,11 +66,12 @@ func (h *Hub) Register(tenantID, playerID int64, w Writer) func() {
 	h.mu.Lock()
 	old, ok := h.writers[k]
 	h.writers[k] = w
+	h.moveQueue(k)
 	h.mu.Unlock()
-	// Close after the unlock: a socket close can wait seconds on a stuck
-	// peer, and every other player's Send needs h.mu.
+	// Close in the background: a socket close can wait seconds on a stuck
+	// peer, and the new socket must start its read loop now.
 	if ok {
-		_ = old.Close()
+		go func() { _ = old.Close() }()
 	}
 	return func() {
 		h.mu.Lock()

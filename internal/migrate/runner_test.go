@@ -35,7 +35,8 @@ func newStubRunnerWith(t *testing.T, files []string, dbVersion int, dirty bool) 
 	require.NoError(t, db.SetVersion(dbVersion, dirty))
 	m, err := migrate.NewWithInstance("file", src, "stub", db)
 	require.NoError(t, err)
-	r := &Runner{m: m, src: src, minBundled: func() (uint, error) { return 0, nil }}
+	r := &Runner{m: m, src: src, minBundled: func() (uint, error) { return 0, nil }, invalidIndexes: func() ([]string, error) { return nil, nil },
+		lock: func() (func(), error) { return func() {}, nil }}
 	t.Cleanup(func() { _ = r.Close() })
 	return r, db
 }
@@ -93,4 +94,20 @@ func TestUp_should_fail_when_db_version_is_missing_below_newest(t *testing.T) {
 	r, _ := newStubRunnerWith(t, []string{"0001_a.up.sql", "0002_b.up.sql", "0005_c.up.sql"}, 3, false)
 
 	assert.Error(t, r.Up())
+}
+
+func TestRunner_should_wait_for_other_servers_before_each_change(t *testing.T) {
+	for name, change := range map[string]func(*Runner) error{
+		"up":    (*Runner).Up,
+		"down":  (*Runner).Down,
+		"force": func(r *Runner) error { return r.Force(1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := newStubRunner(t, 2, false)
+			refused := errors.New("no lock")
+			r.lock = func() (func(), error) { return nil, refused }
+
+			assert.ErrorIs(t, change(r), refused)
+		})
+	}
 }

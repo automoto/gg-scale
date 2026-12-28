@@ -27,6 +27,45 @@ import (
 // query downstream anyway; failing here gives a clearer error.
 var ErrNoTenant = errors.New("db: no tenant in context")
 
+// ErrAccessEnded is the answer of a transaction check (WithTxCheck) when the
+// person lost the right after the request started.
+var ErrAccessEnded = errors.New("db: the access of the caller ended")
+
+type txCheckKey struct{}
+
+// WithTxCheck returns a context whose transactions in Q and BootstrapQ run
+// check first and stop with its error. A request checks a right before it
+// reads its body, so without this the right can end before the write. Checks
+// add up: an earlier one of ctx runs before the new one. Read-only pools skip
+// it, because a check can take a lock.
+func WithTxCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
+	before, ok := ctx.Value(txCheckKey{}).(func(context.Context, pgx.Tx) error)
+	if !ok {
+		return context.WithValue(ctx, txCheckKey{}, check)
+	}
+	return context.WithValue(ctx, txCheckKey{}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := before(ctx, tx); err != nil {
+			return err
+		}
+		return check(ctx, tx)
+	})
+}
+
+// WithoutTxCheck returns ctx with no check. Use it for the writes that must
+// follow a change outside the database, such as a server that was started:
+// the change is there, also when the right ended since.
+func WithoutTxCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, txCheckKey{}, nil)
+}
+
+func runTxCheck(ctx context.Context, tx pgx.Tx) error {
+	check, ok := ctx.Value(txCheckKey{}).(func(context.Context, pgx.Tx) error)
+	if !ok {
+		return nil
+	}
+	return check(ctx, tx)
+}
+
 type tenantKey struct{}
 type projectKey struct{}
 
@@ -131,6 +170,11 @@ func (p *Pool) Q(ctx context.Context, fn func(pgx.Tx) error) error {
 		return fmt.Errorf("set app.tenant_id: %w", err)
 	}
 
+	if !p.readOnly {
+		if err = runTxCheck(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err = fn(tx); err != nil {
 		return err
 	}
@@ -250,6 +294,9 @@ func (p *Pool) BootstrapQ(ctx context.Context, fn func(pgx.Tx) error) error {
 		}
 	}()
 
+	if err = runTxCheck(ctx, tx); err != nil {
+		return err
+	}
 	if err = fn(tx); err != nil {
 		return err
 	}

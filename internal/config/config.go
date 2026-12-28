@@ -185,6 +185,10 @@ type Config struct {
 	// single player so one misbehaving player can't drain the per-tenant
 	// budget. 0 disables. Default 4.
 	RealtimeMaxPerPlayer int64 `env:"REALTIME_MAX_PER_PLAYER" envDefault:"4"`
+	// RealtimeCapTimeout limits one database call of the per-tenant connection
+	// cap. A call needs about five round trips to the primary database. After
+	// an error, only a few emergency connections of the tenant are admitted.
+	RealtimeCapTimeout time.Duration `env:"REALTIME_CAP_TIMEOUT" envDefault:"2s"`
 
 	// MatchmakerRelaxAfter is how long the oldest member of a below-max
 	// group waits before the group commits at a smaller (still valid)
@@ -203,6 +207,9 @@ type Config struct {
 	// sweeper reclaims it. Should be larger than the slowest expected
 	// Allocate latency. Default 60s.
 	MatchmakerClaimTTL time.Duration `env:"MATCHMAKER_CLAIM_TTL" envDefault:"60s"`
+	// MatchmakerAllocateTimeout ends a game server start that hangs. It must
+	// be below MATCHMAKER_CLAIM_TTL. 0 (default) means three quarters of it.
+	MatchmakerAllocateTimeout time.Duration `env:"MATCHMAKER_ALLOCATE_TIMEOUT" envDefault:"0s"`
 	// MatchmakerMaxAttempts is how many allocate-failed releases a ticket
 	// survives before flipping to 'failed'. Default 3.
 	MatchmakerMaxAttempts int `env:"MATCHMAKER_MAX_ATTEMPTS" envDefault:"3"`
@@ -214,9 +221,10 @@ type Config struct {
 	// player may start through the matchmaker in a rolling hour, claimed or
 	// not. 0 disables the cap. Default 20.
 	MatchmakerMaxFleetAllocsPerPlayerHour int `env:"MATCHMAKER_MAX_FLEET_ALLOCS_PER_PLAYER_HOUR" envDefault:"20"`
-	// MatchmakerWorkerCount is the size of the bucket-processing fan-out
-	// pool. Default 4. Higher lets slow backends run in parallel without
-	// back-pressuring the LISTEN reader.
+	// MatchmakerWorkerCount is the size of each of the two bucket-processing
+	// pools: one for queues that start a game server, one for the others.
+	// Default 4. Higher lets more slow server starts run at the same time. One
+	// tenant uses at most all but one worker of a pool.
 	MatchmakerWorkerCount int `env:"MATCHMAKER_WORKER_COUNT" envDefault:"4"`
 	// MatchmakerSweepInterval is how often the cleanup goroutine releases
 	// claims whose lease has expired. Default 60s.
@@ -280,6 +288,9 @@ type Config struct {
 	RelayMaxAllocationsPerPlayer int   `env:"RELAY_MAX_ALLOCATIONS_PER_PLAYER" envDefault:"32"`
 	RelayMaxAllocationsPerTenant int   `env:"RELAY_MAX_ALLOCATIONS_PER_TENANT" envDefault:"2000"`
 	RelayAllocationMaxBPS        int64 `env:"RELAY_ALLOCATION_MAX_BPS" envDefault:"2000000"`
+	// RelayMaxPermissions caps the peer addresses that one allocation of the
+	// embedded relay can have a permission for. 0 = unlimited.
+	RelayMaxPermissions int `env:"RELAY_MAX_PERMISSIONS_PER_ALLOCATION" envDefault:"256"`
 	// RelayCredTenantCap puts the tenant's plan allocation cap into issued
 	// credentials. Relays older than this field reject such credentials, so
 	// turn it on only after every relay node runs a release that accepts it.
@@ -454,6 +465,11 @@ type Config struct {
 	DBReadURL string `env:"DB_READ_URL" envFile:"true"`
 	// DBReadMaxConns sizes the read pool. Only consulted when DBReadURL is set.
 	DBReadMaxConns int `env:"DB_READ_MAX_CONNS" envDefault:"25"`
+
+	// TenantWritesMaxParallel is how many saves and sign-ups of one
+	// tenant a server runs at the same time. More of them wait without a
+	// database connection. The server uses at most half of DB_MAX_CONNS.
+	TenantWritesMaxParallel int `env:"TENANT_WRITES_MAX_PARALLEL" envDefault:"8"`
 
 	// StorageMaxValueBytes is the platform default cap on a single storage
 	// object's value. Per-tenant / per-project overrides (storage_limits) may

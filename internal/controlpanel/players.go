@@ -2,6 +2,7 @@ package controlpanel
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -670,25 +671,13 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 	}
 	var bumped []int64
 	changed := false
-	err = h.pool.Q(ctx, func(tx pgx.Tx) error {
+	setBan := func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		row, err := q.GetPlayerForProject(ctx, sqlcgen.GetPlayerForProjectParams{
+		accts, err := lockBanAccounts(ctx, q, sqlcgen.GetPlayerForProjectParams{
 			TenantID: tenantID, ProjectID: projectID, ID: playerID,
 		})
 		if err != nil {
 			return err
-		}
-		accts := playerBanAccounts(row)
-		if len(accts) == 0 {
-			return errPlayerNotLinked
-		}
-		// A verify and an invite accept lock the account row before their
-		// ban check, so the ban and those requests run one after the other.
-		// The sorted order stops a deadlock of two bans.
-		for _, acctID := range accts {
-			if err := q.LockPlayerAccount(ctx, acctID); err != nil {
-				return err
-			}
 		}
 		for _, acctID := range accts {
 			if ban {
@@ -724,7 +713,12 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		return cacheinvalidation.NotifySessionEpochs(ctx, tx, bumped...)
-	})
+	}
+	for range banTries {
+		if err = h.pool.Q(ctx, setBan); !errors.Is(err, errPlayerMoved) {
+			break
+		}
+	}
 	if errors.Is(err, errPlayerNotLinked) {
 		http.Error(w, "player has no GG Scale account to ban", http.StatusBadRequest)
 		return
@@ -752,7 +746,45 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 	htmxRedirect(w, r, withFlash(target, code))
 }
 
-var errPlayerNotLinked = errors.New("control panel: player has no account")
+// banTries is how often a ban starts again when the player changed its
+// address or its link before the ban had the locks.
+const banTries = 3
+
+var (
+	errPlayerNotLinked = errors.New("control panel: player has no account")
+	errPlayerMoved     = errors.New("control panel: the accounts of the player changed")
+)
+
+// lockBanAccounts locks and returns the accounts that a ban of the player is
+// for. A verify and an invite accept lock the account row before their ban
+// check, so the ban and those requests run one after the other. The sorted
+// order stops a deadlock of two bans. It returns errPlayerMoved, before any
+// write, when the accounts changed while it waited for the locks.
+func lockBanAccounts(ctx context.Context, q *sqlcgen.Queries, player sqlcgen.GetPlayerForProjectParams) ([]pgtype.UUID, error) {
+	row, err := q.GetPlayerForProject(ctx, player)
+	if err != nil {
+		return nil, err
+	}
+	accts := playerBanAccounts(row)
+	if len(accts) == 0 {
+		return nil, errPlayerNotLinked
+	}
+	for _, acctID := range accts {
+		if err := q.LockPlayerAccount(ctx, acctID); err != nil {
+			return nil, err
+		}
+	}
+	if err := q.LockPlayerForBan(ctx, player.ID); err != nil {
+		return nil, err
+	}
+	if row, err = q.GetPlayerForProject(ctx, player); err != nil {
+		return nil, err
+	}
+	if !slices.Equal(accts, playerBanAccounts(row)) {
+		return nil, errPlayerMoved
+	}
+	return accts, nil
+}
 
 // playerBanAccounts returns the player accounts that a ban from the page of a
 // player is for, in byte order: its link, and the player account of its

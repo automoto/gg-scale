@@ -14,6 +14,17 @@ VALUES (
 )
 RETURNING id, created_at, expires_at;
 
+-- name: EndExpiredControlPanelInvitation :exec
+-- An expired invite is still open for the unique index on open invites, so it
+-- would block a new invite to the address.
+UPDATE control_panel_invitations
+SET revoked_at = sqlc.arg(now)
+WHERE email = sqlc.arg(email)
+  AND COALESCE(tenant_id, 0) = COALESCE(sqlc.narg(tenant_id)::bigint, 0)
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL
+  AND expires_at <= sqlc.arg(now);
+
 -- name: GetControlPanelInvitationByCodeHash :one
 SELECT
     i.id,
@@ -81,13 +92,21 @@ WHERE id = sqlc.arg(id)
   AND accepted_at IS NULL
   AND revoked_at IS NULL;
 
--- name: RevokeControlPanelInvitation :exec
+-- name: RevokeControlPanelInvitation :execrows
 -- Runs under the RLS-bypassing bootstrap role, so scope to the tenant in SQL
 -- rather than relying solely on the caller's precheck.
 UPDATE control_panel_invitations
 SET revoked_at = now()
 WHERE id = sqlc.arg(id)
   AND tenant_id = sqlc.arg(tenant_id)
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL;
+
+-- name: RevokePlatformAdminInvitation :execrows
+UPDATE control_panel_invitations
+SET revoked_at = now()
+WHERE id = sqlc.arg(id)
+  AND tenant_id IS NULL
   AND accepted_at IS NULL
   AND revoked_at IS NULL;
 
@@ -132,10 +151,12 @@ ON CONFLICT (control_panel_user_id, tenant_id) DO UPDATE
     SET role = EXCLUDED.role
 RETURNING id;
 
--- name: PromoteControlPanelUserToPlatformAdmin :exec
+-- name: PromoteControlPanelUserToPlatformAdmin :execrows
+-- 0 rows: a disable committed after the caller read the user.
 UPDATE control_panel_users
 SET is_platform_admin = true
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id)
+  AND disabled_at IS NULL;
 
 -- Player invitations.
 
@@ -162,6 +183,18 @@ SET accepted_at = now()
 WHERE id = sqlc.arg(id)
   AND accepted_at IS NULL
   AND revoked_at IS NULL;
+
+-- name: EndExpiredPlayerInvitation :exec
+-- An expired invite is still open for the unique index on open invites, so it
+-- would block a new invite to the address.
+UPDATE player_invitations
+SET revoked_at = sqlc.arg(now)
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = sqlc.arg(project_id)
+  AND email = sqlc.arg(email)
+  AND accepted_at IS NULL
+  AND revoked_at IS NULL
+  AND expires_at <= sqlc.arg(now);
 
 -- name: RevokeSupersededPlayerInvitations :exec
 -- Link-player resend path: clear any open invite that would collide with the

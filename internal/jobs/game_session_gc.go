@@ -49,27 +49,16 @@ func (w *GameSessionGCWorker) Work(ctx context.Context, _ *river.Job[GameSession
 // the whole sweep with backoff; a later periodic run would also catch anything
 // missed.
 func SweepExpiredGameSessions(ctx context.Context, pool *db.Pool) error {
-	var tenantIDs []int64
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT id FROM tenants ORDER BY id")
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			tenantIDs = append(tenantIDs, id)
-		}
-		return rows.Err()
-	}); err != nil {
-		return fmt.Errorf("list tenants: %w", err)
+	tenantIDs, err := shuffledTenantIDs(ctx, pool)
+	if err != nil {
+		return err
 	}
 
 	var sessions, invites, signals, failed int64
 	for _, tenantID := range tenantIDs {
+		if ctx.Err() != nil {
+			break // The next run continues.
+		}
 		tctx := db.WithTenant(ctx, tenantID)
 		var s, i, sig int64
 		if err := pool.Q(tctx, func(tx pgx.Tx) error {

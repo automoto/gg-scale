@@ -22,8 +22,13 @@ import (
 const PlayerDeletePurgeKind = "player_delete_purge"
 
 // playerDeletePurgeBatch bounds one delete transaction; a tenant with more
-// due rows drains across several batches within the same sweep.
-const playerDeletePurgeBatch = 100
+// due rows drains across several batches within the same sweep. It is small
+// because the saves and sign-ups of the tenant wait for each batch.
+const playerDeletePurgeBatch = 10
+
+// playerDeletePurgeReserve is the end of the job time that the sweep leaves
+// for the backfill.
+const playerDeletePurgeReserve = 10 * time.Second
 
 // PlayerDeletePurgeArgs is the (argument-less) periodic purge job. River
 // schedules it on the elected leader, so it runs once across the fleet.
@@ -51,7 +56,13 @@ func NewPlayerDeletePurgeWorker(pool *db.Pool, grace time.Duration) *PlayerDelet
 // before its first insert, and this sweep is the same per-tenant batch loop
 // over project_players.
 func (w *PlayerDeletePurgeWorker) Work(ctx context.Context, _ *river.Job[PlayerDeletePurgeArgs]) error {
-	purgeErr := SweepDuePlayerDeletes(ctx, w.pool, w.grace, time.Now())
+	sctx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		var stop context.CancelFunc
+		sctx, stop = context.WithDeadline(ctx, deadline.Add(-playerDeletePurgeReserve))
+		defer stop()
+	}
+	purgeErr := SweepDuePlayerDeletes(sctx, w.pool, w.grace, time.Now())
 	// A part of the job's time only: the backfill continues in the next run.
 	bctx, cancel := context.WithTimeout(ctx, identityKindBackfillBudget)
 	defer cancel()
@@ -71,36 +82,39 @@ func (w *PlayerDeletePurgeWorker) Work(ctx context.Context, _ *river.Job[PlayerD
 // BYPASSRLS. The FOR UPDATE in ListPlayersDueForPurge serializes against a
 // racing cancel: the cancel lands first or reports "no pending deletion".
 func SweepDuePlayerDeletes(ctx context.Context, pool *db.Pool, grace time.Duration, now time.Time) error {
-	var tenantIDs []int64
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT id FROM tenants ORDER BY id")
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			tenantIDs = append(tenantIDs, id)
-		}
-		return rows.Err()
-	}); err != nil {
-		return fmt.Errorf("list tenants: %w", err)
+	tenantIDs, err := shuffledTenantIDs(ctx, pool)
+	if err != nil {
+		return err
 	}
 
 	cutoff := pgtype.Timestamptz{Time: now.Add(-grace), Valid: true}
 	var purged, failed int64
-	for _, tenantID := range tenantIDs {
-		tctx := db.WithTenant(ctx, tenantID)
-		n, err := purgeDuePlayersForTenant(tctx, pool, cutoff)
+	var slow []int64
+	count := func(tenantID, n int64, err error) {
+		purged += n
 		if err != nil {
 			slog.WarnContext(ctx, "player delete purge: tenant failed", "err", err, "tenant_id", tenantID)
 			failed++
-			continue
 		}
-		purged += n
+	}
+	// Each tenant gets only a part of the time: one slow tenant must not use the
+	// whole run.
+	for _, tenantID := range tenantIDs {
+		if ctx.Err() != nil {
+			break // The next run continues.
+		}
+		n, err := purgeWithTimeShare(db.WithTenant(ctx, tenantID), pool, cutoff, playerDeletePurgeBatch, 0.25)
+		if errors.Is(err, context.DeadlineExceeded) {
+			slow = append(slow, tenantID)
+			err = nil
+		}
+		count(tenantID, n, err)
+	}
+	// A batch that needs more time than its part rolls back. With one player in
+	// each transaction, the next run starts after the last deleted player.
+	for _, tenantID := range slow {
+		n, err := purgeWithTimeShare(db.WithTenant(ctx, tenantID), pool, cutoff, 1, 0.75)
+		count(tenantID, n, err)
 	}
 	if purged > 0 {
 		slog.InfoContext(ctx, "player delete purge", "players_purged", purged)
@@ -111,26 +125,37 @@ func SweepDuePlayerDeletes(ctx context.Context, pool *db.Pool, grace time.Durati
 	return nil
 }
 
-func purgeDuePlayersForTenant(ctx context.Context, pool *db.Pool, cutoff pgtype.Timestamptz) (int64, error) {
+// purgeWithTimeShare gives one tenant at most this share of the time that is
+// left. The next run continues with the players that are still due.
+func purgeWithTimeShare(ctx context.Context, pool *db.Pool, cutoff pgtype.Timestamptz, batchSize int32, share float64) (int64, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(float64(time.Until(deadline))*share))
+		defer cancel()
+	}
+	return purgeDuePlayersForTenant(ctx, pool, cutoff, batchSize)
+}
+
+func purgeDuePlayersForTenant(ctx context.Context, pool *db.Pool, cutoff pgtype.Timestamptz, batchSize int32) (int64, error) {
 	var purged int64
 	for {
 		var batch int64
 		err := pool.Q(ctx, func(tx pgx.Tx) error {
 			var qerr error
-			batch, qerr = purgeOneBatch(ctx, tx, cutoff)
+			batch, qerr = purgeOneBatch(ctx, tx, cutoff, batchSize)
 			return qerr
 		})
 		if err != nil {
 			return purged, err
 		}
 		purged += batch
-		if batch < playerDeletePurgeBatch {
+		if batch < int64(batchSize) {
 			return purged, nil
 		}
 	}
 }
 
-func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz) (int64, error) {
+func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz, batchSize int32) (int64, error) {
 	q := sqlcgen.New(tx)
 	// Before the player rows, or the purge and a save would deadlock.
 	if err := q.LockTenantForCounters(ctx); err != nil {
@@ -138,7 +163,7 @@ func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz) (i
 	}
 	due, err := q.ListPlayersDueForPurge(ctx, sqlcgen.ListPlayersDueForPurgeParams{
 		Cutoff: cutoff,
-		Batch:  playerDeletePurgeBatch,
+		Batch:  batchSize,
 	})
 	if err != nil || len(due) == 0 {
 		return 0, err
@@ -151,9 +176,10 @@ func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz) (i
 		if !p.DeletedAt.Valid {
 			slotsHeld++
 		}
+		// No external ID: a game can use an email address for it, and this
+		// row stays after the player.
 		payload := map[string]any{
 			"project_id":          p.ProjectID,
-			"external_id":         p.ExternalID,
 			"delete_requested_at": p.DeleteRequestedAt.Time,
 		}
 		if err := auditlog.WriteService(ctx, tx, "player_delete_purge", "player.purge",
@@ -164,6 +190,9 @@ func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz) (i
 	// Signals carry no player FKs and survive the row cascade when the
 	// session's host is someone else — remove them explicitly.
 	if err := q.DeletePlayerGameSessionSignals(ctx, ids); err != nil {
+		return 0, err
+	}
+	if err := q.DeleteInvitationsOfPlayers(ctx, ids); err != nil {
 		return 0, err
 	}
 	// The cascade removes the players' storage objects, so take their live

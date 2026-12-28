@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -169,7 +170,7 @@ func TestServerTier_storage_roundtrip_visible_to_player_session(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(put.body), &putObj))
 	assert.Equal(t, "slot-1", putObj.Key)
-	assert.Equal(t, int64(1), putObj.Version)
+	assert.Positive(t, putObj.Version)
 
 	require.NoError(t, get.err)
 	require.Equal(t, http.StatusOK, get.status, get.body)
@@ -205,14 +206,14 @@ func TestServerTier_storage_put_honors_if_match(t *testing.T) {
 	require.NoError(t, stale.err)
 	assert.Equal(t, http.StatusPreconditionFailed, stale.status, stale.body)
 
-	current := storageRequestStatus(http.MethodPut, target, "srv-ifmatch", "", []byte(`{"v":2}`), "1")
+	current := storageRequestStatus(http.MethodPut, target, "srv-ifmatch", "", []byte(`{"v":2}`), strconv.FormatInt(savedVersion(t, first), 10))
 	require.NoError(t, current.err)
 	require.Equal(t, http.StatusOK, current.status, current.body)
 	var obj struct {
 		Version int64 `json:"version"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(current.body), &obj))
-	assert.Equal(t, int64(2), obj.Version)
+	assert.Greater(t, obj.Version, savedVersion(t, first))
 }
 
 func TestServerTier_storage_rejections(t *testing.T) {

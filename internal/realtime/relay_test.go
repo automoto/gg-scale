@@ -72,7 +72,32 @@ func twoHosts(t *testing.T) (*realtime.Hub, *realtime.Hub, *fakeRelay) {
 	return a, b, relay
 }
 
-func TestHubPush_should_deliver_locally_without_relay(t *testing.T) {
+// A server can still hold the old connection of a player who is now connected
+// to another server.
+func TestHubPush_should_reach_the_new_socket_on_another_host_when_the_old_socket_is_still_registered(t *testing.T) {
+	a, b, _ := twoHosts(t)
+	defer a.Register(1, 42, &fakeWriter{})()
+	w := &fakeWriter{}
+	defer b.Register(1, 42, w)()
+
+	err := a.Push(context.Background(), 1, 42, realtime.Message{Type: "game_invite"})
+
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool { return len(w.Writes()) == 1 }, time.Second, time.Millisecond)
+}
+
+func TestHubPush_should_deliver_a_message_to_a_local_socket_that_is_too_large_to_relay(t *testing.T) {
+	a, _, _ := twoHosts(t)
+	w := &fakeWriter{}
+	defer a.Register(1, 42, w)()
+
+	err := a.Push(context.Background(), 1, 42, realtime.Message{Type: "presence", Payload: json.RawMessage(`"` + strings.Repeat("x", 8000) + `"`)})
+
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool { return len(w.Writes()) == 1 }, time.Second, time.Millisecond)
+}
+
+func TestHubPush_should_deliver_once_to_a_local_socket(t *testing.T) {
 	a, _, relay := twoHosts(t)
 	w := &fakeWriter{}
 	defer a.Register(1, 42, w)()
@@ -80,7 +105,9 @@ func TestHubPush_should_deliver_locally_without_relay(t *testing.T) {
 	err := a.Push(context.Background(), 1, 42, realtime.Message{Type: "presence"})
 
 	require.NoError(t, err)
-	assert.Equal(t, 0, relay.count())
+	require.Eventually(t, func() bool { return len(w.Writes()) == 1 }, time.Second, time.Millisecond)
+	assert.Equal(t, 1, relay.count())
+	assert.Never(t, func() bool { return len(w.Writes()) > 1 }, 50*time.Millisecond, time.Millisecond)
 }
 
 func TestHubPush_should_reach_player_on_other_host(t *testing.T) {
@@ -214,7 +241,8 @@ func TestHubPushMany_should_send_once_per_player(t *testing.T) {
 	err := h.PushMany(context.Background(), 1, []int64{42, 42}, realtime.Message{Type: "presence"})
 
 	require.NoError(t, err)
-	assert.Len(t, w.Writes(), 1)
+	require.Eventually(t, func() bool { return len(w.Writes()) == 1 }, time.Second, time.Millisecond)
+	assert.Never(t, func() bool { return len(w.Writes()) > 1 }, 50*time.Millisecond, time.Millisecond)
 }
 
 func TestHub_Broadcast_should_reach_every_local_socket_without_a_relay(t *testing.T) {

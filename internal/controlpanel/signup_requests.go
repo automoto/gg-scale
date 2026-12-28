@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/sso"
@@ -38,6 +39,8 @@ const (
 	tenantNameMax          = 60
 	projectDescriptionMax  = 2000
 	studioNameMax          = 120
+
+	signupReopenTimeout = 10 * time.Second
 )
 
 var errSignupNameTaken = errors.New("control panel: tenant name is taken")
@@ -445,8 +448,31 @@ func (h *Handler) approveTenantSignupHandler(w http.ResponseWriter, r *http.Requ
 		h.redirectSignupAdmin(w, r, flashRequestHandled)
 		return
 	}
-	h.sendSignupApprovalEmail(r.Context(), reqEmail, finalName, code, expires)
+	if err := h.sendSignupApprovalEmail(r.Context(), reqEmail, finalName, code, expires); err != nil {
+		slog.ErrorContext(r.Context(), "tenant signup approval mail", "err", err)
+		if err := h.reopenSignupRequest(r.Context(), session.User.ID, id, codeHash); err != nil {
+			webutil.InternalError(w, "tenant signup: reopen", err)
+			return
+		}
+		h.redirectSignupAdmin(w, r, flashSignupMailFailed)
+		return
+	}
 	h.redirectSignupAdmin(w, r, flashSignupApproved)
+}
+
+// reopenSignupRequest undoes an approval whose mail was not sent. It also
+// works when the admin closed the page.
+func (h *Handler) reopenSignupRequest(ctx context.Context, actorID, id int64, codeHash []byte) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(db.WithoutTxCheck(ctx)), signupReopenTimeout)
+	defer cancel()
+	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		n, err := sqlcgen.New(tx).ReopenTenantSignupRequest(ctx, sqlcgen.ReopenTenantSignupRequestParams{ID: id, CodeHash: codeHash})
+		if err != nil || n == 0 {
+			return err
+		}
+		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.tenant_signup.reopen",
+			strconv.FormatInt(id, 10), map[string]any{"reason": "the approval mail was not sent"})
+	})
 }
 
 func (h *Handler) denyTenantSignupHandler(w http.ResponseWriter, r *http.Request) {
@@ -574,9 +600,7 @@ type signupAcceptInput struct {
 }
 
 type signupAcceptResult struct {
-	UserID     int64
-	Email      string
-	IsNewUser  bool
+	acceptInviteResult
 	TenantName string
 }
 
@@ -604,13 +628,13 @@ func (h *Handler) acceptTenantSignup(ctx context.Context, in signupAcceptInput) 
 		}
 		name := signupTenantName(req.RequestedTenantName, req.FinalTenantName)
 
-		userID, email, isNew, uerr := h.resolveSignupUser(ctx, tx, req.Email, in)
+		user, uerr := h.resolveSignupUser(ctx, tx, req.Email, in)
 		if uerr != nil {
 			return uerr
 		}
 
 		tenantID, cerr := q.ControlPanelCreateTenantBare(ctx, sqlcgen.ControlPanelCreateTenantBareParams{
-			ActorUserID: userID,
+			ActorUserID: user.UserID,
 			TenantName:  name,
 		})
 		if cerr != nil {
@@ -628,7 +652,7 @@ func (h *Handler) acceptTenantSignup(ctx context.Context, in signupAcceptInput) 
 			}
 		}
 		if h.rbac != nil {
-			if err := h.rbac.SetControlPanelMembershipRoleTx(ctx, tx, userID, tenantID, roleOwner); err != nil {
+			if err := h.rbac.SetControlPanelMembershipRoleTx(ctx, tx, user.UserID, tenantID, roleOwner); err != nil {
 				return fmt.Errorf("rbac signup owner: %w", err)
 			}
 		}
@@ -643,7 +667,7 @@ func (h *Handler) acceptTenantSignup(ctx context.Context, in signupAcceptInput) 
 		if n == 0 {
 			return errInviteExpired
 		}
-		out = signupAcceptResult{UserID: userID, Email: email, IsNewUser: isNew, TenantName: name}
+		out = signupAcceptResult{acceptInviteResult: user, TenantName: name}
 		return nil
 	})
 	if err != nil {
@@ -657,10 +681,10 @@ func (h *Handler) acceptTenantSignup(ctx context.Context, in signupAcceptInput) 
 // creating a verified account for a new email (enforcing the password floor),
 // or verifying the CURRENT password for an existing one so mere possession of
 // the magic link can't hijack the account.
-func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string, in signupAcceptInput) (int64, string, bool, error) {
+func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string, in signupAcceptInput) (acceptInviteResult, error) {
 	if in.Identity != nil {
 		user, err := h.resolveSSOAcceptUser(ctx, tx, email, false, *in.Identity)
-		return user.ID, user.Email, user.IsNew, err
+		return acceptInviteResult{UserID: user.ID, Email: user.Email, IsNewUser: user.IsNew, SessionEpoch: user.SessionEpoch}, err
 	}
 	q := sqlcgen.New(tx)
 	password := in.Password
@@ -668,11 +692,11 @@ func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string
 	switch {
 	case errors.Is(gerr, pgx.ErrNoRows):
 		if len(password) < minControlPanelPassLen {
-			return 0, "", false, errWeakPassword
+			return acceptInviteResult{}, errWeakPassword
 		}
 		pwHash, herr := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 		if herr != nil {
-			return 0, "", false, fmt.Errorf("signup bcrypt: %w", herr)
+			return acceptInviteResult{}, fmt.Errorf("signup bcrypt: %w", herr)
 		}
 		created, cerr := q.CreateVerifiedControlPanelUser(ctx, sqlcgen.CreateVerifiedControlPanelUserParams{
 			Email:           email,
@@ -680,18 +704,21 @@ func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string
 			IsPlatformAdmin: false,
 		})
 		if cerr != nil {
-			return 0, "", false, fmt.Errorf("signup create user: %w", cerr)
+			return acceptInviteResult{}, fmt.Errorf("signup create user: %w", cerr)
 		}
-		return created.ID, created.Email, true, nil
+		return acceptInviteResult{UserID: created.ID, Email: created.Email, IsNewUser: true}, nil
 	case gerr != nil:
-		return 0, "", false, gerr
+		return acceptInviteResult{}, gerr
 	case user.DisabledAt.Valid:
-		return 0, "", false, errInviteForDisabledAccount
+		return acceptInviteResult{}, errInviteForDisabledAccount
 	}
 	if !webutil.PasswordMatches(user.PasswordHash, dummyControlPanelBcryptHash, password) {
-		return 0, "", false, errInvalidCredentials
+		return acceptInviteResult{}, errInvalidCredentials
 	}
-	return user.ID, user.Email, false, nil
+	if user, gerr = lockCheckedUser(ctx, q, user); gerr != nil {
+		return acceptInviteResult{}, gerr
+	}
+	return acceptInviteResult{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch}, nil
 }
 
 func (h *Handler) tenantSignupAcceptPage(w http.ResponseWriter, r *http.Request) {
@@ -765,7 +792,7 @@ func (h *Handler) tenantSignupAcceptHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	// Auto-login through the shared 2FA gate, then land on their (empty) tenant.
-	h.finishLogin(w, r, controlPanelUser{ID: res.UserID, Email: res.Email})
+	h.finishLogin(w, r, controlPanelUser{ID: res.UserID, Email: res.Email, SessionEpoch: res.SessionEpoch})
 }
 
 // The expiry sweep deletes an expired approval, so an old link can reach either
@@ -804,23 +831,20 @@ func (h *Handler) signupAcceptURL(code string) string {
 	return base + "/v1/control-panel/request-access/accept?code=" + url.QueryEscape(code)
 }
 
-func (h *Handler) sendSignupApprovalEmail(ctx context.Context, email, tenantName, code string, expires time.Time) {
+func (h *Handler) sendSignupApprovalEmail(ctx context.Context, email, tenantName, code string, expires time.Time) error {
 	if h.mailer == nil || h.cfg.MailFrom == "" {
-		slog.WarnContext(ctx, "tenant signup approval: no mailer configured", "email", email)
-		return
+		return errors.New("control panel: no mailer configured")
 	}
 	body := strings.TrimSpace(fmt.Sprintf(
 		"Your GG Scale Account Tenant request for %q was approved.\n\nClick to set up your account and create the Account Tenant (expires %s):\n%s",
 		tenantName, expires.UTC().Format("2006-01-02 15:04 UTC"), h.signupAcceptURL(code),
 	))
-	if err := h.mailer.Send(ctx, mailer.Message{
+	return h.mailer.Send(ctx, mailer.Message{
 		From:    h.cfg.MailFrom,
 		To:      []string{email},
 		Subject: "Your GG Scale Account Tenant request was approved",
 		Body:    body,
-	}); err != nil {
-		slog.ErrorContext(ctx, "tenant signup approval mailer", "err", err)
-	}
+	})
 }
 
 func (h *Handler) sendSignupDenialEmail(ctx context.Context, email, reason string) {

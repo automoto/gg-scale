@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -230,7 +231,8 @@ func authLinkSteam(d Deps) func(context.Context, *linkSteamInput) (*struct{}, er
 			if rows == 0 {
 				return errIdentityChanged
 			}
-			return auditlog.Write(ctx, tx, me, "auth.link_steam", target, nil)
+			// Not the Steam ID: this row stays after a deletion of the player.
+			return auditlog.Write(ctx, tx, me, "auth.link_steam", strconv.FormatInt(me, 10), nil)
 		})
 		switch {
 		case errors.Is(err, errIdentityChanged):

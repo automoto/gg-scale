@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/realtime"
@@ -93,16 +94,22 @@ func realtimeHandler(d Deps) http.HandlerFunc {
 	}
 }
 
+// passwordResetInsertTimeout limits the insert of a forgot-password job.
+const passwordResetInsertTimeout = 5 * time.Second
+
 // passwordResetEnqueuer binds the shared durable-job insert hook to one auth
 // surface. Returns nil when no job queue is wired, which tells the web
 // handler to fall back to in-process delivery. The job is unique by its
 // args, and the account lookup ignores letter case, so the address goes in
-// one form.
+// one form. The insert does not end with the request: a client that hangs up
+// must not lose the job.
 func passwordResetEnqueuer(d Deps, surface string) func(context.Context, string) error {
 	if d.EnqueuePasswordReset == nil {
 		return nil
 	}
 	return func(ctx context.Context, email string) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), passwordResetInsertTimeout)
+		defer cancel()
 		return d.EnqueuePasswordReset(ctx, surface, strings.ToLower(strings.TrimSpace(email)))
 	}
 }

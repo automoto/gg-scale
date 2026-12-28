@@ -175,14 +175,10 @@ func friendRemoteAddrGet(d Deps) func(context.Context, *friendRemoteAddrInput) (
 		var targetAcc pgtype.UUID
 		qerr := d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
-			acc, err := q.GetPlayerLinkedAccountID(ctx, targetPlayer)
-			if err != nil {
+			var err error
+			if targetAcc, err = targetAccount(ctx, tx, targetPlayer); err != nil {
 				return err
 			}
-			if !acc.Valid {
-				return errTargetNoAccount
-			}
-			targetAcc = acc
 
 			// Must be accepted friends AND not blocked in either direction.
 			blocked, err := rowFound(q.IsBlockedBetweenAccounts(ctx, sqlcgen.IsBlockedBetweenAccountsParams{A: me, B: targetAcc}))
@@ -198,6 +194,17 @@ func friendRemoteAddrGet(d Deps) func(context.Context, *friendRemoteAddrInput) (
 			}
 			if !friends {
 				return errNotFriends
+			}
+			// A disabled player, also one who asked for deletion, shares nothing.
+			projectID, _ := playerauth.ProjectIDFromContext(ctx)
+			active, err := q.ResolvePlayersForAccountsInProject(ctx, sqlcgen.ResolvePlayersForAccountsInProjectParams{
+				ProjectID: projectID, AccountIds: []pgtype.UUID{targetAcc},
+			})
+			if err != nil {
+				return err
+			}
+			if len(active) == 0 {
+				return errTargetNoAccount
 			}
 			return nil
 		})
@@ -243,7 +250,11 @@ func serverRemoteAddrGet(d Deps) func(context.Context, *serverRemoteAddrInput) (
 		}
 		var acc pgtype.UUID
 		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			a, e := sqlcgen.New(tx).GetPlayerAccountForProjectRead(ctx, sqlcgen.GetPlayerAccountForProjectReadParams{
+			q := sqlcgen.New(tx)
+			if e := requireServerTierPlayer(ctx, q, in.PlayerID, projectID); e != nil {
+				return e
+			}
+			a, e := q.GetPlayerAccountForProjectRead(ctx, sqlcgen.GetPlayerAccountForProjectReadParams{
 				ID: in.PlayerID, ProjectID: projectID,
 			})
 			if e != nil {
@@ -257,6 +268,9 @@ func serverRemoteAddrGet(d Deps) func(context.Context, *serverRemoteAddrInput) (
 		})
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errTargetNoAccount) {
 			return nil, huma.Error404NotFound("not found")
+		}
+		if refused := serverTierPlayerError(err); refused != nil {
+			return nil, refused
 		}
 		if err != nil {
 			return nil, serverError(ctx, "server remote-addr", err)

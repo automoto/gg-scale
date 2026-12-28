@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -34,8 +35,8 @@ const (
 	accountSSOPurpose    = "player-sso"
 	// accountSSOAuditActor is the service actor on platform audit rows:
 	// the actor is a player account, which the user column cannot hold.
-	accountSSOAuditActor  = "player_sso"
-	ssoDisplayNameMaxChar = 64
+	accountSSOAuditActor = "player_sso"
+	displayNameMaxChar   = 64
 
 	msgSSOBadState   = "That sign-in attempt expired or is not valid. Try again."
 	msgSSOEmailTaken = "An account with this email exists. Sign in with your password, then link the provider from your account page."
@@ -118,7 +119,7 @@ func redirectAccountHome(w http.ResponseWriter, r *http.Request, code flashCode)
 // alone must not add a sign-in method that outlives the session.
 func (h *Handler) confirmAccountIdentity(ctx context.Context, sess accountSession, form url.Values) error {
 	if sess.HasPassword {
-		ok, err := h.checkAccountCurrentPassword(ctx, sess.Email, form.Get("current_password"))
+		_, ok, err := h.comparedAccountPassword(ctx, sess.Email, form.Get("current_password"))
 		if err != nil {
 			return err
 		}
@@ -192,7 +193,13 @@ func (h *Handler) accountSSOLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.startAccountSSO(w, r, provider, sso.ModeLink, sess.AccountID.String())
+	h.startAccountSSO(w, r, provider, sso.ModeLink, linkActor(sess))
+}
+
+// linkActor names the account and the session that passed the identity check. A
+// reset ends the session, so a link from before it cannot be completed.
+func linkActor(sess accountSession) string {
+	return sess.AccountID.String() + ":" + strconv.FormatInt(sess.SessionID, 10)
 }
 
 func (h *Handler) accountSSOCallback(w http.ResponseWriter, r *http.Request) {
@@ -295,7 +302,7 @@ func (h *Handler) ssoSignUp(w http.ResponseWriter, r *http.Request, id sso.Ident
 		}
 		accountID, qerr = q.CreateVerifiedPlayerAccount(r.Context(), sqlcgen.CreateVerifiedPlayerAccountParams{
 			Email:       email,
-			DisplayName: ssoDisplayName(id.Name),
+			DisplayName: validDisplayName(id.Name),
 		})
 		if qerr != nil {
 			return qerr
@@ -327,11 +334,11 @@ func (h *Handler) ssoSignUp(w http.ResponseWriter, r *http.Request, id sso.Ident
 	h.finishAccountLogin(w, r, accountID, email, 0)
 }
 
-// ssoDisplayName seeds the display name from the provider profile. A name
-// that does not fit the display-name rules is dropped, not repaired.
-func ssoDisplayName(name string) *string {
+// validDisplayName returns the trimmed name, or nil when it is empty or does not
+// fit the display-name rules. A name of a provider that does not fit is dropped.
+func validDisplayName(name string) *string {
 	name = strings.TrimSpace(name)
-	if name == "" || utf8.RuneCountInString(name) > ssoDisplayNameMaxChar {
+	if name == "" || utf8.RuneCountInString(name) > displayNameMaxChar {
 		return nil
 	}
 	for _, r := range name {
@@ -354,11 +361,12 @@ const (
 
 func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pending, id sso.Identity) {
 	sess, ok := h.accountSessionFromRequest(r)
-	if !ok || sess.AccountID.String() != pending.Actor {
+	if !ok || linkActor(sess) != pending.Actor {
 		h.renderAccountLogin(w, r, http.StatusForbidden, "", "Sign in, then start the link again.")
 		return
 	}
-	outcome, err := h.linkAccountConnection(r.Context(), toPgUUID(sess.AccountID), id)
+	// This GET writes, so it checks the session again with the write.
+	outcome, err := h.linkAccountConnection(withLiveAccountSession(r), toPgUUID(sess.AccountID), id)
 	switch {
 	case webutil.IsUniqueViolation(err):
 		redirectAccountHome(w, r, flashSSORetry)
@@ -447,6 +455,20 @@ func (h *Handler) accountSSOUnlink(w http.ResponseWriter, r *http.Request) {
 		}
 		if !hasPassword && remaining == 0 {
 			return errSSOLastMethod
+		}
+		// The sessions do not record how they were made, so all the others end.
+		epoch, qerr := q.EndPlayerAccountSignIns(r.Context(), accountID)
+		if qerr != nil {
+			return qerr
+		}
+		if qerr := h.keepAccountSession(r.Context(), q, r, accountID, epoch); qerr != nil {
+			return qerr
+		}
+		if qerr := h.revokeOtherAccountSessions(r.Context(), q, r, accountID); qerr != nil {
+			return qerr
+		}
+		if qerr := q.DeletePlayerAccountTrustedDevicesForAccount(r.Context(), accountID); qerr != nil {
+			return qerr
 		}
 		return auditlog.WritePlatformService(r.Context(), tx, accountSSOAuditActor, "sso.unlink",
 			sess.AccountID.String(), map[string]any{"provider": provider})

@@ -213,7 +213,7 @@ func TestSignupDecisionEmails_use_account_tenant_name(t *testing.T) {
 		mailer: recorder,
 	}
 
-	h.sendSignupApprovalEmail(context.Background(), "dev@example.com", "Abyssal Depths", "code", time.Unix(0, 0))
+	assert.NoError(t, h.sendSignupApprovalEmail(context.Background(), "dev@example.com", "Abyssal Depths", "code", time.Unix(0, 0)))
 	h.sendSignupDenialEmail(context.Background(), "dev@example.com", "")
 
 	assert.Len(t, recorder.Sent, 2)

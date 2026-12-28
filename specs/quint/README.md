@@ -16,10 +16,11 @@ is a small model to start from.
 | --- | --- | --- |
 | `connection_cap.qnt` | `internal/ratelimit/leased_connection_cap.go`, `postgres_connection_cap.go` | Two processes share a CCU ceiling through leased grants in Postgres. |
 | `player_sessions.qnt` | `internal/httpapi/auth.go`, `auth_account.go`, `auth_password_reset.go`, `internal/db/queries/auth.sql` | Login, refresh-token rotation, logout and the paths that revoke every session, as interleaved READ COMMITTED transactions. |
-| `matchmaker.qnt` | `internal/matchmaker/worker.go`, `pgqueue.go`, `internal/db/queries/matchmaker.sql`, `internal/jobs/matchmaker_gc.go`, `matchmaker_resolutions.go` | Two workers claim tickets, start a server and commit a match, with cancel, the claim sweeper, crashes and the two cleanup jobs. |
+| `matchmaker.qnt` | `internal/matchmaker/worker.go`, `pgqueue.go`, `internal/db/queries/matchmaker.sql`, `internal/jobs/matchmaker_gc.go`, `matchmaker_resolutions.go` | Two workers claim tickets, start a server and commit a match, with cancel, a ban, the claim sweeper, crashes and the two cleanup jobs. |
 | `credential_budget.qnt` | `internal/tenant/middleware.go`, `cache.go`, `internal/ratelimit/badkey.go`, `internal/httpapi/realtime_ticket.go` | The budget of one source address for API keys and realtime tickets that do not exist, with requests at the same time. |
 | `two_factor_lock.qnt` | `internal/twofactor/verify.go`, `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | The count of wrong two-factor codes and the lock after it, with requests at the same time, the end of a lock, and a code that was used before. |
 | `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
+| `sign_in_epoch.qnt` | `internal/controlpanel/login.go`, `auth.go`, `twofactor.go`, `password_reset.go`, `account.go`, `users_admin.go`, `internal/players/account.go`, `twofactor.go`, `account_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `control_panel_totp.sql`, `player_accounts.sql`, `player_totp.sql` | A sign-in to the control panel or the player website while a password reset, a password change, a disable or the start of two-factor sign-in runs. |
 | `email_code_attempts.qnt` | `internal/controlpanel/verify.go`, `internal/players/account.go`, `internal/httpapi/auth.go`, `auth_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `player_accounts.sql`, `email_challenges.sql`, `auth.sql` | The attempt counters of one email code (control panel, player website, game API, password reset), with requests at the same time, the end of a lock and a request for a new code. |
 | `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `auth_password_reset.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
 
@@ -51,7 +52,7 @@ To see a counterexample:
 
 ```sh
 npx @informalsystems/quint@0.35.0 verify connection_cap.qnt \
-  --main=connection_cap_current --invariant=leaseCoversLocalGrant \
+  --main=connection_cap_before --invariant=leaseCoversLocalGrant \
   --backend=tlc --verbosity=3
 ```
 
@@ -67,52 +68,40 @@ for the open email takeover paths. A fixed finding keeps its number and says
 how it was fixed. Its test runs, and a module with the constant of the fix
 off keeps the code before the fix.
 
-### 1. A lost `Sync` response leaves the local allocation above the store row
+### 1. Fixed: a lost `Sync` response left the local allocation above the store row
 
-`LeasedConnectionCap` keeps `grant.allocated` when `store.Sync` returns an
-error. If the transaction committed and only the response was lost (the 500 ms
-operation timeout, or a dropped connection after `COMMIT`), the store row now
-has a smaller allocation than the process. The store gives the difference to
-other processes, and the first process continues to admit from its old
-allocation. A later `Renew` extends the stale local grant, because `Renew`
-does not compare allocations.
+`LeasedConnectionCap` kept `grant.allocated` when `store.Sync` returned an
+error. If the transaction committed and only the response was lost (the
+operation timeout, or a dropped connection after `COMMIT`), the store row had a
+smaller allocation than the process. The store gave the difference to other
+processes, and the first process continued to admit from its old allocation.
+TLC found two paths: the `Sync` in `Release` (8 steps), and the `Sync` in
+`Acquire` after the local grant expired, then a good renewal (12 steps).
 
-TLC finds two paths:
+Effect: the region admitted more than the ceiling, by about one grant block for
+each process and tenant.
 
-- `reclaim` in `Release` (8 steps).
-- `Sync` in `Acquire` after the local grant expired, then a good renewal
-  (12 steps). The first version of the proposed fix covered only `reclaim`,
-  and TLC found this second path in the fixed model.
-
-Effect: the region admits more than the ceiling, by about one grant block for
-each process and tenant. It does not correct itself until the process uses
-all of the stale headroom.
+Fix (`SYNC_ERROR_DROPS_HEADROOM`): when `Sync` returns an error, `sync` sets
+`grant.allocated` to the used count. The store never allocates less than that,
+so this is safe for each outcome. `connection_cap_before` is the code before
+the fix.
 
 Test: `TestLeasedConnectionCap_region_stays_under_the_ceiling_when_a_sync_response_is_lost`
-admits 233 and 226 connections against a ceiling of 200.
+runs. Before the fix it admitted 233 and 226 connections against a ceiling of
+200.
 
-Proposed fix (`SYNC_ERROR_DROPS_HEADROOM`): when `Sync` returns an error, set
-`grant.allocated = grant.used`. The store never allocates less than `used`,
-so this is safe for each outcome. The cost is one more `Sync` on the next
-admission.
+### 2. Fixed: `Renew` did not restore a grant that expired in the store
 
-### 2. `Renew` does not restore a grant that expired in the store
+`Renew` updates only a row that is still live. When the store was away for
+longer than the lease (45 s), the row expired, `Renew` returned no row for it,
+and `renewAll` did nothing. The next `Sync` of another process deleted the row.
+From then on the store did not count the connections of the first process.
 
-`postgresGrantStore.Renew` updates only rows with `expires_at > now`. If a
-process could not reach the store for longer than the lease (45 s), its row
-is expired, `Renew` returns no row for it, and `renewAll` does nothing. The
-next `Sync` of another process deletes the row. From then on the store does
-not count the connections of the first process, and other processes can admit
-up to the full ceiling again. The row comes back only when the first process
-runs `Acquire` for that tenant.
+Fix (`RENEW_RESYNCS`): for each tenant that `Renew` did not return, `renewAll`
+runs a full `Sync` (`restoreGrant`).
 
 Test: `TestLeasedConnectionCap_renewal_restores_a_grant_that_expired_in_the_store`
-admits 300 connections against a ceiling of 200.
-
-Proposed fix (`RENEW_RESYNCS`): in `renewAll`, for each tenant that `Renew`
-did not return, call `Sync` with `Requested: 0` and take its result. The
-`partial` label of `ggscale_connection_cap_grant_sync_total` already counts
-this case.
+runs. Before the fix it admitted 300 connections against a ceiling of 200.
 
 ### 3. Fixed: logout with a rotated refresh token left the successor token live
 
@@ -626,6 +615,29 @@ and finds no violation of these properties in the current code:
   While two-factor sign-in is on, the owner can sign in. The owner can turn
   it on and off (findings 6 and 7).
 
+### 21. Fixed: a sign-in that was open during a password reset got a session
+
+The control panel had no epoch for a user. A sign-in compared the old
+password, a reset committed and revoked all sessions, and then the sign-in
+inserted its session. That session worked. A password change, a disable and
+the start of two-factor sign-in had the same gap. On both surfaces the cookie
+between the password and the two-factor code said nothing about the password,
+so the challenge gave a session after a reset, and the insert of a trusted
+device could come after the delete of all devices. A confirm of two-factor
+setup that compared the old password could commit after the reset, and the
+owner then needed a code of a secret that another person has.
+
+Fix: migration 0071 adds `control_panel_users.session_epoch`. A sign-in reads
+the epoch with its proof, the pending cookie carries it, and the inserts
+compare it with a `FOR SHARE` lock on the row of the user. A reset, a change,
+a disable and a confirm raise it before they revoke. The confirm also
+compares the password hash again. The modules `sign_in_epoch_no_*` keep the
+code before each part of the fix. `sign_in_epoch_revoke_first` shows that the
+raise must come before the revoke.
+
+Tests: `session_revoke_races_integration_test.go` in
+`tests/integration/controlpanel` and `tests/integration/players`.
+
 ## Limits
 
 - A model is written by hand. A pass says that the model is correct for its
@@ -642,6 +654,7 @@ and finds no violation of these properties in the current code:
   the second address and reads its ban, and the Ban and Lift buttons of the
   player page act on both accounts. The model does not check that case;
   integration tests do:
+  `TestAccountLink_a_ban_that_arrives_during_an_email_change_should_stop_the_player`,
   `TestAccountLink_a_linked_player_should_get_403_when_it_proves_the_address_of_a_banned_account`,
   `TestAccountLink_a_ban_of_a_player_with_two_accounts_should_stop_the_player_of_the_second_account`,
   `TestAccountLink_a_lift_for_a_player_with_two_accounts_should_lift_the_ban_of_the_second_account`.

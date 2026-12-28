@@ -172,3 +172,26 @@ func (q *Queries) LockPlayerAccount(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, lockPlayerAccount, id)
 	return err
 }
+
+const lockPlayerAccountByEmail = `-- name: LockPlayerAccountByEmail :exec
+SELECT id FROM player_accounts WHERE email = $1 FOR NO KEY UPDATE
+`
+
+// The same lock for the account of an address, when there is one. A request
+// that writes the account and the player takes the account first, as a ban
+// does.
+func (q *Queries) LockPlayerAccountByEmail(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, lockPlayerAccountByEmail, email)
+	return err
+}
+
+const lockPlayerForBan = `-- name: LockPlayerForBan :exec
+SELECT id FROM project_players WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// The player row, after the accounts of the player: the order of an email
+// change. With this lock the player keeps its link and its address.
+func (q *Queries) LockPlayerForBan(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, lockPlayerForBan, id)
+	return err
+}

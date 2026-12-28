@@ -79,6 +79,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 	view.CSRFToken = h.csrf(r)
 
 	var accountID pgtype.UUID
+	var epoch int32
 	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		// Re-validate the invite inside the tx (SECURITY DEFINER lookup).
@@ -130,6 +131,11 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		if err := q.LockPlayerAccount(r.Context(), accountID); err != nil {
 			return err
 		}
+		account, err := q.GetPlayerAccountByID(r.Context(), accountID)
+		if err != nil {
+			return err
+		}
+		epoch = account.SessionEpoch
 		if _, berr := q.IsAccountBannedInTenant(r.Context(), sqlcgen.IsAccountBannedInTenantParams{
 			TenantID: row.TenantID, PlayerAccountID: accountID,
 		}); berr == nil {
@@ -283,18 +289,6 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Sign the invitee into their global account through the shared 2FA gate
 	// so an enrolled account is still challenged for its second factor.
-	var epoch int32
-	if lerr := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-		acc, qerr := sqlcgen.New(tx).GetPlayerAccountByID(r.Context(), accountID)
-		if qerr != nil {
-			return qerr
-		}
-		epoch = acc.SessionEpoch
-		return nil
-	}); lerr != nil {
-		webutil.InternalError(w, "player invite: reload", lerr)
-		return
-	}
 	h.finishAccountLogin(w, r, accountID, view.Email, epoch)
 }
 

@@ -213,3 +213,20 @@ func linkPlayerAccountReturningID(t *testing.T, c *cluster, playerID int64) stri
 	require.NoError(t, err)
 	return accID
 }
+
+func TestServerRemoteAddr_should_share_nothing_of_a_disabled_player(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 2, "secret-k")
+	srv := newServerForCluster(t, c)
+	_, id := anonymousLoginWithID(t, srv.URL, "secret-k")
+	linkPlayerAccount(t, c, id)
+	read := func() int {
+		resp, _ := authedReq(t, http.MethodGet, fmt.Sprintf("%s/v1/server/players/%d/remote-addrs", srv.URL, id), "secret-k", "", nil)
+		return resp.StatusCode
+	}
+	before := read()
+	_, err := c.bootstrapPool.Exec(t.Context(), `UPDATE project_players SET disabled_at = now() WHERE id = $1`, id)
+	require.NoError(t, err)
+
+	assert.Equal(t, []int{http.StatusOK, http.StatusForbidden}, []int{before, read()})
+}

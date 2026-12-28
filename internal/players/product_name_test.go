@@ -17,7 +17,7 @@ func TestPlayerTwoFactorIssuer_should_use_the_product_name(t *testing.T) {
 func TestAccountMail_should_use_the_product_name(t *testing.T) {
 	rec := &mailer.Recorder{}
 	h := &Handler{mailer: rec, mailFrom: "a@example.com"}
-	require.NoError(t, h.sendAccountVerifyEmail(context.Background(), "p@example.com", "00012345"))
+	require.NoError(t, h.sendAccountVerifyEmail(context.Background(), "p@example.com", verifyBodyTmpl, "00012345"))
 	require.NoError(t, h.sendAccountExistsEmail(context.Background(), "p@example.com"))
 	require.Len(t, rec.Sent, 2)
 

@@ -68,7 +68,7 @@ func limitStorageBody(api huma.API, d Deps) func(huma.Context, func(huma.Context
 type storageObjectResponse struct {
 	Key       string          `json:"key" example:"save-slot-1"`
 	Value     json.RawMessage `json:"value" example:"{\"level\":3,\"hp\":100}"`
-	Version   int64           `json:"version" example:"7"`
+	Version   int64           `json:"version" example:"7" doc:"Changes on each write. Send it back in If-Match. Do not calculate with it: a new save does not start at 1."`
 	UpdatedAt string          `json:"updated_at" example:"2026-01-02T15:04:05Z"`
 }
 
@@ -78,7 +78,7 @@ type storageObjectOutput struct {
 
 type storageObjectListItemResponse struct {
 	Key       string `json:"key" example:"save-slot-1"`
-	Version   int64  `json:"version" example:"7"`
+	Version   int64  `json:"version" example:"7" doc:"Changes on each write. Send it back in If-Match. Do not calculate with it: a new save does not start at 1."`
 	UpdatedAt string `json:"updated_at" example:"2026-01-02T15:04:05Z"`
 	SizeBytes int64  `json:"size_bytes" example:"512"`
 }
@@ -334,7 +334,7 @@ func putStorageObject(ctx context.Context, d Deps, projectID, ownerID int64, in 
 		version   int64
 		updatedAt time.Time
 	)
-	err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
+	err := d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if lerr := q.LockStorageObjectForWrite(ctx, sqlcgen.LockStorageObjectForWriteParams{
 			ProjectID: projectID, OwnerUserID: ownerID, Key: in.Key,
@@ -460,7 +460,7 @@ func storageDelete(d Deps) func(context.Context, *storageKeyInput) (*struct{}, e
 			return nil, err
 		}
 
-		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		err := d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			if lerr := q.LockStorageObjectForWrite(ctx, sqlcgen.LockStorageObjectForWriteParams{
 				ProjectID: projectID, OwnerUserID: ownerID, Key: in.Key,

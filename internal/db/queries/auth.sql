@@ -130,16 +130,6 @@ WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND s.player_id = bumped.id
   AND s.revoked_at IS NULL;
 
--- name: ListPlayerSessionEpochs :many
--- Batched lifecycle sweep for live WebSockets: one query per tenant with
--- open sockets per sweep interval (O(tenants), not O(sockets)). A player
--- missing from the result (deleted) reads as revoked.
-SELECT id, session_epoch
-FROM project_players
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = ANY(sqlc.arg(ids)::bigint[])
-  AND deleted_at IS NULL;
-
 -- name: LinkPlayerProvenEmail :execrows
 -- POST /v1/auth/verify with the session of a player that has no password:
 -- the proven email and this password become its sign-in. 0 rows means the
@@ -148,7 +138,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- the caller's read took no lock. An unverified email counts as no email.
 -- external_id is the identity that the caller checked (and, for Steam or a
 -- custom token, saw proven again): a Steam link after that check stops the
--- write.
+-- write. session_epoch is the one of the session: a ban or a disable after
+-- the session check stops the write too.
 UPDATE project_players
 SET email = sqlc.arg(email),
     email_verified_at = now(),
@@ -158,6 +149,7 @@ WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
   AND external_id = sqlc.arg(external_id)
+  AND session_epoch = sqlc.arg(session_epoch)::bigint
   AND (email IS NULL OR email_verified_at IS NULL)
   AND password_hash IS NULL
   AND player_account_id IS NULL;
@@ -165,7 +157,8 @@ WHERE id = sqlc.arg(id)
 -- name: ChangePlayerProvenEmail :execrows
 -- POST /v1/auth/verify with the session of a player that has a password: the
 -- proven email replaces the one it has. 0 rows: the password is not the one
--- the caller compared. A reset code was mailed to the old address, so it must
+-- the caller compared, or the session ended (session_epoch): a banned player
+-- must not leave the banned address during its last request. A reset code was mailed to the old address, so it must
 -- not count for the new one.
 UPDATE project_players
 SET email = sqlc.arg(email),
@@ -174,6 +167,7 @@ SET email = sqlc.arg(email),
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
+  AND session_epoch = sqlc.arg(session_epoch)::bigint
   AND password_hash = sqlc.arg(compared_hash)::bytea;
 
 -- name: ClearUnverifiedPlayerEmail :execrows
@@ -341,14 +335,16 @@ WHERE id = sqlc.arg(id)
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: UpdatePlayerPassword :execrows
 -- 0 rows: the password is not the one the caller compared (a reset committed
--- after it). The epoch bump ends every access token of the player, as a
--- password reset does.
+-- after it), or the session ended (session_epoch), for example by a disable.
+-- The epoch bump ends every access token of the player, as a password reset
+-- does.
 UPDATE project_players
 SET password_hash = sqlc.arg(password_hash),
     session_epoch = session_epoch + 1
 WHERE id = sqlc.arg(id)
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
+  AND session_epoch = sqlc.arg(session_epoch)::bigint
   AND password_hash = sqlc.arg(compared_hash)::bytea;
 
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.

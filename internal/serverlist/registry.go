@@ -3,7 +3,7 @@
 // processes POST a Heartbeat every ~5s; clients read the aggregated
 // list via GET /v1/fleets/{fleet}/servers.
 //
-// Entries are tenant-isolated and evicted after TTL. The registry is
+// Entries are isolated by tenant and project, and evicted after TTL. The registry is
 // safe for concurrent use.
 package serverlist
 
@@ -18,8 +18,8 @@ import (
 
 // Heartbeat is the payload a game-server POSTs to announce itself.
 // AgonesName is the unique key (the Agones GameServer CR name) used to
-// dedupe replays. TenantID is set from the auth context, not the body,
-// so a tenant can't spoof another tenant's fleet.
+// dedupe replays. TenantID and ProjectID are set from the auth context, not
+// the body, so a caller can't spoof the fleet of another tenant or project.
 type Heartbeat struct {
 	AgonesName     string
 	Fleet          string
@@ -32,6 +32,7 @@ type Heartbeat struct {
 	Level          string
 	Version        string
 	TenantID       int64
+	ProjectID      int64
 }
 
 // Server is the public projection returned by List. Mirrors the JSON
@@ -57,7 +58,7 @@ const defaultMaxEntriesPerTenant = 1000
 // ErrTenantLimitExceeded is returned when a new heartbeat would exceed a tenant's live entry cap.
 var ErrTenantLimitExceeded = errors.New("serverlist: tenant entry limit exceeded")
 
-// Registry tracks live game-servers keyed by (tenant, fleet, agones_name).
+// Registry tracks live game-servers keyed by (tenant, project, fleet, agones_name).
 type Registry struct {
 	ttl                 time.Duration
 	maxEntriesPerTenant int
@@ -91,16 +92,16 @@ func NewWithClock(ttl time.Duration, now func() time.Time) *Registry {
 	return r
 }
 
-func key(tenantID int64, fleet, agonesName string) string {
-	return strconv.FormatInt(tenantID, 10) + ":" + fleet + ":" + agonesName
+func key(tenantID, projectID int64, fleet, agonesName string) string {
+	return strconv.FormatInt(tenantID, 10) + ":" + strconv.FormatInt(projectID, 10) + ":" + fleet + ":" + agonesName
 }
 
-// Submit upserts a heartbeat. The TenantID on hb is the authority; pass
-// it from the request's authenticated tenant context, not from the body.
+// Submit upserts a heartbeat. The TenantID and ProjectID on hb are the
+// authority; pass them from the authenticated context, not from the body.
 func (r *Registry) Submit(hb Heartbeat) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	k := key(hb.TenantID, hb.Fleet, hb.AgonesName)
+	k := key(hb.TenantID, hb.ProjectID, hb.Fleet, hb.AgonesName)
 	if _, ok := r.items[k]; !ok && r.tenantEntryCountLocked(hb.TenantID) >= r.maxEntriesPerTenant {
 		return ErrTenantLimitExceeded
 	}
@@ -111,16 +112,16 @@ func (r *Registry) Submit(hb Heartbeat) error {
 	return nil
 }
 
-// List returns the live servers for (tenantID, fleet), sorted by Name +
+// List returns the live servers for (tenantID, projectID, fleet), sorted by Name +
 // Address (stable for clients rendering a list). Stale entries are
 // filtered out lazily on read.
-func (r *Registry) List(tenantID int64, fleet string) []Server {
+func (r *Registry) List(tenantID, projectID int64, fleet string) []Server {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	cutoff := r.now().Add(-r.ttl)
 	out := make([]Server, 0, 8)
 	for _, e := range r.items {
-		if e.hb.TenantID != tenantID || e.hb.Fleet != fleet {
+		if e.hb.TenantID != tenantID || e.hb.ProjectID != projectID || e.hb.Fleet != fleet {
 			continue
 		}
 		if e.lastSeen.Before(cutoff) {

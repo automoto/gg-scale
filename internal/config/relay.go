@@ -63,6 +63,20 @@ type RelayConfig struct {
 	MaxAllocationsPerTenant int   `env:"RELAY_MAX_ALLOCATIONS_PER_TENANT" envDefault:"2000"`
 	AllocationMaxBPS        int64 `env:"RELAY_ALLOCATION_MAX_BPS" envDefault:"2000000"`
 
+	// MaxPermissions caps the peer addresses that one allocation can have a
+	// permission for. The cap on its channels is four times that. 0 = unlimited.
+	MaxPermissions int `env:"RELAY_MAX_PERMISSIONS_PER_ALLOCATION" envDefault:"256"`
+
+	// StreamAuthTimeout is how long a TCP or TLS client has to send its first
+	// valid credential. StreamIdleTimeout ends a connection with no traffic from
+	// the client after that. StreamWriteTimeout ends a connection whose client
+	// does not read its answers. MaxStreamsPerIP caps the open connections of one
+	// client address on each of the two ports. 0 = unlimited.
+	StreamAuthTimeout  time.Duration `env:"RELAY_STREAM_AUTH_TIMEOUT" envDefault:"30s"`
+	StreamIdleTimeout  time.Duration `env:"RELAY_STREAM_IDLE_TIMEOUT" envDefault:"15m"`
+	StreamWriteTimeout time.Duration `env:"RELAY_STREAM_WRITE_TIMEOUT" envDefault:"30s"`
+	MaxStreamsPerIP    int           `env:"RELAY_MAX_STREAMS_PER_IP" envDefault:"256"`
+
 	// AllowPrivatePeers lets clients relay to loopback/RFC1918/link-local/ULA
 	// peers. Default false: the relay refuses to proxy into private space, so a
 	// valid credential can't become an SSRF hop to internal services. Enable
@@ -131,6 +145,15 @@ func (rc *RelayConfig) validate() error {
 	}
 	if rc.MaxSession < rc.CredTTL {
 		return fmt.Errorf("RELAY_MAX_SESSION %q: must be >= RELAY_CRED_TTL (%s)", rc.MaxSession, rc.CredTTL)
+	}
+	if rc.StreamAuthTimeout <= 0 {
+		return fmt.Errorf("RELAY_STREAM_AUTH_TIMEOUT %q: must be a positive duration", rc.StreamAuthTimeout)
+	}
+	if rc.StreamIdleTimeout <= 0 {
+		return fmt.Errorf("RELAY_STREAM_IDLE_TIMEOUT %q: must be a positive duration", rc.StreamIdleTimeout)
+	}
+	if rc.StreamWriteTimeout <= 0 {
+		return fmt.Errorf("RELAY_STREAM_WRITE_TIMEOUT %q: must be a positive duration", rc.StreamWriteTimeout)
 	}
 	if rc.TCPPort != 0 {
 		if err := checkPort("RELAY_TCP_PORT", rc.TCPPort); err != nil {

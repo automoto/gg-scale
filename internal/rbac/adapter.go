@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/casbin/casbin/v3/model"
 	"github.com/casbin/casbin/v3/persist"
@@ -12,6 +13,10 @@ import (
 
 	"github.com/automoto/gg-scale/internal/db"
 )
+
+// policyLoadTimeout stops a load that gets no answer. The loads run one at a
+// time, so without it a dead connection stops each later load.
+const policyLoadTimeout = 5 * time.Second
 
 type adapter struct {
 	pool *db.Pool
@@ -22,8 +27,10 @@ func newAdapter(pool *db.Pool) *adapter {
 }
 
 func (a *adapter) LoadPolicy(m model.Model) error {
-	return a.pool.BootstrapQ(context.Background(), func(tx pgx.Tx) error {
-		rows, err := tx.Query(context.Background(), `
+	ctx, cancel := context.WithTimeout(context.Background(), policyLoadTimeout)
+	defer cancel()
+	return a.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
 SELECT ptype, v0, v1, v2, v3, v4, v5
 FROM casbin_rule
 ORDER BY id`)

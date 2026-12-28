@@ -82,7 +82,7 @@ func TestHubRegisterReplacesPriorWriterAndClosesIt(t *testing.T) {
 	h.Register(1, 42, first)
 	h.Register(1, 42, second)
 
-	assert.True(t, first.closed.Load(), "old writer must be closed when replaced")
+	assert.Eventually(t, first.closed.Load, time.Second, time.Millisecond, "old writer must be closed when replaced")
 	require.NoError(t, h.Send(context.Background(), 1, 42, realtime.Message{Type: "x"}))
 	assert.Empty(t, first.Writes())
 	assert.Len(t, second.Writes(), 1)

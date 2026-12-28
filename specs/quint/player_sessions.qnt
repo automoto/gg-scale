@@ -170,21 +170,22 @@ module player_sessions {
     }
   }
 
-  // changePassword, playerCredentials: its own transaction.
+  // changePassword, playerCredentials: its own transaction. The epoch is the
+  // one of the access token, which the middleware checked just before.
   action changeRead(c: int): bool = all {
     txs.get(c).pc == "idle",
-    txs' = txs.set(c, { ...idle, pc: "changeRead", pwd: player.pwd }),
+    txs' = txs.set(c, { ...idle, pc: "changeRead", pwd: player.pwd, epoch: player.epoch }),
     player' = player, sessions' = sessions, locked' = locked, playerLocked' = playerLocked,
     tokens' = tokens, era' = era, loggedOut' = loggedOut,
   }
 
   // changePassword, UpdatePlayerPassword (compare-and-set on the hash that
-  // was compared), then RevokeActivePlayerSessions.
+  // was compared and on the epoch), then RevokeActivePlayerSessions.
   action changeStart(c: int): bool = {
     val t = txs.get(c)
     all {
       t.pc == "changeRead",
-      if (player.pwd == t.pwd)
+      if (player.pwd == t.pwd and player.epoch == t.epoch)
         startRevoke(c, player.pwd + 1, CHANGE_PASSWORD_BUMPS_EPOCH, 0)
       else all {
         not(playerLocked),

@@ -70,6 +70,8 @@ RETURNING id;
 -- Region is a bucket dimension only for fleet_allocation (the server must
 -- be placed in a concrete region); non-fleet modes mix regions inside one
 -- bucket and the worker applies the soft-region grouping rules in Go.
+-- HAVING leaves out the buckets that have too few players for any match, so
+-- players who wait alone in their own game_mode cost no claim in each pass.
 SELECT tenant_id, project_id, mode, fleet_id,
        (CASE WHEN mode = 'fleet_allocation' THEN region ELSE '' END)::text AS region,
        game_mode, count(*) AS ticket_count
@@ -80,6 +82,7 @@ WHERE status = 'queued'
 GROUP BY tenant_id, project_id, mode, fleet_id,
          CASE WHEN mode = 'fleet_allocation' THEN region ELSE '' END,
          game_mode
+HAVING count(*) >= min(min_count)
 ORDER BY tenant_id, project_id, mode, fleet_id, region, game_mode;
 
 -- name: ClaimMatchmakerBucket :many
@@ -99,6 +102,7 @@ WITH candidates AS MATERIALIZED (
       AND e.tenant_id=sqlc.arg(tenant_id) AND e.project_id=sqlc.arg(project_id)
       AND EXISTS (
         SELECT 1 FROM matchmaking_tickets mt WHERE mt.entry_id=e.id
+         AND mt.tenant_id=sqlc.arg(tenant_id) AND mt.project_id=sqlc.arg(project_id)
          AND mt.status='queued' AND mt.claim_id IS NULL
          AND (mt.expires_at IS NULL OR mt.expires_at>now())
          AND mt.mode=sqlc.arg(mode)
@@ -133,6 +137,31 @@ RETURNING t.id, t.entry_id, t.party_id, t.tenant_id, t.project_id, t.fleet_id, t
           t.match_address, t.match_protocol, t.mode, t.min_count, t.max_count,
           t.count_multiple, t.allow_cross_region, t.query,
           t.string_properties, t.numeric_properties, t.created_at, t.matched_at;
+
+-- name: ListBlockedMatchmakerTickets :many
+-- The given tickets whose player may not play: disabled, removed from the
+-- project or banned. The ban rule is the one of IsPlayerBannedByTenant.
+SELECT t.id
+FROM matchmaking_tickets t
+JOIN project_players u ON u.id = t.player_id
+WHERE t.id = ANY (sqlc.arg(ticket_ids)::bigint[])
+  AND (u.disabled_at IS NOT NULL OR u.unlinked_at IS NOT NULL OR u.deleted_at IS NOT NULL
+       OR EXISTS (
+           SELECT 1
+           FROM player_accounts a
+           JOIN tenant_player_bans b ON b.player_account_id = a.id AND b.tenant_id = u.tenant_id
+           WHERE a.id = u.player_account_id
+              OR (a.email = u.email AND a.email_verified_at IS NOT NULL AND u.email_verified_at IS NOT NULL)));
+
+-- name: CancelMatchmakerTickets :exec
+-- The caller holds the entry locks and settles the entries.
+UPDATE matchmaking_tickets
+SET status           = 'cancelled',
+    claim_id         = NULL,
+    claimed_at       = NULL,
+    claim_expires_at = NULL
+WHERE id = ANY (sqlc.arg(ticket_ids)::bigint[])
+  AND status = 'queued';
 
 -- name: CommitMatchmakerTickets :execrows
 -- Flip the given still-queued tickets holding this claim_id to 'matched'
@@ -343,7 +372,7 @@ VALUES (
 -- name: GetMatchmakerMatch :one
 SELECT id, tenant_id, project_id, mode, fleet_id, address, protocol,
        session_id, join_code, roster, created_at, expires_at, allocation_id,
-       claimed_at, host_player_id
+       claimed_at, host_player_id, release_attempted_at
 FROM matchmaker_matches
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id);
@@ -358,7 +387,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND expires_at > now()
 RETURNING id, tenant_id, project_id, mode, fleet_id, address, protocol,
           session_id, join_code, roster, created_at, expires_at, allocation_id,
-          claimed_at, host_player_id;
+          claimed_at, host_player_id, release_attempted_at;
 
 -- name: CountPlayerFleetAllocationsLastHour :one
 -- Fleet-allocation matches this player was part of in the last hour, claimed
@@ -387,13 +416,21 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: ListExpiredUnclaimedMatchmakerAllocations :many
 -- GC candidates whose allocation lease elapsed without a poll or realtime
--- delivery. Privileged — runs without a tenant GUC.
+-- delivery, the longest wait since the last attempt first. Privileged — runs
+-- without a tenant GUC.
 SELECT id, tenant_id, COALESCE(allocation_id, 0)::bigint AS allocation_id
 FROM matchmaker_matches
 WHERE allocation_id IS NOT NULL
   AND claimed_at IS NULL
   AND expires_at < now()
-ORDER BY expires_at, id;
+ORDER BY release_attempted_at NULLS FIRST, expires_at, id;
+
+-- name: MarkMatchmakerReleaseAttempt :exec
+-- Written before the call to the backend, which can use all the time of the run.
+UPDATE matchmaker_matches
+SET release_attempted_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg(id);
 
 -- name: DeleteExpiredUnclaimedMatchmakerMatch :execrows
 -- Delete only after its allocation has been successfully deallocated. The

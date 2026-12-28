@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/playerauth"
 	"github.com/automoto/gg-scale/internal/players"
@@ -50,6 +51,13 @@ func startSSOSiteWithEpochCache(t *testing.T, epochs *playerauth.CachedEpochVali
 func startSSOSiteWithConfig(t *testing.T, epochs *playerauth.CachedEpochValidator, signupDisabled bool) ssoSite {
 	t.Helper()
 	pool, raw := startPlayersDB(t)
+	return ssoSiteOn(t, pool, raw, epochs, signupDisabled)
+}
+
+// ssoSiteOn mounts the site on pool. A request with heldRequestHeader is the
+// marked request of a writeGate.
+func ssoSiteOn(t *testing.T, pool *db.Pool, raw *pgxpool.Pool, epochs *playerauth.CachedEpochValidator, signupDisabled bool) ssoSite {
+	t.Helper()
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
 	require.NoError(t, err)
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
@@ -60,6 +68,9 @@ func startSSOSiteWithConfig(t *testing.T, epochs *playerauth.CachedEpochValidato
 	// after the server starts.
 	var handler http.Handler
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(heldRequestHeader) != "" {
+			r = r.WithContext(context.WithValue(r.Context(), heldRequestKey{}, true))
+		}
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -582,4 +593,101 @@ func TestPlayerSSO_account_without_password(t *testing.T) {
 		require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 		assert.Equal(t, accountBasePath+"/", resp.Header.Get("Location"))
 	})
+}
+
+// linksAfterReset links a provider account while the owner resets the
+// password. It returns the number of links after both.
+func linksAfterReset(t *testing.T, resetFirst bool) int {
+	t.Helper()
+	const email = "victim@example.com"
+	_, raw := startPlayersDB(t)
+	gate := newGuardGate("name: GetPlayerAccountSession")
+	cfg := raw.Config()
+	cfg.ConnConfig.Tracer = gate
+	gated, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(gated.Close)
+	s := ssoSiteOn(t, db.NewPool(gated), raw, nil, false)
+	t.Cleanup(gate.open)
+	createVerifiedAccount(t, raw, email)
+	attacker, csrf := s.passwordSession(t, email)
+	s.setGoogleUser("g-attacker", "attacker@example.net", true)
+	resp, body := tfPostForm(t, attacker, s.url+ssoPath+"/google/link", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode, body)
+	resp, _ = browserGet(t, attacker, resp.Header.Get("Location"))
+	callback := resp.Header.Get("Location")
+
+	if resetFirst {
+		resetPassword(t, raw, s.url, email)
+		browserGet(t, attacker, callback)
+		return s.connections(t, email)
+	}
+	req, err := http.NewRequest(http.MethodGet, callback, nil)
+	require.NoError(t, err)
+	req.Header.Set(heldRequestHeader, "1")
+	done := make(chan error, 1)
+	go func() {
+		resp, err := attacker.Do(req)
+		if err == nil {
+			err = resp.Body.Close()
+		}
+		done <- err
+	}()
+	<-gate.reached
+	resetPassword(t, raw, s.url, email)
+	gate.open()
+	require.NoError(t, <-done)
+	return s.connections(t, email)
+}
+
+func TestPlayerSSOLink_should_not_be_made_when_a_password_reset_ends_the_session(t *testing.T) {
+	assert.Equal(t, 0, linksAfterReset(t, false))
+}
+
+func TestPlayerSSOLink_control_should_be_refused_after_the_password_reset(t *testing.T) {
+	assert.Equal(t, 0, linksAfterReset(t, true))
+}
+
+// The link was confirmed with the old password. A new session of the same
+// account must not complete it.
+func TestPlayerSSOLink_should_not_be_made_when_the_identity_check_is_older_than_the_password(t *testing.T) {
+	const email = "victim@example.com"
+	s := startSSOSite(t)
+	createVerifiedAccount(t, s.raw, email)
+	c, csrf := s.passwordSession(t, email)
+	s.setGoogleUser("g-attacker", "attacker@example.net", true)
+	resp, body := tfPostForm(t, c, s.url+ssoPath+"/google/link", url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode, body)
+	resp, _ = browserGet(t, c, resp.Header.Get("Location"))
+	callback := resp.Header.Get("Location")
+	resetPassword(t, s.raw, s.url, email)
+	resp, _ = tfPostForm(t, c, s.url+accountBasePath+"/login",
+		url.Values{"email": {email}, "password": {newTestPassword}, "_csrf": {csrf}})
+	require.Equal(t, accountHomePath, resp.Header.Get("Location"))
+
+	browserGet(t, c, callback)
+
+	assert.Equal(t, 0, s.connections(t, email))
+}
+
+// The unlink of another provider ends the open sign-ins but keeps this
+// session, so the link that it started goes on.
+func TestPlayerSSOLink_should_be_made_after_the_same_session_unlinks_another_provider(t *testing.T) {
+	const email = "owner@example.com"
+	s := startSSOSite(t)
+	createVerifiedAccount(t, s.raw, email)
+	s.addConnection(t, email, "discord", "d-owner")
+	c, csrf := s.passwordSession(t, email)
+	s.setGoogleUser("g-owner", email, true)
+	form := url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}}
+	resp, body := tfPostForm(t, c, s.url+ssoPath+"/google/link", form)
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode, body)
+	resp, _ = browserGet(t, c, resp.Header.Get("Location"))
+	callback := resp.Header.Get("Location")
+	tfPostForm(t, c, s.url+ssoPath+"/discord/unlink", form)
+	require.Equal(t, 0, s.connections(t, email))
+
+	browserGet(t, c, callback)
+
+	assert.Equal(t, 1, s.connections(t, email))
 }

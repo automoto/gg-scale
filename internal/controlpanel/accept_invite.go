@@ -1,14 +1,17 @@
 package controlpanel
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/automoto/gg-scale/internal/auditlog"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/sso"
 	"github.com/automoto/gg-scale/internal/verifycode"
@@ -102,6 +105,9 @@ type acceptInviteResult struct {
 	UserID    int64
 	Email     string
 	IsNewUser bool
+	// SessionEpoch is the epoch read with the proof of the user. A new user
+	// has 0.
+	SessionEpoch int32
 }
 
 // acceptInvite resolves the invite, creates or updates the control_panel_user,
@@ -150,7 +156,11 @@ func (h *Handler) acceptInvite(ctx context.Context, in acceptInviteInput) (accep
 		if n == 0 {
 			return errInviteNotFound
 		}
-		return nil
+		payload := map[string]any{"role": row.Role, "invited_by_user_id": row.InvitedByUserID}
+		if row.TenantID != nil {
+			payload["tenant_id"] = *row.TenantID
+		}
+		return auditlog.WritePlatform(ctx, tx, out.UserID, "control_panel.invite.accept", strconv.FormatInt(row.ID, 10), payload)
 	})
 	if err != nil {
 		return out, err
@@ -181,12 +191,36 @@ func (h *Handler) resolveInviteUser(ctx context.Context, q *sqlcgen.Queries, row
 	if !webutil.PasswordMatches(user.PasswordHash, dummyControlPanelBcryptHash, in.Password) {
 		return acceptInviteResult{}, errInvalidCredentials
 	}
+	if user, gerr = lockCheckedUser(ctx, q, user); gerr != nil {
+		return acceptInviteResult{}, gerr
+	}
 	if row.Role == roleInvitePlatformAdmin && !user.IsPlatformAdmin {
-		if err := q.PromoteControlPanelUserToPlatformAdmin(ctx, user.ID); err != nil {
-			return acceptInviteResult{}, fmt.Errorf("invite promote: %w", err)
+		if err := promoteInvitedUser(ctx, q, user.ID); err != nil {
+			return acceptInviteResult{}, err
 		}
 	}
-	return acceptInviteResult{UserID: user.ID, Email: user.Email}, nil
+	return acceptInviteResult{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch}, nil
+}
+
+// lockCheckedUser holds the row of a user whose password was compared, and reads
+// it again. A password reset or a disable that committed after the compare must
+// stop the accept. One that comes later waits for it.
+func lockCheckedUser(ctx context.Context, q *sqlcgen.Queries, checked sqlcgen.GetControlPanelUserAnyStatusByEmailRow) (sqlcgen.GetControlPanelUserAnyStatusByEmailRow, error) {
+	if err := q.LockControlPanelUser(ctx, checked.ID); err != nil {
+		return checked, err
+	}
+	user, err := q.GetControlPanelUserAnyStatusByEmail(ctx, checked.Email)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows): // The address of the user changed.
+		return checked, errInvalidCredentials
+	case err != nil:
+		return checked, err
+	case user.DisabledAt.Valid:
+		return checked, errInviteForDisabledAccount
+	case user.ID != checked.ID || !bytes.Equal(user.PasswordHash, checked.PasswordHash):
+		return checked, errInvalidCredentials
+	}
+	return user, nil
 }
 
 // resolveInviteUserSSO is resolveInviteUser for a person who accepts through
@@ -198,11 +232,22 @@ func (h *Handler) resolveInviteUserSSO(ctx context.Context, tx pgx.Tx, row sqlcg
 		return acceptInviteResult{}, err
 	}
 	if platformAdmin && !user.IsPlatformAdmin {
-		if err := sqlcgen.New(tx).PromoteControlPanelUserToPlatformAdmin(ctx, user.ID); err != nil {
-			return acceptInviteResult{}, fmt.Errorf("invite promote: %w", err)
+		if err := promoteInvitedUser(ctx, sqlcgen.New(tx), user.ID); err != nil {
+			return acceptInviteResult{}, err
 		}
 	}
-	return acceptInviteResult{UserID: user.ID, Email: user.Email, IsNewUser: user.IsNew}, nil
+	return acceptInviteResult{UserID: user.ID, Email: user.Email, IsNewUser: user.IsNew, SessionEpoch: user.SessionEpoch}, nil
+}
+
+func promoteInvitedUser(ctx context.Context, q *sqlcgen.Queries, userID int64) error {
+	n, err := q.PromoteControlPanelUserToPlatformAdmin(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("invite promote: %w", err)
+	}
+	if n == 0 {
+		return errInviteForDisabledAccount
+	}
+	return nil
 }
 
 // createInviteUser provisions a verified control_panel_user for a first-time
@@ -241,6 +286,12 @@ func (h *Handler) applyInviteRoles(ctx context.Context, tx pgx.Tx, q *sqlcgen.Qu
 	membershipRole := roleAdmin
 	if row.Role == roleInviteTenantMember {
 		membershipRole = roleMember
+	}
+	// The membership before the tenant, as in removeMember.
+	if _, err := tx.Exec(ctx,
+		`SELECT id FROM control_panel_memberships WHERE tenant_id = $1 AND control_panel_user_id = $2 FOR UPDATE`,
+		*row.TenantID, userID); err != nil {
+		return err
 	}
 	// An invite never grants owner, so the membership upsert below demotes an
 	// owner who accepts one. Refuse that for the last owner.

@@ -113,8 +113,9 @@ func authSteam(d Deps) func(context.Context, *steamAuthInput) (*sessionOutput, e
 		externalID := "steam:" + res.SteamID
 
 		var playerID, sessionEpoch int64
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
-			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, projectID, externalID, "auth.steam", identitySteam, refreshTok, now)
+		err = d.tenantWrites.signIn(ctx, d.Pool, func(tx pgx.Tx, create bool) error {
+			var err error
+			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, create, projectID, externalID, "auth.steam", identitySteam, refreshTok, now)
 			return err
 		})
 		switch {

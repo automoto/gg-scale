@@ -295,11 +295,15 @@ func QRPNGDataURI(key *otp.Key) (string, error) {
 // Pending is the signed state parked in a cookie between password success
 // and the challenge submission. Subject is the user's ID in string form so
 // one codec serves both surfaces (int64 control panel IDs, UUID player IDs).
+// SessionEpoch is the epoch that the first step read with the password hash:
+// the challenge refuses the cookie when the user has a newer one.
 type Pending struct {
 	Purpose   string `json:"purpose"`
 	Subject   string `json:"subject"`
 	Email     string `json:"email"`
 	ExpiresAt int64  `json:"expires_at"`
+
+	SessionEpoch int32 `json:"session_epoch"`
 }
 
 // pendingPurpose tags 2FA pending payloads so a payload signed for another

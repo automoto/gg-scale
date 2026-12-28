@@ -42,21 +42,29 @@ SET email = $1,
 WHERE id = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
-  AND password_hash = $3::bytea
+  AND session_epoch = $3::bigint
+  AND password_hash = $4::bytea
 `
 
 type ChangePlayerProvenEmailParams struct {
 	Email        *string
 	ID           int64
+	SessionEpoch int64
 	ComparedHash []byte
 }
 
 // POST /v1/auth/verify with the session of a player that has a password: the
 // proven email replaces the one it has. 0 rows: the password is not the one
-// the caller compared. A reset code was mailed to the old address, so it must
+// the caller compared, or the session ended (session_epoch): a banned player
+// must not leave the banned address during its last request. A reset code was mailed to the old address, so it must
 // not count for the new one.
 func (q *Queries) ChangePlayerProvenEmail(ctx context.Context, arg ChangePlayerProvenEmailParams) (int64, error) {
-	result, err := q.db.Exec(ctx, changePlayerProvenEmail, arg.Email, arg.ID, arg.ComparedHash)
+	result, err := q.db.Exec(ctx, changePlayerProvenEmail,
+		arg.Email,
+		arg.ID,
+		arg.SessionEpoch,
+		arg.ComparedHash,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -564,6 +572,7 @@ WHERE id = $3
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
   AND external_id = $4
+  AND session_epoch = $5::bigint
   AND (email IS NULL OR email_verified_at IS NULL)
   AND password_hash IS NULL
   AND player_account_id IS NULL
@@ -574,6 +583,7 @@ type LinkPlayerProvenEmailParams struct {
 	PasswordHash []byte
 	ID           int64
 	ExternalID   string
+	SessionEpoch int64
 }
 
 // POST /v1/auth/verify with the session of a player that has no password:
@@ -583,54 +593,20 @@ type LinkPlayerProvenEmailParams struct {
 // the caller's read took no lock. An unverified email counts as no email.
 // external_id is the identity that the caller checked (and, for Steam or a
 // custom token, saw proven again): a Steam link after that check stops the
-// write.
+// write. session_epoch is the one of the session: a ban or a disable after
+// the session check stops the write too.
 func (q *Queries) LinkPlayerProvenEmail(ctx context.Context, arg LinkPlayerProvenEmailParams) (int64, error) {
 	result, err := q.db.Exec(ctx, linkPlayerProvenEmail,
 		arg.Email,
 		arg.PasswordHash,
 		arg.ID,
 		arg.ExternalID,
+		arg.SessionEpoch,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const listPlayerSessionEpochs = `-- name: ListPlayerSessionEpochs :many
-SELECT id, session_epoch
-FROM project_players
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = ANY($1::bigint[])
-  AND deleted_at IS NULL
-`
-
-type ListPlayerSessionEpochsRow struct {
-	ID           int64
-	SessionEpoch int32
-}
-
-// Batched lifecycle sweep for live WebSockets: one query per tenant with
-// open sockets per sweep interval (O(tenants), not O(sockets)). A player
-// missing from the result (deleted) reads as revoked.
-func (q *Queries) ListPlayerSessionEpochs(ctx context.Context, ids []int64) ([]ListPlayerSessionEpochsRow, error) {
-	rows, err := q.db.Query(ctx, listPlayerSessionEpochs, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPlayerSessionEpochsRow
-	for rows.Next() {
-		var i ListPlayerSessionEpochsRow
-		if err := rows.Scan(&i.ID, &i.SessionEpoch); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const lockPlayerPasswordReset = `-- name: LockPlayerPasswordReset :exec
@@ -882,21 +858,29 @@ SET password_hash = $1,
 WHERE id = $2
   AND tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
-  AND password_hash = $3::bytea
+  AND session_epoch = $3::bigint
+  AND password_hash = $4::bytea
 `
 
 type UpdatePlayerPasswordParams struct {
 	PasswordHash []byte
 	ID           int64
+	SessionEpoch int64
 	ComparedHash []byte
 }
 
 // Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // 0 rows: the password is not the one the caller compared (a reset committed
-// after it). The epoch bump ends every access token of the player, as a
-// password reset does.
+// after it), or the session ended (session_epoch), for example by a disable.
+// The epoch bump ends every access token of the player, as a password reset
+// does.
 func (q *Queries) UpdatePlayerPassword(ctx context.Context, arg UpdatePlayerPasswordParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updatePlayerPassword, arg.PasswordHash, arg.ID, arg.ComparedHash)
+	result, err := q.db.Exec(ctx, updatePlayerPassword,
+		arg.PasswordHash,
+		arg.ID,
+		arg.SessionEpoch,
+		arg.ComparedHash,
+	)
 	if err != nil {
 		return 0, err
 	}

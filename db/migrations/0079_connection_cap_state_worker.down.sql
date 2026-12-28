@@ -1,0 +1,2 @@
+DROP POLICY IF EXISTS realtime_connection_cap_states_worker_update ON realtime_connection_cap_states;
+DROP POLICY IF EXISTS realtime_connection_cap_states_worker_select ON realtime_connection_cap_states;

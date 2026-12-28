@@ -321,6 +321,34 @@ func (q *Queries) MarkTenantSignupAccepted(ctx context.Context, arg MarkTenantSi
 	return result.RowsAffected(), nil
 }
 
+const reopenTenantSignupRequest = `-- name: ReopenTenantSignupRequest :execrows
+UPDATE tenant_signup_requests
+SET status = 'pending',
+    code_hash = NULL,
+    code_expires_at = NULL,
+    reviewed_by_user_id = NULL,
+    reviewed_at = NULL
+WHERE id = $1
+  AND status = 'approved'
+  AND code_hash = $2
+`
+
+type ReopenTenantSignupRequestParams struct {
+	ID       int64
+	CodeHash []byte
+}
+
+// Undoes an approval whose mail was not sent: only the mail has the code. The
+// code hash stops it from undoing a later approval. final_tenant_name stays,
+// so the request keeps the tenant name that it holds.
+func (q *Queries) ReopenTenantSignupRequest(ctx context.Context, arg ReopenTenantSignupRequestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenTenantSignupRequest, arg.ID, arg.CodeHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setPublicSignupEnabled = `-- name: SetPublicSignupEnabled :exec
 UPDATE platform_signup_config
 SET public_tenant_signup_enabled = $1,

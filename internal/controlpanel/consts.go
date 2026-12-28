@@ -8,6 +8,7 @@ const (
 	pathControlPanelLogin = "/v1/control-panel/login"
 	pathTenantsPrefix     = "/v1/control-panel/tenants/"
 	pathAdminAccounts     = "/v1/control-panel/admin/player-accounts"
+	pathPlatformTeam      = "/v1/control-panel/admin/team"
 	pathAdminUsers        = "/v1/control-panel/admin/users"
 	segAPIKeys            = "/api-keys"
 	segTeamInvite         = "/team/invite"

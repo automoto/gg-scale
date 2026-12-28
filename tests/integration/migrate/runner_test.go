@@ -5,8 +5,12 @@
 package migrate_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-migrate/migrate/v4/database"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -192,6 +197,166 @@ func TestForce_clears_dirty_flag_and_sets_version(t *testing.T) {
 
 	// And migrations run again afterwards (no-op here, but must not error).
 	assert.NoError(t, r.Up())
+}
+
+// The index build of the first server waits for each older snapshot. A second
+// server that waits for the migration lock inside a statement holds one.
+func TestUp_two_servers_at_the_same_time_should_both_start(t *testing.T) {
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0072")
+	db := openDB(t, dsn)
+	servers := make(chan error, 2)
+	endWrite := startDuringAWrite(t, dsn, db, servers)
+	go func() { servers <- migrateAll(dsn, migrationsDir(t)) }()
+	time.Sleep(2 * time.Second) // The second server waits for the lock now.
+	endWrite()
+
+	assert.NoError(t, errors.Join(<-servers, <-servers))
+}
+
+// A release that does not know our lock waits for the lock of golang-migrate
+// inside a statement, for example when a server of it starts again.
+func TestUp_should_finish_when_a_server_of_an_old_release_starts(t *testing.T) {
+	ctx := context.Background()
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0072")
+	db := openDB(t, dsn)
+	servers := make(chan error, 1)
+	endWrite := startDuringAWrite(t, dsn, db, servers)
+	lockID, err := database.GenerateAdvisoryLockId("/ggscale_test", "public", "schema_migrations")
+	require.NoError(t, err)
+	oldRelease := make(chan error, 1)
+	go func() {
+		conn, err := db.Conn(ctx)
+		if err == nil {
+			_, err = conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockID)
+			err = errors.Join(err, conn.Raw(func(any) error { return driver.ErrBadConn }), conn.Close())
+		}
+		oldRelease <- err
+	}()
+	time.Sleep(2 * time.Second) // The old release waits, if the lock is taken.
+	endWrite()
+
+	assert.NoError(t, <-servers)
+	<-oldRelease
+	version, dirty := schemaVersion(t, db)
+	assert.Equal(t, latestMigrationVersion(t), version)
+	assert.False(t, dirty)
+}
+
+// An earlier release stored a name of any length at the website sign-up.
+func TestUp_should_accept_a_very_long_display_name(t *testing.T) {
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0077")
+	db := openDB(t, dsn)
+	_, err := db.Exec(`
+		INSERT INTO player_accounts (email, password_hash, display_name)
+		SELECT 'long@example.com', 'x', string_agg(md5(n::text), '') FROM generate_series(1, 400) n`)
+	require.NoError(t, err)
+
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+
+	var valid bool
+	require.NoError(t, db.QueryRow(`SELECT indisvalid FROM pg_index WHERE indexrelid = 'player_accounts_display_name_idx'::regclass`).Scan(&valid))
+	assert.True(t, valid)
+}
+
+// An accept and a block at the same moment could leave both edges.
+func TestUp_should_end_a_friendship_beside_a_block(t *testing.T) {
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0080")
+	db := openDB(t, dsn)
+	_, err := db.Exec(`
+		INSERT INTO player_accounts (id, email, password_hash)
+		SELECT lpad(n::text, 32, '0')::uuid, n || '@example.com', 'x' FROM generate_series(1, 6) n`)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		INSERT INTO friend_edges (from_account_id, to_account_id, status)
+		SELECT lpad(a::text, 32, '0')::uuid, lpad(b::text, 32, '0')::uuid, status
+		FROM (VALUES
+			(1, 2, 'accepted'), (2, 1, 'blocked'),
+			(3, 4, 'blocked'), (4, 3, 'blocked'),
+			(5, 6, 'accepted')) edge (a, b, status)`)
+	require.NoError(t, err)
+
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+
+	var left string
+	require.NoError(t, db.QueryRow(`
+		SELECT string_agg(right(from_account_id::text, 1) || '-' || right(to_account_id::text, 1) || ' ' || status, ', ' ORDER BY from_account_id)
+		FROM friend_edges`).Scan(&left))
+	assert.Equal(t, "2-1 blocked, 3-4 blocked, 4-3 blocked, 5-6 accepted", left)
+}
+
+func migrateAll(dsn, dir string) error {
+	r, err := migrate.New(dsn, dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(r.Up(), r.Close())
+}
+
+// migrateBefore applies the migrations below the given number.
+func migrateBefore(t *testing.T, dsn, number string) {
+	t.Helper()
+	dir := t.TempDir()
+	files, err := filepath.Glob(filepath.Join(migrationsDir(t), "*.sql"))
+	require.NoError(t, err)
+	for _, f := range files {
+		if filepath.Base(f) < number {
+			require.NoError(t, os.Symlink(f, filepath.Join(dir, filepath.Base(f))))
+		}
+	}
+	require.NoError(t, migrateAll(dsn, dir))
+}
+
+// startDuringAWrite starts a server while a write to storage_objects is open,
+// and returns when its index build waits for that write.
+func startDuringAWrite(t *testing.T, dsn string, db *sql.DB, result chan<- error) (endWrite func()) {
+	t.Helper()
+	write, err := db.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	_, err = write.Exec(`LOCK TABLE storage_objects IN ROW EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	dir := migrationsDir(t)
+	go func() { result <- migrateAll(dsn, dir) }()
+	require.Eventually(t, func() bool {
+		var n int
+		err := db.QueryRow(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%CONCURRENTLY%'`).Scan(&n)
+		return err == nil && n == 1
+	}, 30*time.Second, 10*time.Millisecond)
+	return func() { require.NoError(t, write.Rollback()) }
+}
+
+func schemaVersion(t *testing.T, db *sql.DB) (version uint, dirty bool) {
+	t.Helper()
+	require.NoError(t, db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty))
+	return version, dirty
+}
+
+// A stopped CREATE INDEX CONCURRENTLY keeps an invalid index, and the next try
+// with IF NOT EXISTS skips it.
+func TestUp_should_warn_about_an_invalid_index(t *testing.T) {
+	dsn := startPostgres(t)
+	r, err := migrate.New(dsn, migrationsDir(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+	require.NoError(t, r.Up())
+	db := openDB(t, dsn)
+	_, err = db.Exec(`CREATE TABLE stopped_build (n INT)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO stopped_build VALUES (1), (1)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY stopped_build_idx ON stopped_build (n)`)
+	require.Error(t, err)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	require.NoError(t, r.Up())
+
+	assert.Contains(t, logs.String(), "stopped_build_idx")
 }
 
 func TestUp_creates_all_phase1_tables(t *testing.T) {

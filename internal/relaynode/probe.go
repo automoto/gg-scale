@@ -149,7 +149,12 @@ func transportFailure(err error) string {
 // MoveWindow is how long players have to leave a draining relay.
 const MoveWindow = 10 * time.Minute
 
-// DrainNotifier is told once when a node goes from active to draining.
+// noticeInterval is the time between two notices for one drain. A player can
+// get a notice more than once, with the same time.
+const noticeInterval = time.Minute
+
+// DrainNotifier is told when the players of a draining node must move, again
+// each noticeInterval until moveBy.
 type DrainNotifier interface {
 	RelayDraining(ctx context.Context, n Node, moveBy time.Time)
 }
@@ -158,6 +163,7 @@ type DrainNotifier interface {
 type ProbeStore interface {
 	Known(ctx context.Context) ([]Node, error)
 	RecordProbe(ctx context.Context, id int64, r Result) (prior PriorProbe, recorded bool, err error)
+	ClaimDrainNotices(ctx context.Context) ([]DrainNotice, error)
 }
 
 // Monitor probes every known node and records the results. It logs a
@@ -183,8 +189,9 @@ func (m *Monitor) WithDrainNotifier(d DrainNotifier) *Monitor {
 	return m
 }
 
-// ProbeAll probes every known node concurrently and records each result. It
-// returns the first store error; probe failures are recorded, not returned.
+// ProbeAll probes every known node concurrently, records each result, and
+// sends the drain notices that are due. It returns the store errors; probe
+// failures are recorded, not returned.
 func (m *Monitor) ProbeAll(ctx context.Context) error {
 	nodes, err := m.store.Known(ctx)
 	if err != nil {
@@ -202,12 +209,11 @@ func (m *Monitor) ProbeAll(ctx context.Context) error {
 			}
 			if recorded {
 				m.logTransition(ctx, n, prior, r)
-				m.notifyDrain(ctx, n, prior, r)
 			}
 		})
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return errors.Join(append(errs, m.notifyDrains(ctx))...)
 }
 
 // Run probes every interval until ctx ends, starting at once. It is the
@@ -250,16 +256,18 @@ func (m *Monitor) logTransition(ctx context.Context, n Node, prior PriorProbe, r
 		"node_id", n.ID, "lifecycle_url", n.LifecycleURL, "reason", r.Failure, "detail", r.Detail)
 }
 
-// notifyDrain tells the notifier when r is the first draining result after
-// an active one. Like logTransition, it relies on the store handing each
-// prior to one writer, so the notice goes out once.
-func (m *Monitor) notifyDrain(ctx context.Context, n Node, prior PriorProbe, r Result) {
-	if m.drain == nil || prior.LifecycleState == nil {
-		return
+// notifyDrains sends the drain notices that are due.
+func (m *Monitor) notifyDrains(ctx context.Context) error {
+	if m.drain == nil {
+		return nil
 	}
-	if *prior.LifecycleState != string(lifecycle.StateActive) || r.State != string(lifecycle.StateDraining) {
-		return
+	notices, err := m.store.ClaimDrainNotices(ctx)
+	if err != nil {
+		return fmt.Errorf("claim relay drain notices: %w", err)
 	}
-	m.logger.InfoContext(ctx, "relay node draining: notifying players", "node_id", n.ID)
-	m.drain.RelayDraining(ctx, n, time.Now().Add(MoveWindow))
+	for _, n := range notices {
+		m.logger.InfoContext(ctx, "relay node draining: notifying players", "node_id", n.Node.ID, "move_by", n.MoveBy)
+		m.drain.RelayDraining(ctx, n.Node, n.MoveBy)
+	}
+	return nil
 }

@@ -102,18 +102,25 @@ func (h *Handler) setStorageLimit(ctx context.Context, actorID, tenantID int64, 
 	if h.storageLimits == nil {
 		return errors.New("control panel: storage limits unavailable")
 	}
-	if err := h.storageLimits.Set(ctx, actorID, tenantID, projectID, bytes); err != nil {
-		return err
-	}
 	target := strconv.FormatInt(tenantID, 10)
 	payload := map[string]any{"tenant_id": tenantID, "max_value_bytes": bytes}
 	if projectID != nil {
 		target = strconv.FormatInt(*projectID, 10)
 		payload["project_id"] = *projectID
 	}
-	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		if err := storagelimit.SetTx(ctx, tx, actorID, tenantID, projectID, bytes); err != nil {
+			return err
+		}
 		return auditlog.WritePlatform(ctx, tx, actorID, "control_panel.storage_limit.set", target, payload)
 	})
+	if err != nil {
+		return err
+	}
+	if inv, ok := h.storageLimits.(storagelimit.Invalidator); ok {
+		inv.Invalidate(tenantID)
+	}
+	return nil
 }
 
 // parseStorageMB parses a megabyte (MiB) value and returns the equivalent byte

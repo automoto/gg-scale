@@ -85,9 +85,9 @@ func requireDedicatedServers(ctx context.Context, d Deps, tenantID, projectID in
 	return nil
 }
 
-// fleetHeartbeat accepts a heartbeat from a game-server. The tenant is taken
-// from the authenticated context, not the request body, so a tenant can't
-// spoof another tenant's fleet.
+// fleetHeartbeat accepts a heartbeat from a game-server. The tenant and
+// project are taken from the authenticated context, not the request body, so
+// a caller can't spoof the fleet of another tenant or project.
 func fleetHeartbeat(d Deps) func(context.Context, *heartbeatInput) (*struct{}, error) {
 	return func(ctx context.Context, in *heartbeatInput) (*struct{}, error) {
 		if d.ServerList == nil {
@@ -122,6 +122,7 @@ func fleetHeartbeat(d Deps) func(context.Context, *heartbeatInput) (*struct{}, e
 			Level:          req.Level,
 			Version:        req.Version,
 			TenantID:       tenantID,
+			ProjectID:      projectID,
 		})
 		if errors.Is(err, serverlist.ErrTenantLimitExceeded) {
 			return nil, huma.Error429TooManyRequests("server list limit exceeded")
@@ -134,7 +135,7 @@ func fleetHeartbeat(d Deps) func(context.Context, *heartbeatInput) (*struct{}, e
 }
 
 // fleetServersList returns the live servers for a fleet, scoped to the
-// authenticated tenant.
+// authenticated project.
 func fleetServersList(d Deps) func(context.Context, *fleetServersInput) (*fleetServersOutput, error) {
 	return func(ctx context.Context, in *fleetServersInput) (*fleetServersOutput, error) {
 		if d.ServerList == nil {
@@ -150,6 +151,6 @@ func fleetServersList(d Deps) func(context.Context, *fleetServersInput) (*fleetS
 		if in.Fleet == "" {
 			return nil, huma.Error400BadRequest("fleet is required")
 		}
-		return &fleetServersOutput{Body: listServersResponse{Servers: d.ServerList.List(tenantID, in.Fleet)}}, nil
+		return &fleetServersOutput{Body: listServersResponse{Servers: d.ServerList.List(tenantID, projectID, in.Fleet)}}, nil
 	}
 }

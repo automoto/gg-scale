@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/sso"
@@ -207,7 +208,7 @@ func (h *Handler) ssoSignupAcceptStart(w http.ResponseWriter, r *http.Request) {
 // must not add a sign-in method that outlives the session.
 func (h *Handler) confirmIdentity(ctx context.Context, session controlPanelSession, form url.Values) error {
 	if session.HasPassword {
-		ok, err := h.checkAccountPassword(ctx, session.User.Email, form.Get("current_password"))
+		_, ok, err := h.comparedAccountPassword(ctx, session.User.Email, form.Get("current_password"))
 		if err != nil {
 			return err
 		}
@@ -273,7 +274,13 @@ func (h *Handler) ssoLinkStart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.startSSO(w, r, sso.ModeLink, strconv.FormatInt(session.User.ID, 10), "")
+	h.startSSO(w, r, sso.ModeLink, linkActor(session), "")
+}
+
+// linkActor names the user and the session that passed the identity check. A
+// reset ends the session, so a link from before it cannot be completed.
+func linkActor(session controlPanelSession) string {
+	return strconv.FormatInt(session.User.ID, 10) + ":" + strconv.FormatInt(session.ID, 10)
 }
 
 func (h *Handler) ssoCallback(w http.ResponseWriter, r *http.Request) {
@@ -335,15 +342,16 @@ func (h *Handler) ssoSignIn(w http.ResponseWriter, r *http.Request, id sso.Ident
 		if qerr != nil || row.DisabledAt.Valid {
 			return qerr
 		}
-		if qerr := q.TouchControlPanelUserConnection(r.Context(), sqlcgen.TouchControlPanelUserConnectionParams{
-			Provider: id.Provider, Subject: id.Subject,
-		}); qerr != nil {
-			return qerr
-		}
 		// The failure counter guards password guesses. A provider sign-in
 		// proves the owner is here, so it clears the counter the same way
-		// a correct password does.
-		return q.RecordControlPanelLoginSuccess(r.Context(), row.ID)
+		// a correct password does. It locks the user before the connection,
+		// as ssoUnlink does.
+		if qerr := q.RecordControlPanelLoginSuccess(r.Context(), row.ID); qerr != nil {
+			return qerr
+		}
+		return q.TouchControlPanelUserConnection(r.Context(), sqlcgen.TouchControlPanelUserConnectionParams{
+			Provider: id.Provider, Subject: id.Subject,
+		})
 	})
 	// A disabled user gets the same answer as an unknown connection, as the
 	// password login does for a disabled user and an unknown email.
@@ -357,7 +365,7 @@ func (h *Handler) ssoSignIn(w http.ResponseWriter, r *http.Request, id sso.Ident
 		http.Error(w, "sign-in failed", http.StatusInternalServerError)
 		return
 	}
-	user := controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin}
+	user := controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin, SessionEpoch: row.SessionEpoch}
 	if !row.EmailVerifiedAt.Valid {
 		h.requireVerification(w, r, user)
 		return
@@ -372,6 +380,7 @@ type ssoAcceptUser struct {
 	Email           string
 	IsPlatformAdmin bool
 	IsNew           bool
+	SessionEpoch    int32
 }
 
 // resolveSSOAcceptUser finds or creates the user for the invited email. The
@@ -380,6 +389,16 @@ type ssoAcceptUser struct {
 // the identity is linked to that user already.
 func (h *Handler) resolveSSOAcceptUser(ctx context.Context, tx pgx.Tx, email string, platformAdmin bool, id sso.Identity) (ssoAcceptUser, error) {
 	q := sqlcgen.New(tx)
+	user, gerr := q.GetControlPanelUserAnyStatusByEmail(ctx, email)
+	if gerr == nil {
+		// The user before the connection, as in ssoUnlink. An open unlink
+		// ends before the connection is read.
+		if err := q.LockControlPanelUser(ctx, user.ID); err != nil {
+			return ssoAcceptUser{}, err
+		}
+		// Again under the lock: a disable can end while this waits.
+		user, gerr = q.GetControlPanelUserAnyStatusByEmail(ctx, email)
+	}
 	conn := sqlcgen.GetControlPanelUserByConnectionParams{Provider: id.Provider, Subject: id.Subject}
 	holder, herr := q.GetControlPanelUserByConnection(ctx, conn)
 	if herr != nil && !errors.Is(herr, pgx.ErrNoRows) {
@@ -387,7 +406,6 @@ func (h *Handler) resolveSSOAcceptUser(ctx context.Context, tx pgx.Tx, email str
 	}
 	linked := herr == nil
 
-	user, gerr := q.GetControlPanelUserAnyStatusByEmail(ctx, email)
 	switch {
 	case errors.Is(gerr, pgx.ErrNoRows) && linked:
 		return ssoAcceptUser{}, errSSOSubjectTaken
@@ -403,7 +421,7 @@ func (h *Handler) resolveSSOAcceptUser(ctx context.Context, tx pgx.Tx, email str
 	if err := q.TouchControlPanelUserConnection(ctx, sqlcgen.TouchControlPanelUserConnectionParams(conn)); err != nil {
 		return ssoAcceptUser{}, err
 	}
-	return ssoAcceptUser{ID: user.ID, Email: user.Email, IsPlatformAdmin: user.IsPlatformAdmin}, nil
+	return ssoAcceptUser{ID: user.ID, Email: user.Email, IsPlatformAdmin: user.IsPlatformAdmin, SessionEpoch: user.SessionEpoch}, nil
 }
 
 func (h *Handler) createSSOUser(ctx context.Context, tx pgx.Tx, email string, platformAdmin bool, id sso.Identity) (ssoAcceptUser, error) {
@@ -467,7 +485,7 @@ func (h *Handler) ssoAcceptInvite(w http.ResponseWriter, r *http.Request, pendin
 	if res.IsNewUser {
 		h.metrics.Signup(observability.SignupControlPanelUser)
 	}
-	h.finishLoginVia(w, r, controlPanelUser{ID: res.UserID, Email: res.Email}, id.Provider)
+	h.finishLoginVia(w, r, controlPanelUser{ID: res.UserID, Email: res.Email, SessionEpoch: res.SessionEpoch}, id.Provider)
 }
 
 func (h *Handler) ssoAcceptSignup(w http.ResponseWriter, r *http.Request, pending sso.Pending, id sso.Identity) {
@@ -479,17 +497,17 @@ func (h *Handler) ssoAcceptSignup(w http.ResponseWriter, r *http.Request, pendin
 	if res.IsNewUser {
 		h.metrics.Signup(observability.SignupControlPanelUser)
 	}
-	h.finishLoginVia(w, r, controlPanelUser{ID: res.UserID, Email: res.Email}, id.Provider)
+	h.finishLoginVia(w, r, controlPanelUser{ID: res.UserID, Email: res.Email, SessionEpoch: res.SessionEpoch}, id.Provider)
 }
 
 func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pending, id sso.Identity) {
 	session, ok := h.sessionFromRequest(r)
-	if !ok || strconv.FormatInt(session.User.ID, 10) != pending.Actor {
+	if !ok || linkActor(session) != pending.Actor {
 		redirectWithNotice(w, r, pathControlPanelLogin, noticeLinkSession, nil)
 		return
 	}
 	notice := noticeLinked
-	err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+	err := h.pool.BootstrapQ(withLiveSession(r.Context(), session), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		holder, qerr := q.GetControlPanelUserByConnection(r.Context(), sqlcgen.GetControlPanelUserByConnectionParams{
 			Provider: id.Provider, Subject: id.Subject,
@@ -526,6 +544,10 @@ func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pe
 		return auditlog.WritePlatform(r.Context(), tx, session.User.ID, "control_panel.sso_link", session.User.Email,
 			map[string]string{"provider": id.Provider})
 	})
+	if errors.Is(err, db.ErrAccessEnded) {
+		redirectWithNotice(w, r, pathControlPanelLogin, noticeLinkSession, nil)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "control panel sso link", "err", err)
 		notice = noticeFailed
@@ -561,6 +583,18 @@ func (h *Handler) ssoUnlink(w http.ResponseWriter, r *http.Request) {
 		}
 		if !hasPassword && remaining == 0 {
 			return errSSOLastMethod
+		}
+		// The sessions do not record how they were made, so all the others end.
+		if qerr := q.EndControlPanelSignIns(r.Context(), session.User.ID); qerr != nil {
+			return qerr
+		}
+		if qerr := q.RevokeOtherControlPanelSessionsForUser(r.Context(), sqlcgen.RevokeOtherControlPanelSessionsForUserParams{
+			ControlPanelUserID: session.User.ID, KeepSessionID: session.ID,
+		}); qerr != nil {
+			return qerr
+		}
+		if qerr := h.deleteTrustedDevices(r.Context(), tx, session.User.ID); qerr != nil {
+			return qerr
 		}
 		return auditlog.WritePlatform(r.Context(), tx, session.User.ID, "control_panel.sso_unlink", session.User.Email,
 			map[string]string{"provider": provider})

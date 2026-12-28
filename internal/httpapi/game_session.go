@@ -377,7 +377,7 @@ func gameSessionGet(d Deps) func(context.Context, *gameSessionIDInput) (*gameSes
 			if !member {
 				return errGameSessionForbidden
 			}
-			peers, qerr = q.ListGameSessionPeers(ctx, sessionID)
+			peers, qerr = q.ListGameSessionPeers(ctx, sqlcgen.ListGameSessionPeersParams{SessionID: sessionID, ViewerID: callerID})
 			return qerr
 		})
 		if err != nil {
@@ -581,7 +581,7 @@ func gameSessionJoin(d Deps) func(context.Context, *gameSessionJoinInput) (*game
 					sess.ExpiresAt = promoted
 				}
 			}
-			peers, qerr = q.ListGameSessionPeers(ctx, sessionID)
+			peers, qerr = q.ListGameSessionPeers(ctx, sqlcgen.ListGameSessionPeersParams{SessionID: sessionID, ViewerID: joinerID})
 			return qerr
 		})
 		switch {
@@ -676,7 +676,7 @@ func gameSessionHeartbeat(d Deps) func(context.Context, *gameSessionHeartbeatInp
 			}); qerr != nil {
 				return qerr
 			}
-			peers, qerr = q.ListGameSessionPeers(ctx, sessionID)
+			peers, qerr = q.ListGameSessionPeers(ctx, sqlcgen.ListGameSessionPeersParams{SessionID: sessionID, ViewerID: callerID})
 			return qerr
 		})
 		if errors.Is(err, errGameSessionFull) {

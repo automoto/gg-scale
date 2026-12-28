@@ -38,8 +38,8 @@ func addTeamOwner(t *testing.T, p tokenPanel, email string) teamOwner {
 	c, csrf, userID := p.member(t, email, "owner")
 	var membershipID int64
 	require.NoError(t, p.raw.QueryRow(context.Background(),
-		`INSERT INTO control_panel_memberships (control_panel_user_id, tenant_id, role)
-		 VALUES ($1, $2, 'owner') RETURNING id`, userID, p.tenantID).Scan(&membershipID))
+		`SELECT id FROM control_panel_memberships WHERE control_panel_user_id = $1 AND tenant_id = $2`,
+		userID, p.tenantID).Scan(&membershipID))
 	return teamOwner{client: c, csrf: csrf, membershipID: membershipID, userID: userID}
 }
 
@@ -89,7 +89,9 @@ func TestTeamRemove_should_keep_one_owner_when_a_removed_owner_acts_on_another_s
 	other := secondPanelServer(t, p)
 	removeTeamMember(t, p.srv.URL, p.tenantID, a, b.membershipID)
 
-	removeTeamMember(t, other.URL, p.tenantID, b, a.membershipID)
+	resp, _ := tfPostForm(t, b.client, fmt.Sprintf("%s%s/tenants/%d/team/members/%d/remove", other.URL, pathControlPanel, p.tenantID, a.membershipID),
+		url.Values{"_csrf": {b.csrf}})
+	assert.NotEqual(t, http.StatusSeeOther, resp.StatusCode)
 
 	var owners int
 	require.NoError(t, p.raw.QueryRow(context.Background(),

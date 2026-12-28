@@ -41,6 +41,10 @@ func TestPeriodicRegistrations_relay_node_probe_runs_every_ten_seconds(t *testin
 	assert.Equal(t, 10*time.Second, intervalFor(t, RelayNodeProbeKind))
 }
 
+func TestPeriodicRegistration_should_keep_the_options_of_a_job_that_has_its_own(t *testing.T) {
+	assert.Nil(t, PeriodicRegistration{Args: RelayNodeProbeArgs{}}.InsertOpts())
+}
+
 func TestRelayNodeProbeArgs_should_not_retry(t *testing.T) {
 	assert.Equal(t, 1, RelayNodeProbeArgs{}.InsertOpts().MaxAttempts)
 }

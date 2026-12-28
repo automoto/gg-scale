@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -193,10 +194,16 @@ func writeMessage(c *smtp.Client, from string, to []string, body []byte) error {
 		return stepError("write", err)
 	}
 	if err := w.Close(); err != nil {
-		return stepError("close", err)
+		var refusal *textproto.Error
+		if errors.As(err, &refusal) {
+			return stepError("close", err)
+		}
+		return fmt.Errorf("%w: %w", mailer.ErrDeliveryUnknown, stepError("close", err))
 	}
+	// The server took the message above. An error here would make the caller
+	// send it again.
 	if err := c.Quit(); err != nil {
-		return stepError("QUIT", err)
+		slog.Warn("mailer: the server took the message, then the session ended with an error", "err", stepError("QUIT", err))
 	}
 	return nil
 }

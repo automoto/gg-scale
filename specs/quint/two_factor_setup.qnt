@@ -291,12 +291,17 @@ module two_factor_setup {
   // internal/players/account_password_reset.go (a link from the mailbox).
   // They do the same writes in one transaction: the new password, the revoke
   // of all sessions and the delete of the trusted devices. The row of the
-  // secret stays.
+  // secret stays. A confirm that compared the old password writes nothing
+  // after this: its epoch bump finds another password hash and the request
+  // rolls back (BumpControlPanelSessionEpoch, BumpPlayerAccountSessionEpoch).
+  // So the model ends such a confirm here. sign_in_epoch.qnt has the order of
+  // the two transactions.
   action ownerSetsPassword: bool = all {
     hasPassword' = true,
     thiefSession' = false,
     trusted' = false,
-    row' = row, secrets' = secrets, seen' = seen, codeHolders' = codeHolders, confirming' = confirming,
+    confirming' = if (SETUP_NEEDS_PASSWORD) Map(Owner -> NO_SECRET, Thief -> NO_SECRET) else confirming,
+    row' = row, secrets' = secrets, seen' = seen, codeHolders' = codeHolders,
     disabling' = disabling, turnedOnBy' = turnedOnBy, turnedOffBy' = turnedOffBy,
     turnedOnWithNoPassword' = turnedOnWithNoPassword, thiefSawCodes' = thiefSawCodes,
     uncheckedSecretOn' = uncheckedSecretOn, ownerConfirmEndedOff' = ownerConfirmEndedOff,

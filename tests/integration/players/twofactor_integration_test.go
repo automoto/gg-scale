@@ -81,6 +81,13 @@ func startPlayersDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {
 	return db.NewPool(raw), raw
 }
 
+// A test server that closes also closes the idle connections of the default
+// transport, which the parallel tests share. A request of another test can then
+// fail at the moment its response arrives. This type hides the function.
+func init() {
+	http.DefaultTransport = struct{ http.RoundTripper }{http.DefaultTransport}
+}
+
 func newBrowser(t *testing.T) *http.Client {
 	t.Helper()
 	jar, err := cookiejar.New(nil)

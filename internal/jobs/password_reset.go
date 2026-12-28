@@ -44,9 +44,10 @@ func (PasswordResetEmailArgs) Kind() string { return PasswordResetEmailKind }
 // InsertOpts implements river.JobArgsWithInsertOpts. One surface and one
 // address get at most one job in each clock minute, so repeated requests
 // cannot mail one inbox again and again. River skips a duplicate insert with
-// no error, so the handler gives the same answer.
+// no error, so the handler gives the same answer. The tries end after about 40
+// minutes: nobody waits longer for the mail.
 func (PasswordResetEmailArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{UniqueOpts: river.UniqueOpts{ByArgs: true, ByPeriod: time.Minute}}
+	return river.InsertOpts{MaxAttempts: 7, UniqueOpts: river.UniqueOpts{ByArgs: true, ByPeriod: time.Minute}}
 }
 
 // PasswordResetEmailWorker delivers forgot-password emails for both stacks.
@@ -72,7 +73,14 @@ func NewPasswordResetEmailWorker(deps PasswordResetDeps) *PasswordResetEmailWork
 
 // Work implements river.Worker.
 func (w *PasswordResetEmailWorker) Work(ctx context.Context, job *river.Job[PasswordResetEmailArgs]) error {
-	return SendPasswordResetEmail(ctx, w.deps, job.Args.Surface, job.Args.Email)
+	err := SendPasswordResetEmail(ctx, w.deps, job.Args.Surface, job.Args.Email)
+	if errors.Is(err, mailer.ErrDeliveryUnknown) {
+		// The mail probably arrived. A new try would mail one more link, and the
+		// person can ask again.
+		slog.WarnContext(ctx, "password reset: no answer from the mail server after the message; not sent again", "err", err)
+		return nil
+	}
+	return err
 }
 
 // SendPasswordResetEmail runs the full flow for one request: look the address

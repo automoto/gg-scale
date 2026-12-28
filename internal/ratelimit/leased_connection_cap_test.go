@@ -143,7 +143,7 @@ func TestLeasedConnectionCap_requests_another_block_when_local_grant_is_full(t *
 	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
 	store := &fakeGrantStore{}
 	cap := newTestLeasedCap(t, store, &now)
-	caps := CapLimits{Sustained: 64, Ceiling: 64}
+	caps := CapLimits{Sustained: 1000, Ceiling: 1000}
 
 	for range 33 {
 		decision, err := cap.Acquire(context.Background(), 42, caps)
@@ -229,7 +229,7 @@ func TestLeasedConnectionCap_reclaims_idle_allocation_while_connections_remain(t
 	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
 	store := &fakeGrantStore{}
 	cap := newTestLeasedCap(t, store, &now)
-	caps := CapLimits{Sustained: 200, Ceiling: 200}
+	caps := CapLimits{Sustained: 1000, Ceiling: 1000}
 
 	for range 65 {
 		decision, err := cap.Acquire(context.Background(), 50, caps)
@@ -333,7 +333,9 @@ func TestGrantBlockSize_is_bounded(t *testing.T) {
 		ceiling int64
 		want    int64
 	}{
-		{name: "small tenant", ceiling: 4, want: 32},
+		{name: "one place", ceiling: 1, want: 1},
+		{name: "small tenant", ceiling: 160, want: 10},
+		{name: "default tenant", ceiling: 2_500, want: 32},
 		{name: "tier zero", ceiling: 10_000, want: 50},
 		{name: "tier two", ceiling: 100_000, want: 500},
 		{name: "large override", ceiling: 1_000_000, want: 512},

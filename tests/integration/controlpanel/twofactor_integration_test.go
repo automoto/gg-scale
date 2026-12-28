@@ -126,6 +126,13 @@ func startTwoFactorDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {
 	return db.NewPool(raw), raw
 }
 
+// A test server that closes also closes the idle connections of the default
+// transport, which the parallel tests share. A request of another test can then
+// fail at the moment its response arrives. This type hides the function.
+func init() {
+	http.DefaultTransport = struct{ http.RoundTripper }{http.DefaultTransport}
+}
+
 // newBrowser is an http.Client with a cookie jar that surfaces redirects
 // instead of following them, so tests can assert on 303 targets.
 func newBrowser(t *testing.T) *http.Client {

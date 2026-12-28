@@ -307,7 +307,7 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 		now := apiNow(d)
 		accessExpiresAt := now.Add(accessTokenTTL)
 		var playerID int64
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		err = d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			qc, err := playerQuotaContext(ctx, q)
 			if err != nil {
@@ -553,6 +553,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 		email := in.Body.Email
 		// Before the code check: a refusal here spends no guess.
 		var provenIdentity string
+		sessionEpoch, _ := playerauth.SessionEpochFromContext(ctx)
 		if signedIn {
 			if provenIdentity, err = proveSessionIdentity(ctx, d, projectID, me, in.Body, now); err != nil {
 				return nil, err
@@ -564,7 +565,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			badCode            bool
 			lockedAfterAttempt bool
 		)
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		err = d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			var qc sqlcgen.GetTenantQuotaContextRow
 			if !signedIn {
@@ -580,6 +581,12 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			}
 			ch, err := q.GetEmailChallenge(ctx, sqlcgen.GetEmailChallengeParams{ProjectID: projectID, Email: email})
 			if err != nil {
+				return err
+			}
+			// The account row first, then the challenge and the player: the
+			// order of a ban and of a profile change. The other order
+			// deadlocks.
+			if err := q.LockPlayerAccountByEmail(ctx, email); err != nil {
 				return err
 			}
 			// A wrong code / lockout trip must COMMIT, not error out: an
@@ -649,7 +656,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			// so the owner of the address can still use the code.
 			playerID = me
 			if signedIn {
-				err = setProvenEmail(ctx, q, creds, provenIdentity, email, in.Body.Password)
+				err = setProvenEmail(ctx, q, creds, sessionEpoch, provenIdentity, email, in.Body.Password)
 			} else {
 				playerID, err = createVerifiedPlayer(ctx, q, projectID, email, in.Body.Password)
 			}
@@ -781,13 +788,14 @@ func proveSessionIdentity(ctx context.Context, d Deps, projectID, me int64, body
 
 // setProvenEmail writes the proven email on the player of the session. The
 // UPDATE repeats the check of sessionMayTakeEmail, because the player row can
-// change after that read. errVerifyBadCode: it did.
-func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPlayerAuthCredentialsRow, identity, email, password string) error {
+// change after that read, and compares the epoch of the session, because a
+// ban or a disable can end the session. errVerifyBadCode: one of them did.
+func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPlayerAuthCredentialsRow, sessionEpoch int64, identity, email, password string) error {
 	var n int64
 	var err error
 	if len(creds.PasswordHash) > 0 {
 		n, err = q.ChangePlayerProvenEmail(ctx, sqlcgen.ChangePlayerProvenEmailParams{
-			Email: &email, ID: creds.ID, ComparedHash: creds.PasswordHash,
+			Email: &email, ID: creds.ID, ComparedHash: creds.PasswordHash, SessionEpoch: sessionEpoch,
 		})
 	} else {
 		hash, herr := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
@@ -795,7 +803,7 @@ func setProvenEmail(ctx context.Context, q *sqlcgen.Queries, creds sqlcgen.GetPl
 			return fmt.Errorf("verify: bcrypt: %w", herr)
 		}
 		n, err = q.LinkPlayerProvenEmail(ctx, sqlcgen.LinkPlayerProvenEmailParams{
-			Email: &email, PasswordHash: hash, ID: creds.ID, ExternalID: identity,
+			Email: &email, PasswordHash: hash, ID: creds.ID, ExternalID: identity, SessionEpoch: sessionEpoch,
 		})
 	}
 	if err == nil && n == 0 {
@@ -1075,13 +1083,13 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 		now := apiNow(d)
 
 		var playerID, sessionEpoch int64
-		err = d.Pool.Q(ctx, func(tx pgx.Tx) error {
+		err = d.tenantWrites.signIn(ctx, d.Pool, func(tx pgx.Tx, create bool) error {
 			q := sqlcgen.New(tx)
 			parsed, err := parseTenantCustomToken(ctx, q, in.Body.Token, now)
 			if err != nil {
 				return err
 			}
-			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, projectID, parsed.External, "auth.custom_token", identityCustom, refreshTok, now)
+			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, create, projectID, parsed.External, "auth.custom_token", identityCustom, refreshTok, now)
 			return err
 		})
 		switch {
@@ -1134,8 +1142,9 @@ func parseTenantCustomToken(ctx context.Context, q *sqlcgen.Queries, token strin
 // the custom-token and Steam handlers, inside the caller's auth transaction:
 // get-or-create the player by external id (respecting the tenant's player
 // quota), enforce bans, read the session epoch, audit, persist the refresh
-// session, and reserve a quota slot when the player is fresh.
-func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, externalID, auditAction, kind, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
+// session, and reserve a quota slot when the player is fresh. Without create, a
+// player that does not exist gives errPlayerIsNew.
+func signInExternalPlayer(ctx context.Context, tx pgx.Tx, create bool, projectID int64, externalID, auditAction, kind, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
 	q := sqlcgen.New(tx)
 	qc, err := playerQuotaContext(ctx, q)
 	if err != nil {
@@ -1155,6 +1164,8 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, projectID int64, exter
 		// that commits after it makes this token stale.
 		playerID, sessionEpoch = existing.ID, int64(existing.SessionEpoch)
 		generation = existing.SessionGeneration
+	case errors.Is(err, pgx.ErrNoRows) && !create:
+		return 0, 0, errPlayerIsNew
 	case errors.Is(err, pgx.ErrNoRows):
 		// No new player gets a developer-chosen id in the space of the
 		// identities that the server or Steam makes. A player from before
@@ -1270,6 +1281,7 @@ var (
 	errCustomTokenNotConfigured = errors.New("auth: custom token public key not set")
 	errCustomTokenInvalid       = errors.New("auth: custom token invalid")
 	errCustomTokenReservedID    = errors.New("auth: custom token external_id has a reserved prefix")
+	errPlayerIsNew              = errors.New("auth: the player does not exist yet")
 	errIdentityKindMismatch     = errors.New("auth: the player signs in with another kind of credential")
 	errVerifyBadCode            = errors.New("auth: bad verification code")
 	errVerifyExpired            = errors.New("auth: verification code expired")

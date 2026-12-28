@@ -58,15 +58,14 @@ func (h *Handler) accountForgotPassword(w http.ResponseWriter, r *http.Request) 
 // lookup, token mint, SMTP delivery) to the durable job queue, so every
 // valid-looking request costs one job insert regardless of whether the
 // account exists (anti-enumeration) and a deploy cannot lose an acknowledged
-// request. When the queue is unavailable it degrades to a detached
-// in-process send.
+// request. Without a queue it degrades to a detached in-process send. An
+// insert that fails does not: only the job limits the mails to one address.
 func (h *Handler) startAccountPasswordResetDelivery(ctx context.Context, email string) {
 	if h.enqueuePasswordReset != nil {
-		if err := h.enqueuePasswordReset(ctx, email); err == nil {
-			return
-		} else { //nolint:revive // fall through to the in-process fallback on insert failure
+		if err := h.enqueuePasswordReset(ctx, email); err != nil {
 			slog.ErrorContext(ctx, "player account password reset enqueue", "err", err)
 		}
+		return
 	}
 	dctx := context.WithoutCancel(ctx)
 	go func() {

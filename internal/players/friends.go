@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+	"github.com/automoto/gg-scale/internal/friendship"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
 
@@ -177,7 +178,6 @@ func (h *Handler) friendRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
 		toAcc, rerr := h.resolveFriendTarget(r.Context(), tx, target)
 		if rerr != nil {
 			return rerr
@@ -186,20 +186,11 @@ func (h *Handler) friendRequest(w http.ResponseWriter, r *http.Request) {
 		if toAcc == mePg {
 			return errFriendSelfTarget
 		}
-		if _, berr := q.IsBlockedBetweenAccounts(r.Context(), sqlcgen.IsBlockedBetweenAccountsParams{A: mePg, B: toAcc}); berr == nil {
-			return errFriendTargetNotFound // don't reveal the block
-		} else if !errors.Is(berr, pgx.ErrNoRows) {
-			return berr
-		}
-		if _, rerr := q.RequestFriendByAccount(r.Context(), sqlcgen.RequestFriendByAccountParams{
-			FromAccountID: mePg, ToAccountID: toAcc,
-		}); rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
-			return rerr
-		}
-		return nil
+		_, rerr = friendship.Request(r.Context(), tx, mePg, toAcc)
+		return rerr
 	})
 	switch {
-	case errors.Is(err, errFriendTargetNotFound):
+	case errors.Is(err, errFriendTargetNotFound), errors.Is(err, friendship.ErrBlocked):
 		// Uniform with the success path so a caller can't probe which emails /
 		// display names have an account (and a block stays hidden).
 		redirectFlash(w, r, friendsPath, flashFriendRequestSent)
@@ -271,49 +262,33 @@ func (h *Handler) friendAction(action string) http.HandlerFunc {
 func (h *Handler) applyFriendAction(ctx context.Context, action string, me, other pgtype.UUID) (flashCode, error) {
 	var flash flashCode
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
 		switch action {
 		case "accept", "reject":
-			// Only a pending incoming request (other→me) may be accepted or
-			// rejected. The query enforces this for both this path and the JSON
-			// path, so a blocked user cannot turn the block into a friendship.
 			newStatus := "accepted"
 			flash = flashFriendAdded
 			if action == "reject" {
 				newStatus = "rejected"
 				flash = flashFriendDeclined
 			}
-			n, err := q.ResolvePendingFriendEdge(ctx, sqlcgen.ResolvePendingFriendEdgeParams{
-				FromAccountID: other, ToAccountID: me, Status: newStatus,
-			})
+			resolved, err := friendship.Resolve(ctx, tx, me, other, newStatus)
 			if err != nil {
 				return err
 			}
-			if n == 0 {
+			if !resolved {
 				flash = flashFriendRequestGone
 			}
 			return nil
 		case "unfriend":
 			flash = flashFriendRemoved
-			_, e := q.DeleteFriendEdgeByAccount(ctx, sqlcgen.DeleteFriendEdgeByAccountParams{Me: me, Other: other})
-			return e
+			_, err := friendship.Remove(ctx, tx, me, other)
+			return err
 		case "block":
 			flash = flashFriendBlocked
-			_, _ = q.DeleteFriendEdgeDirected(ctx, sqlcgen.DeleteFriendEdgeDirectedParams{
-				FromAccountID: other, ToAccountID: me, Status: "accepted",
-			})
-			_, _ = q.DeleteFriendEdgeDirected(ctx, sqlcgen.DeleteFriendEdgeDirectedParams{
-				FromAccountID: other, ToAccountID: me, Status: "pending",
-			})
-			return q.UpsertFriendEdgeStatusByAccount(ctx, sqlcgen.UpsertFriendEdgeStatusByAccountParams{
-				FromAccountID: me, ToAccountID: other, Status: "blocked",
-			})
+			return friendship.Block(ctx, tx, me, other)
 		case "unblock":
 			flash = flashFriendUnblocked
-			_, e := q.DeleteFriendEdgeDirected(ctx, sqlcgen.DeleteFriendEdgeDirectedParams{
-				FromAccountID: me, ToAccountID: other, Status: "blocked",
-			})
-			return e
+			_, err := friendship.Unblock(ctx, tx, me, other)
+			return err
 		default:
 			flash = ""
 			return nil

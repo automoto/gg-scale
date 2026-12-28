@@ -5,9 +5,11 @@
 package httpapi_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -167,4 +169,94 @@ func TestGameSessionSignals_should_refund_tokens_for_failed_sends(t *testing.T) 
 	require.NoError(t, c.bootstrapPool.QueryRow(t.Context(),
 		`SELECT count(*) FROM game_session_signal WHERE session_id = $1`, sess.SessionID).Scan(&stored))
 	assert.Equal(t, 30, stored)
+}
+
+// Two senders signal one player. The sender with the lower id commits last.
+func TestGameSessionSignals_late_commit_should_not_lose_a_signal(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late_commit_%v", late), func(t *testing.T) {
+			c := startCluster(t)
+			ctx := context.Background()
+			seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+			srv := newServerForCluster(t, c)
+			tokA, _ := anonymousLoginWithID(t, srv.URL, "k")
+			tokB, _ := anonymousLoginWithID(t, srv.URL, "k")
+			tokR, idR := anonymousLoginWithID(t, srv.URL, "k")
+			sess := createSession(t, srv.URL, "k", tokA, 3)
+			for _, tok := range []string{tokB, tokR} {
+				resp, body := authedReq(t, http.MethodPost, fmt.Sprintf("%s/v1/game-session/%s/join", srv.URL, sess.SessionID), "k", tok,
+					map[string]any{"public_addr": addr("5.6.7.8", 9001)})
+				require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+			}
+			signalURL := fmt.Sprintf("%s/v1/game-session/%s/signals", srv.URL, sess.SessionID)
+			send := func(tok, payload string) int {
+				resp, _ := authedReq(t, http.MethodPost, signalURL, "k", tok, map[string]any{
+					"to_player_id": idR, "negotiation_id": "n-" + payload, "kind": "offer", "payload": payload})
+				return resp.StatusCode
+			}
+			poll := func(after int64) []string {
+				resp, body := authedReq(t, http.MethodGet, fmt.Sprintf("%s?after_id=%d", signalURL, after), "k", tokR, nil)
+				require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+				var got signalPollResponse
+				require.NoError(t, json.Unmarshal(body, &got))
+				var out []string
+				for _, s := range got.Signals {
+					out = append(out, s.Payload)
+					after = max(after, s.ID)
+				}
+				return append(out, fmt.Sprint(after))
+			}
+			// The trigger only makes the COMMIT of the payload "slow" wait for the
+			// test. It stands for a commit that takes some milliseconds.
+			_, err := c.bootstrapPool.Exec(ctx, `CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN IF NEW.payload = 'slow' THEN PERFORM pg_advisory_xact_lock(4242); END IF; RETURN NULL; END $$;
+				CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON game_session_signal
+				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_commit()`)
+			require.NoError(t, err)
+			hold, err := c.bootstrapPool.Acquire(ctx)
+			require.NoError(t, err)
+			defer hold.Release()
+			if late {
+				_, err = hold.Exec(ctx, `SELECT pg_advisory_lock(4242)`)
+				require.NoError(t, err)
+			}
+			done := make(chan int, 1)
+			go func() { done <- send(tokA, "slow") }()
+			if late {
+				require.Eventually(t, func() bool {
+					var waiting bool
+					err := c.bootstrapPool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+						WHERE d.datname = current_database() AND l.locktype = 'advisory' AND l.objid = 4242 AND NOT l.granted)`).Scan(&waiting)
+					return err == nil && waiting
+				}, 10*time.Second, 10*time.Millisecond)
+			} else {
+				require.Equal(t, http.StatusCreated, <-done)
+			}
+			fast := make(chan int, 1)
+			go func() { fast <- send(tokB, "fast") }()
+			fastStatus := 0
+			select {
+			case fastStatus = <-fast:
+			case <-time.After(time.Second): // it waits for the first signal
+			}
+			first := poll(0)
+			if late {
+				_, err = hold.Exec(ctx, `SELECT pg_advisory_unlock(4242)`)
+				require.NoError(t, err)
+				require.Equal(t, http.StatusCreated, <-done) // the sender is told that it worked
+			}
+			if fastStatus == 0 {
+				fastStatus = <-fast
+			}
+			require.Equal(t, http.StatusCreated, fastStatus)
+			var cursor int64
+			_, err = fmt.Sscan(first[len(first)-1], &cursor)
+			require.NoError(t, err)
+
+			second := poll(cursor)
+
+			received := slices.Concat(first[:len(first)-1], second[:len(second)-1])
+			assert.ElementsMatch(t, []string{"slow", "fast"}, received)
+		})
+	}
 }

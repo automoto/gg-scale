@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/automoto/gg-scale/internal/relaynode"
 )
@@ -13,6 +14,20 @@ import (
 type PeriodicRegistration struct {
 	Args     river.JobArgs
 	Interval time.Duration
+}
+
+// InsertOpts lets one run of a kind be open at a time and ends a run after
+// three tries: the next interval adds a new one. Without it the runs of a job
+// that keeps failing pile up and hold the workers. Nil means that the job
+// brings its own options.
+func (r PeriodicRegistration) InsertOpts() *river.InsertOpts {
+	if _, ok := r.Args.(river.JobArgsWithInsertOpts); ok {
+		return nil
+	}
+	return &river.InsertOpts{MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
+		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable,
+		rivertype.JobStateRunning, rivertype.JobStateScheduled,
+	}}}
 }
 
 // PeriodicRegistrations is the single source of truth for the periodic

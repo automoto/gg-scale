@@ -8,17 +8,24 @@
 // internal/jobs/matchmaker_resolutions.go.
 //
 // Not in the model: parties, ticket expiry, the per-player fleet caps, group
-// formation rules, and the match_only and game_session modes.
+// formation rules, the match_only and game_session modes, and a normal stop of
+// a worker. The stop gives the tickets back with no attempt, so the model would
+// have no end. A crash, which leaves the claim, is in the model.
 module matchmaker {
   // The match transaction can commit while the worker gets an error.
   const AMBIGUOUS_COMMIT: bool
   // After a commit error the worker reads the tickets again, and it keeps
   // the server when they are matched with its match id.
   const VERIFY_BEFORE_DISCARD: bool
+  // ClaimBucket cancels the tickets of blocked players (cancelBlocked), and
+  // commitTicketsTx refuses a group that has one.
+  const CHECK_BLOCKED: bool
 
   pure val TICKETS = Set(1, 2, 3)
   pure val WORKERS = Set(1, 2)
   pure val GROUP = 2
+  // The ticket whose player can be banned. One is enough: the tickets are alike.
+  pure val BANNED = 1
   pure val CLAIM_TTL = 1
   pure val MATCH_TTL = 2
   pure val MAX_ATTEMPTS = 2
@@ -66,6 +73,10 @@ module matchmaker {
   // matchmaking_resolutions: match id -> expires_at.
   var resolutions: int -> int
   var nextClaim: int
+  // The player of BANNED is banned.
+  var blocked: bool
+  // A match was committed with a banned player.
+  var blockedMatch: bool
 
   val nextMatch = servers.keys().size() + 1
 
@@ -77,19 +88,29 @@ module matchmaker {
     matches' = Map(),
     resolutions' = Map(),
     nextClaim' = 1,
+    blocked' = false,
+    blockedMatch' = false,
   }
 
-  // ClaimBucket: only queued tickets with no claim.
+  // ClaimBucket: only queued tickets with no claim. A group with a banned
+  // player loses that ticket, and the rest goes back.
   action claim(w: int): bool = {
     val free = TICKETS.filter(id => holds(tickets.get(id), 0))
     nondet group = free.powerset().filter(g => g.size() == GROUP).oneOf()
-    all {
+    if (CHECK_BLOCKED and blocked and group.contains(BANNED)) all {
+      workers.get(w).pc == "idle",
+      tickets' = tickets.set(BANNED, { ...tickets.get(BANNED), status: Cancelled }),
+      now' = now, workers' = workers, servers' = servers, matches' = matches,
+      resolutions' = resolutions, nextClaim' = nextClaim,
+      blocked' = blocked, blockedMatch' = blockedMatch,
+    } else all {
       workers.get(w).pc == "idle",
       tickets' = tickets.keys().mapBy(id =>
         if (group.contains(id)) { ...tickets.get(id), claim: nextClaim, claimExpires: now + CLAIM_TTL }
         else tickets.get(id)),
       workers' = workers.set(w, { ...idleWorker, pc: "claimed", claim: nextClaim, group: group }),
       nextClaim' = nextClaim + 1,
+      blocked' = blocked, blockedMatch' = blockedMatch,
       now' = now, servers' = servers, matches' = matches, resolutions' = resolutions,
     }
   }
@@ -111,6 +132,7 @@ module matchmaker {
         resolutions' = resolutions, servers' = servers,
       },
       now' = now, matches' = matches, nextClaim' = nextClaim,
+      blocked' = blocked, blockedMatch' = blockedMatch,
     }
   }
 
@@ -119,11 +141,13 @@ module matchmaker {
   action commit(w: int, o: Outcome): bool = {
     val wk = workers.get(w)
     val held = wk.group.filter(id => holds(tickets.get(id), wk.claim) and tickets.get(id).claimExpires > now)
-    val written = held == wk.group and o != Fail
+    val hasBlocked = blocked and wk.group.contains(BANNED)
+    val refused = CHECK_BLOCKED and hasBlocked
+    val written = held == wk.group and o != Fail and not(refused)
     all {
       wk.pc == "allocated",
       // Only a full commit talks to the database long enough to fail.
-      held == wk.group or o == Ok,
+      (held == wk.group and not(refused)) or o == Ok,
       o == Ambiguous implies AMBIGUOUS_COMMIT,
       tickets' = if (written)
           tickets.keys().mapBy(id =>
@@ -137,11 +161,13 @@ module matchmaker {
       resolutions' = if (written) resolutions.keys().exclude(Set(wk.matchId)).mapBy(id => resolutions.get(id))
         else resolutions,
       workers' = workers.set(w,
-        if (held == wk.group and o == Ok) idleWorker
+        if (held == wk.group and refused) { ...wk, pc: "cleanup", why: "short" }
+        else if (held == wk.group and o == Ok) idleWorker
         else if (held == wk.group) { ...wk, pc: "cleanup", why: "error" }
         else if (held == Set()) { ...wk, pc: "cleanup", why: "drift" }
         else { ...wk, pc: "cleanup", why: "short" }),
-      now' = now, servers' = servers, nextClaim' = nextClaim,
+      blockedMatch' = (blockedMatch or (written and hasBlocked)),
+      now' = now, servers' = servers, nextClaim' = nextClaim, blocked' = blocked,
     }
   }
 
@@ -167,6 +193,7 @@ module matchmaker {
       tickets' = if (wk.why == "drift") tickets else unclaim(tickets, wk, wk.why == "error"),
       workers' = workers.set(w, idleWorker),
       now' = now, resolutions' = resolutions, nextClaim' = nextClaim,
+      blocked' = blocked, blockedMatch' = blockedMatch,
     }
   }
 
@@ -176,6 +203,16 @@ module matchmaker {
     workers' = workers.set(w, idleWorker),
     now' = now, tickets' = tickets, servers' = servers, matches' = matches,
     resolutions' = resolutions, nextClaim' = nextClaim,
+    blocked' = blocked, blockedMatch' = blockedMatch,
+  }
+
+  // CreateTenantPlayerBan, or a disable of the player.
+  action ban = all {
+    not(blocked),
+    blocked' = true,
+    now' = now, tickets' = tickets, workers' = workers, servers' = servers,
+    matches' = matches, resolutions' = resolutions, nextClaim' = nextClaim,
+    blockedMatch' = blockedMatch,
   }
 
   // CancelMatchmakingTicket: a claimed ticket can be cancelled.
@@ -184,6 +221,7 @@ module matchmaker {
     tickets' = tickets.set(id, { ...tickets.get(id), status: Cancelled, claim: 0, claimExpires: 0 }),
     now' = now, workers' = workers, servers' = servers, matches' = matches,
     resolutions' = resolutions, nextClaim' = nextClaim,
+    blocked' = blocked, blockedMatch' = blockedMatch,
   }
 
   // SweepStaleMatchmakerClaims.
@@ -197,6 +235,7 @@ module matchmaker {
       tickets' = tickets.keys().mapBy(id => if (stale.contains(id)) bump(tickets.get(id)) else tickets.get(id)),
       now' = now, workers' = workers, servers' = servers, matches' = matches,
       resolutions' = resolutions, nextClaim' = nextClaim,
+      blocked' = blocked, blockedMatch' = blockedMatch,
     }
   }
 
@@ -208,6 +247,7 @@ module matchmaker {
       matches' = matches.set(m, { ...row, claimed: true }),
       now' = now, tickets' = tickets, workers' = workers, servers' = servers,
       resolutions' = resolutions, nextClaim' = nextClaim,
+      blocked' = blocked, blockedMatch' = blockedMatch,
     }
   }
 
@@ -221,6 +261,7 @@ module matchmaker {
       matches' = matches.set(m, { ...row, gone: true }),
       now' = now, tickets' = tickets, workers' = workers,
       resolutions' = resolutions, nextClaim' = nextClaim,
+      blocked' = blocked, blockedMatch' = blockedMatch,
     }
   }
 
@@ -232,6 +273,7 @@ module matchmaker {
     servers' = servers.set(m, false),
     now' = now, tickets' = tickets, workers' = workers, matches' = matches,
     resolutions' = resolutions, nextClaim' = nextClaim,
+    blocked' = blocked, blockedMatch' = blockedMatch,
   }
 
   action tick = all {
@@ -239,11 +281,13 @@ module matchmaker {
     now' = now + 1,
     tickets' = tickets, workers' = workers, servers' = servers, matches' = matches,
     resolutions' = resolutions, nextClaim' = nextClaim,
+    blocked' = blocked, blockedMatch' = blockedMatch,
   }
 
   action step = any {
     tick,
     sweep,
+    ban,
     { nondet id = TICKETS.oneOf() cancel(id) },
     { nondet m = matches.keys().oneOf() any { deliver(m), gcMatch(m) } },
     { nondet m = resolutions.keys().oneOf() gcResolution(m) },
@@ -287,21 +331,29 @@ module matchmaker {
     t.attempts <= MAX_ATTEMPTS and (t.status == Queued implies t.attempts < MAX_ATTEMPTS)
   })
 
+  // No match has a player who was banned before the commit.
+  val noBlockedMatch = not(blockedMatch)
+
   // Not a property. A violation shows that the model can commit a match.
   val neverMatches = TICKETS.forall(id => tickets.get(id).status != Matched)
 }
 
 // The Go code as it is, when a commit cannot be ambiguous.
 module matchmaker_current {
-  import matchmaker(AMBIGUOUS_COMMIT = false, VERIFY_BEFORE_DISCARD = false).*
+  import matchmaker(AMBIGUOUS_COMMIT = false, VERIFY_BEFORE_DISCARD = false, CHECK_BLOCKED = true).*
 }
 
 // The Go code as it is, when the database commits but the worker gets an error.
 module matchmaker_ambiguous {
-  import matchmaker(AMBIGUOUS_COMMIT = true, VERIFY_BEFORE_DISCARD = false).*
+  import matchmaker(AMBIGUOUS_COMMIT = true, VERIFY_BEFORE_DISCARD = false, CHECK_BLOCKED = true).*
+}
+
+// The Go code without the checks for blocked players.
+module matchmaker_no_block_check {
+  import matchmaker(AMBIGUOUS_COMMIT = false, VERIFY_BEFORE_DISCARD = false, CHECK_BLOCKED = false).*
 }
 
 // The Go code with the proposed change.
 module matchmaker_fixed {
-  import matchmaker(AMBIGUOUS_COMMIT = true, VERIFY_BEFORE_DISCARD = true).*
+  import matchmaker(AMBIGUOUS_COMMIT = true, VERIFY_BEFORE_DISCARD = true, CHECK_BLOCKED = true).*
 }

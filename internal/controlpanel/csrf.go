@@ -11,7 +11,7 @@ const csrfHeader = "X-CSRF-Token"
 
 func (h *Handler) requireCSRF(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		if !canWrite(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

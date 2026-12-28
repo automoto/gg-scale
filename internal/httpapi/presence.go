@@ -18,10 +18,10 @@ import (
 
 // Status length is enforced by the schema (huma counts runes, matching the DB
 // CHECK char_length 1..32) → a missing/empty/oversize status is a 422.
-// session_id is optional.
+// session_id is optional. It goes to each friend, so its length has a limit too.
 type presenceUpdateRequest struct {
 	Status    string  `json:"status" minLength:"1" maxLength:"32" example:"online"`
-	SessionID *string `json:"session_id,omitempty" example:"gs_9f86d081884c7d659a2feaa0c55ad015"`
+	SessionID *string `json:"session_id,omitempty" maxLength:"128" example:"gs_9f86d081884c7d659a2feaa0c55ad015"`
 }
 
 type presenceUpdateInput struct {
@@ -69,7 +69,7 @@ func registerPresence(api huma.API, d Deps) {
 		// accepted edge, so blocked pairs are excluded here automatically.
 		if d.Hub != nil {
 			tenantID, _ := db.TenantFromContext(ctx)
-			projectID, _ := db.ProjectFromContext(ctx)
+			projectID, _ := playerauth.ProjectIDFromContext(ctx)
 			payload, _ := json.Marshal(map[string]any{
 				"player_id":  callerID,
 				"status":     in.Body.Status,

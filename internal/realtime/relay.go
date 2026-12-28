@@ -45,6 +45,9 @@ type Relay interface {
 }
 
 type relayEnvelope struct {
+	// Origin is the hub that sent the message and that already gave it to its
+	// own sockets.
+	Origin    string  `json:"o,omitempty"`
 	TenantID  int64   `json:"t"`
 	PlayerIDs []int64 `json:"p"`
 	// All sends the message to every socket on every host.
@@ -64,32 +67,42 @@ func (h *Hub) Push(ctx context.Context, tenantID, playerID int64, msg Message) e
 	return h.PushMany(ctx, tenantID, []int64{playerID}, msg)
 }
 
-// PushMany sends msg to each player's socket on this host, and relays it
-// for the other players in as few NOTIFYs as the size limit allows. A relay
-// does not confirm delivery: a nil error means delivered here or relayed.
-// Callers that must know about delivery use Send.
+// PushMany queues msg for each player's socket on this host, and relays it in
+// as few NOTIFYs as the size limit allows. The relay has all players: a player
+// who moved to another host can still have the old socket here. A nil error
+// means queued or relayed, not delivered. Callers that must know about
+// delivery use Send.
 func (h *Hub) PushMany(ctx context.Context, tenantID int64, playerIDs []int64, msg Message) error {
-	var errs []error
-	var remote []int64
-	for _, id := range slices.Compact(slices.Sorted(slices.Values(playerIDs))) {
-		err := h.Send(ctx, tenantID, id, msg)
-		if errors.Is(err, ErrNotConnected) {
-			remote = append(remote, id)
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	ids := slices.Compact(slices.Sorted(slices.Values(playerIDs)))
+	allHere := true
+	for _, id := range ids {
+		if _, ok := h.writer(tenantID, id); !ok {
+			allHere = false
 			continue
 		}
-		errs = append(errs, err)
-	}
-	if len(remote) == 0 {
-		return errors.Join(errs...)
+		// The queue goroutine must outlive the request of the sender.
+		h.enqueueRelayed(context.WithoutCancel(ctx), connKey{tenantID, id}, data)
 	}
 	if h.relay == nil {
-		return errors.Join(append(errs, ErrNotConnected)...)
+		if allHere {
+			return nil
+		}
+		return ErrNotConnected
 	}
-	return errors.Join(append(errs, h.relayTo(ctx, tenantID, remote, msg))...)
+	err = h.relayTo(ctx, tenantID, ids, msg)
+	if err != nil && allHere {
+		slog.DebugContext(ctx, "realtime relay: message went only to the sockets on this host", "err", err)
+		return nil
+	}
+	return err
 }
 
 func (h *Hub) relayTo(ctx context.Context, tenantID int64, playerIDs []int64, msg Message) error {
-	empty, err := json.Marshal(relayEnvelope{TenantID: tenantID, Message: msg})
+	empty, err := json.Marshal(relayEnvelope{Origin: h.id, TenantID: tenantID, Message: msg})
 	if err != nil {
 		return err
 	}
@@ -98,7 +111,7 @@ func (h *Hub) relayTo(ctx context.Context, tenantID int64, playerIDs []int64, ms
 		return ErrRelayTooLarge
 	}
 	for chunk := range slices.Chunk(playerIDs, perNotify) {
-		raw, err := json.Marshal(relayEnvelope{TenantID: tenantID, PlayerIDs: chunk, Message: msg})
+		raw, err := json.Marshal(relayEnvelope{Origin: h.id, TenantID: tenantID, PlayerIDs: chunk, Message: msg})
 		if err != nil {
 			return err
 		}
@@ -179,6 +192,9 @@ func (h *Hub) deliverRelayed(ctx context.Context, payload string) {
 		slog.WarnContext(ctx, "realtime relay: malformed payload", "err", err)
 		return
 	}
+	if env.Origin == h.id {
+		return
+	}
 	data, err := json.Marshal(env.Message)
 	if err != nil {
 		return
@@ -201,11 +217,34 @@ func (h *Hub) deliverRelayed(ctx context.Context, payload string) {
 func (h *Hub) enqueueRelayed(ctx context.Context, key connKey, data []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.enqueueLocked(ctx, key, data)
+}
+
+// moveQueue gives the waiting frames of a player to a new queue. The goroutine
+// of the old queue can wait on the old socket, and ends after that. The caller
+// holds h.mu.
+func (h *Hub) moveQueue(key connKey) {
+	old, ok := h.queues[key]
+	if !ok {
+		return
+	}
+	delete(h.queues, key)
+	close(old)
+	for data := range old {
+		h.enqueueLocked(context.Background(), key, data)
+	}
+}
+
+func (h *Hub) enqueueLocked(ctx context.Context, key connKey, data []byte) {
 	q, ok := h.queues[key]
 	if !ok {
+		w, connected := h.writers[key]
+		if !connected {
+			return
+		}
 		q = make(chan []byte, relayQueueSize)
 		h.queues[key] = q
-		go h.drainRelayed(ctx, key, q)
+		go h.drainRelayed(ctx, key, w, q)
 	}
 	select {
 	case q <- data:
@@ -214,13 +253,14 @@ func (h *Hub) enqueueRelayed(ctx context.Context, key connKey, data []byte) {
 	}
 }
 
-func (h *Hub) drainRelayed(ctx context.Context, key connKey, q chan []byte) {
+// drainRelayed writes the frames of q to w only. A frame that it holds when the
+// player connects again must not come after a later frame on the new socket.
+func (h *Hub) drainRelayed(ctx context.Context, key connKey, w Writer, q chan []byte) {
 	for {
 		select {
-		case data := <-q:
-			w, ok := h.writer(key.tenantID, key.playerID)
-			if !ok {
-				continue
+		case data, open := <-q:
+			if !open {
+				return
 			}
 			if err := w.Write(ctx, data); err != nil {
 				slog.WarnContext(ctx, "realtime relay: deliver failed", "player_id", key.playerID, "err", err)
@@ -231,7 +271,9 @@ func (h *Hub) drainRelayed(ctx context.Context, key connKey, q chan []byte) {
 				h.mu.Unlock()
 				continue
 			}
-			delete(h.queues, key)
+			if h.queues[key] == q {
+				delete(h.queues, key)
+			}
 			h.mu.Unlock()
 			return
 		case <-ctx.Done():

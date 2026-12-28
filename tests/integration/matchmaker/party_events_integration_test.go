@@ -155,7 +155,7 @@ func TestPartyEvents_should_carry_new_version_and_state(t *testing.T) {
 func TestPartyEvents_should_send_changed_to_kicked_member(t *testing.T) {
 	f := newTwoMemberParty(t, "events-kick")
 
-	_, err := f.store.Remove(f.ctx, f.project, f.party.ID, f.leader, f.party.Version, f.friend, false)
+	_, err := f.store.Remove(f.ctx, f.project, f.party.ID, f.leader, f.friend, false)
 
 	require.NoError(t, err)
 	assert.Equal(t, f.both(), f.pusher.players(party.EventChanged))
@@ -164,7 +164,7 @@ func TestPartyEvents_should_send_changed_to_kicked_member(t *testing.T) {
 func TestPartyEvents_should_send_changed_to_all_on_disband(t *testing.T) {
 	f := newTwoMemberParty(t, "events-disband")
 
-	_, err := f.store.Remove(f.ctx, f.project, f.party.ID, f.leader, f.party.Version, f.leader, true)
+	_, err := f.store.Remove(f.ctx, f.project, f.party.ID, f.leader, f.leader, true)
 
 	require.NoError(t, err)
 	assert.Equal(t, f.both(), f.pusher.players(party.EventChanged))
@@ -173,7 +173,7 @@ func TestPartyEvents_should_send_changed_to_all_on_disband(t *testing.T) {
 func TestPartyEvents_should_not_send_on_heartbeat(t *testing.T) {
 	f := newTwoMemberParty(t, "events-heartbeat")
 
-	_, err := f.store.Heartbeat(f.ctx, f.project, f.party.ID, f.friend, f.party.Version)
+	_, err := f.store.Heartbeat(f.ctx, f.project, f.party.ID, f.friend)
 
 	require.NoError(t, err)
 	assert.Empty(t, f.pusher.players(party.EventChanged))

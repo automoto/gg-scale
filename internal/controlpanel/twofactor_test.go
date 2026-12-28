@@ -34,7 +34,7 @@ func requestWithCookie(name, value string) *http.Request {
 func TestTwoFactorPendingCookie_roundtrip(t *testing.T) {
 	h := newTwoFactorTestHandler(t)
 	rec := httptest.NewRecorder()
-	h.setTwoFactorPendingCookie(rec, controlPanelUser{ID: 42, Email: "op@example.com"})
+	h.setTwoFactorPendingCookie(rec, controlPanelUser{ID: 42, Email: "op@example.com", SessionEpoch: 7})
 	cookie := rec.Result().Cookies()[0]
 	require.Equal(t, twoFactorPendingCookieName, cookie.Name)
 	assert.True(t, cookie.HttpOnly)
@@ -44,6 +44,7 @@ func TestTwoFactorPendingCookie_roundtrip(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, int64(42), user.ID)
 	assert.Equal(t, "op@example.com", user.Email)
+	assert.Equal(t, int32(7), user.SessionEpoch)
 }
 
 func TestTwoFactorPendingCookie_rejects_tampered_value(t *testing.T) {

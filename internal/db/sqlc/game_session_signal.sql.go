@@ -21,6 +21,13 @@ WHERE s.id = $1
   AND s.expires_at > now()
   AND p.last_seen > now() - interval '30 seconds'
   AND p.player_id = ANY($3::bigint[])
+  AND NOT EXISTS (
+      SELECT 1
+      FROM project_players a
+      JOIN project_players b ON b.id = ANY($3::bigint[])
+      JOIN friend_edges f ON f.status = 'blocked'
+       AND f.from_account_id = a.player_account_id AND f.to_account_id = b.player_account_id
+      WHERE a.id = ANY($3::bigint[]))
 `
 
 type CountActiveSignalMembersParams struct {
@@ -34,7 +41,8 @@ type CountActiveSignalMembersParams struct {
 // open, unexpired session in this project. The signal handlers pass both
 // endpoints for a send (expecting 2) or just the caller for a poll
 // (expecting 1), so the count defines "both peers are in the same live
-// session" without diverging from the roster the clients themselves see.
+// session" without diverging from the roster the clients themselves see. It is 0
+// when one of the players blocked another.
 func (q *Queries) CountActiveSignalMembers(ctx context.Context, arg CountActiveSignalMembersParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countActiveSignalMembers, arg.SessionID, arg.ProjectID, arg.PlayerIds)
 	var count int64
@@ -98,13 +106,21 @@ func (q *Queries) InsertGameSessionSignal(ctx context.Context, arg InsertGameSes
 }
 
 const listGameSessionSignalsForRecipient = `-- name: ListGameSessionSignalsForRecipient :many
-SELECT id, from_player_id, to_player_id, negotiation_id, kind, payload, created_at
-FROM game_session_signal
-WHERE session_id = $1
-  AND to_player_id = $2
-  AND id > $3
-  AND expires_at > now()
-ORDER BY id ASC
+SELECT s.id, s.from_player_id, s.to_player_id, s.negotiation_id, s.kind, s.payload, s.created_at
+FROM game_session_signal s
+WHERE s.session_id = $1
+  AND s.to_player_id = $2
+  AND s.id > $3
+  AND s.expires_at > now()
+  AND NOT EXISTS (
+      SELECT 1
+      FROM project_players a
+      JOIN project_players b ON b.id = s.to_player_id
+      JOIN friend_edges f ON f.status = 'blocked'
+       AND ((f.from_account_id = a.player_account_id AND f.to_account_id = b.player_account_id)
+         OR (f.from_account_id = b.player_account_id AND f.to_account_id = a.player_account_id))
+      WHERE a.id = s.from_player_id)
+ORDER BY s.id ASC
 LIMIT 64
 `
 
@@ -126,7 +142,8 @@ type ListGameSessionSignalsForRecipientRow struct {
 
 // Recipient-scoped, cursor-ordered, unexpired signals. The to_player_id filter
 // plus RLS ensure a player only ever reads signals addressed to them, and the
-// id > after_id cursor makes repeat polls return only new signals.
+// id > after_id cursor makes repeat polls return only new signals. A signal that
+// was sent before a block is left out.
 func (q *Queries) ListGameSessionSignalsForRecipient(ctx context.Context, arg ListGameSessionSignalsForRecipientParams) ([]ListGameSessionSignalsForRecipientRow, error) {
 	rows, err := q.db.Query(ctx, listGameSessionSignalsForRecipient, arg.SessionID, arg.ToPlayerID, arg.AfterID)
 	if err != nil {
@@ -153,4 +170,15 @@ func (q *Queries) ListGameSessionSignalsForRecipient(ctx context.Context, arg Li
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockSignalRecipient = `-- name: LockSignalRecipient :exec
+SELECT pg_advisory_xact_lock(hashtextextended('game_session_signal', $1::bigint))
+`
+
+// Take this before the insert. The recipient reads with the highest id as its
+// position, so the ids of one recipient must commit in their order.
+func (q *Queries) LockSignalRecipient(ctx context.Context, toPlayerID int64) error {
+	_, err := q.db.Exec(ctx, lockSignalRecipient, toPlayerID)
+	return err
 }

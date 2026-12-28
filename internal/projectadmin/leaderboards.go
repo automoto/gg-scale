@@ -166,9 +166,22 @@ func writeLeaderboard(ctx context.Context, pool *db.Pool, tenantID, projectID, i
 	ctx = db.WithTenant(ctx, tenantID)
 	err := pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		cur, err := q.GetLeaderboardForUpdate(ctx, sqlcgen.GetLeaderboardForUpdateParams{ProjectID: projectID, ID: id})
+		board := sqlcgen.GetLeaderboardForUpdateParams{ProjectID: projectID, ID: id}
+		cur, err := q.GetLeaderboardForUpdate(ctx, board)
 		if err != nil {
 			return err
+		}
+		// A new schedule replaces the end of the period, so a period that has
+		// ended must close first. The clock is read after the wait for the row.
+		now := time.Now().UTC()
+		closed, err := period.CloseDue(ctx, q, now, &id)
+		if err != nil {
+			return err
+		}
+		if closed > 0 {
+			if cur, err = q.GetLeaderboardForUpdate(ctx, board); err != nil {
+				return err
+			}
 		}
 		before, err := json.Marshal(LeaderboardSettings{
 			Name: cur.Name, SortOrder: cur.SortOrder, ScoreOperator: cur.ScoreOperator,
@@ -207,7 +220,6 @@ func writeLeaderboard(ctx context.Context, pool *db.Pool, tenantID, projectID, i
 		}
 		periodStarted, nextReset := cur.PeriodStartedAt, cur.NextResetAt
 		if s.ResetSchedule != cur.ResetSchedule {
-			now := time.Now().UTC()
 			if next, ok := period.NextReset(s.ResetSchedule, now); ok {
 				nextReset = pgtype.Timestamptz{Time: next, Valid: true}
 				if !periodStarted.Valid || cur.ResetSchedule == period.ScheduleNone {

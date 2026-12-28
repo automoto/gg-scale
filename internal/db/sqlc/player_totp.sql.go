@@ -89,20 +89,37 @@ func (q *Queries) CountPlayerAccountTOTPBackupCodesRemaining(ctx context.Context
 	return column_1, err
 }
 
-const createPlayerAccountTrustedDevice = `-- name: CreatePlayerAccountTrustedDevice :exec
+const createPlayerAccountTrustedDevice = `-- name: CreatePlayerAccountTrustedDevice :execrows
 INSERT INTO player_account_trusted_devices (player_account_id, token_hash, expires_at)
-VALUES ($1, $2, $3)
+SELECT a.id, $1::bytea, $2::timestamptz
+FROM player_accounts a
+WHERE a.id = $3
+  AND a.session_epoch = $4
+  AND a.disabled_at IS NULL
+FOR SHARE
 `
 
 type CreatePlayerAccountTrustedDeviceParams struct {
-	PlayerAccountID pgtype.UUID
 	TokenHash       []byte
 	ExpiresAt       pgtype.Timestamptz
+	PlayerAccountID pgtype.UUID
+	SessionEpoch    int32
 }
 
-func (q *Queries) CreatePlayerAccountTrustedDevice(ctx context.Context, arg CreatePlayerAccountTrustedDeviceParams) error {
-	_, err := q.db.Exec(ctx, createPlayerAccountTrustedDevice, arg.PlayerAccountID, arg.TokenHash, arg.ExpiresAt)
-	return err
+// 0 rows: the access of the account ended after the sign-in read
+// session_epoch. FOR SHARE makes an epoch bump and this insert run one after
+// the other. A bump that waits for this insert then deletes the new device.
+func (q *Queries) CreatePlayerAccountTrustedDevice(ctx context.Context, arg CreatePlayerAccountTrustedDeviceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createPlayerAccountTrustedDevice,
+		arg.TokenHash,
+		arg.ExpiresAt,
+		arg.PlayerAccountID,
+		arg.SessionEpoch,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteExpiredPlayerAccountTrustedDevices = `-- name: DeleteExpiredPlayerAccountTrustedDevices :execrows

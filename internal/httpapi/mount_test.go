@@ -23,3 +23,19 @@ func TestPasswordResetEnqueuer_should_give_the_job_the_address_in_one_form(t *te
 	// new job.
 	assert.Equal(t, "victim@example.test", got)
 }
+
+func TestPasswordResetEnqueuer_should_insert_the_job_when_the_client_is_gone(t *testing.T) {
+	var insertErr error
+	var limited bool
+	enqueue := passwordResetEnqueuer(Deps{EnqueuePasswordReset: func(ctx context.Context, _, _ string) error {
+		insertErr = ctx.Err()
+		_, limited = ctx.Deadline()
+		return insertErr
+	}}, "control_panel")
+	request, hangUp := context.WithCancel(context.Background())
+	hangUp()
+
+	_ = enqueue(request, "victim@example.test")
+
+	assert.Equal(t, []any{nil, true}, []any{insertErr, limited})
+}

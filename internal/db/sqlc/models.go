@@ -263,6 +263,7 @@ type ControlPanelUser struct {
 	DisabledAt                        pgtype.Timestamptz
 	EmailVerificationLifetimeAttempts int32
 	EmailVerificationLockedUntil      pgtype.Timestamptz
+	SessionEpoch                      int32
 }
 
 type ControlPanelUserConnection struct {
@@ -477,21 +478,22 @@ type ManagementToken struct {
 }
 
 type MatchmakerMatch struct {
-	ID           string
-	TenantID     int64
-	ProjectID    int64
-	Mode         string
-	FleetID      *int64
-	Address      string
-	Protocol     string
-	SessionID    string
-	JoinCode     string
-	Roster       []byte
-	CreatedAt    pgtype.Timestamptz
-	ExpiresAt    pgtype.Timestamptz
-	AllocationID *int64
-	ClaimedAt    pgtype.Timestamptz
-	HostPlayerID *int64
+	ID                 string
+	TenantID           int64
+	ProjectID          int64
+	Mode               string
+	FleetID            *int64
+	Address            string
+	Protocol           string
+	SessionID          string
+	JoinCode           string
+	Roster             []byte
+	CreatedAt          pgtype.Timestamptz
+	ExpiresAt          pgtype.Timestamptz
+	AllocationID       *int64
+	ClaimedAt          pgtype.Timestamptz
+	HostPlayerID       *int64
+	ReleaseAttemptedAt pgtype.Timestamptz
 }
 
 type MatchmakingEntry struct {
@@ -836,6 +838,8 @@ type RelayNode struct {
 	CreatedAt             pgtype.Timestamptz
 	UpdatedAt             pgtype.Timestamptz
 	Weight                int32
+	DrainingSince         pgtype.Timestamptz
+	DrainNotifiedAt       pgtype.Timestamptz
 }
 
 type RelaySessionUsage struct {

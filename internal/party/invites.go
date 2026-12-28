@@ -38,7 +38,7 @@ func (s *Store) CreateCode(ctx context.Context, project, id, player, version int
 		return nil, err
 	}
 	out := &Code{Code: code}
-	_, err = s.mutate(ctx, project, id, player, version, true, func(tx pgx.Tx, p *Party) error {
+	_, err = s.mutate(ctx, project, id, player, &version, true, func(tx pgx.Tx, p *Party) error {
 		if p.State != "idle" {
 			return ErrBusy
 		}
@@ -54,7 +54,7 @@ func (s *Store) CreateCode(ctx context.Context, project, id, player, version int
 
 // RevokeCode invalidates a code under the party lock.
 func (s *Store) RevokeCode(ctx context.Context, project, id, player, version, codeID int64) (*Party, error) {
-	return s.mutate(ctx, project, id, player, version, true, func(tx pgx.Tx, p *Party) error {
+	return s.mutate(ctx, project, id, player, &version, true, func(tx pgx.Tx, p *Party) error {
 		result, err := tx.Exec(ctx, `UPDATE party_invite_codes SET revoked_at=now() WHERE party_id=$1 AND id=$2 AND revoked_at IS NULL`, id, codeID)
 		if err != nil {
 			return err
@@ -80,7 +80,16 @@ func join(ctx context.Context, tx pgx.Tx, w *writes, p *Party, player int64) err
 	now := time.Now().UTC()
 	p.Members = append(p.Members, Member{PlayerID: player, JoinedAt: now, LastSeenAt: now, DisconnectDeadline: now.Add(30 * time.Second)})
 	p.rosterChanged()
+	// An invite that stays open would bring the player back after a remove.
+	if err := endInvites(ctx, tx, p.ID, player); err != nil {
+		return err
+	}
 	return save(ctx, tx, w, p)
+}
+
+func endInvites(ctx context.Context, tx pgx.Tx, party, target int64) error {
+	_, err := tx.Exec(ctx, `UPDATE party_invites SET status='expired' WHERE party_id=$1 AND target_id=$2 AND status='pending'`, party, target)
+	return err
 }
 
 // JoinCode checks durable player and IP failure windows before redemption.
@@ -161,9 +170,12 @@ func (s *Store) JoinCode(ctx context.Context, project, player int64, code, ip st
 func (s *Store) InviteFriend(ctx context.Context, project, id, player, version, target int64) (*Invite, error) {
 	out := &Invite{PartyID: id, TargetID: target}
 	created := false
-	p, err := s.mutate(ctx, project, id, player, version, true, func(tx pgx.Tx, p *Party) error {
+	p, err := s.mutate(ctx, project, id, player, &version, true, func(tx pgx.Tx, p *Party) error {
 		if p.State != "idle" {
 			return ErrBusy
+		}
+		if memberIndex(p, target) >= 0 {
+			return ErrMembership
 		}
 		var friends bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM project_players a JOIN project_players b ON a.project_id=b.project_id JOIN friend_edges f ON ((f.from_account_id=a.player_account_id AND f.to_account_id=b.player_account_id) OR (f.to_account_id=a.player_account_id AND f.from_account_id=b.player_account_id)) WHERE a.id=$1 AND b.id=$2 AND a.project_id=$3 AND f.status='accepted' AND NOT EXISTS(SELECT 1 FROM friend_edges x WHERE x.status='blocked' AND ((x.from_account_id=a.player_account_id AND x.to_account_id=b.player_account_id) OR (x.to_account_id=a.player_account_id AND x.from_account_id=b.player_account_id))))`, player, target, project).Scan(&friends)
@@ -219,6 +231,14 @@ func (s *Store) Invites(ctx context.Context, project, player int64) ([]Invite, e
 	return out, err
 }
 
+// blockedPair reports whether one of the two players blocked the other. The
+// block can be newer than the invite.
+func blockedPair(ctx context.Context, tx pgx.Tx, a, b int64) (bool, error) {
+	var blocked bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM project_players a JOIN project_players b ON b.id=$2 JOIN friend_edges f ON f.status='blocked' AND ((f.from_account_id=a.player_account_id AND f.to_account_id=b.player_account_id) OR (f.from_account_id=b.player_account_id AND f.to_account_id=a.player_account_id)) WHERE a.id=$1)`, a, b).Scan(&blocked)
+	return blocked, err
+}
+
 // ResolveInvite accepts, declines, or revokes an invitation atomically.
 func (s *Store) ResolveInvite(ctx context.Context, project, id, player, version int64, accept bool) (*Party, error) {
 	var out *Party
@@ -241,6 +261,15 @@ func (s *Store) ResolveInvite(ctx context.Context, project, id, player, version 
 		}
 		if out.Version != version {
 			return ErrStale
+		}
+		if accept {
+			blocked, err := blockedPair(ctx, tx, out.LeaderID, player)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				return ErrInvite
+			}
 		}
 		status := "declined"
 		if target != player {

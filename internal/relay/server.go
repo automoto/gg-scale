@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	pionturn "github.com/pion/turn/v5"
 
@@ -48,6 +49,21 @@ type ServerConfig struct {
 	// AllocationMaxBPS caps each allocation's relayed traffic, in bits per
 	// second, in each direction. Packets over it are dropped. 0 = unlimited.
 	AllocationMaxBPS int64
+	// MaxPermissions caps the peer addresses one allocation can have a
+	// permission for, and its channels at channelsPerPermission times that.
+	// 0 = unlimited.
+	MaxPermissions int
+	// StreamAuthTimeout is how long a TCP or TLS client has to send its first
+	// valid credential. StreamIdleTimeout ends a connection with no traffic
+	// from the client after that. 0 uses the defaults, 30 s and 15 min.
+	StreamAuthTimeout time.Duration
+	StreamIdleTimeout time.Duration
+	// StreamWriteTimeout ends a TCP or TLS connection whose client does not read
+	// its answers. 0 uses the default, 30 s.
+	StreamWriteTimeout time.Duration
+	// MaxStreamsPerIP caps the open TCP and TLS connections of one client
+	// address on each of the two ports. 0 = unlimited.
+	MaxStreamsPerIP int
 	// AllowPrivatePeers lets clients relay to loopback/RFC1918/link-local/ULA
 	// peer addresses. Default false: the relay refuses to proxy into private
 	// space, so a valid credential can't turn the node into an SSRF hop to
@@ -68,6 +84,8 @@ type Server struct {
 	alloc          *allocationLimiter
 	playerLimiter  *playerAllocLimiter
 	caps           *subjectAllocCaps
+	permissions    *permissionRegistry
+	streams        map[uint16]*streamListener // key: listener port
 	drain          lifecycle.Gate
 	publicIP       string
 	transports     []string
@@ -109,7 +127,14 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		bindPort = 3478
 	}
 
-	s := &Server{publicIP: cfg.PublicIP, transports: []string{"udp"}}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+
+	s := &Server{
+		publicIP: cfg.PublicIP, transports: []string{"udp"},
+		permissions: newPermissionRegistry(), streams: make(map[uint16]*streamListener),
+	}
 	s.alloc = newAllocationLimiter(relayGenerator(ip, bindAddr, cfg.RelayMinPort, cfg.RelayMaxPort), cfg.MaxAllocations)
 	s.playerLimiter = newPlayerAllocLimiter(cfg.PlayerAllocPerMinute, cfg.PlayerAllocBurst)
 	s.caps = newSubjectAllocCaps(cfg.MaxAllocationsPerPlayer, cfg.MaxAllocationsPerTenant)
@@ -119,25 +144,21 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, fmt.Errorf("relay: bind udp %s:%d: %w", bindAddr, bindPort, err)
 	}
 	s.conns = append(s.conns, conn)
-	permission := s.permissionHandler(cfg.AllowPrivatePeers)
 	if cfg.AllowPrivatePeers {
-		logger := cfg.Logger
-		if logger == nil {
-			logger = slog.Default()
-		}
-		logger.Warn("relay: private peer addresses are allowed; the relay can proxy UDP to loopback/RFC1918/link-local peers")
+		cfg.Logger.Warn("relay: private peer addresses are allowed; the relay can proxy UDP to loopback/RFC1918/link-local peers")
 	}
 	relayGen := newPlayerAllocationGenerator(s.alloc, &s.drain, s.playerLimiter, &s.allocThrottled)
 	relayGen.caps = s.caps
 	relayGen.maxBPS = cfg.AllocationMaxBPS
 	relayGen.dropped = &s.bwDropped
+	relayGen.permissions = s.permissions
 	packetConns := []pionturn.PacketConnConfig{{
 		PacketConn:            conn,
 		RelayAddressGenerator: relayGen,
-		PermissionHandler:     permission,
+		PermissionHandler:     s.limitedPermissionHandler(cfg, conn.LocalAddr()),
 	}}
 
-	listenerConfigs, err := s.buildTCPListeners(cfg, bindAddr, relayGen, permission)
+	listenerConfigs, err := s.buildTCPListeners(cfg, bindAddr, relayGen)
 	if err != nil {
 		_ = s.closeListeners()
 		return nil, err
@@ -182,39 +203,39 @@ func relayGenerator(ip net.IP, bindAddr string, minPort, maxPort int) pionturn.R
 // buildTCPListeners opens the optional TURN/TCP and TURNS/TLS listeners,
 // registering each with the shared relay-address generator. Opened listeners
 // are tracked on s so a later failure can release them.
-func (s *Server) buildTCPListeners(cfg ServerConfig, bindAddr string, relayGen pionturn.RelayAddressGenerator, permission pionturn.PermissionHandler) ([]pionturn.ListenerConfig, error) {
+func (s *Server) buildTCPListeners(cfg ServerConfig, bindAddr string, relayGen pionturn.RelayAddressGenerator) ([]pionturn.ListenerConfig, error) {
 	var configs []pionturn.ListenerConfig
+	add := func(ln net.Listener, tlsConfig *tls.Config, transport string) {
+		limits := streamLimits{auth: cfg.StreamAuthTimeout, idle: cfg.StreamIdleTimeout, write: cfg.StreamWriteTimeout, perIP: cfg.MaxStreamsPerIP}
+		streams := newStreamListener(ln, tlsConfig, limits, cfg.Logger)
+		if addr, ok := addrPort(ln.Addr()); ok {
+			s.streams[addr.Port()] = streams
+		}
+		s.listeners = append(s.listeners, streams)
+		s.transports = append(s.transports, transport)
+		configs = append(configs, pionturn.ListenerConfig{
+			Listener: streams, RelayAddressGenerator: relayGen, PermissionHandler: s.limitedPermissionHandler(cfg, ln.Addr())})
+	}
 
 	if cfg.TCPPort != 0 {
 		ln, err := net.Listen("tcp4", net.JoinHostPort(bindAddr, strconv.Itoa(cfg.TCPPort)))
 		if err != nil {
 			return nil, fmt.Errorf("relay: bind tcp %s:%d: %w", bindAddr, cfg.TCPPort, err)
 		}
-		s.listeners = append(s.listeners, ln)
-		s.transports = append(s.transports, "tcp")
-		configs = append(configs, pionturn.ListenerConfig{Listener: ln, RelayAddressGenerator: relayGen, PermissionHandler: permission})
+		add(ln, nil, "tcp")
 	}
 
 	if cfg.TLSPort != 0 {
-		logger := cfg.Logger
-		if logger == nil {
-			logger = slog.Default()
-		}
-		certs, err := newCertReloader(cfg.TLSCertFile, cfg.TLSKeyFile, logger)
+		certs, err := newCertReloader(cfg.TLSCertFile, cfg.TLSKeyFile, cfg.Logger)
 		if err != nil {
 			return nil, fmt.Errorf("relay: load tls keypair: %w", err)
 		}
 		s.certs = certs
-		ln, err := tls.Listen("tcp4", net.JoinHostPort(bindAddr, strconv.Itoa(cfg.TLSPort)), &tls.Config{
-			GetCertificate: certs.GetCertificate,
-			MinVersion:     tls.VersionTLS12,
-		})
+		ln, err := net.Listen("tcp4", net.JoinHostPort(bindAddr, strconv.Itoa(cfg.TLSPort)))
 		if err != nil {
 			return nil, fmt.Errorf("relay: bind tls %s:%d: %w", bindAddr, cfg.TLSPort, err)
 		}
-		s.listeners = append(s.listeners, ln)
-		s.transports = append(s.transports, "tls")
-		configs = append(configs, pionturn.ListenerConfig{Listener: ln, RelayAddressGenerator: relayGen, PermissionHandler: permission})
+		add(ln, &tls.Config{GetCertificate: certs.GetCertificate, MinVersion: tls.VersionTLS12}, "tls")
 	}
 
 	return configs, nil
@@ -236,6 +257,15 @@ func (s *Server) permissionHandler(allowPrivate bool) pionturn.PermissionHandler
 			return false
 		}
 		return true
+	}
+}
+
+// limitedPermissionHandler adds the permission limit of an allocation to
+// permissionHandler, for the clients of one listener.
+func (s *Server) limitedPermissionHandler(cfg ServerConfig, listener net.Addr) pionturn.PermissionHandler {
+	allowed := s.permissionHandler(cfg.AllowPrivatePeers)
+	return func(client net.Addr, peerIP net.IP) bool {
+		return allowed(client, peerIP) && s.permissions.mayPermit(client, listener, peerIP, cfg.MaxPermissions)
 	}
 }
 
@@ -338,8 +368,8 @@ func (s *Server) authHandler(iss *Issuer) pionturn.AuthHandler {
 // is the first point where pion has verified the HMAC, so a forged username
 // cannot change a tenant's cap. AuthHandler runs before that check.
 func (s *Server) authEventHandler(iss *Issuer) pionturn.EventHandler {
-	return pionturn.EventHandler{OnAuth: func(
-		_, _ net.Addr,
+	handler := pionturn.EventHandler{OnAuth: func(
+		client, listener net.Addr,
 		_, username, _, _ string,
 		verdict bool,
 	) {
@@ -347,10 +377,22 @@ func (s *Server) authEventHandler(iss *Issuer) pionturn.EventHandler {
 			s.authFailures.Add(1)
 			return
 		}
+		s.streamSignedIn(client, listener)
 		if tenantID, expires, allocCap, ok := iss.tenantAllocCap(username); ok {
 			s.caps.setTenantCap(tenantID, expires, allocCap)
 		}
 	}}
+	s.permissions.addEvents(&handler)
+	return handler
+}
+
+func (s *Server) streamSignedIn(client, listener net.Addr) {
+	if _, ok := listener.(*net.TCPAddr); !ok {
+		return
+	}
+	if addr, ok := addrPort(listener); ok && s.streams[addr.Port()] != nil {
+		s.streams[addr.Port()].signedIn(client)
+	}
 }
 
 // quotaHandler refuses an Allocate with 486 (Allocation Quota Reached) when the

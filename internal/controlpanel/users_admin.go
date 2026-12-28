@@ -165,6 +165,9 @@ func (h *Handler) toggleControlPanelUserDisabled(w http.ResponseWriter, r *http.
 			if err := q.RevokeOpenInvitationsByInviter(r.Context(), userID); err != nil {
 				return err
 			}
+			if err := h.deleteTrustedDevices(r.Context(), tx, userID); err != nil {
+				return err
+			}
 		}
 		// Mirror the platform-admin capability in casbin so a disabled
 		// admin loses the cross-tenant grant and a re-enabled one regains
