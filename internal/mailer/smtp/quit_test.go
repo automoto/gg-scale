@@ -122,3 +122,23 @@ func TestSend_should_fail_when_the_server_refuses_the_message(t *testing.T) {
 	assert.ErrorContains(t, err, "451")
 	assert.NotErrorIs(t, err, mailer.ErrDeliveryUnknown)
 }
+
+func TestSend_should_reach_the_other_recipients_when_the_server_refuses_one(t *testing.T) {
+	for name, c := range map[string]struct {
+		reject   string
+		accepted int32
+		fails    bool
+	}{
+		"one refused": {"RCPT TO:<old@", 1, false},
+		"all refused": {"RCPT TO:", 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			addr, accepted := countingServer(t, c.reject, "550 5.1.1 no such user")
+
+			err := sendWithRetry(t, addr, 1, "old@example.org", "admin@example.org")
+
+			assert.Equal(t, c.fails, err != nil, "error: %v", err)
+			assert.Equal(t, c.accepted, accepted.Load())
+		})
+	}
+}

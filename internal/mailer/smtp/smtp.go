@@ -181,10 +181,8 @@ func writeMessage(c *smtp.Client, from string, to []string, body []byte) error {
 	if err := c.Mail(from); err != nil {
 		return stepError("MAIL", err)
 	}
-	for _, rcpt := range to {
-		if err := c.Rcpt(rcpt); err != nil {
-			return stepError("RCPT", err)
-		}
+	if err := addRecipients(c, to); err != nil {
+		return err
 	}
 	w, err := c.Data()
 	if err != nil {
@@ -205,6 +203,30 @@ func writeMessage(c *smtp.Client, from string, to []string, body []byte) error {
 	if err := c.Quit(); err != nil {
 		slog.Warn("mailer: the server took the message, then the session ended with an error", "err", stepError("QUIT", err))
 	}
+	return nil
+}
+
+// addRecipients goes on after an address that the server refuses, so one old
+// address does not stop the mail to the others. It fails when no address is left.
+func addRecipients(c *smtp.Client, to []string) error {
+	var refused []error
+	for _, rcpt := range to {
+		err := c.Rcpt(rcpt)
+		var reply *textproto.Error
+		if err != nil && !errors.As(err, &reply) {
+			return stepError("RCPT", err)
+		}
+		if err != nil {
+			refused = append(refused, stepError("RCPT", err))
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	if len(refused) == len(to) {
+		return refused[0]
+	}
+	slog.Warn("mailer: the server refused some recipients", "refused", len(refused), "recipients", len(to), "err", refused[0])
 	return nil
 }
 
