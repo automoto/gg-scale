@@ -210,11 +210,11 @@ ON CONFLICT DO NOTHING
 `
 
 // Keeps the hashes of the players that wait for deletion and are banned, or that
-// an admin disabled. The purge calls it, and so does each ban and each disable:
-// during an update, a server of the previous release can do the purge, and it
-// keeps nothing. Migration 0090 has the same statement for the older blocks. A
-// player that disabled itself has an audit row of the same transaction. A
-// generated ID never comes back.
+// an admin disabled. The purge calls it, and so does each ban, each disable and
+// each delete request: during an update, a server of the previous release can do
+// the purge, and it keeps nothing. Migration 0090 has the same statement for the
+// players that are blocked and wait at that time. A player that disabled itself
+// has an audit row of the same transaction. A generated ID never comes back.
 func (q *Queries) KeepBlockedIdentities(ctx context.Context, ids []int64) error {
 	_, err := q.db.Exec(ctx, keepBlockedIdentities, ids)
 	return err

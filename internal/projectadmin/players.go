@@ -138,6 +138,9 @@ func RequestPlayerDelete(ctx context.Context, pool *db.Pool, tenantID, projectID
 			return err
 		}
 		purgeAt = requestedAt.Time.Add(grace)
+		if err := q.KeepBlockedIdentities(ctx, []int64{playerID}); err != nil {
+			return err
+		}
 		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, playerID); err != nil {
 			return err
 		}

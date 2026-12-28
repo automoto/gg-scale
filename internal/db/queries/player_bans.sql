@@ -56,11 +56,11 @@ LIMIT 1;
 
 -- name: KeepBlockedIdentities :exec
 -- Keeps the hashes of the players that wait for deletion and are banned, or that
--- an admin disabled. The purge calls it, and so does each ban and each disable:
--- during an update, a server of the previous release can do the purge, and it
--- keeps nothing. Migration 0090 has the same statement for the older blocks. A
--- player that disabled itself has an audit row of the same transaction. A
--- generated ID never comes back.
+-- an admin disabled. The purge calls it, and so does each ban, each disable and
+-- each delete request: during an update, a server of the previous release can do
+-- the purge, and it keeps nothing. Migration 0090 has the same statement for the
+-- players that are blocked and wait at that time. A player that disabled itself
+-- has an audit row of the same transaction. A generated ID never comes back.
 INSERT INTO purged_player_identities (tenant_id, project_id, player_id, player_account_id, identity_hash)
 SELECT p.tenant_id, p.project_id, p.id, blocked.account_id, i.identity_hash
 FROM project_players p

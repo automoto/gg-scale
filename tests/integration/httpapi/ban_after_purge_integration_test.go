@@ -293,3 +293,42 @@ func TestEnable_should_let_a_player_in_whose_deletion_was_cancelled(t *testing.T
 
 	assert.Equal(t, http.StatusOK, w.signIn())
 }
+
+// The block can also come first and the delete request later.
+func TestDeleteRequest_of_a_blocked_player_should_keep_the_hash_before_the_purge(t *testing.T) {
+	const sqlBan = `INSERT INTO tenant_player_bans (tenant_id, player_account_id) SELECT tenant_id, player_account_id FROM project_players WHERE id = $1`
+	ways := map[string]func(w *purgedWorld, token string, player int64){
+		"an admin disables and then deletes": func(w *purgedWorld, _ string, player int64) {
+			require.Equal(w.t, http.StatusSeeOther, w.post(fmt.Sprintf("/%d/disable", player), url.Values{"enable": {"false"}}))
+			require.Equal(w.t, http.StatusSeeOther, w.post(fmt.Sprintf("/%d/request-delete", player), url.Values{}))
+		},
+		// The ban is only in the database: this server did not hear of it yet.
+		"a banned player deletes in the game": func(w *purgedWorld, token string, player int64) {
+			linkPlayerAccountReturningID(w.t, w.c, player)
+			w.exec(sqlBan, player)
+			resp, body := authedReq(w.t, http.MethodPost, w.url+"/v1/auth/delete", banPageKey, token, map[string]string{})
+			require.Equal(w.t, http.StatusOK, resp.StatusCode, string(body))
+		},
+		"a banned player deletes on the player site": func(w *purgedWorld, _ string, player int64) {
+			seedVerifiedPlayerAccount(w.t, w.c, "person@example.test", "accountpass1")
+			w.exec(`UPDATE project_players SET player_account_id = (SELECT id FROM player_accounts WHERE email = 'person@example.test') WHERE id = $1`, player)
+			w.exec(sqlBan, player)
+			account := playerAccountClient(w.t, w.url, "person@example.test", "accountpass1")
+			path := fmt.Sprintf("%s/v1/players/account/projects/%d/delete", w.url, player)
+			_, page := getPage(w.t, account, path)
+			status, _ := postAccountForm(w.t, account, path, url.Values{"_csrf": {extractCSRFFromForm(w.t, page)}})
+			require.Equal(w.t, http.StatusSeeOther, status)
+		},
+	}
+	for name, act := range ways {
+		t.Run(name, func(t *testing.T) {
+			w := newPurgedWorld(t)
+			token, player := customTokenLogin(t, w.url, banPageKey, w.priv, "person-1")
+
+			act(w, token, player)
+			w.exec(`DELETE FROM project_players WHERE id = $1`, player)
+
+			assert.Equal(t, http.StatusForbidden, w.signIn())
+		})
+	}
+}

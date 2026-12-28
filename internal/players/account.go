@@ -1415,6 +1415,9 @@ func (h *Handler) requestProjectPlayerDelete(ctx context.Context, accountID uuid
 		if err != nil {
 			return err
 		}
+		if err := q.KeepBlockedIdentities(ctx, []int64{lp.PlayerID}); err != nil {
+			return err
+		}
 		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, lp.PlayerID); err != nil {
 			return err
 		}

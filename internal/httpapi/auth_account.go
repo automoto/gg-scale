@@ -262,6 +262,9 @@ func requestPlayerDelete(d Deps) func(context.Context, *disableInput) (*deleteRe
 			}
 			out.Body.DeleteRequestedAt = requestedAt.Time
 			out.Body.ScheduledPurgeAt = requestedAt.Time.Add(deleteGrace(d))
+			if qerr := q.KeepBlockedIdentities(ctx, []int64{me}); qerr != nil {
+				return qerr
+			}
 			if qerr := cacheinvalidation.NotifySessionEpochs(ctx, tx, me); qerr != nil {
 				return qerr
 			}
