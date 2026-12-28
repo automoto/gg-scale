@@ -11,6 +11,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countOpenGameSessionsCreatedByHost = `-- name: CountOpenGameSessionsCreatedByHost :one
+SELECT count(*) FROM game_session
+WHERE project_id = $1
+  AND tenant_id  = current_setting('app.tenant_id', true)::bigint
+  AND state     != 'ended'
+  AND expires_at > now()
+  AND host_player_id = $2
+  AND NOT props @> '{"matchmade": true}'
+`
+
+type CountOpenGameSessionsCreatedByHostParams struct {
+	ProjectID    int64
+	HostPlayerID int64
+}
+
+// Counts the live sessions that this player created. A session of the
+// matchmaker has the flag; the server removes it from the props of a player.
+func (q *Queries) CountOpenGameSessionsCreatedByHost(ctx context.Context, arg CountOpenGameSessionsCreatedByHostParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenGameSessionsCreatedByHost, arg.ProjectID, arg.HostPlayerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOpenGameSessionsForProject = `-- name: CountOpenGameSessionsForProject :one
 SELECT count(*) FROM game_session
 WHERE project_id = $1

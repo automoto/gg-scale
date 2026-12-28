@@ -238,6 +238,11 @@ func (c *Config) checkAuthLimits() error {
 			return fmt.Errorf("%s %d: must be a non-negative integer", n.name, n.val)
 		}
 	}
+	// The job queue rounds the time to whole seconds and deletes a finished job
+	// after 24 hours.
+	if d := c.PasswordResetMailInterval; d != 0 && (d < time.Second || d > 24*time.Hour) {
+		return fmt.Errorf("PASSWORD_RESET_MAIL_INTERVAL %q: must be 0 or from 1s to 24h", d)
+	}
 	// A bucket with no burst refuses every request.
 	if c.AuthAnonymousIPPerMinute > 0 && c.AuthAnonymousIPBurst == 0 {
 		return fmt.Errorf("AUTH_ANONYMOUS_IP_BURST must be 1 or more while AUTH_ANONYMOUS_IP_PER_MINUTE is not 0")
@@ -584,6 +589,7 @@ func (c *Config) checkFields() error {
 		{"GAME_SESSION_MAX_PROPS_BYTES", int64(c.GameSessionMaxPropsBytes)},
 		{"GAME_SESSION_MAX_QOS_BYTES", int64(c.GameSessionMaxQoSBytes)},
 		{"DB_MIN_CONNS", int64(c.DBMinConns)},
+		{"GAME_SESSION_MAX_OPEN_PER_HOST", int64(c.GameSessionMaxOpenPerHost)},
 	} {
 		if n.val < 0 {
 			return fmt.Errorf("%s %d: must be a non-negative integer", n.name, n.val)

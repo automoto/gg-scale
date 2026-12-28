@@ -513,7 +513,8 @@ func run() error {
 	var enqueuePasswordReset func(ctx context.Context, surface, email string) error
 	if riverClient != nil {
 		enqueuePasswordReset = func(ctx context.Context, surface, email string) error {
-			_, err := riverClient.Insert(ctx, jobs.PasswordResetEmailArgs{Surface: surface, Email: email}, nil)
+			_, err := riverClient.Insert(ctx, jobs.PasswordResetEmailArgs{Surface: surface, Email: email},
+				jobs.PasswordResetInsertOpts(cfg.PasswordResetMailInterval))
 			return err
 		}
 	}
@@ -536,7 +537,8 @@ func run() error {
 	}
 	gameSessions := gamesession.NewService(appPool).
 		WithMaxPropsBytes(cfg.GameSessionMaxPropsBytes).
-		WithMaxQoSBytes(cfg.GameSessionMaxQoSBytes)
+		WithMaxQoSBytes(cfg.GameSessionMaxQoSBytes).
+		WithMaxOpenPerHost(cfg.GameSessionMaxOpenPerHost)
 	worker := matchmaker.NewWorker(mmQueue, mmAlloc, hub, matchmaker.WorkerConfig{
 		RelaxAfter:            cfg.MatchmakerRelaxAfter,
 		RegionRelaxAfter:      cfg.MatchmakerRegionRelaxAfter,

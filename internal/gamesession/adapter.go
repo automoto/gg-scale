@@ -52,6 +52,7 @@ func (a *MatchAdapter) CreateMatchSession(ctx context.Context, projectID int64, 
 		Private:      true,
 		Members:      members,
 		TTL:          MatchPendingTTL,
+		Matchmade:    true,
 	})
 	if errors.Is(err, ErrProjectCapped) {
 		return "", "", fmt.Errorf("%w: %w", matchmaker.ErrCapacity, err)

@@ -79,6 +79,17 @@ WHERE project_id = sqlc.arg('project_id')
   AND state     != 'ended'
   AND expires_at > now();
 
+-- name: CountOpenGameSessionsCreatedByHost :one
+-- Counts the live sessions that this player created. A session of the
+-- matchmaker has the flag; the server removes it from the props of a player.
+SELECT count(*) FROM game_session
+WHERE project_id = sqlc.arg('project_id')
+  AND tenant_id  = current_setting('app.tenant_id', true)::bigint
+  AND state     != 'ended'
+  AND expires_at > now()
+  AND host_player_id = sqlc.arg('host_player_id')
+  AND NOT props @> '{"matchmade": true}';
+
 -- name: ExtendGameSessionExpiry :exec
 -- Pushes a session's expiry out to the given time when that is later. The
 -- join handler uses it to promote a short-lived pending matchmade session

@@ -214,23 +214,25 @@ func TestLoad_party_code_limits_default(t *testing.T) {
 		[]any{cfg.PartyCodeIPMaxFailures, cfg.PartyCodePlayerMaxFailures, cfg.PartyCodeCooldown})
 }
 
-func TestLoad_should_default_the_game_session_size_limits(t *testing.T) {
+func TestLoad_should_default_the_game_session_limits(t *testing.T) {
 	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
 	require.NoError(t, err)
 
-	assert.Equal(t, []int{16384, 4096}, []int{cfg.GameSessionMaxPropsBytes, cfg.GameSessionMaxQoSBytes})
+	assert.Equal(t, []int{16384, 4096, 10},
+		[]int{cfg.GameSessionMaxPropsBytes, cfg.GameSessionMaxQoSBytes, cfg.GameSessionMaxOpenPerHost})
 }
 
-func TestLoad_should_accept_a_game_session_size_limit_of_zero(t *testing.T) {
+func TestLoad_should_accept_a_game_session_limit_of_zero(t *testing.T) {
 	cases := []struct {
 		envVar string
 		got    func(*config.Config) int
 	}{
 		{"GAME_SESSION_MAX_PROPS_BYTES", func(c *config.Config) int { return c.GameSessionMaxPropsBytes }},
 		{"GAME_SESSION_MAX_QOS_BYTES", func(c *config.Config) int { return c.GameSessionMaxQoSBytes }},
+		{"GAME_SESSION_MAX_OPEN_PER_HOST", func(c *config.Config) int { return c.GameSessionMaxOpenPerHost }},
 	}
 	for _, c := range cases {
 		t.Run(c.envVar, func(t *testing.T) {
@@ -246,8 +248,8 @@ func TestLoad_should_accept_a_game_session_size_limit_of_zero(t *testing.T) {
 	}
 }
 
-func TestLoad_should_refuse_a_negative_game_session_size_limit(t *testing.T) {
-	for _, envVar := range []string{"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES"} {
+func TestLoad_should_refuse_a_negative_game_session_limit(t *testing.T) {
+	for _, envVar := range []string{"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES", "GAME_SESSION_MAX_OPEN_PER_HOST"} {
 		t.Run(envVar, func(t *testing.T) {
 			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")

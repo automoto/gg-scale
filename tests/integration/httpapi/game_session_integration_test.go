@@ -717,6 +717,65 @@ func TestGameSession_size_limits_of_zero_should_accept_larger_values(t *testing.
 	})
 }
 
+// createSessionStatus sends one create request and returns only its status.
+func createSessionStatus(t *testing.T, baseURL, token string, props map[string]any) int {
+	t.Helper()
+	resp, _ := authedReq(t, http.MethodPost, baseURL+"/v1/game-session", "k", token,
+		map[string]any{"public_addr": addr("1.2.3.4", 9000), "props": props})
+	return resp.StatusCode
+}
+
+func TestGameSession_one_player_should_not_use_all_sessions_of_the_project(t *testing.T) {
+	for name, props := range map[string]map[string]any{
+		"plain sessions": {"map": "arena"},
+		"sessions with the flag of the matchmaker": {"matchmade": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+			srv := newServerForCluster(t, c)
+			host, _ := anonymousLoginWithID(t, srv.URL, "k")
+			other, _ := anonymousLoginWithID(t, srv.URL, "k")
+			for range 10 {
+				require.Equal(t, http.StatusCreated, createSessionStatus(t, srv.URL, host, props))
+			}
+
+			got := []int{createSessionStatus(t, srv.URL, host, props), createSessionStatus(t, srv.URL, other, props)}
+
+			assert.Equal(t, []int{http.StatusTooManyRequests, http.StatusCreated}, got, "the host, then another player")
+		})
+	}
+}
+
+func TestGameSession_a_host_at_the_limit_should_create_again_after_a_session_ends(t *testing.T) {
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newServerForCluster(t, c)
+	host, _ := anonymousLoginWithID(t, srv.URL, "k")
+	first := createSession(t, srv.URL, "k", host, 2)
+	for range 9 {
+		createSession(t, srv.URL, "k", host, 2)
+	}
+	require.Equal(t, http.StatusTooManyRequests, createSessionStatus(t, srv.URL, host, nil))
+	resp, body := authedReq(t, http.MethodDelete, srv.URL+"/v1/game-session/"+first.SessionID, "k", host, nil)
+	require.Less(t, resp.StatusCode, 300, string(body))
+
+	assert.Equal(t, http.StatusCreated, createSessionStatus(t, srv.URL, host, nil))
+}
+
+func TestGameSession_matches_should_not_count_toward_the_limit_of_the_host(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newServerForCluster(t, c)
+	host, hostID := anonymousLoginWithID(t, srv.URL, "k")
+	_, otherID := anonymousLoginWithID(t, srv.URL, "k")
+	for range 11 {
+		matchSession(t, c, tenantID, projectID, []int64{hostID, otherID})
+	}
+
+	assert.Equal(t, http.StatusCreated, createSessionStatus(t, srv.URL, host, nil))
+}
+
 // ── presence ────────────────────────────────────────────────────────────────
 
 func TestPresence_accepts_custom_status_rejects_empty(t *testing.T) {

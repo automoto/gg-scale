@@ -7,8 +7,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -123,4 +125,39 @@ func TestPasswordResetEmailWorker_should_not_try_again_when_the_mail_can_be_deli
 
 	assert.NoError(t, work(mailer.ErrDeliveryUnknown))
 	assert.ErrorIs(t, work(refused), refused)
+}
+
+// The number of jobs from one request each minute, for a day.
+func TestPasswordResetInsertOpts_one_day_of_requests_has_a_limit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		interval time.Duration
+		want     int
+	}{
+		"15 minutes": {15 * time.Minute, 96},
+		"no limit":   {0, 1440},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, raw := startJobsDB(t)
+			client, err := river.NewClient(riverpgxv5.New(raw), &river.Config{})
+			require.NoError(t, err)
+			start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+
+			added := 0
+			for minute := range 1440 {
+				opts := river.InsertOpts{}
+				if limit := jobs.PasswordResetInsertOpts(tc.interval); limit != nil {
+					opts = *limit
+				}
+				opts.ScheduledAt = start.Add(time.Duration(minute) * time.Minute)
+				res, err := client.Insert(t.Context(),
+					jobs.PasswordResetEmailArgs{Surface: jobs.PasswordResetSurfaceControlPanel, Email: "a@example.test"}, &opts)
+				require.NoError(t, err)
+				if !res.UniqueSkippedAsDuplicate {
+					added++
+				}
+			}
+
+			assert.Equal(t, tc.want, added)
+		})
+	}
 }
