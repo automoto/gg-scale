@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/mcp"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/managementtoken"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/rbac"
@@ -112,7 +113,13 @@ func projectHandler[I, B any](run func(ctx context.Context, d Deps, p management
 			if err := row.authorize(ctx, d, p); err != nil {
 				return nil, err
 			}
+			if row.op.Method != http.MethodGet {
+				ctx = managementtoken.WithLiveToken(ctx, p)
+			}
 			body, err := run(ctx, d, p, in)
+			if errors.Is(err, db.ErrAccessEnded) {
+				return nil, huma.Error401Unauthorized("unauthorized")
+			}
 			var se huma.StatusError
 			if err != nil && !errors.As(err, &se) {
 				return nil, serverError(ctx, "project management: "+row.tool, err)

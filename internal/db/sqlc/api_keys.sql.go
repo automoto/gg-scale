@@ -169,31 +169,6 @@ func (q *Queries) GetAPIKeyByHash(ctx context.Context, keyHash []byte) (GetAPIKe
 	return i, err
 }
 
-const getAPIKeyScopes = `-- name: GetAPIKeyScopes :one
-SELECT scopes, project_id, revoked_at, key_type
-FROM api_keys
-WHERE id = $1 AND tenant_id = current_setting('app.tenant_id', true)::bigint
-`
-
-type GetAPIKeyScopesRow struct {
-	Scopes    []string
-	ProjectID *int64
-	RevokedAt pgtype.Timestamptz
-	KeyType   string
-}
-
-func (q *Queries) GetAPIKeyScopes(ctx context.Context, id int64) (GetAPIKeyScopesRow, error) {
-	row := q.db.QueryRow(ctx, getAPIKeyScopes, id)
-	var i GetAPIKeyScopesRow
-	err := row.Scan(
-		&i.Scopes,
-		&i.ProjectID,
-		&i.RevokedAt,
-		&i.KeyType,
-	)
-	return i, err
-}
-
 const listAPIKeys = `-- name: ListAPIKeys :many
 SELECT k.id, k.project_id, p.name AS project_name, k.label, k.key_type, k.scopes, k.created_at, k.revoked_at
 FROM api_keys k
@@ -296,6 +271,34 @@ func (q *Queries) ListActiveAPIKeysPageForProject(ctx context.Context, arg ListA
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockAPIKeyForChange = `-- name: LockAPIKeyForChange :one
+SELECT scopes, project_id, revoked_at, key_type
+FROM api_keys
+WHERE id = $1 AND tenant_id = current_setting('app.tenant_id', true)::bigint
+FOR NO KEY UPDATE
+`
+
+type LockAPIKeyForChangeRow struct {
+	Scopes    []string
+	ProjectID *int64
+	RevokedAt pgtype.Timestamptz
+	KeyType   string
+}
+
+// The caller writes the full list of scopes back, so a second change must wait
+// and read the result of the first one.
+func (q *Queries) LockAPIKeyForChange(ctx context.Context, id int64) (LockAPIKeyForChangeRow, error) {
+	row := q.db.QueryRow(ctx, lockAPIKeyForChange, id)
+	var i LockAPIKeyForChangeRow
+	err := row.Scan(
+		&i.Scopes,
+		&i.ProjectID,
+		&i.RevokedAt,
+		&i.KeyType,
+	)
+	return i, err
 }
 
 const revokeAPIKey = `-- name: RevokeAPIKey :exec

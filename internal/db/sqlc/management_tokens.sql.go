@@ -158,7 +158,7 @@ WHERE k.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND k.project_id = $1
   AND k.revoked_at IS NULL
   AND k.expires_at > now() - interval '30 days'
-ORDER BY k.id DESC
+ORDER BY (k.expires_at > now()) DESC, k.id DESC
 LIMIT 100
 `
 
@@ -174,9 +174,9 @@ type ListManagementTokensForProjectRow struct {
 	CreatedAt       pgtype.Timestamptz
 }
 
-// Unexpired tokens, plus tokens that expired in the last 30 days so a person
-// can see why an agent stopped. Older expired tokens leave the list, so they
-// cannot push active tokens past the LIMIT.
+// Unexpired tokens first, then tokens that expired in the last 30 days so a
+// person can see why an agent stopped. The order keeps expired tokens from
+// pushing an active one past the LIMIT.
 func (q *Queries) ListManagementTokensForProject(ctx context.Context, projectID int64) ([]ListManagementTokensForProjectRow, error) {
 	rows, err := q.db.Query(ctx, listManagementTokensForProject, projectID)
 	if err != nil {
@@ -205,6 +205,31 @@ func (q *Queries) ListManagementTokensForProject(ctx context.Context, projectID 
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockLiveManagementToken = `-- name: LockLiveManagementToken :one
+SELECT k.id
+FROM management_tokens k
+JOIN tenants t ON t.id = k.tenant_id
+JOIN control_panel_users u ON u.id = k.created_by_user_id
+WHERE k.id = $1
+  AND k.revoked_at IS NULL
+  AND k.expires_at > now()
+  AND t.disabled_at IS NULL
+  AND t.deleted_at IS NULL
+  AND u.disabled_at IS NULL
+FOR SHARE OF k
+`
+
+// Runs in the transaction of a write, after the body of the request arrived. The
+// lock makes a revoke wait for the write, or the write see the revoke. No row:
+// the token does not work any more, or the transaction has no tenant (the row
+// security shows the token to a lock only in its tenant).
+func (q *Queries) LockLiveManagementToken(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockLiveManagementToken, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const lockLiveProject = `-- name: LockLiveProject :one

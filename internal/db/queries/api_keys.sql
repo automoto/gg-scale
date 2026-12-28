@@ -84,10 +84,13 @@ UPDATE api_keys
 SET label = nullif(trim(sqlc.arg(label)::text), '')
 WHERE id = sqlc.arg(id) AND tenant_id = current_setting('app.tenant_id', true)::bigint;
 
--- name: GetAPIKeyScopes :one
+-- name: LockAPIKeyForChange :one
+-- The caller writes the full list of scopes back, so a second change must wait
+-- and read the result of the first one.
 SELECT scopes, project_id, revoked_at, key_type
 FROM api_keys
-WHERE id = $1 AND tenant_id = current_setting('app.tenant_id', true)::bigint;
+WHERE id = $1 AND tenant_id = current_setting('app.tenant_id', true)::bigint
+FOR NO KEY UPDATE;
 
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: SetAPIKeyScopes :exec

@@ -119,14 +119,14 @@ type KeyScope struct {
 	LiveOnly bool
 }
 
-// authorizeAPIKey checks that the key is in the tenant and in scope, and that the actor may manage keys of its type. A key of
-// another project answers ErrAPIKeyNotFound before any permission check, so
+// authorizeAPIKey locks the key, and checks that it is in the tenant and in
+// scope, and that the actor may manage keys of its type. A key of another project answers ErrAPIKeyNotFound before any permission check, so
 // a caller learns nothing about it. It returns the key's scopes and project.
-func authorizeAPIKey(ctx context.Context, q *sqlcgen.Queries, authz *rbac.Authorizer, tenantID int64, scope KeyScope, apiKeyID int64, actor Actor) (sqlcgen.GetAPIKeyScopesRow, error) {
+func authorizeAPIKey(ctx context.Context, q *sqlcgen.Queries, authz *rbac.Authorizer, tenantID int64, scope KeyScope, apiKeyID int64, actor Actor) (sqlcgen.LockAPIKeyForChangeRow, error) {
 	if scope.ProjectID == nil && !scope.TenantWide {
-		return sqlcgen.GetAPIKeyScopesRow{}, ErrAPIKeyNotFound
+		return sqlcgen.LockAPIKeyForChangeRow{}, ErrAPIKeyNotFound
 	}
-	row, err := q.GetAPIKeyScopes(ctx, apiKeyID)
+	row, err := q.LockAPIKeyForChange(ctx, apiKeyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, ErrAPIKeyNotFound
 	}

@@ -56,6 +56,28 @@ func FromContext(ctx context.Context) (Principal, bool) {
 	return p, ok
 }
 
+// WithLiveToken makes each transaction of the context need the token. The
+// middleware checks the token before the body arrives, and the client decides
+// when it sends the body.
+func WithLiveToken(ctx context.Context, p Principal) context.Context {
+	return db.WithTxCheck(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		_, err := q.LockLiveManagementToken(ctx, p.TokenID)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		// A transaction of BootstrapQ has no tenant, and then no row is found.
+		// This costs one more statement only there and for a token that ended.
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", strconv.FormatInt(p.TenantID, 10)); err != nil {
+			return fmt.Errorf("set app.tenant_id: %w", err)
+		}
+		if _, err = q.LockLiveManagementToken(ctx, p.TokenID); errors.Is(err, pgx.ErrNoRows) {
+			return db.ErrAccessEnded
+		}
+		return err
+	})
+}
+
 // SameOrigin refuses a browser request from another site. Agents and API
 // clients send no Origin header.
 func SameOrigin(next http.Handler) http.Handler {

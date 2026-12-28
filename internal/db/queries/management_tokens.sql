@@ -11,6 +11,23 @@ JOIN tenants t ON t.id = k.tenant_id
 JOIN control_panel_users u ON u.id = k.created_by_user_id
 WHERE k.token_hash = sqlc.arg(token_hash);
 
+-- name: LockLiveManagementToken :one
+-- Runs in the transaction of a write, after the body of the request arrived. The
+-- lock makes a revoke wait for the write, or the write see the revoke. No row:
+-- the token does not work any more, or the transaction has no tenant (the row
+-- security shows the token to a lock only in its tenant).
+SELECT k.id
+FROM management_tokens k
+JOIN tenants t ON t.id = k.tenant_id
+JOIN control_panel_users u ON u.id = k.created_by_user_id
+WHERE k.id = sqlc.arg(id)
+  AND k.revoked_at IS NULL
+  AND k.expires_at > now()
+  AND t.disabled_at IS NULL
+  AND t.deleted_at IS NULL
+  AND u.disabled_at IS NULL
+FOR SHARE OF k;
+
 -- name: ProjectIsLive :one
 SELECT EXISTS (
     SELECT 1 FROM projects
@@ -64,9 +81,9 @@ VALUES (
 RETURNING id;
 
 -- name: ListManagementTokensForProject :many
--- Unexpired tokens, plus tokens that expired in the last 30 days so a person
--- can see why an agent stopped. Older expired tokens leave the list, so they
--- cannot push active tokens past the LIMIT.
+-- Unexpired tokens first, then tokens that expired in the last 30 days so a
+-- person can see why an agent stopped. The order keeps expired tokens from
+-- pushing an active one past the LIMIT.
 SELECT k.id, k.label, k.token_hint, k.scopes, k.created_by_user_id,
        u.email AS creator_email, k.expires_at, k.last_used_at, k.created_at
 FROM management_tokens k
@@ -75,7 +92,7 @@ WHERE k.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND k.project_id = sqlc.arg(project_id)
   AND k.revoked_at IS NULL
   AND k.expires_at > now() - interval '30 days'
-ORDER BY k.id DESC
+ORDER BY (k.expires_at > now()) DESC, k.id DESC
 LIMIT 100;
 
 -- name: GetManagementTokenCreator :one
