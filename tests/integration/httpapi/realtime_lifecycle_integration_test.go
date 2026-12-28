@@ -375,6 +375,11 @@ func TestPresence_of_a_player(t *testing.T) {
 			time.Sleep(testOfflineAfter + time.Second)
 			w.set(t, "online")
 		}, online},
+		"should end after a day for a player that never had a connection": {func(t *testing.T, w *presenceWorld) {
+			w.set(t, "online")
+			_, err := w.c.bootstrapPool.Exec(t.Context(), `UPDATE presence SET updated_at = now() - interval '25 hours'`)
+			require.NoError(t, err)
+		}, offline},
 		"should stay for a player that has no connection": {func(t *testing.T, w *presenceWorld) {
 			w.set(t, "online")
 		}, online},

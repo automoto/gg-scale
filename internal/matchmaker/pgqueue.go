@@ -1149,3 +1149,16 @@ func (q *PGQueue) BeginResolution(ctx context.Context, m *Match) error {
 		return err
 	})
 }
+
+// MatchOf returns the match id of a ticket, "" when it has none.
+func (q *PGQueue) MatchOf(ctx context.Context, ticketID int64) (string, error) {
+	var matchID string
+	err := q.pool.Q(ctx, func(tx pgx.Tx) (err error) {
+		matchID, err = sqlcgen.New(tx).LockTicketMatchID(ctx, ticketID)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return matchID, err
+}

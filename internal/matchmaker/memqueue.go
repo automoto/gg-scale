@@ -80,6 +80,17 @@ func (q *MemQueue) GetMatch(ctx context.Context, id string) (*Match, error) {
 	return cloneMatch(m), nil
 }
 
+// MatchOf returns the match id of a ticket, "" when it has none.
+func (q *MemQueue) MatchOf(_ context.Context, ticketID int64) (string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t, ok := q.tickets[ticketID]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return t.MatchID, nil
+}
+
 // ClaimMatch atomically claims and returns an unexpired tenant match.
 func (q *MemQueue) ClaimMatch(ctx context.Context, id string) (*Match, error) {
 	tenantID, err := tenantFromCtx(ctx)

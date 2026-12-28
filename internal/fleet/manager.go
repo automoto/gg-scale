@@ -21,8 +21,9 @@ type Store interface {
 	InsertPending(ctx context.Context, req AllocationRequest, backend string) (AllocationID, error)
 	MarkReady(ctx context.Context, id AllocationID, backendRef, address string) error
 	// MarkFailed ends the row. backendRef names a server that can still run;
-	// an empty one keeps the stored ref.
-	MarkFailed(ctx context.Context, id AllocationID, backendRef string) error
+	// an empty one keeps the stored ref. With mayRun the row stays live, so
+	// that it counts for the limit and the cleanup job stops the server.
+	MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error
 	// MarkReady and Release must run the commit hook of ctx (see
 	// WithCommitHook) in the transaction of the row change.
 	Release(ctx context.Context, id AllocationID) error
@@ -173,12 +174,13 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 
 	var lastErr error
 	var leftRef string
+	mayRun := false
 	for attempt := 0; attempt <= m.opts.Retries; attempt++ {
 		if attempt > 0 {
 			if d := m.opts.Clock(attempt); d > 0 {
 				select {
 				case <-ctx.Done():
-					_ = m.markFailed(ctx, id, "", ctx.Err())
+					_ = m.markFailed(ctx, id, "", false, ctx.Err())
 					return nil, ctx.Err()
 				case <-time.After(d):
 				}
@@ -213,12 +215,14 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 		// cleanup, one more try could leave one more server.
 		if cleanupErr := m.cleanupTry(ctx, req); cleanupErr != nil {
 			lastErr = errors.Join(err, cleanupErr)
+			// Without a label search, the job could not end the row.
+			mayRun = leftRef != "" || !errors.Is(cleanupErr, ErrUnsupported)
 			break
 		}
 		leftRef = ""
 	}
 
-	if err := m.markFailed(ctx, id, leftRef, lastErr); err != nil {
+	if err := m.markFailed(ctx, id, leftRef, mayRun, lastErr); err != nil {
 		return nil, errors.Join(lastErr, fmt.Errorf("fleet: mark failed: %w", err))
 	}
 	return nil, fmt.Errorf("fleet: allocate: %w", lastErr)
@@ -268,10 +272,10 @@ func (m *Manager) backendAllocate(ctx context.Context, id AllocationID, req Allo
 
 // markFailed also works when ctx has ended: the row must not stay pending
 // after the caller left.
-func (m *Manager) markFailed(ctx context.Context, id AllocationID, backendRef string, cause error) error {
+func (m *Manager) markFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer cancel()
-	if err := m.store.MarkFailed(ctx, id, backendRef); err != nil {
+	if err := m.store.MarkFailed(ctx, id, backendRef, mayRun); err != nil {
 		return err
 	}
 	m.appendEvent(ctx, id, StatusFailed, "", cause.Error())
@@ -304,7 +308,7 @@ func (m *Manager) cleanupAfterMarkReadyFailure(ctx context.Context, id Allocatio
 
 	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer persistCancel()
-	if err := m.store.MarkFailed(persistCtx, id, leftRef); err != nil {
+	if err := m.store.MarkFailed(persistCtx, id, leftRef, leftRef != ""); err != nil {
 		errMessage += fmt.Sprintf("; mark failed: %v", err)
 	}
 	m.appendEvent(persistCtx, id, StatusFailed, alloc.Address, errMessage)
@@ -337,6 +341,13 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 	if a.Backend != m.backend.Name() {
 		return fmt.Errorf("%w: allocation %d is of %q, manager runs %q", ErrStartedByOtherBackend, id, a.Backend, m.backend.Name())
 	}
+	// The saved reference first: the label search looks where the fleet template
+	// points now, and it can fail while the server of the reference still runs.
+	if a.BackendRef != "" {
+		if err := m.StopServer(ctx, id, a.BackendRef); err != nil {
+			return err
+		}
+	}
 	labelErr := ErrUnsupported
 	if label != "" {
 		labelErr = m.stopByLabel(ctx, a, label)
@@ -347,11 +358,10 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 	if labelErr != nil && a.BackendRef == "" && label != "" && !strings.HasPrefix(label, manualResolution) {
 		return fmt.Errorf("allocation %d requires resolution cleanup: %w", id, labelErr)
 	}
-	// The label search looks where the fleet template points now, so the saved
-	// reference is stopped too. With no label search, a plugin can still know
-	// the server by the allocation id alone.
-	if a.BackendRef != "" || labelErr != nil {
-		if err := m.StopServer(ctx, id, a.BackendRef); err != nil {
+	// With no label search, a plugin can still know the server by the
+	// allocation id alone.
+	if a.BackendRef == "" && labelErr != nil {
+		if err := m.StopServer(ctx, id, ""); err != nil {
 			return err
 		}
 	}

@@ -193,3 +193,21 @@ func TestManager_Allocate_should_refuse_a_match_server_above_the_project_limit(t
 	require.ErrorIs(t, err, fleet.ErrLiveAllocationLimit)
 	assert.Equal(t, 1, backend.started)
 }
+
+type searchFails struct{ *cluster }
+
+func (searchFails) CleanupResolution(context.Context, int64, string, map[string]string) error {
+	return errors.New("agones: project isolation needs the project id of the allocation")
+}
+
+func TestManager_Deallocate_should_stop_a_known_server_when_the_label_search_fails(t *testing.T) {
+	c := newCluster()
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), searchFails{c}, fleet.ManagerOptions{Clock: zeroClock})
+	a, err := mgr.Allocate(t.Context(), sampleReq())
+	require.NoError(t, err)
+
+	err = mgr.Deallocate(t.Context(), a.ID)
+
+	require.Error(t, err, "the row must stay for the next run")
+	assert.Empty(t, c.running())
+}

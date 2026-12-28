@@ -42,7 +42,7 @@ func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest
 			if err := q.LockProjectForAllocationCap(ctx, req.ProjectID); err != nil {
 				return err
 			}
-			n, err := q.CountAllocationsForProject(ctx, sqlcgen.CountAllocationsForProjectParams{ProjectID: req.ProjectID})
+			n, err := q.CountLiveAllocationsOfBackend(ctx, sqlcgen.CountLiveAllocationsOfBackendParams{ProjectID: req.ProjectID, Backend: backend})
 			if err != nil {
 				return err
 			}
@@ -111,9 +111,9 @@ func (s *PostgresStore) MarkReady(ctx context.Context, id AllocationID, backendR
 }
 
 // MarkFailed is invoked once the manager has exhausted its retries.
-func (s *PostgresStore) MarkFailed(ctx context.Context, id AllocationID, backendRef string) error {
+func (s *PostgresStore) MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error {
 	return s.pool.Q(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).MarkAllocationFailed(ctx, sqlcgen.MarkAllocationFailedParams{ID: int64(id), BackendRef: backendRef})
+		return sqlcgen.New(tx).MarkAllocationFailed(ctx, sqlcgen.MarkAllocationFailedParams{ID: int64(id), BackendRef: backendRef, MayRun: mayRun})
 	})
 }
 

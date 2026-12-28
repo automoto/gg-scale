@@ -10,12 +10,17 @@
 // Not in the model: parties, ticket expiry, the per-player fleet caps, group
 // formation rules, the match_only and game_session modes, and a normal stop of
 // a worker, which gives the tickets back as a full fleet does. A crash, which
-// leaves the claim, is in the model.
+// leaves the claim, is in the model. Also not in the model: a failed start that
+// left a server (Manager.Allocate keeps its row live, and
+// internal/jobs/fleet_cleanup.go stops the server), the server limit of a
+// project, and a message to the players whose claim fails (notifyAndClaim tries
+// it again).
 module matchmaker {
   // The match transaction can commit while the worker gets an error.
   const AMBIGUOUS_COMMIT: bool
-  // After a commit error the worker reads the tickets again, and it keeps
-  // the server when they are matched with its match id.
+  // After a commit error the worker reads the tickets again (didCommit), and it
+  // keeps the server when they are matched with its match id. When it cannot
+  // read them, it leaves the server to the resolution row, as after a crash.
   const VERIFY_BEFORE_DISCARD: bool
   // ClaimBucket cancels the tickets of blocked players (cancelBlocked), and
   // commitTicketsTx refuses a group that has one.
@@ -358,22 +363,17 @@ module matchmaker {
   val neverMatches = TICKETS.forall(id => tickets.get(id).status != Matched)
 }
 
-// The Go code as it is, when a commit cannot be ambiguous.
+// The Go code as it is. The database can commit while the worker gets an error.
 module matchmaker_current {
-  import matchmaker(AMBIGUOUS_COMMIT = false, VERIFY_BEFORE_DISCARD = false, CHECK_BLOCKED = true).*
+  import matchmaker(AMBIGUOUS_COMMIT = true, VERIFY_BEFORE_DISCARD = true, CHECK_BLOCKED = true).*
 }
 
-// The Go code as it is, when the database commits but the worker gets an error.
-module matchmaker_ambiguous {
+// The Go code before the check of the tickets after a commit error.
+module matchmaker_no_verify {
   import matchmaker(AMBIGUOUS_COMMIT = true, VERIFY_BEFORE_DISCARD = false, CHECK_BLOCKED = true).*
 }
 
 // The Go code without the checks for blocked players.
 module matchmaker_no_block_check {
-  import matchmaker(AMBIGUOUS_COMMIT = false, VERIFY_BEFORE_DISCARD = false, CHECK_BLOCKED = false).*
-}
-
-// The Go code with the proposed change.
-module matchmaker_fixed {
-  import matchmaker(AMBIGUOUS_COMMIT = true, VERIFY_BEFORE_DISCARD = true, CHECK_BLOCKED = true).*
+  import matchmaker(AMBIGUOUS_COMMIT = true, VERIFY_BEFORE_DISCARD = true, CHECK_BLOCKED = false).*
 }

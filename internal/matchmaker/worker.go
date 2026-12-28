@@ -1009,11 +1009,21 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 		w.discardOrphanMatch(tenantCtx, alloc, match.ID, "short commit")
 		return w.returnAfterShortCommit(ctx, claim, group)
 	case err != nil:
-		w.discardOrphanMatch(tenantCtx, alloc, match.ID, "commit error")
-		// Release through the attempt counter instead of letting the group
-		// be un-claimed penalty-free; otherwise a recurring commit error
-		// re-allocates and re-fails forever, churning fleet servers.
-		return w.releaseOnError(ctx, claim, group, fmt.Errorf("commit tickets: %w", err))
+		matched, readErr := w.didCommit(tenantCtx, group, match)
+		if readErr != nil {
+			// The server of a real match must not stop. If nobody uses this one,
+			// the cleanup job stops it through its resolution row, and the claim
+			// of the tickets ends on its own.
+			return fmt.Errorf("commit tickets: %w (state not read: %w)", err, readErr)
+		}
+		if !matched {
+			w.discardOrphanMatch(tenantCtx, alloc, match.ID, "commit error")
+			// Release through the attempt counter instead of letting the group
+			// be un-claimed penalty-free; otherwise a recurring commit error
+			// re-allocates and re-fails forever, churning fleet servers.
+			return w.releaseOnError(ctx, claim, group, fmt.Errorf("commit tickets: %w", err))
+		}
+		w.log.Warn("matchmaker: the match committed, but the answer of the commit was an error", "match_id", match.ID, "err", err)
 	case committed == 0:
 		w.recordAbortedStart(tenantCtx, claim, group, match)
 		w.discardOrphanMatch(tenantCtx, alloc, match.ID, "claim drifted")
@@ -1029,6 +1039,39 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 	// matchmaker GC releases it.
 	w.startNotify(ctx, tenantCtx, group, match)
 	return nil
+}
+
+// didCommit tells if the tickets belong to the match after a commit that gave
+// an error: the transaction can commit while its answer is lost. A commit takes
+// all tickets of the group or none, so one ticket is enough.
+func (w *Worker) didCommit(tenantCtx context.Context, group []*Ticket, match *Match) (bool, error) {
+	var matchID string
+	err := retryBriefly(tenantCtx, func(ctx context.Context) (err error) {
+		matchID, err = w.queue.MatchOf(ctx, group[0].ID)
+		return err
+	})
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return matchID == match.ID, err
+}
+
+// retryBriefly runs f again after an error, for about 12 seconds. It also runs
+// when the caller has stopped. ErrNotFound is an answer, not a fault.
+func retryBriefly(ctx context.Context, f func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	for wait := 100 * time.Millisecond; ; wait *= 3 {
+		err := f(ctx)
+		if err == nil || errors.Is(err, ErrNotFound) || wait > 10*time.Second {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+	}
 }
 
 // newMatch mints a match record for the bucket's tickets.
@@ -1128,7 +1171,13 @@ func (w *Worker) notifyAndClaim(ctx, tenantCtx context.Context, tickets []*Ticke
 	if w.notifyMatched(ctx, tickets, match) == 0 {
 		return
 	}
-	claimed, err := w.queue.ClaimMatch(tenantCtx, match.ID)
+	// The players have the address. Without the claim, the cleanup job stops the
+	// server while they play.
+	var claimed *Match
+	err := retryBriefly(tenantCtx, func(ctx context.Context) (err error) {
+		claimed, err = w.queue.ClaimMatch(ctx, match.ID)
+		return err
+	})
 	if err != nil {
 		w.log.Warn("matchmaker: record realtime claim failed", "match_id", match.ID, "err", err)
 		return

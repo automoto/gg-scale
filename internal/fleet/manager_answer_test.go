@@ -56,11 +56,11 @@ func TestManager_Allocate_should_mark_the_row_failed_when_the_caller_has_left(t 
 // contextStore refuses a write when the context has ended, as Postgres does.
 type contextStore struct{ *fakeStore }
 
-func (s *contextStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string) error {
+func (s *contextStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string, mayRun bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return s.fakeStore.MarkFailed(ctx, id, ref)
+	return s.fakeStore.MarkFailed(ctx, id, ref, mayRun)
 }
 
 func TestManager_Deallocate_should_release_the_row_when_the_server_is_already_gone(t *testing.T) {

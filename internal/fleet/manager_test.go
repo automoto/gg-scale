@@ -122,7 +122,7 @@ func (s *fakeStore) MarkReady(_ context.Context, id fleet.AllocationID, ref, add
 	return nil
 }
 
-func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string) error {
+func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string, _ bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.markFailedIDs = append(s.markFailedIDs, id)

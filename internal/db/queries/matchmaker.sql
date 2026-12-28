@@ -10,6 +10,13 @@ VALUES (
 )
 RETURNING id, entry_id, status::text AS status, created_at;
 
+-- name: LockTicketMatchID :one
+-- The lock makes this wait for a commit that still runs.
+SELECT match_id FROM matchmaking_tickets
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg(id)
+FOR SHARE;
+
 -- name: GetMatchmakingTicket :one
 SELECT id, entry_id, party_id, tenant_id, project_id, fleet_id, player_id, region, game_mode,
        attributes, status::text AS status, match_address, match_protocol,
@@ -379,12 +386,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: ClaimMatchmakerMatch :one
 -- Poll/realtime delivery claims only live matches. The expiry guard prevents a
--- late poll from reviving an allocation after the GC lease has elapsed.
+-- late poll from reviving an allocation after the GC lease has elapsed. It uses
+-- the real time: now() is the start of the transaction, and the cleanup job can
+-- end the match after that.
 UPDATE matchmaker_matches
 SET claimed_at = COALESCE(claimed_at, now())
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
-  AND expires_at > now()
+  AND expires_at > clock_timestamp()
 RETURNING id, tenant_id, project_id, mode, fleet_id, address, protocol,
           session_id, join_code, roster, created_at, expires_at, allocation_id,
           claimed_at, host_player_id, release_attempted_at;

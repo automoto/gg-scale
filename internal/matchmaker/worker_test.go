@@ -846,9 +846,6 @@ func (q *lostCommitResponseQueue) CommitTickets(ctx context.Context, claim *matc
 
 // A counterexample from the Quint model in specs/quint/matchmaker.qnt.
 func TestWorkerKeepsFleetAllocationWhenCommitResponseIsLost(t *testing.T) {
-	t.Skip("known gap: when the match commits and the worker gets an error, the worker " +
-		"deallocates the server that the matched tickets point to. See specs/quint/README.md.")
-
 	mq := matchmaker.NewMemQueue()
 	first := enqueue(t, mq, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: 61, Mode: matchmaker.ModeFleetAllocation, Region: "us-east-1", GameMode: "1v1", MinCount: 2, MaxCount: 2})
 	enqueue(t, mq, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: 62, Mode: matchmaker.ModeFleetAllocation, Region: "us-east-1", GameMode: "1v1", MinCount: 2, MaxCount: 2})
@@ -1120,4 +1117,35 @@ func TestWorkerFailsFleetTicketWhenCommitErrorsPastCap(t *testing.T) {
 	assert.Equal(t, matchmaker.StatusFailed, got.Status,
 		"commit error should bump attempts to the cap, not un-claim penalty-free")
 	assert.Len(t, alloc.Deallocated(), 1, "the orphaned allocation should be reclaimed on commit error")
+}
+
+type claimFailsOnce struct {
+	*matchmaker.MemQueue
+	calls int
+	id    string
+}
+
+func (q *claimFailsOnce) ClaimMatch(ctx context.Context, id string) (*matchmaker.Match, error) {
+	q.calls++
+	q.id = id
+	if q.calls == 1 {
+		return nil, errors.New("connection reset")
+	}
+	return q.MemQueue.ClaimMatch(ctx, id)
+}
+
+func TestWorker_should_claim_a_delivered_match_after_a_database_error(t *testing.T) {
+	q := &claimFailsOnce{MemQueue: matchmaker.NewMemQueue()}
+	for p := int64(1); p <= 2; p++ {
+		enqueue(t, q.MemQueue, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: p, Mode: matchmaker.ModeFleetAllocation, Region: "eu", GameMode: "g", MinCount: 2, MaxCount: 2})
+	}
+	hub := &fakeNotifier{}
+	w := matchmaker.NewWorker(q, &fakeAllocator{address: "10.0.0.9:7777"}, hub, matchmaker.WorkerConfig{})
+	require.NoError(t, w.Tick(t.Context()))
+	require.Len(t, hub.Sent(), 2, "both players have the address")
+
+	m, err := q.GetMatch(db.WithTenant(t.Context(), 1), q.id)
+
+	require.NoError(t, err)
+	assert.False(t, m.ClaimedAt.IsZero(), "the cleanup job stops this server after 5 minutes")
 }

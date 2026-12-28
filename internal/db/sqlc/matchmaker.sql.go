@@ -205,14 +205,16 @@ UPDATE matchmaker_matches
 SET claimed_at = COALESCE(claimed_at, now())
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
-  AND expires_at > now()
+  AND expires_at > clock_timestamp()
 RETURNING id, tenant_id, project_id, mode, fleet_id, address, protocol,
           session_id, join_code, roster, created_at, expires_at, allocation_id,
           claimed_at, host_player_id, release_attempted_at
 `
 
 // Poll/realtime delivery claims only live matches. The expiry guard prevents a
-// late poll from reviving an allocation after the GC lease has elapsed.
+// late poll from reviving an allocation after the GC lease has elapsed. It uses
+// the real time: now() is the start of the transaction, and the cleanup job can
+// end the match after that.
 func (q *Queries) ClaimMatchmakerMatch(ctx context.Context, id string) (MatchmakerMatch, error) {
 	row := q.db.QueryRow(ctx, claimMatchmakerMatch, id)
 	var i MatchmakerMatch
@@ -1233,6 +1235,21 @@ SELECT pg_advisory_xact_lock(hashtextextended('fleet_alloc_cap', $1))
 func (q *Queries) LockPlayerForFleetAllocation(ctx context.Context, playerID int64) error {
 	_, err := q.db.Exec(ctx, lockPlayerForFleetAllocation, playerID)
 	return err
+}
+
+const lockTicketMatchID = `-- name: LockTicketMatchID :one
+SELECT match_id FROM matchmaking_tickets
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+FOR SHARE
+`
+
+// The lock makes this wait for a commit that still runs.
+func (q *Queries) LockTicketMatchID(ctx context.Context, id int64) (string, error) {
+	row := q.db.QueryRow(ctx, lockTicketMatchID, id)
+	var match_id string
+	err := row.Scan(&match_id)
+	return match_id, err
 }
 
 const markMatchmakerReleaseAttempt = `-- name: MarkMatchmakerReleaseAttempt :exec

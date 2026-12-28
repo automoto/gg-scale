@@ -123,18 +123,19 @@ Test: `TestAuthLogout_should_end_the_session_when_the_token_was_rotated`
 (integration) runs. Before the fix, the successor token still refreshed with
 200.
 
-### 4. A lost commit response makes the worker deallocate a live match server
+### 4. A lost commit response made the worker deallocate a live match server
 
-In `commitFleetAllocation`, an error from the match commit runs
+In `commitFleetAllocation`, an error from the match commit ran
 `discardOrphanMatch`: deallocate the server and delete the match row. If the
-transaction committed and only the response was lost, the tickets are
-`matched` with the address of the server that the worker now deallocates.
+transaction committed and only the response was lost, the tickets were
+`matched` with the address of the server that the worker then deallocated.
+`matchmaker_no_verify` is the code before the fix.
+
+After a commit error, the worker now reads the tickets again (`didCommit`,
+`VERIFY_BEFORE_DISCARD`). If they are matched with this match id, it keeps the
+server and continues as for a good commit.
 
 Test: `TestWorkerKeepsFleetAllocationWhenCommitResponseIsLost`.
-
-Proposed fix (`VERIFY_BEFORE_DISCARD`): after a commit error, read the tickets
-again. If they are matched with this match id, keep the server and continue
-as for a good commit.
 
 ### 5. The budget for unknown credentials is exact only for one request at a time
 

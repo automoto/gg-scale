@@ -31,6 +31,29 @@ func (q *Queries) CountAllocationsForProject(ctx context.Context, arg CountAlloc
 	return column_1, err
 }
 
+const countLiveAllocationsOfBackend = `-- name: CountLiveAllocationsOfBackend :one
+SELECT count(*)::bigint
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND backend = $2
+  AND released_at IS NULL
+`
+
+type CountLiveAllocationsOfBackendParams struct {
+	ProjectID int64
+	Backend   string
+}
+
+// For the limit. The rows of a backend that does not run any more cannot end,
+// so they must not stop the project for ever.
+func (q *Queries) CountLiveAllocationsOfBackend(ctx context.Context, arg CountLiveAllocationsOfBackendParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveAllocationsOfBackend, arg.ProjectID, arg.Backend)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createPendingAllocation = `-- name: CreatePendingAllocation :one
 INSERT INTO game_server_allocations (
     tenant_id, project_id, fleet_id, backend, region, status, metadata
@@ -495,23 +518,24 @@ const markAllocationFailed = `-- name: MarkAllocationFailed :exec
 UPDATE game_server_allocations
 SET status      = 'failed',
     backend_ref = CASE WHEN $1::text = '' THEN backend_ref ELSE $1::text END,
-    released_at = CASE WHEN $1::text = '' THEN COALESCE(released_at, now()) END
+    released_at = CASE WHEN $2::boolean THEN NULL ELSE COALESCE(released_at, now()) END
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $2
+  AND id = $3
   AND status <> 'shutdown'
 `
 
 type MarkAllocationFailedParams struct {
 	BackendRef string
+	MayRun     bool
 	ID         int64
 }
 
 // A released row stays 'shutdown'. A 'ready' row can still fail, because the
-// commit of MarkAllocationReady can succeed and report an error. A backend_ref
-// names a server that can still run: that row stays live, so that it counts
-// for the limit and the cleanup job stops the server.
+// commit of MarkAllocationReady can succeed and report an error. may_run: a
+// server of the row can still run, so the row stays live. It then counts for the
+// limit, and the cleanup job stops the server.
 func (q *Queries) MarkAllocationFailed(ctx context.Context, arg MarkAllocationFailedParams) error {
-	_, err := q.db.Exec(ctx, markAllocationFailed, arg.BackendRef, arg.ID)
+	_, err := q.db.Exec(ctx, markAllocationFailed, arg.BackendRef, arg.MayRun, arg.ID)
 	return err
 }
 

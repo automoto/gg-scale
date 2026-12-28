@@ -38,9 +38,11 @@ SELECT EXISTS (
 
 -- name: ListPresenceForUsers :many
 -- ended: the last live connection of the player closed, so it is offline and
--- status and session_id are old.
+-- status and session_id are old. A row that never had a live connection ends one
+-- day after the player set it, for example a row of an earlier release, or one
+-- whose server stopped before its first check.
 SELECT player_id, status, session_id,
-       COALESCE(online_until <= now(), false)::boolean AS ended
+       (COALESCE(online_until, updated_at + interval '1 day') <= now())::boolean AS ended
 FROM presence
 WHERE tenant_id   = current_setting('app.tenant_id', true)::bigint
   AND player_id = ANY(sqlc.arg('player_ids')::bigint[]);

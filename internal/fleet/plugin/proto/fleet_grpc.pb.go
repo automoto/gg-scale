@@ -35,6 +35,7 @@ const (
 	FleetBackend_HealthCheck_FullMethodName       = "/ggscale.fleet.v1.FleetBackend/HealthCheck"
 	FleetBackend_Ping_FullMethodName              = "/ggscale.fleet.v1.FleetBackend/Ping"
 	FleetBackend_CleanupResolution_FullMethodName = "/ggscale.fleet.v1.FleetBackend/CleanupResolution"
+	FleetBackend_ListServers_FullMethodName       = "/ggscale.fleet.v1.FleetBackend/ListServers"
 )
 
 // FleetBackendClient is the client API for FleetBackend service.
@@ -55,6 +56,10 @@ type FleetBackendClient interface {
 	Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingResponse, error)
 	// Optional recovery for allocations interrupted before their reference was saved.
 	CleanupResolution(ctx context.Context, in *CleanupResolutionRequest, opts ...grpc.CallOption) (*CleanupResolutionResponse, error)
+	// Optional: all servers of the backend that carry the label
+	// "ggscale.dev/resolution-id". The host uses the list to find a server that no
+	// allocation names. Leave it out when the plugin cannot see all of them.
+	ListServers(ctx context.Context, in *ListServersRequest, opts ...grpc.CallOption) (*ListServersResponse, error)
 }
 
 type fleetBackendClient struct {
@@ -154,6 +159,16 @@ func (c *fleetBackendClient) CleanupResolution(ctx context.Context, in *CleanupR
 	return out, nil
 }
 
+func (c *fleetBackendClient) ListServers(ctx context.Context, in *ListServersRequest, opts ...grpc.CallOption) (*ListServersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListServersResponse)
+	err := c.cc.Invoke(ctx, FleetBackend_ListServers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // FleetBackendServer is the server API for FleetBackend service.
 // All implementations must embed UnimplementedFleetBackendServer
 // for forward compatibility.
@@ -172,6 +187,10 @@ type FleetBackendServer interface {
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	// Optional recovery for allocations interrupted before their reference was saved.
 	CleanupResolution(context.Context, *CleanupResolutionRequest) (*CleanupResolutionResponse, error)
+	// Optional: all servers of the backend that carry the label
+	// "ggscale.dev/resolution-id". The host uses the list to find a server that no
+	// allocation names. Leave it out when the plugin cannot see all of them.
+	ListServers(context.Context, *ListServersRequest) (*ListServersResponse, error)
 	mustEmbedUnimplementedFleetBackendServer()
 }
 
@@ -205,6 +224,9 @@ func (UnimplementedFleetBackendServer) Ping(context.Context, *PingRequest) (*Pin
 }
 func (UnimplementedFleetBackendServer) CleanupResolution(context.Context, *CleanupResolutionRequest) (*CleanupResolutionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CleanupResolution not implemented")
+}
+func (UnimplementedFleetBackendServer) ListServers(context.Context, *ListServersRequest) (*ListServersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListServers not implemented")
 }
 func (UnimplementedFleetBackendServer) mustEmbedUnimplementedFleetBackendServer() {}
 func (UnimplementedFleetBackendServer) testEmbeddedByValue()                      {}
@@ -364,6 +386,24 @@ func _FleetBackend_CleanupResolution_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _FleetBackend_ListServers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListServersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FleetBackendServer).ListServers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FleetBackend_ListServers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FleetBackendServer).ListServers(ctx, req.(*ListServersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // FleetBackend_ServiceDesc is the grpc.ServiceDesc for FleetBackend service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -398,6 +438,10 @@ var FleetBackend_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CleanupResolution",
 			Handler:    _FleetBackend_CleanupResolution_Handler,
+		},
+		{
+			MethodName: "ListServers",
+			Handler:    _FleetBackend_ListServers_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

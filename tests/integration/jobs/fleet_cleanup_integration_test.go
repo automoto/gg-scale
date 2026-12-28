@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/db"
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/jobs"
 )
@@ -252,4 +253,85 @@ func TestMatchmakerGC_should_delete_old_ended_allocations(t *testing.T) {
 
 	assert.Equal(t, int64(2), w.scalar(t, `SELECT count(*) FROM game_server_allocations WHERE id = ANY($1)`, []int64{old, recent, live}))
 	assert.Zero(t, w.scalar(t, `SELECT count(*) FROM game_server_allocations WHERE id = $1`, old))
+}
+
+// pluginLike is a plugin that exits during a start, or whose server appears late.
+type pluginLike struct {
+	*fakeCluster
+	down    bool // the plugin process is gone
+	late    bool // the server of the lost start appears after the cleanup
+	started bool
+}
+
+func (p *pluginLike) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+	if !p.late {
+		p.servers["ns/lost"] = req.Labels[fleet.ResolutionLabel]
+		p.down = true
+	}
+	p.started = true
+	return nil, errors.New("plugin exited")
+}
+
+func (p *pluginLike) CleanupResolution(ctx context.Context, project int64, id string, cfg map[string]string) error {
+	if p.down {
+		return errors.New("fleet plugin: supervisor has no live plugin")
+	}
+	err := p.fakeCluster.CleanupResolution(ctx, project, id, cfg)
+	if p.late && p.started {
+		p.started = false
+		p.servers["ns/lost"] = id
+	}
+	return err
+}
+
+func TestSweepFleet_should_stop_the_server_of_a_lost_start(t *testing.T) {
+	for name, late := range map[string]bool{"plugin exits during the start": false, "server appears after the cleanup": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newFleetWorld(t)
+			b := &pluginLike{fakeCluster: w.cluster, late: late}
+			w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), b, fleet.ManagerOptions{MaxLiveAllocations: 1})
+			_, err := w.manager.Allocate(db.WithTenant(t.Context(), w.tenant), fleet.AllocationRequest{TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet, Region: "eu"})
+			require.Error(t, err)
+			counted := w.scalar(t, `SELECT count(*) FROM game_server_allocations WHERE released_at IS NULL`)
+			require.Equal(t, !late, counted == 1, "a server that can still run counts for the limit")
+			b.down = false // the supervisor started the plugin again
+			_, err = w.raw.Exec(t.Context(), `UPDATE game_server_allocations SET requested_at = now() - interval '2 hours', released_at = released_at - interval '2 hours'`)
+			require.NoError(t, err)
+
+			for range 3 {
+				require.NoError(t, w.sweep(t))
+			}
+
+			assert.Empty(t, w.running())
+			assert.Zero(t, w.scalar(t, `SELECT count(*) FROM game_server_allocations WHERE released_at IS NULL`), "rows that count for the limit")
+		})
+	}
+}
+
+func TestAllocate_should_not_count_the_servers_of_another_backend(t *testing.T) {
+	w := newFleetWorld(t)
+	w.row(t, "old", "ready", time.Hour)
+	_, err := w.raw.Exec(t.Context(), `UPDATE game_server_allocations SET backend = 'agones'`)
+	require.NoError(t, err)
+	m := fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{MaxLiveAllocations: 1})
+	require.NoError(t, jobs.SweepFleet(t.Context(), w.pool, m, 5*time.Minute)) // its server is gone from the cluster
+
+	_, err = m.Allocate(db.WithTenant(t.Context(), w.tenant), fleet.AllocationRequest{TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet, Region: "eu"})
+
+	assert.ErrorIs(t, err, fleet.ErrCapacity, "the backend was asked")
+}
+
+func TestClaimMatch_should_refuse_a_match_that_ended_after_the_transaction_began(t *testing.T) {
+	w := newFleetWorld(t)
+	id := w.row(t, "gs", "ready", 6*time.Minute)
+	w.match(t, "mm_1", id, 6*time.Minute, false)
+	maps.Copy(w.cluster.servers, map[string]string{"ns/gs": "gs"})
+
+	err := w.pool.Q(db.WithTenant(t.Context(), w.tenant), func(tx pgx.Tx) error {
+		require.NoError(t, w.sweep(t)) // the job runs between BEGIN and the UPDATE of the poll
+		_, err := sqlcgen.New(tx).ClaimMatchmakerMatch(t.Context(), "mm_1")
+		return err
+	})
+
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "the poll got the address of a server that is stopped")
 }

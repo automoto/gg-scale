@@ -22,13 +22,13 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: MarkAllocationFailed :exec
 -- A released row stays 'shutdown'. A 'ready' row can still fail, because the
--- commit of MarkAllocationReady can succeed and report an error. A backend_ref
--- names a server that can still run: that row stays live, so that it counts
--- for the limit and the cleanup job stops the server.
+-- commit of MarkAllocationReady can succeed and report an error. may_run: a
+-- server of the row can still run, so the row stays live. It then counts for the
+-- limit, and the cleanup job stops the server.
 UPDATE game_server_allocations
 SET status      = 'failed',
     backend_ref = CASE WHEN sqlc.arg(backend_ref)::text = '' THEN backend_ref ELSE sqlc.arg(backend_ref)::text END,
-    released_at = CASE WHEN sqlc.arg(backend_ref)::text = '' THEN COALESCE(released_at, now()) END
+    released_at = CASE WHEN sqlc.arg(may_run)::boolean THEN NULL ELSE COALESCE(released_at, now()) END
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
   AND status <> 'shutdown';
@@ -92,6 +92,16 @@ FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND (sqlc.arg(include_terminal)::boolean OR released_at IS NULL);
+
+-- name: CountLiveAllocationsOfBackend :one
+-- For the limit. The rows of a backend that does not run any more cannot end,
+-- so they must not stop the project for ever.
+SELECT count(*)::bigint
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = sqlc.arg(project_id)
+  AND backend = sqlc.arg(backend)
+  AND released_at IS NULL;
 
 -- name: ListAllocationBackendsForTenant :many
 -- Distinct backends seen across this tenant's recent allocations. Drives

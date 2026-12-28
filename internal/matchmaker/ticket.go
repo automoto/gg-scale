@@ -247,6 +247,9 @@ type Queue interface {
 	// matchProtocol are empty for non-fleet modes; matchProtocol may also
 	// be empty when the backend can't determine it.
 	CommitTickets(ctx context.Context, claim *Claim, ticketIDs []int64, matchID, matchAddress, matchProtocol string) (int64, error)
+	// MatchOf returns the match id of a ticket, "" when it has none. The
+	// worker uses it after a commit whose answer was an error.
+	MatchOf(ctx context.Context, ticketID int64) (string, error)
 	// ReleaseTickets is the worker-driven failure path for one group:
 	// bumps allocation_attempts, flips to 'failed' at the cap, and clears
 	// claim cols so a future claim can re-pick the tickets.
