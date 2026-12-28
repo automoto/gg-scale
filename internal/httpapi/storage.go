@@ -391,7 +391,7 @@ func storageWriteDelta(ctx context.Context, q *sqlcgen.Queries, projectID, owner
 	if err != nil {
 		return delta, fmt.Errorf("storage usage for write: %w", err)
 	}
-	if !u.CountsKeys {
+	if !u.KeysCounted {
 		if u.TotalBytes, err = q.CountStoredKeys(ctx); err != nil {
 			return delta, fmt.Errorf("count stored keys: %w", err)
 		}

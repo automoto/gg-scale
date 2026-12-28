@@ -250,3 +250,46 @@ func TestDisable_should_keep_out_a_player_that_asked_for_deletion_first(t *testi
 
 	assert.Equal(t, []int{http.StatusSeeOther, http.StatusConflict, http.StatusForbidden}, []int{disabled, enabled, w.signIn()})
 }
+
+// During an update, a server of the previous release can purge a player. It
+// keeps no hash, so the block must be there before the purge.
+func TestPurge_by_the_old_release_should_keep_a_blocked_person_out(t *testing.T) {
+	block := map[string]func(w *purgedWorld, player int64){
+		"banned after the delete request": func(w *purgedWorld, player int64) {
+			linkPlayerAccountReturningID(w.t, w.c, player)
+			require.Equal(w.t, http.StatusSeeOther, w.post(fmt.Sprintf("/%d/ban", player), url.Values{"ban": {"true"}}))
+		},
+		"disabled after the delete request": func(w *purgedWorld, player int64) {
+			require.Equal(w.t, http.StatusSeeOther, w.post(fmt.Sprintf("/%d/disable", player), url.Values{"enable": {"false"}}))
+		},
+	}
+	for name, act := range block {
+		t.Run(name, func(t *testing.T) {
+			w := newPurgedWorld(t)
+			_, player := customTokenLogin(t, w.url, banPageKey, w.priv, "person-1")
+			w.exec(`UPDATE project_players SET delete_requested_at = now() - interval '31 days', disabled_at = now() - interval '31 days' WHERE id = $1`, player)
+
+			act(w, player)
+			w.exec(`DELETE FROM project_players WHERE id = $1`, player)
+
+			assert.Equal(t, http.StatusForbidden, w.signIn())
+		})
+	}
+}
+
+// The hash of a player who waits for deletion must not stay when the player
+// stays.
+func TestEnable_should_let_a_player_in_whose_deletion_was_cancelled(t *testing.T) {
+	w := newPurgedWorld(t)
+	_, player := customTokenLogin(t, w.url, banPageKey, w.priv, "person-1")
+	w.exec(`UPDATE project_players SET delete_requested_at = now() - interval '1 day', disabled_at = now() - interval '1 day' WHERE id = $1`, player)
+	path := fmt.Sprintf("/%d/disable", player)
+	require.Equal(t, http.StatusSeeOther, w.post(path, url.Values{"enable": {"false"}}))
+	require.Equal(t, 1, countSQL(t, w.c, `SELECT count(*) FROM purged_player_identities`))
+	assert.NotContains(t, getWithCookie(t, w.base()+"/bans", w.cookie), fmt.Sprintf("Player %d", player))
+	w.exec(`UPDATE project_players SET delete_requested_at = NULL WHERE id = $1`, player)
+
+	require.Equal(t, http.StatusSeeOther, w.post(path, url.Values{"enable": {"true"}}))
+
+	assert.Equal(t, http.StatusOK, w.signIn())
+}

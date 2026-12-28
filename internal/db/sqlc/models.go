@@ -1067,7 +1067,8 @@ type TenantStorageUsage struct {
 	TotalBytes            int64
 	LastNotifiedThreshold int16
 	UpdatedAt             pgtype.Timestamptz
-	CountsKeys            bool
+	KeyBytes              int64
+	KeysCountedAt         pgtype.Timestamptz
 }
 
 type UsageSample struct {

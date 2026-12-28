@@ -12,12 +12,16 @@ import (
 )
 
 const applyTenantStorageDelta = `-- name: ApplyTenantStorageDelta :exec
-INSERT INTO tenant_storage_usage (tenant_id, total_bytes, counts_keys, updated_at)
+INSERT INTO tenant_storage_usage AS u (tenant_id, total_bytes, key_bytes, keys_counted_at, updated_at)
 VALUES (current_setting('app.tenant_id', true)::bigint,
-        GREATEST(0, $1::bigint + $2::bigint), true, now())
+        GREATEST(0, $1::bigint + $2::bigint),
+        GREATEST(0, $2::bigint), now(), now())
 ON CONFLICT (tenant_id) DO UPDATE
-    SET total_bytes = GREATEST(0, tenant_storage_usage.total_bytes + $1::bigint
-            + CASE WHEN tenant_storage_usage.counts_keys THEN $2::bigint ELSE 0 END),
+    SET total_bytes = GREATEST(0, u.total_bytes + $1::bigint
+            + CASE WHEN u.keys_counted_at = u.updated_at THEN $2::bigint ELSE 0 END),
+        key_bytes = GREATEST(0, u.key_bytes
+            + CASE WHEN u.keys_counted_at = u.updated_at THEN $2::bigint ELSE 0 END),
+        keys_counted_at = CASE WHEN u.keys_counted_at = u.updated_at THEN now() ELSE u.keys_counted_at END,
         updated_at = now()
 `
 
@@ -27,8 +31,8 @@ type ApplyTenantStorageDeltaParams struct {
 }
 
 // Adjust the current tenant's storage counter by the bytes of the values and
-// of the keys (negative on delete/shrink), clamped at zero. The key bytes apply
-// only to a counter that has them. Called in the write tx after a successful
+// of the keys (negative on delete/shrink), clamped at zero. Without a current
+// count of the keys, the key bytes wait for CountStoredKeys. Called in the write tx after a successful
 // object write so the counter stays in lockstep. Runs in tenant context.
 func (q *Queries) ApplyTenantStorageDelta(ctx context.Context, arg ApplyTenantStorageDeltaParams) error {
 	_, err := q.db.Exec(ctx, applyTenantStorageDelta, arg.ValueDelta, arg.KeyDelta)
@@ -37,18 +41,19 @@ func (q *Queries) ApplyTenantStorageDelta(ctx context.Context, arg ApplyTenantSt
 
 const countStoredKeys = `-- name: CountStoredKeys :one
 UPDATE tenant_storage_usage u
-SET total_bytes = u.total_bytes + (
-        SELECT COALESCE(SUM(octet_length(o.key)), 0) FROM storage_objects o
-        WHERE o.tenant_id = u.tenant_id AND o.deleted_at IS NULL),
-    counts_keys = true,
+SET total_bytes = GREATEST(0, u.total_bytes - u.key_bytes + k.bytes),
+    key_bytes = k.bytes,
+    keys_counted_at = now(),
     updated_at = now()
+FROM (SELECT COALESCE(SUM(octet_length(key)), 0)::bigint AS bytes FROM storage_objects
+      WHERE tenant_id = current_setting('app.tenant_id', true)::bigint AND deleted_at IS NULL) k
 WHERE u.tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND NOT u.counts_keys
 RETURNING u.total_bytes
 `
 
-// Adds the keys of the stored objects to a counter that has only the values,
-// one time for each tenant. Returns the new total.
+// Counts the keys of the stored objects again, after a server of a release that
+// does not count them wrote last. Returns the new total. The caller holds the
+// tenant row, so no other write changes the objects.
 func (q *Queries) CountStoredKeys(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countStoredKeys)
 	var total_bytes int64
@@ -410,8 +415,9 @@ const storageUsageForWrite = `-- name: StorageUsageForWrite :one
 SELECT
     COALESCE((SELECT total_bytes FROM tenant_storage_usage
               WHERE tenant_id = current_setting('app.tenant_id', true)::bigint), 0)::bigint AS total_bytes,
-    COALESCE((SELECT counts_keys FROM tenant_storage_usage
-              WHERE tenant_id = current_setting('app.tenant_id', true)::bigint), true)::boolean AS counts_keys,
+    NOT EXISTS (SELECT 1 FROM tenant_storage_usage
+                WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+                  AND keys_counted_at IS DISTINCT FROM updated_at) AS keys_counted,
     COALESCE((SELECT octet_length(value::text) FROM storage_objects
               WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
                 AND project_id = $1 AND owner_user_id = $2 AND key = $3
@@ -427,16 +433,16 @@ type StorageUsageForWriteParams struct {
 }
 
 type StorageUsageForWriteRow struct {
-	TotalBytes int64
-	CountsKeys bool
-	OldBytes   int64
-	NewBytes   int64
+	TotalBytes  int64
+	KeysCounted bool
+	OldBytes    int64
+	NewBytes    int64
 }
 
 // One-shot inputs for the pre-write storage-quota check: the tenant's current
 // metered total, the existing value's size (0 if new), and the incoming
 // value's size — all measured as octet_length(value::text) so they match the
-// counter maintained by ApplyTenantStorageDelta. With counts_keys false, the
+// counter maintained by ApplyTenantStorageDelta. With keys_counted false, the
 // caller runs CountStoredKeys first. Runs in the write tx
 // (app.tenant_id set), serialized per object by LockStorageObjectForWrite.
 func (q *Queries) StorageUsageForWrite(ctx context.Context, arg StorageUsageForWriteParams) (StorageUsageForWriteRow, error) {
@@ -449,7 +455,7 @@ func (q *Queries) StorageUsageForWrite(ctx context.Context, arg StorageUsageForW
 	var i StorageUsageForWriteRow
 	err := row.Scan(
 		&i.TotalBytes,
-		&i.CountsKeys,
+		&i.KeysCounted,
 		&i.OldBytes,
 		&i.NewBytes,
 	)

@@ -55,9 +55,12 @@ WHERE u.id = sqlc.arg(player_id)
 LIMIT 1;
 
 -- name: KeepBlockedIdentities :exec
--- Before the purge deletes the players: keeps the hashes of the ones that are
--- banned, or that an admin disabled. A player that disabled itself has an
--- audit row of the same transaction. A generated ID never comes back.
+-- Keeps the hashes of the players that wait for deletion and are banned, or that
+-- an admin disabled. The purge calls it, and so does each ban and each disable:
+-- during an update, a server of the previous release can do the purge, and it
+-- keeps nothing. Migration 0090 has the same statement for the older blocks. A
+-- player that disabled itself has an audit row of the same transaction. A
+-- generated ID never comes back.
 INSERT INTO purged_player_identities (tenant_id, project_id, player_id, player_account_id, identity_hash)
 SELECT p.tenant_id, p.project_id, p.id, blocked.account_id, i.identity_hash
 FROM project_players p
@@ -87,6 +90,7 @@ CROSS JOIN LATERAL (
 ) i
 WHERE p.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND p.id = ANY(sqlc.arg(ids)::bigint[])
+  AND p.delete_requested_at IS NOT NULL
 ON CONFLICT DO NOTHING;
 
 -- name: ListBlockedPeople :many
@@ -105,6 +109,8 @@ FROM (
     WHERE k.tenant_id = sqlc.arg(tenant_id)
       AND k.project_id = sqlc.arg(project_id)
       AND k.player_account_id IS NULL
+      -- Such a player is still in the list of players.
+      AND NOT EXISTS (SELECT 1 FROM project_players p WHERE p.id = k.player_id)
     GROUP BY k.player_id
 ) blocked
 WHERE sqlc.narg(search)::text IS NULL

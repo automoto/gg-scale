@@ -712,6 +712,9 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 				return err
 			}
 		}
+		if err := q.KeepBlockedIdentities(ctx, bumped); err != nil {
+			return err
+		}
 		return cacheinvalidation.NotifySessionEpochs(ctx, tx, bumped...)
 	}
 	for range banTries {

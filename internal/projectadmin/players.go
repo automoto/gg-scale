@@ -104,6 +104,16 @@ func SetPlayerDisabled(ctx context.Context, pool *db.Pool, tenantID, projectID, 
 			// The guarded UPDATE does not enable a player with a pending deletion.
 			return playerGone(ctx, q, tenantID, projectID, playerID, ErrPlayerDeletePending)
 		}
+		if disabled {
+			err = q.KeepBlockedIdentities(ctx, []int64{playerID})
+		} else {
+			_, err = q.LiftPurgedPlayerBlock(ctx, sqlcgen.LiftPurgedPlayerBlockParams{
+				TenantID: tenantID, ProjectID: projectID, PlayerID: playerID,
+			})
+		}
+		if err != nil {
+			return err
+		}
 		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, playerID); err != nil {
 			return err
 		}

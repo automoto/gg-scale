@@ -207,8 +207,10 @@ func TestBranchFollowup_storage_failed_writes_roll_back_object_and_counter(t *te
 	assert.JSONEq(t, `{"v":4}`, value)
 }
 
-// A release that did not count the keys left a total with only the values.
-func TestStorage_should_add_the_stored_keys_once_when_an_old_total_has_only_values(t *testing.T) {
+// During an update, a server of the previous release also writes objects. It
+// adds only the bytes of the values, before and after the first save of the new
+// release.
+func TestStorage_should_count_the_keys_that_a_server_of_the_old_release_wrote(t *testing.T) {
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
 	srv := newQuotaServerWithAllowAllLimiter(t, c)
@@ -221,14 +223,30 @@ func TestStorage_should_add_the_stored_keys_once_when_an_old_total_has_only_valu
 	}
 	save(http.MethodPut, "one", []byte(`1`), http.StatusOK)
 	save(http.MethodPut, "two", []byte(`2`), http.StatusOK)
-	_, err := c.bootstrapPool.Exec(t.Context(), `UPDATE tenant_storage_usage SET total_bytes = 2, counts_keys = false WHERE tenant_id = $1`, tenantID)
+	oldRelease := func(objects string, args ...any) {
+		t.Helper()
+		_, err := c.bootstrapPool.Exec(t.Context(), objects, args...)
+		require.NoError(t, err)
+		_, err = c.bootstrapPool.Exec(t.Context(), `
+			UPDATE tenant_storage_usage SET updated_at = now(), total_bytes = total_bytes + $2 WHERE tenant_id = $1`, tenantID, 1)
+		require.NoError(t, err)
+	}
+	const oldSave = `INSERT INTO storage_objects (tenant_id, project_id, owner_user_id, key, value, version)
+		SELECT tenant_id, project_id, owner_user_id, $2, '4', 1 FROM storage_objects WHERE tenant_id = $1 AND key = 'two'`
+	// The state before the update: the row has only the values.
+	_, err := c.bootstrapPool.Exec(t.Context(), `DELETE FROM tenant_storage_usage WHERE tenant_id = $1`, tenantID)
+	require.NoError(t, err)
+	_, err = c.bootstrapPool.Exec(t.Context(), `INSERT INTO tenant_storage_usage (tenant_id, total_bytes) VALUES ($1, 2)`, tenantID)
 	require.NoError(t, err)
 
-	save(http.MethodDelete, "one", nil, http.StatusNoContent) // takes off only the value
+	save(http.MethodDelete, "one", nil, http.StatusNoContent)
 	save(http.MethodPut, "three", []byte(`3`), http.StatusOK)
+	first := assertTenantStorageUsageMatches(t, c, tenantID)
+	oldRelease(oldSave, tenantID, "written-by-the-old-release")
 	save(http.MethodPut, "three", []byte(`33`), http.StatusOK)
 
-	assert.Equal(t, int64(len("2")+len("two")+len("33")+len("three")), assertTenantStorageUsageMatches(t, c, tenantID))
+	assert.Equal(t, int64(len("2")+len("two")+len("3")+len("three")), first)
+	assertTenantStorageUsageMatches(t, c, tenantID)
 }
 
 func TestBranchFollowup_storage_boundary_recovery_isolation_and_opt_out(t *testing.T) {

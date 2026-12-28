@@ -205,12 +205,16 @@ CROSS JOIN LATERAL (
 ) i
 WHERE p.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND p.id = ANY($1::bigint[])
+  AND p.delete_requested_at IS NOT NULL
 ON CONFLICT DO NOTHING
 `
 
-// Before the purge deletes the players: keeps the hashes of the ones that are
-// banned, or that an admin disabled. A player that disabled itself has an
-// audit row of the same transaction. A generated ID never comes back.
+// Keeps the hashes of the players that wait for deletion and are banned, or that
+// an admin disabled. The purge calls it, and so does each ban and each disable:
+// during an update, a server of the previous release can do the purge, and it
+// keeps nothing. Migration 0090 has the same statement for the older blocks. A
+// player that disabled itself has an audit row of the same transaction. A
+// generated ID never comes back.
 func (q *Queries) KeepBlockedIdentities(ctx context.Context, ids []int64) error {
 	_, err := q.db.Exec(ctx, keepBlockedIdentities, ids)
 	return err
@@ -252,6 +256,8 @@ FROM (
     WHERE k.tenant_id = $1
       AND k.project_id = $2
       AND k.player_account_id IS NULL
+      -- Such a player is still in the list of players.
+      AND NOT EXISTS (SELECT 1 FROM project_players p WHERE p.id = k.player_id)
     GROUP BY k.player_id
 ) blocked
 WHERE $3::text IS NULL
