@@ -1286,7 +1286,9 @@ func (w *Worker) dropEvent(b Bucket, source string) {
 	if w.cfg.EventDropCounter != nil {
 		w.cfg.EventDropCounter.Inc()
 	}
-	w.log.Warn("matchmaker: bucket event dropped (consumer pool saturated)",
+	// Debug: a busy queue drops many events each second, and the metric counts
+	// them. The next drain handles the bucket.
+	w.log.Debug("matchmaker: bucket event dropped (consumer pool saturated)",
 		"source", source, "tenant_id", b.TenantID, "project_id", b.ProjectID,
 		"region", b.Region, "game_mode", b.GameMode)
 }
