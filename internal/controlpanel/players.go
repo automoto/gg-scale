@@ -723,6 +723,10 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "player has no GG Scale account to ban", http.StatusBadRequest)
 		return
 	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		webutil.InternalError(w, "player ban toggle", err)
 		return

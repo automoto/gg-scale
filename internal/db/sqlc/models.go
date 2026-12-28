@@ -800,6 +800,16 @@ type ProjectPlayer struct {
 	IdentityKind                      *string
 }
 
+type PurgedPlayerIdentity struct {
+	ID              int64
+	TenantID        int64
+	ProjectID       int64
+	PlayerID        int64
+	PlayerAccountID pgtype.UUID
+	IdentityHash    []byte
+	CreatedAt       pgtype.Timestamptz
+}
+
 type RateLimitOverride struct {
 	ID        int64
 	TenantID  int64

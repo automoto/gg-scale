@@ -248,6 +248,8 @@ func New(d Deps) http.Handler {
 			r.Post("/team/members/{userID}/roles", h.updateMemberRoleHandler)
 			r.Post("/team/members/{membershipID}/remove", h.removeMemberHandler)
 			r.Get("/projects/{projectID}/players", h.playersListPage)
+			r.Get("/projects/{projectID}/players/bans", h.bansPage)
+			r.Post("/projects/{projectID}/players/bans/lift", h.liftBanHandler)
 			r.Get("/projects/{projectID}/players/{playerID}", h.playerDetailPage)
 			r.Post("/projects/{projectID}/players/{playerID}/disable", h.playerToggleDisableHandler)
 			r.Post("/projects/{projectID}/players/{playerID}/ban", h.playerToggleBanHandler)

@@ -201,6 +201,9 @@ func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz, ba
 	if err != nil {
 		return 0, err
 	}
+	if err := q.KeepBlockedIdentities(ctx, ids); err != nil {
+		return 0, fmt.Errorf("keep blocked identities: %w", err)
+	}
 	if _, err := q.HardDeletePlayers(ctx, ids); err != nil {
 		return 0, err
 	}

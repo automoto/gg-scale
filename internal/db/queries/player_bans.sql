@@ -24,8 +24,10 @@ LIMIT 1;
 -- player account. It applies to a player with the link to that account, and
 -- to a player whose proven email is the proven address of that account: a
 -- code typed in a game never links a player to an account that exists, so
--- most players of a person have no link. Runs in a tenant Pool.Q
--- (project_players RLS-filtered). Returns pgx.ErrNoRows when not banned.
+-- most players of a person have no link. It also applies to a player with the
+-- ID or the address of a purged player that was banned or disabled. Runs in a
+-- tenant Pool.Q (project_players RLS-filtered). Returns pgx.ErrNoRows when not
+-- banned.
 SELECT b.id
 FROM project_players u
 JOIN player_accounts a
@@ -36,7 +38,87 @@ JOIN tenant_player_bans b
  AND b.tenant_id = u.tenant_id
 WHERE u.id = sqlc.arg(player_id)
   AND u.deleted_at IS NULL
+UNION ALL
+SELECT k.id
+FROM project_players u
+JOIN purged_player_identities k
+  ON k.tenant_id = u.tenant_id
+ AND k.project_id = u.project_id
+ AND k.identity_hash IN (
+     purged_identity_hash(u.project_id, 'id', u.external_id),
+     purged_identity_hash(u.project_id, 'email', CASE WHEN u.email_verified_at IS NOT NULL THEN lower(u.email::text) END))
+WHERE u.id = sqlc.arg(player_id)
+  AND u.deleted_at IS NULL
+  AND (k.player_account_id IS NULL OR EXISTS (
+      SELECT 1 FROM tenant_player_bans b
+      WHERE b.tenant_id = k.tenant_id AND b.player_account_id = k.player_account_id))
 LIMIT 1;
+
+-- name: KeepBlockedIdentities :exec
+-- Before the purge deletes the players: keeps the hashes of the ones that are
+-- banned, or that an admin disabled. A player that disabled itself has an
+-- audit row of the same transaction. A generated ID never comes back.
+INSERT INTO purged_player_identities (tenant_id, project_id, player_id, player_account_id, identity_hash)
+SELECT p.tenant_id, p.project_id, p.id, blocked.account_id, i.identity_hash
+FROM project_players p
+CROSS JOIN LATERAL (
+    SELECT b.player_account_id AS account_id
+    FROM player_accounts a
+    JOIN tenant_player_bans b ON b.player_account_id = a.id AND b.tenant_id = p.tenant_id
+    WHERE a.id = p.player_account_id
+       OR (a.email = p.email AND a.email_verified_at IS NOT NULL AND p.email_verified_at IS NOT NULL)
+    UNION ALL
+    SELECT NULL::uuid
+    WHERE p.disabled_at <> p.delete_requested_at
+      AND NOT EXISTS (
+          SELECT 1 FROM audit_log l
+          WHERE l.tenant_id = p.tenant_id AND l.actor_user_id = p.id
+            AND l.action = 'auth.disable' AND l.occurred_at = p.disabled_at)
+) blocked
+CROSS JOIN LATERAL (
+    SELECT purged_identity_hash(p.project_id, 'id', p.external_id) AS identity_hash
+    WHERE (CASE WHEN p.identity_kind IS NULL OR (p.external_id LIKE 'steam:%' AND p.identity_kind <> 'steam')
+                THEN player_identity_kind_from_history(p.tenant_id, p.id, p.external_id)
+                ELSE p.identity_kind
+           END) <> 'generated'
+    UNION ALL
+    SELECT purged_identity_hash(p.project_id, 'email', lower(p.email::text))
+    WHERE p.email IS NOT NULL AND p.email_verified_at IS NOT NULL
+) i
+WHERE p.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND p.id = ANY(sqlc.arg(ids)::bigint[])
+ON CONFLICT DO NOTHING;
+
+-- name: ListBlockedPeople :many
+-- The bans of the tenant, and the purged players of the project that an admin
+-- had disabled, the newest first. ref is the account ID or the player ID.
+SELECT kind, ref, email, reason, created_at::timestamptz AS created_at
+FROM (
+    SELECT 'account'::text AS kind, b.player_account_id::text AS ref, a.email::text AS email,
+           COALESCE(b.reason, '')::text AS reason, b.created_at
+    FROM tenant_player_bans b
+    JOIN player_accounts a ON a.id = b.player_account_id
+    WHERE b.tenant_id = sqlc.arg(tenant_id)
+    UNION ALL
+    SELECT 'player', k.player_id::text, '', '', min(k.created_at)
+    FROM purged_player_identities k
+    WHERE k.tenant_id = sqlc.arg(tenant_id)
+      AND k.project_id = sqlc.arg(project_id)
+      AND k.player_account_id IS NULL
+    GROUP BY k.player_id
+) blocked
+WHERE sqlc.narg(search)::text IS NULL
+   OR strpos(lower(email), lower(sqlc.narg(search)::text)) > 0
+   OR (kind = 'player' AND ref = sqlc.narg(search)::text)
+ORDER BY created_at DESC, ref
+LIMIT sqlc.arg(lim) OFFSET sqlc.arg(off);
+
+-- name: LiftPurgedPlayerBlock :execrows
+DELETE FROM purged_player_identities
+WHERE tenant_id = sqlc.arg(tenant_id)
+  AND project_id = sqlc.arg(project_id)
+  AND player_id = sqlc.arg(player_id)
+  AND player_account_id IS NULL;
 
 -- name: LockPlayerAccount :exec
 -- Row lock on a player account until the commit. A tenant ban and an invite

@@ -672,6 +672,10 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			if err := attachVerifiedAccount(ctx, q, tenantID, projectID, playerID, email); err != nil {
 				return err
 			}
+			// The address of a purged player that was banned or disabled.
+			if err := playerBanCheck(ctx, q, playerID); err != nil {
+				return err
+			}
 			if signedIn {
 				return auditlog.Write(ctx, tx, playerID, "auth.verify", "", nil)
 			}
