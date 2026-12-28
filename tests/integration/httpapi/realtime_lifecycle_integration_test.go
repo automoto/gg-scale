@@ -300,9 +300,17 @@ const testOfflineAfter = 1500 * time.Millisecond
 
 func newPresenceWorld(t *testing.T) *presenceWorld {
 	t.Helper()
+	return newPresenceWorldWithChecks(t, 100*time.Millisecond)
+}
+
+// newPresenceWorldWithChecks sets the time between two checks of the live
+// connections. A connection that gets no check for four of them closes, which
+// a loaded machine does with a short time.
+func newPresenceWorldWithChecks(t *testing.T, heartbeat time.Duration) *presenceWorld {
+	t.Helper()
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
-	w := &presenceWorld{c: c, srv: newRealtimeServer(t, c)}
+	w := &presenceWorld{c: c, srv: newRealtimeServerOn(t, c, db.NewPool(c.appPool), ratelimit.NewCacheLimiter(c.cache), heartbeat)}
 	w.reader, w.readerID = anonymousLoginWithID(t, w.srv.URL, "k")
 	w.player, w.playerID = anonymousLoginWithID(t, w.srv.URL, "k")
 	makeFriends(t, c, w.srv.URL, "k", w.readerID, w.reader, w.playerID, w.player)
@@ -382,8 +390,38 @@ func TestPresence_of_a_player(t *testing.T) {
 	}
 }
 
+// The write of the check starts while the player is connected, and it ends after
+// the write of the close.
+func TestPresence_should_go_offline_when_the_connection_closes_during_a_check(t *testing.T) {
+	w := newPresenceWorldWithChecks(t, time.Second)
+	resp, body := authedReq(t, http.MethodPut, w.srv.URL+"/v1/presence", "k", w.reader, map[string]string{"status": "online"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	w.set(t, "online")
+	hold, err := w.c.bootstrapPool.Begin(t.Context())
+	require.NoError(t, err)
+	defer hold.Rollback(context.Background()) //nolint:errcheck // ends with the commit below
+	_, err = hold.Exec(t.Context(), `SELECT 1 FROM presence WHERE player_id = $1 FOR UPDATE`, w.readerID)
+	require.NoError(t, err)
+	reader := dialRealtime(t, t.Context(), w.srv.URL, "k", w.reader)
+	defer reader.CloseNow() //nolint:errcheck // best-effort cleanup
+	go func() { _, _, _ = reader.Read(context.Background()) }()
+	player := dialRealtime(t, t.Context(), w.srv.URL, "k", w.player)
+	require.Eventually(t, func() bool {
+		return countSQL(t, w.c, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE presence p%'`) > 0
+	}, 5*time.Second, 20*time.Millisecond, "the check does not wait")
+	_ = player.CloseNow()
+	require.Eventually(t, func() bool {
+		return countSQL(t, w.c, `SELECT count(*) FROM presence WHERE player_id = $1 AND online_until IS NOT NULL`, w.playerID) > 0
+	}, 5*time.Second, 20*time.Millisecond, "the close wrote nothing")
+
+	require.NoError(t, hold.Commit(t.Context()))
+	time.Sleep(testOfflineAfter + time.Second)
+
+	assert.Equal(t, "offline ", w.seen(t))
+}
+
 func TestPresence_should_tell_the_friends_that_a_player_went_offline(t *testing.T) {
-	w := newPresenceWorld(t)
+	w := newPresenceWorldWithChecks(t, 5*time.Second)
 	friend := dialRealtime(t, t.Context(), w.srv.URL, "k", w.reader)
 	defer friend.CloseNow() //nolint:errcheck // best-effort cleanup
 	conn := dialRealtime(t, t.Context(), w.srv.URL, "k", w.player)

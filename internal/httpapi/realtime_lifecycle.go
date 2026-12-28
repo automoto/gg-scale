@@ -67,6 +67,19 @@ type wsConnState struct {
 	mu           sync.Mutex
 	staleErr     error
 	lastVerified time.Time
+	closed       bool
+}
+
+func (s *wsConnState) markClosed() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+}
+
+func (s *wsConnState) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 func (s *wsConnState) markStale(cause error) {

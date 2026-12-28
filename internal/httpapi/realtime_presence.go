@@ -89,11 +89,21 @@ func (p *presenceLiveness) keepOnline(byTenant map[int64][]*wsConnState) {
 	}); err != nil {
 		slog.Warn("realtime: presence of connected players not kept", "err", err, "tenants", len(byTenant))
 	}
+	// A connection that closed since the check began: the write above can come
+	// after the write of its end, so the end is written again.
+	for _, conns := range byTenant {
+		for _, st := range conns {
+			if st.isClosed() {
+				go p.end(st)
+			}
+		}
+	}
 }
 
 // end starts the time after which the player reads as offline, and then tells
 // the friends. The row ends without the message when this server stops first.
 func (p *presenceLiveness) end(st *wsConnState) {
+	st.markClosed()
 	ctx, cancel := context.WithTimeout(db.WithTenant(context.Background(), st.tenantID), presenceWriteTimeout)
 	defer cancel()
 	select {
