@@ -584,6 +584,13 @@ func (w *isolationWorld) matchedParty() (party.Party, isolationPlayer) {
 	return p, leader
 }
 
+// requestByAccount names the sender of an open friend request by account.
+func (w *isolationWorld) requestByAccount() isolationCall {
+	from, to := w.player(w.owner), w.player(w.owner)
+	w.as(from, http.MethodPost, fmt.Sprintf("/v1/friends/%d/request", to.id), nil, nil)
+	return isolationCall{path: []any{w.account(from)}, player: to}
+}
+
 // changedTables names the tables that are different in two snapshots.
 func changedTables(before, after map[string]string) []string {
 	var changed []string
@@ -647,6 +654,9 @@ var isolationCases = map[string]isolationCase{
 		w.as(p, http.MethodPost, fmt.Sprintf("/v1/friends/%d/block", blocked.id), nil, nil)
 		return isolationCall{path: []any{w.account(blocked)}, player: p}
 	},
+	"acceptFriendByAccount": (*isolationWorld).requestByAccount,
+	"rejectFriendByAccount": (*isolationWorld).requestByAccount,
+	"blockFriendByAccount":  (*isolationWorld).requestByAccount,
 	"getFriendRemoteAddrs": func(w *isolationWorld) isolationCall {
 		a, b := w.playerWithAddress(), w.player(w.owner)
 		makeFriends(w.t, w.c, w.url, w.owner.key, a.id, a.token, b.id, b.token)

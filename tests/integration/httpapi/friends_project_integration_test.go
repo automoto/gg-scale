@@ -144,3 +144,52 @@ func TestFriends_should_not_let_the_blocked_player_end_a_block_by_account(t *tes
 	assert.Equal(t, []int{http.StatusNotFound, http.StatusNotFound}, []int{remove.StatusCode, unblock.StatusCode})
 	assert.Len(t, p.list(t, "pinned", "blocked"), 1)
 }
+
+// A person can play another game of the platform, so a request in the list can
+// be from somebody with no player in this project.
+func TestFriends_should_answer_a_listed_person_of_another_project_by_account(t *testing.T) {
+	for _, tc := range []struct{ action, status string }{{"accept", "accepted"}, {"reject", "rejected"}, {"block", "blocked"}} {
+		t.Run(tc.action, func(t *testing.T) {
+			p := newFriendPair(t)
+			linkPlayerAccount(t, p.c, p.idA)
+			linkPlayerAccount(t, p.c, p.idB)
+			resp, body := authedReq(t, http.MethodPost, fmt.Sprintf("%s/v1/friends/%d/request", p.url, p.idA), "pinned", p.tokB, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+			p.moveB(t)
+			listed := p.list(t, "pinned", "pending")
+			require.Len(t, listed, 1)
+
+			resp, body = authedReq(t, http.MethodPost, p.url+"/v1/friends/accounts/"+listed[0].AccountID+"/"+tc.action, "pinned", p.tokA, nil)
+
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+			var statuses []string
+			require.NoError(t, p.c.bootstrapPool.QueryRow(t.Context(), `SELECT array_agg(status) FROM friend_edges`).Scan(&statuses))
+			assert.Equal(t, []string{tc.status}, statuses)
+		})
+	}
+}
+
+// The answer is the same with a block of the other person, with no relation and
+// with an unknown account, so it tells nothing.
+func TestFriends_should_not_tell_about_an_account_that_is_not_in_the_list(t *testing.T) {
+	p := newFriendPair(t)
+	linkPlayerAccount(t, p.c, p.idA)
+	accountB := linkPlayerAccountReturningID(t, p.c, p.idB)
+	post := func(account string) (got []int) {
+		for _, action := range []string{"accept", "reject", "block"} {
+			resp, _ := authedReq(t, http.MethodPost, p.url+"/v1/friends/accounts/"+account+"/"+action, "pinned", p.tokA, nil)
+			got = append(got, resp.StatusCode)
+		}
+		return got
+	}
+
+	stranger := post(accountB)
+	resp, body := authedReq(t, http.MethodPost, fmt.Sprintf("%s/v1/friends/%d/block", p.url, p.idA), "pinned", p.tokB, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	blockedMe := post(accountB)
+	unknown := post("6f9619ff-8b86-4d01-b42d-00cf4fc964ff")
+	malformed := post("not-an-id")
+
+	want := []int{http.StatusNotFound, http.StatusNotFound, http.StatusNotFound}
+	assert.Equal(t, [][]int{want, want, want, want}, [][]int{stranger, blockedMe, unknown, malformed})
+}

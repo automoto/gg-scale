@@ -4303,6 +4303,97 @@ paths:
       summary: Remove a friend by account_id, also one with no player in this project
       tags:
         - Friends & Presence
+  /v1/friends/accounts/{account_id}/accept:
+    post:
+      operationId: acceptFriendByAccount
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            examples:
+              - 6f9619ff-8b86-4d01-b42d-00cf4fc964ff
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendStatusResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlayerSession: []
+          PublishableKey: []
+      summary: Accept a friend request by account_id, also of a person with no player in this project
+      tags:
+        - Friends & Presence
+  /v1/friends/accounts/{account_id}/block:
+    post:
+      description: The person must be in the friends list of the caller with any status. 404 for each other account.
+      operationId: blockFriendByAccount
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            examples:
+              - 6f9619ff-8b86-4d01-b42d-00cf4fc964ff
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendStatusResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlayerSession: []
+          PublishableKey: []
+      summary: Block a person by account_id, also one with no player in this project
+      tags:
+        - Friends & Presence
+  /v1/friends/accounts/{account_id}/reject:
+    post:
+      operationId: rejectFriendByAccount
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            examples:
+              - 6f9619ff-8b86-4d01-b42d-00cf4fc964ff
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendStatusResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlayerSession: []
+          PublishableKey: []
+      summary: Reject a friend request by account_id, also of a person with no player in this project
+      tags:
+        - Friends & Presence
   /v1/friends/accounts/{account_id}/unblock:
     post:
       operationId: unblockFriendByAccount

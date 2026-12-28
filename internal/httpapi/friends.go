@@ -197,6 +197,34 @@ func registerFriendRoutes(api huma.API, d Deps) {
 		Tags:        []string{"Friends & Presence"},
 		Security:    playerSecurity,
 	}, friendUnblockByAccount(d))
+
+	huma.Register(api, huma.Operation{
+		OperationID: "acceptFriendByAccount",
+		Method:      http.MethodPost,
+		Path:        "/v1/friends/accounts/{account_id}/accept",
+		Summary:     "Accept a friend request by account_id, also of a person with no player in this project",
+		Tags:        []string{"Friends & Presence"},
+		Security:    playerSecurity,
+	}, friendAnswerByAccount(d, "accepted"))
+
+	huma.Register(api, huma.Operation{
+		OperationID: "rejectFriendByAccount",
+		Method:      http.MethodPost,
+		Path:        "/v1/friends/accounts/{account_id}/reject",
+		Summary:     "Reject a friend request by account_id, also of a person with no player in this project",
+		Tags:        []string{"Friends & Presence"},
+		Security:    playerSecurity,
+	}, friendAnswerByAccount(d, "rejected"))
+
+	huma.Register(api, huma.Operation{
+		OperationID: "blockFriendByAccount",
+		Method:      http.MethodPost,
+		Path:        "/v1/friends/accounts/{account_id}/block",
+		Summary:     "Block a person by account_id, also one with no player in this project",
+		Description: "The person must be in the friends list of the caller with any status. 404 for each other account.",
+		Tags:        []string{"Friends & Presence"},
+		Security:    playerSecurity,
+	}, friendBlockByAccount(d))
 }
 
 func friendRequest(d Deps) func(context.Context, *friendTargetInput) (*friendStatusOutput, error) {
@@ -245,13 +273,36 @@ func friendRequest(d Deps) func(context.Context, *friendTargetInput) (*friendSta
 
 func friendAccept(d Deps) func(context.Context, *friendTargetInput) (*friendStatusOutput, error) {
 	return func(ctx context.Context, in *friendTargetInput) (*friendStatusOutput, error) {
-		return changeFriendStatus(ctx, d, in.PlayerID, "accepted")
+		return changeFriendStatus(ctx, d, accountOfPlayer(in.PlayerID), "accepted")
 	}
 }
 
 func friendReject(d Deps) func(context.Context, *friendTargetInput) (*friendStatusOutput, error) {
 	return func(ctx context.Context, in *friendTargetInput) (*friendStatusOutput, error) {
-		return changeFriendStatus(ctx, d, in.PlayerID, "rejected")
+		return changeFriendStatus(ctx, d, accountOfPlayer(in.PlayerID), "rejected")
+	}
+}
+
+func friendAnswerByAccount(d Deps, status string) func(context.Context, *friendAccountInput) (*friendStatusOutput, error) {
+	return func(ctx context.Context, in *friendAccountInput) (*friendStatusOutput, error) {
+		return changeFriendStatus(ctx, d, func(context.Context, pgx.Tx) (pgtype.UUID, error) {
+			id, err := uuid.Parse(in.AccountID)
+			if err != nil {
+				return pgtype.UUID{}, errTargetNoAccount
+			}
+			return pgtype.UUID{Bytes: id, Valid: true}, nil
+		}, status)
+	}
+}
+
+// friendBlockByAccount needs an edge that the caller can see. Without this rule
+// the answer would tell whether an account exists.
+func friendBlockByAccount(d Deps) func(context.Context, *friendAccountInput) (*friendStatusOutput, error) {
+	return func(ctx context.Context, in *friendAccountInput) (*friendStatusOutput, error) {
+		if err := changeEdgeByAccount(ctx, d, in.AccountID, friendship.BlockKnown); err != nil {
+			return nil, err
+		}
+		return &friendStatusOutput{Body: friendStatusResult{Status: "blocked"}}, nil
 	}
 }
 
@@ -293,23 +344,23 @@ func friendDelete(d Deps) func(context.Context, *friendTargetInput) (*struct{}, 
 
 func friendDeleteByAccount(d Deps) func(context.Context, *friendAccountInput) (*struct{}, error) {
 	return func(ctx context.Context, in *friendAccountInput) (*struct{}, error) {
-		return nil, removeEdgeByAccount(ctx, d, in.AccountID, friendship.Remove)
+		return nil, changeEdgeByAccount(ctx, d, in.AccountID, friendship.Remove)
 	}
 }
 
 func friendUnblockByAccount(d Deps) func(context.Context, *friendAccountInput) (*friendStatusOutput, error) {
 	return func(ctx context.Context, in *friendAccountInput) (*friendStatusOutput, error) {
-		if err := removeEdgeByAccount(ctx, d, in.AccountID, friendship.Unblock); err != nil {
+		if err := changeEdgeByAccount(ctx, d, in.AccountID, friendship.Unblock); err != nil {
 			return nil, err
 		}
 		return &friendStatusOutput{Body: friendStatusResult{Status: "unblocked"}}, nil
 	}
 }
 
-// removeEdgeByAccount runs remove for the caller and another account. With no
-// edge to remove it answers 404, also when the account does not exist or has
-// blocked the caller.
-func removeEdgeByAccount(ctx context.Context, d Deps, accountID string, remove func(ctx context.Context, tx pgx.Tx, me, other pgtype.UUID) (int64, error)) error {
+// changeEdgeByAccount runs change for the caller and another account. When change
+// reports 0 it answers 404: there is no edge that the caller can see. The answer
+// is the same when the account does not exist or has blocked the caller.
+func changeEdgeByAccount(ctx context.Context, d Deps, accountID string, change func(ctx context.Context, tx pgx.Tx, me, other pgtype.UUID) (int64, error)) error {
 	fromUser, ok := playerauth.IDFromContext(ctx)
 	if !ok {
 		return huma.Error401Unauthorized("no player")
@@ -325,7 +376,7 @@ func removeEdgeByAccount(ctx context.Context, d Deps, accountID string, remove f
 		if err != nil {
 			return err
 		}
-		affected, err = remove(ctx, tx, me, pgtype.UUID{Bytes: other, Valid: true})
+		affected, err = change(ctx, tx, me, pgtype.UUID{Bytes: other, Valid: true})
 		return err
 	})
 	switch {
@@ -397,10 +448,16 @@ func friendBlockToggle(ctx context.Context, d Deps, toUser int64, block bool) (*
 	return &friendStatusOutput{Body: friendStatusResult{Status: status}}, nil
 }
 
-// changeFriendStatus is shared by accept/reject.
-func changeFriendStatus(ctx context.Context, d Deps, other int64, newStatus string) (*friendStatusOutput, error) {
-	// {player_id} is the OTHER user — for accept/reject the "from" of the
-	// request is them, "to" is the current user.
+// findAccount gives the account of the other person of a request.
+type findAccount func(ctx context.Context, tx pgx.Tx) (pgtype.UUID, error)
+
+func accountOfPlayer(playerID int64) findAccount {
+	return func(ctx context.Context, tx pgx.Tx) (pgtype.UUID, error) { return targetAccount(ctx, tx, playerID) }
+}
+
+// changeFriendStatus is shared by accept/reject. other is the OTHER person: the
+// "from" of the request is them, "to" is the current user.
+func changeFriendStatus(ctx context.Context, d Deps, other findAccount, newStatus string) (*friendStatusOutput, error) {
 	me, ok := playerauth.IDFromContext(ctx)
 	if !ok {
 		return nil, huma.Error401Unauthorized("no player")
@@ -411,7 +468,7 @@ func changeFriendStatus(ctx context.Context, d Deps, other int64, newStatus stri
 		if err != nil {
 			return err
 		}
-		otherAcc, err := targetAccount(ctx, tx, other)
+		otherAcc, err := other(ctx, tx)
 		if err != nil {
 			return err
 		}
