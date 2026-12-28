@@ -146,10 +146,15 @@ type Config struct {
 	// allocation (dashboard or management token) may ask for.
 	FleetAllocationMaxCapacity int `env:"FLEET_ALLOCATION_MAX_CAPACITY" envDefault:"100"`
 	// FleetMaxLiveAllocationsPerProject is the largest number of live
-	// allocations a project may have when a manual allocation (dashboard or
-	// management token) starts. Matchmaker allocations count but are not
-	// refused.
+	// allocations a project may have when a new one starts, by hand or for a
+	// match. A match above it waits in the queue.
 	FleetMaxLiveAllocationsPerProject int `env:"FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT" envDefault:"100"`
+	// ServerListMaxPerTenant is the largest number of live game servers that
+	// one tenant can have in the server list. One more gets 429.
+	ServerListMaxPerTenant int `env:"SERVER_LIST_MAX_PER_TENANT" envDefault:"1000"`
+	// FleetAllocationRetention is how long the row of an ended game server
+	// stays. 0 keeps it.
+	FleetAllocationRetention time.Duration `env:"FLEET_ALLOCATION_RETENTION" envDefault:"720h"`
 
 	// Agones fleet-backend host-wide tunables. Per-template values (fleet
 	// name, selector labels) live on the fleet template, not in env vars.
@@ -214,6 +219,14 @@ type Config struct {
 	// MatchmakerAllocateTimeout ends a game server start that hangs. It must
 	// be below MATCHMAKER_CLAIM_TTL. 0 (default) means three quarters of it.
 	MatchmakerAllocateTimeout time.Duration `env:"MATCHMAKER_ALLOCATE_TIMEOUT" envDefault:"0s"`
+	// MatchmakerFleetRetryAfter is how long each server waits after a game
+	// server start failed, or the fleet was full, before it tries that fleet
+	// again. 0 is no wait.
+	MatchmakerFleetRetryAfter time.Duration `env:"MATCHMAKER_FLEET_RETRY_AFTER" envDefault:"10s"`
+	// MatchmakerUnclaimedServerTTL is how long a match server runs when no
+	// player of the match asks for its address. 0 keeps it for the life of the
+	// match (24 hours).
+	MatchmakerUnclaimedServerTTL time.Duration `env:"MATCHMAKER_UNCLAIMED_SERVER_TTL" envDefault:"5m"`
 	// MatchmakerMaxAttempts is how many allocate-failed releases a ticket
 	// survives before flipping to 'failed'. Default 3.
 	MatchmakerMaxAttempts int `env:"MATCHMAKER_MAX_ATTEMPTS" envDefault:"3"`

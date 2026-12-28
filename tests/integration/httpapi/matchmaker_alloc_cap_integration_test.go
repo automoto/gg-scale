@@ -6,6 +6,7 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -132,4 +133,55 @@ func TestFleetAllocationTicket_cappedPerPlayerUnclaimed(t *testing.T) {
 		`UPDATE matchmaker_matches SET expires_at = now() - interval '1 hour' WHERE id = 'mm_cap_0'`)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusCreated, createTicket())
+}
+
+// The cleanup job stops a match server that no player asked for. A later poll
+// must not give the address of that server.
+func TestFleetTicket_should_fail_as_expired_when_its_server_was_stopped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		expires string
+		want    []string
+	}{
+		"server still held": {"1 hour", []string{"matched", "", "10.0.0.1:7777"}},
+		"server stopped":    {"-1 minute", []string{"failed", "expired", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "fleet-expired")
+			backend := newStubBackend("agones")
+			seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
+			_, err := c.bootstrapPool.Exec(t.Context(),
+				`UPDATE api_keys SET scopes = ARRAY['matchmaker', 'fleet']::text[] WHERE tenant_id = $1`, tenantID)
+			require.NoError(t, err)
+			srv := newFleetPGQueueServer(t, c, backend)
+			access, playerID := anonymousLoginWithID(t, srv.URL, "fleet-expired")
+			var allocID int64
+			require.NoError(t, c.bootstrapPool.QueryRow(t.Context(),
+				`INSERT INTO game_server_allocations (tenant_id, project_id, backend, status, fleet_id)
+				 SELECT $1, $2, 'agones', 'ready', id FROM fleets WHERE project_id = $2 RETURNING id`,
+				tenantID, projectID).Scan(&allocID))
+			_, err = c.bootstrapPool.Exec(t.Context(),
+				`INSERT INTO matchmaker_matches (id, tenant_id, project_id, mode, allocation_id, roster, expires_at)
+				 VALUES ('mm_expired', $1, $2, 'fleet_allocation', $3, '[]', now() + $4::text::interval)`,
+				tenantID, projectID, allocID, tc.expires)
+			require.NoError(t, err)
+			var ticketID int64
+			require.NoError(t, c.bootstrapPool.QueryRow(t.Context(),
+				`INSERT INTO matchmaking_tickets (tenant_id, project_id, player_id, fleet_id, mode, region, game_mode, status, match_id, match_address, matched_at)
+				 SELECT $1, $2, $3, id, 'fleet_allocation', '', '', 'matched', 'mm_expired', '10.0.0.1:7777', now()
+				   FROM fleets WHERE project_id = $2 RETURNING id`,
+				tenantID, projectID, playerID).Scan(&ticketID))
+
+			resp, body := authedReq(t, http.MethodGet, fmt.Sprintf("%s/v1/matchmaker/tickets/%d", srv.URL, ticketID), "fleet-expired", access, nil)
+
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+			var got struct {
+				Status  string `json:"status"`
+				Reason  string `json:"failure_reason"`
+				Address string `json:"match_address"`
+			}
+			require.NoError(t, json.Unmarshal(body, &got))
+			assert.Equal(t, tc.want, []string{got.Status, got.Reason, got.Address})
+		})
+	}
 }

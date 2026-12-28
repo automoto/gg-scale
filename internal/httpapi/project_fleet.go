@@ -134,6 +134,8 @@ func fleetWriteError(err error) error {
 		return huma.Error409Conflict("a fleet with that name already exists in this Game Project")
 	case errors.Is(err, fleet.ErrLiveAllocationLimit):
 		return huma.Error409Conflict(fleet.ErrLiveAllocationLimit.Error())
+	case errors.Is(err, fleet.ErrCapacity):
+		return huma.Error409Conflict("the fleet has no free game server now")
 	case errors.As(err, &invalid):
 		return huma.Error422UnprocessableEntity(invalid.Error())
 	}
@@ -395,6 +397,9 @@ func deallocateServer(ctx context.Context, d Deps, p managementtoken.Principal, 
 	a, err := fleet.DeallocateServer(ctx, m, p.TenantID, p.ProjectID, fleet.AllocationID(in.AllocationID), projectActor(p))
 	if errors.Is(err, fleet.ErrNotFound) {
 		return projectAllocation{}, errProjectNotFound()
+	}
+	if errors.Is(err, fleet.ErrStartedByOtherBackend) {
+		return projectAllocation{}, huma.Error409Conflict("another fleet backend started this server, so this server cannot stop it")
 	}
 	if err != nil {
 		return projectAllocation{}, fleetWriteError(err)

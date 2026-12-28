@@ -433,10 +433,12 @@ WHERE id = $1
   AND allocation_id IS NOT NULL
   AND claimed_at IS NULL
   AND expires_at < now()
+  AND created_at < now() - interval '1 hour'
 `
 
 // Delete only after its allocation has been successfully deallocated. The
-// guards make retries and a concurrent cleanup safe.
+// guards make retries and a concurrent cleanup safe. A row stays for an hour,
+// because CountPlayerFleetAllocationsLastHour counts it.
 func (q *Queries) DeleteExpiredUnclaimedMatchmakerMatch(ctx context.Context, id string) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredUnclaimedMatchmakerMatch, id)
 	if err != nil {
@@ -548,6 +550,26 @@ type ExpirePlayerQueuedTicketParams struct {
 // left for the claim path to settle.
 func (q *Queries) ExpirePlayerQueuedTicket(ctx context.Context, arg ExpirePlayerQueuedTicketParams) (int64, error) {
 	result, err := q.db.Exec(ctx, expirePlayerQueuedTicket, arg.ProjectID, arg.PlayerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const expireUnclaimedFleetMatches = `-- name: ExpireUnclaimedFleetMatches :execrows
+UPDATE matchmaker_matches
+SET expires_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND allocation_id IS NOT NULL
+  AND claimed_at IS NULL
+  AND expires_at > now()
+  AND created_at < now() - $1::interval
+`
+
+// Ends the lease of a match server that no player asked for. A later poll then
+// cannot claim it.
+func (q *Queries) ExpireUnclaimedFleetMatches(ctx context.Context, unclaimedFor pgtype.Interval) (int64, error) {
+	result, err := q.db.Exec(ctx, expireUnclaimedFleetMatches, unclaimedFor)
 	if err != nil {
 		return 0, err
 	}
@@ -1148,6 +1170,36 @@ func (q *Queries) ListReadyMatchmakerBuckets(ctx context.Context) ([]ListReadyMa
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantsWithUnclaimedFleetMatches = `-- name: ListTenantsWithUnclaimedFleetMatches :many
+SELECT DISTINCT tenant_id
+FROM matchmaker_matches
+WHERE allocation_id IS NOT NULL
+  AND claimed_at IS NULL
+  AND expires_at > now()
+  AND created_at < now() - $1::interval
+`
+
+// Privileged — runs without a tenant GUC.
+func (q *Queries) ListTenantsWithUnclaimedFleetMatches(ctx context.Context, unclaimedFor pgtype.Interval) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listTenantsWithUnclaimedFleetMatches, unclaimedFor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var tenant_id int64
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

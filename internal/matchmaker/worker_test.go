@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -607,7 +608,9 @@ func TestWorkerRunWaitsForGoroutinesOnShutdown(t *testing.T) {
 	}
 }
 
-func TestWorkerWithNilAllocatorFailsFleetTicketsSafely(t *testing.T) {
+// Another server can have a backend, and this one must not use up the attempts
+// of the tickets.
+func TestWorkerWithNilAllocatorLeavesFleetTicketsQueued(t *testing.T) {
 	q := matchmaker.NewMemQueue()
 	w := matchmaker.NewWorker(q, nil, nil, matchmaker.WorkerConfig{MaxAttempts: 1})
 	ticket := enqueue(t, q, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: 42, Region: "us-east-1", GameMode: "1v1"})
@@ -616,7 +619,87 @@ func TestWorkerWithNilAllocatorFailsFleetTicketsSafely(t *testing.T) {
 
 	got, err := q.Get(db.WithTenant(context.Background(), 1), ticket.ID, 42)
 	require.NoError(t, err)
-	assert.Equal(t, matchmaker.StatusFailed, got.Status, "no allocator → ticket fails through the attempt counter, no panic")
+	assert.Equal(t, matchmaker.StatusQueued, got.Status)
+}
+
+func fleetTicket(t *testing.T, q *matchmaker.MemQueue, player int64, region string) *matchmaker.Ticket {
+	t.Helper()
+	return enqueue(t, q, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: player, Region: region, GameMode: "1v1"})
+}
+
+func ticketStatus(t *testing.T, q *matchmaker.MemQueue, ticket *matchmaker.Ticket, player int64) matchmaker.Status {
+	t.Helper()
+	got, err := q.Get(db.WithTenant(context.Background(), 1), ticket.ID, player)
+	require.NoError(t, err)
+	return got.Status
+}
+
+func TestWorkerLeavesFleetTicketsQueuedWhenTheFleetIsFull(t *testing.T) {
+	q := matchmaker.NewMemQueue()
+	alloc := &fakeAllocator{err: fmt.Errorf("allocate: %w", fleet.ErrCapacity)}
+	w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{MaxAttempts: 1})
+	ticket := fleetTicket(t, q, 42, "us-east-1")
+
+	require.NoError(t, w.Tick(context.Background()))
+
+	assert.Equal(t, matchmaker.StatusQueued, ticketStatus(t, q, ticket, 42))
+}
+
+func TestWorkerWaitsAfterAFailedServerStart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err      error
+		waitTime time.Duration
+		region   string
+		want     int64
+	}{
+		"a full fleet":            {fleet.ErrCapacity, time.Hour, "us-east-1", 1},
+		"a full project":          {fleet.ErrLiveAllocationLimit, time.Hour, "us-east-1", 1},
+		"a provider error":        {errors.New("backend down"), time.Hour, "us-east-1", 1},
+		"control: no wait time":   {errors.New("backend down"), 0, "us-east-1", 4},
+		"control: another region": {errors.New("backend down"), time.Hour, "eu-west-1", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := matchmaker.NewMemQueue()
+			alloc := &fakeAllocator{err: tc.err}
+			w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{MaxAttempts: 10, FleetRetryAfter: tc.waitTime})
+			fleetTicket(t, q, 42, "us-east-1")
+			fleetTicket(t, q, 43, tc.region)
+
+			require.NoError(t, w.Tick(context.Background()))
+			require.NoError(t, w.Tick(context.Background()))
+
+			assert.Equal(t, tc.want, alloc.Called())
+		})
+	}
+}
+
+func TestWorkerStartsAServerAgainAfterTheWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := matchmaker.NewMemQueue()
+		alloc := &fakeAllocator{err: fleet.ErrCapacity, address: "10.0.0.1:7777"}
+		w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{FleetRetryAfter: 10 * time.Second})
+		ticket := fleetTicket(t, q, 42, "us-east-1")
+		require.NoError(t, w.Tick(t.Context()))
+		alloc.err = nil
+
+		time.Sleep(10 * time.Second)
+		require.NoError(t, w.Tick(t.Context()))
+
+		assert.Equal(t, matchmaker.StatusMatched, ticketStatus(t, q, ticket, 42))
+	})
+}
+
+// The groups behind the first one did not try, so they lose no attempt.
+func TestWorkerFailsOnlyTheGroupThatTriedTheServerStart(t *testing.T) {
+	q := matchmaker.NewMemQueue()
+	alloc := &fakeAllocator{err: errors.New("backend down")}
+	w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{MaxAttempts: 1, FleetRetryAfter: time.Hour})
+	first, second := fleetTicket(t, q, 42, "us-east-1"), fleetTicket(t, q, 43, "us-east-1")
+
+	require.NoError(t, w.Tick(context.Background()))
+
+	assert.Equal(t, []matchmaker.Status{matchmaker.StatusFailed, matchmaker.StatusQueued},
+		[]matchmaker.Status{ticketStatus(t, q, first, 42), ticketStatus(t, q, second, 43)})
 }
 
 func TestWorkerMatchesMatchOnlyTicketsWithSharedMatchID(t *testing.T) {

@@ -188,6 +188,7 @@ func TestBackend_Allocate_returns_error_on_unallocated(t *testing.T) {
 	_, err = be.Allocate(context.Background(), sampleReq())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "UnAllocated")
+	assert.ErrorIs(t, err, fleet.ErrCapacity)
 }
 
 func TestBackend_Allocate_returns_error_on_missing_address(t *testing.T) {
@@ -450,4 +451,39 @@ func TestCleanupResolution_should_refuse_a_missing_project_when_isolation_is_on(
 	err = backend.CleanupResolution(context.Background(), 0, "mm_recovery", nil)
 
 	assert.Equal(t, []any{true, "", ""}, []any{err != nil, api.selector, api.lastDeletedName})
+}
+
+type listingAPI struct {
+	recoveringAPI
+	items []agonesv1.GameServer
+}
+
+func (a *listingAPI) ListGameServers(_ context.Context, namespace, selector string) (*agonesv1.GameServerList, error) {
+	a.selector, a.listNamespace = selector, namespace
+	return &agonesv1.GameServerList{Items: a.items}, nil
+}
+
+func TestListServers_should_return_the_labelled_servers_of_the_namespace(t *testing.T) {
+	api := &listingAPI{items: []agonesv1.GameServer{{
+		ObjectMeta: metav1.ObjectMeta{Name: "gs-1", Labels: map[string]string{fleet.ResolutionLabel: "mm_1"}},
+		Status:     agonesv1.GameServerStatus{State: agonesv1.GameServerStateAllocated},
+	}}}
+	backend, err := agonesbackend.New(agonesbackend.Config{API: api, Namespace: "games", ProjectIsolation: true})
+	require.NoError(t, err)
+
+	got, err := backend.ListServers(t.Context())
+
+	require.NoError(t, err)
+	assert.Equal(t, []fleet.RunningServer{{BackendRef: "games/gs-1", Label: "mm_1", Status: fleet.StatusAllocated}}, got)
+	assert.Equal(t, []string{"games", fleet.ResolutionLabel}, []string{api.listNamespace, api.selector})
+}
+
+// Without isolation a fleet can name any namespace, so one list is not complete.
+func TestListServers_should_give_no_list_without_project_isolation(t *testing.T) {
+	backend, err := agonesbackend.New(agonesbackend.Config{API: &listingAPI{}, Namespace: "games"})
+	require.NoError(t, err)
+
+	_, err = backend.ListServers(t.Context())
+
+	assert.ErrorIs(t, err, fleet.ErrUnsupported)
 }

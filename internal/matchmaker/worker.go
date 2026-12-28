@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"runtime/debug"
 	"slices"
@@ -96,6 +97,10 @@ type WorkerConfig struct {
 	// MaxAttempts is how many allocate-failed releases a ticket survives
 	// before flipping to 'failed'. Defaults to 3.
 	MaxAttempts int
+	// FleetRetryAfter is how long the worker waits after a server start of a
+	// fleet failed, or found the fleet full, before it tries that fleet and
+	// region again. 0 means no wait.
+	FleetRetryAfter time.Duration
 	// SweepInterval is how often the cleanup goroutine sweeps stale
 	// claims. Defaults to 60s. Only consulted when the Queue implements
 	// Sweeper.
@@ -149,15 +154,18 @@ type Worker struct {
 	inflight map[Bucket]bool
 	// shares holds the tenants that use a consumer now. mu guards it too.
 	shares map[tenantPool]*tenantShare
+	// fleetWaits has the time of the next try for each fleet that could not
+	// start a server. mu guards it too.
+	fleetWaits map[fleetRegion]time.Time
 
 	// notifies counts the match events that are being sent.
 	notifies sync.WaitGroup
 }
 
 // NewWorker constructs a Worker. The queue is required; alloc may be nil
-// when no fleet backend is configured (fleet buckets then release + fail
-// through the attempt counter instead of allocating); notifier may be nil
-// to suppress WS pushes (useful in tests).
+// when no fleet backend is configured (fleet buckets then stay in the queue,
+// because another server can have one); notifier may be nil to suppress WS
+// pushes (useful in tests).
 func NewWorker(q Queue, alloc Allocator, hub Notifier, cfg WorkerConfig) *Worker {
 	if cfg.Interval <= 0 {
 		cfg.Interval = 5 * time.Second
@@ -184,7 +192,33 @@ func NewWorker(q Queue, alloc Allocator, hub Notifier, cfg WorkerConfig) *Worker
 		cfg.Logger = slog.Default()
 	}
 	return &Worker{queue: q, alloc: alloc, hub: hub, cfg: cfg, log: cfg.Logger,
-		inflight: make(map[Bucket]bool), shares: make(map[tenantPool]*tenantShare)}
+		inflight: make(map[Bucket]bool), shares: make(map[tenantPool]*tenantShare),
+		fleetWaits: make(map[fleetRegion]time.Time)}
+}
+
+// fleetRegion is what a backend selects a server by.
+type fleetRegion struct {
+	fleetID int64
+	region  string
+}
+
+// waitForFleet stops server starts for the fleet of b until FleetRetryAfter has
+// gone by.
+func (w *Worker) waitForFleet(b Bucket) {
+	if w.cfg.FleetRetryAfter <= 0 {
+		return
+	}
+	now := time.Now()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	maps.DeleteFunc(w.fleetWaits, func(_ fleetRegion, until time.Time) bool { return !now.Before(until) })
+	w.fleetWaits[fleetRegion{b.FleetID, b.Region}] = now.Add(w.cfg.FleetRetryAfter)
+}
+
+func (w *Worker) fleetMustWait(b Bucket) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return time.Now().Before(w.fleetWaits[fleetRegion{b.FleetID, b.Region}])
 }
 
 // tenantPool is one tenant in one of the two consumer pools.
@@ -236,6 +270,10 @@ const settleTimeout = 10 * time.Second
 // errNoRoom tells processBucket that a group went back to the queue because
 // the backend had no room. Another claim would only take the same group.
 var errNoRoom = errors.New("matchmaker: no room for the group")
+
+// errClaimSpent tells processClaim that a group went back to the queue because
+// its claim could end during one more server start. The next claim takes it.
+var errClaimSpent = errors.New("matchmaker: not enough of the claim is left")
 
 // Run drives the worker until ctx is cancelled. Returns only after every
 // internal goroutine (listener, sweeper, consumer pool) has exited so the
@@ -552,6 +590,9 @@ func (w *Worker) observeMatched(group []*Ticket) {
 }
 
 func (w *Worker) processBucket(ctx context.Context, b Bucket) error {
+	if startsServer(b) && (w.alloc == nil || w.fleetMustWait(b)) {
+		return nil
+	}
 	left, work := 0, newGroupWork()
 	for range maxClaimPasses {
 		stillLeft, more, err := w.processClaim(ctx, b, left, work)
@@ -568,6 +609,7 @@ func (w *Worker) processBucket(ctx context.Context, b Bucket) error {
 // group, and if there can be more tickets behind them.
 func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work *groupWork) (left int, more bool, err error) {
 	limit := lastLeft + maxClaimBatch
+	claimEnds := time.Now().Add(w.cfg.ClaimTTL)
 	claim, err := w.queue.ClaimBucket(ctx, b, limit, w.cfg.ClaimTTL)
 	if err != nil {
 		return 0, false, fmt.Errorf("claim bucket: %w", err)
@@ -609,9 +651,9 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work 
 		stopped:          ctx.Err,
 	})
 	var firstErr error
-	noRoom := false
+	noRoom, spent := false, false
 	grouped := 0
-	for _, group := range groups {
+	for i, group := range groups {
 		grouped += len(group)
 		var gerr error
 		switch b.Mode {
@@ -620,6 +662,12 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work 
 		case ModeGameSession:
 			gerr = w.commitGameSession(ctx, tenantCtx, b, claim, group)
 		case ModeFleetAllocation, "":
+			if i > 0 && time.Until(claimEnds) < w.cfg.AllocateTimeout {
+				if gerr = w.returnTickets(ctx, claim, ticketIDs(group)); gerr == nil {
+					gerr = errClaimSpent
+				}
+				break
+			}
 			gerr = w.commitFleetAllocation(ctx, tenantCtx, b, claim, group)
 		default:
 			// Fail unknown-mode tickets through the attempt counter
@@ -630,6 +678,10 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work 
 			noRoom = true
 			continue
 		}
+		if errors.Is(gerr, errClaimSpent) {
+			spent = true
+			continue
+		}
 		if gerr != nil && firstErr == nil {
 			firstErr = gerr
 		}
@@ -638,7 +690,7 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work 
 	// A claim stops before an entry that does not fit, so one that is not
 	// quite full can also have tickets behind it. A claim with no new ticket
 	// reached the end.
-	more = len(claim.Tickets) > max(limit/2, lastLeft) && !noRoom
+	more = (spent || len(claim.Tickets) > max(limit/2, lastLeft)) && !noRoom
 	return len(claim.Tickets) - grouped, more, firstErr
 }
 
@@ -892,8 +944,12 @@ func (w *Worker) recordAbortedStart(tenantCtx context.Context, claim *Claim, gro
 // commit; a failed allocate releases the group, and an unclaimable
 // allocation is returned to the fleet.
 func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket, claim *Claim, group []*Ticket) error {
-	if w.alloc == nil {
-		return w.releaseOnError(ctx, claim, group, errors.New("no fleet allocator configured"))
+	// An earlier group of this claim found no server.
+	if w.fleetMustWait(b) {
+		if err := w.returnTickets(ctx, claim, ticketIDs(group)); err != nil {
+			return fmt.Errorf("return tickets of a fleet that waits: %w", err)
+		}
+		return errNoRoom
 	}
 	if held, err := w.holdCappedPlayers(ctx, tenantCtx, claim, group); held || err != nil {
 		return err
@@ -914,8 +970,18 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 		Region:    b.Region,
 		GameMode:  b.GameMode,
 		Capacity:  len(group),
-		Labels:    map[string]string{"ggscale.dev/resolution-id": match.ID},
+		Labels:    map[string]string{fleet.ResolutionLabel: match.ID},
 	})
+	if err != nil {
+		w.endResolution(tenantCtx, match)
+	}
+	if err != nil && ctx.Err() == nil {
+		w.waitForFleet(b)
+	}
+	// A project at its limit waits like a full fleet.
+	if errors.Is(err, fleet.ErrCapacity) || errors.Is(err, fleet.ErrLiveAllocationLimit) {
+		return w.returnOnCapacity(ctx, claim, group, err)
+	}
 	if err != nil {
 		return w.releaseOnError(ctx, claim, group, fmt.Errorf("allocate: %w", err))
 	}
@@ -1137,11 +1203,31 @@ func (w *Worker) commitResult(ctx, tenantCtx context.Context, claim *Claim, grou
 	return w.queue.CommitTickets(ctx, claim, ticketIDs(group), m.ID, m.Address, m.Protocol)
 }
 
+// endResolution drops the resolution row after a start that made no server. The
+// cleanup job drops a row that stays because of an error here.
+func (w *Worker) endResolution(ctx context.Context, m *Match) {
+	q, ok := w.queue.(interface {
+		EndResolution(context.Context, *Match) error
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := q.EndResolution(ctx, m); err != nil {
+		w.log.Warn("matchmaker: resolution of a failed start not deleted", "match_id", m.ID, "err", err)
+	}
+}
+
 func (w *Worker) beginResolution(ctx context.Context, m *Match) error {
 	if q, ok := w.queue.(interface {
 		BeginResolution(context.Context, *Match) error
 	}); ok {
-		return q.BeginResolution(ctx, m)
+		// The commit deletes the row. A row that is left names a start whose
+		// server nobody uses, and the cleanup job stops it after this time.
+		start := *m
+		start.ExpiresAt = time.Now().UTC().Add(max(15*time.Minute, 3*w.cfg.ClaimTTL))
+		return q.BeginResolution(ctx, &start)
 	}
 	return nil
 }

@@ -171,8 +171,8 @@ func TemplateFromConfig(cfg map[string]string) Template {
 }
 
 // Allocate creates a GameServerAllocation CR and reads the synchronous
-// Status the Agones controller writes back. UnAllocated / Contention are
-// surfaced as errors so the manager can retry or fail.
+// Status the Agones controller writes back. UnAllocated (no ready server) is
+// fleet.ErrCapacity. Contention is an error that the manager tries again.
 func (b *Backend) Allocate(ctx context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	tmpl := TemplateFromConfig(req.Config)
 	namespace := b.resolveNamespace(tmpl.Namespace)
@@ -197,6 +197,9 @@ func (b *Backend) Allocate(ctx context.Context, req fleet.AllocationRequest) (*f
 	result, err := b.cfg.API.CreateGameServerAllocation(ctx, namespace, gsa)
 	if err != nil {
 		return nil, fmt.Errorf("agones: allocate: %w", err)
+	}
+	if result.Status.State == allocationv1.GameServerAllocationUnAllocated {
+		return nil, fmt.Errorf("agones: allocate state=%s: %w", result.Status.State, fleet.ErrCapacity)
 	}
 	if result.Status.State != allocationv1.GameServerAllocationAllocated {
 		return nil, fmt.Errorf("agones: allocate state=%s gs=%q", result.Status.State, result.Status.GameServerName)
@@ -449,7 +452,7 @@ func (b *Backend) CleanupResolution(ctx context.Context, projectID int64, id str
 	if !ok {
 		return fleet.ErrUnsupported
 	}
-	selector := "ggscale.dev/resolution-id=" + id
+	selector := fleet.ResolutionLabel + "=" + id
 	if b.cfg.ProjectIsolation {
 		if projectID <= 0 {
 			return errors.New("agones: project isolation needs the project id of the allocation")
@@ -467,6 +470,30 @@ func (b *Backend) CleanupResolution(ctx context.Context, projectID int64, id str
 		}
 	}
 	return nil
+}
+
+// ListServers lists the labelled GameServers of the namespace. Without
+// ProjectIsolation a fleet can name any namespace, so there is no such list.
+func (b *Backend) ListServers(ctx context.Context) ([]fleet.RunningServer, error) {
+	api, ok := b.cfg.API.(interface {
+		ListGameServers(context.Context, string, string) (*agonesv1.GameServerList, error)
+	})
+	if !ok || !b.cfg.ProjectIsolation {
+		return nil, fleet.ErrUnsupported
+	}
+	list, err := api.ListGameServers(ctx, b.cfg.Namespace, fleet.ResolutionLabel)
+	if err != nil {
+		return nil, fmt.Errorf("agones: list gameservers: %w", err)
+	}
+	servers := make([]fleet.RunningServer, 0, len(list.Items))
+	for _, gs := range list.Items {
+		servers = append(servers, fleet.RunningServer{
+			BackendRef: b.cfg.Namespace + "/" + gs.Name,
+			Label:      gs.Labels[fleet.ResolutionLabel],
+			Status:     translateState(gs.Status.State),
+		})
+	}
+	return servers, nil
 }
 
 func (a clientsetAdapter) ListGameServers(ctx context.Context, namespace, selector string) (*agonesv1.GameServerList, error) {

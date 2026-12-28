@@ -24,10 +24,15 @@ func (r PeriodicRegistration) InsertOpts() *river.InsertOpts {
 	if _, ok := r.Args.(river.JobArgsWithInsertOpts); ok {
 		return nil
 	}
-	return &river.InsertOpts{MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
+	return &river.InsertOpts{MaxAttempts: 3, UniqueOpts: oneOpenRun()}
+}
+
+// oneOpenRun refuses a new run of a kind while an earlier one is not done.
+func oneOpenRun() river.UniqueOpts {
+	return river.UniqueOpts{ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable,
 		rivertype.JobStateRunning, rivertype.JobStateScheduled,
-	}}}
+	}}
 }
 
 // PeriodicRegistrations is the single source of truth for the periodic
@@ -42,6 +47,8 @@ func PeriodicRegistrations() []PeriodicRegistration {
 		{Args: TrustedDeviceGCArgs{}, Interval: 24 * time.Hour},
 		{Args: ConnectionGrantGCArgs{}, Interval: time.Hour},
 		{Args: MatchmakerGCArgs{}, Interval: time.Hour},
+		// Short interval: a server that no player uses costs money.
+		{Args: FleetCleanupArgs{}, Interval: 2 * time.Minute},
 		{Args: StorageWarnArgs{}, Interval: time.Hour},
 		{Args: PasswordResetGCArgs{}, Interval: 24 * time.Hour},
 		{Args: PlayerDeletePurgeArgs{}, Interval: time.Hour},

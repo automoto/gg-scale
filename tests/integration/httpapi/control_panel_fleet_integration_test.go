@@ -56,6 +56,7 @@ func (s *stubBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*f
 	return &fleet.Allocation{
 		BackendRef: "ref-" + strconv.FormatInt(n, 10),
 		Address:    "10.0.0." + strconv.FormatInt(n, 10) + ":7777",
+		Status:     fleet.StatusReady,
 	}, nil
 }
 
@@ -518,7 +519,7 @@ func TestControlPanelFleet_backends_page_surfaces_unreachable_backend(t *testing
 
 	body := getWithCookie(t, srv.URL+"/v1/control-panel/tenants/"+strconv.FormatInt(tenantID, 10)+"/fleet/backends", cookie)
 	assert.Contains(t, body, "Backend unreachable")
-	assert.Contains(t, body, "stub set to unhealthy")
+	assert.NotContains(t, body, "stub set to unhealthy", "the error of the cluster has internal addresses")
 
 	// Flip back to healthy and re-check.
 	backend.healthy.Store(true)
@@ -588,7 +589,8 @@ func TestControlPanelFleet_view_pages_require_object_read_scope(t *testing.T) {
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 
 	base := fmt.Sprintf("%s/v1/control-panel/tenants/%d/projects/%d", srv.URL, tenantID, projectID)
-	pages := []string{base + "/matchmaker", base + "/allocations", base + "/fleets"}
+	pages := []string{base + "/matchmaker", base + "/allocations", base + "/fleets",
+		fmt.Sprintf("%s/v1/control-panel/tenants/%d/fleet/backends", srv.URL, tenantID)}
 
 	adminCookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
 	assert.Equal(t, http.StatusOK, getStatusWithCookie(t, base+"/matchmaker", adminCookie),

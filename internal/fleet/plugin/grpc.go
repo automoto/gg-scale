@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 
@@ -131,8 +132,8 @@ func allocFromProto(p *fleetpb.Allocation) *fleet.Allocation {
 }
 
 // errToStatus / errFromStatus tunnel sentinel errors through gRPC status
-// codes so the manager can re-queue (NotFound) or fall back (Unimplemented)
-// without string-matching the message.
+// codes so the manager can re-queue (NotFound), wait (ResourceExhausted) or
+// fall back (Unimplemented) without string-matching the message.
 
 func errToStatus(err error) error {
 	if err == nil {
@@ -143,6 +144,8 @@ func errToStatus(err error) error {
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, fleet.ErrUnsupported):
 		return status.Error(codes.Unimplemented, err.Error())
+	case errors.Is(err, fleet.ErrCapacity):
+		return status.Error(codes.ResourceExhausted, err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
@@ -163,6 +166,8 @@ func errFromStatus(err error) error {
 		return fleet.ErrNotFound
 	case codes.Unimplemented:
 		return fleet.ErrUnsupported
+	case codes.ResourceExhausted:
+		return fmt.Errorf("%w: %s", fleet.ErrCapacity, s.Message())
 	default:
 		return errors.New(s.Message())
 	}

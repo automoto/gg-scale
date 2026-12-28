@@ -425,6 +425,26 @@ WHERE allocation_id IS NOT NULL
   AND expires_at < now()
 ORDER BY release_attempted_at NULLS FIRST, expires_at, id;
 
+-- name: ListTenantsWithUnclaimedFleetMatches :many
+-- Privileged — runs without a tenant GUC.
+SELECT DISTINCT tenant_id
+FROM matchmaker_matches
+WHERE allocation_id IS NOT NULL
+  AND claimed_at IS NULL
+  AND expires_at > now()
+  AND created_at < now() - sqlc.arg(unclaimed_for)::interval;
+
+-- name: ExpireUnclaimedFleetMatches :execrows
+-- Ends the lease of a match server that no player asked for. A later poll then
+-- cannot claim it.
+UPDATE matchmaker_matches
+SET expires_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND allocation_id IS NOT NULL
+  AND claimed_at IS NULL
+  AND expires_at > now()
+  AND created_at < now() - sqlc.arg(unclaimed_for)::interval;
+
 -- name: MarkMatchmakerReleaseAttempt :exec
 -- Written before the call to the backend, which can use all the time of the run.
 UPDATE matchmaker_matches
@@ -434,12 +454,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: DeleteExpiredUnclaimedMatchmakerMatch :execrows
 -- Delete only after its allocation has been successfully deallocated. The
--- guards make retries and a concurrent cleanup safe.
+-- guards make retries and a concurrent cleanup safe. A row stays for an hour,
+-- because CountPlayerFleetAllocationsLastHour counts it.
 DELETE FROM matchmaker_matches
 WHERE id = sqlc.arg(id)
   AND allocation_id IS NOT NULL
   AND claimed_at IS NULL
-  AND expires_at < now();
+  AND expires_at < now()
+  AND created_at < now() - interval '1 hour';
 
 -- name: LockPlayerForFleetAllocation :exec
 -- Transaction-scoped advisory lock serializing the per-player fleet-allocation

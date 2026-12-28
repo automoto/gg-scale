@@ -22,12 +22,15 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: MarkAllocationFailed :exec
 -- A released row stays 'shutdown'. A 'ready' row can still fail, because the
--- commit of MarkAllocationReady can succeed and report an error.
+-- commit of MarkAllocationReady can succeed and report an error. A backend_ref
+-- names a server that can still run: that row stays live, so that it counts
+-- for the limit and the cleanup job stops the server.
 UPDATE game_server_allocations
 SET status      = 'failed',
-    released_at = COALESCE(released_at, now())
+    backend_ref = CASE WHEN sqlc.arg(backend_ref)::text = '' THEN backend_ref ELSE sqlc.arg(backend_ref)::text END,
+    released_at = CASE WHEN sqlc.arg(backend_ref)::text = '' THEN COALESCE(released_at, now()) END
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
+  AND id = sqlc.arg(id)
   AND status <> 'shutdown';
 
 -- name: ReleaseAllocation :exec
@@ -44,6 +47,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 UPDATE game_server_allocations
 SET status      = 'shutdown',
     released_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+  AND status = 'pending'
+  AND COALESCE(backend_ref, '') = '';
+
+-- name: DeletePendingAllocationWithoutRef :exec
+-- For a start that made no server. The events of the row go with it.
+DELETE FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
   AND status = 'pending'
@@ -125,3 +136,31 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND (sqlc.arg(before_id)::bigint = 0 OR id < sqlc.arg(before_id)::bigint)
 ORDER BY id DESC
 LIMIT sqlc.arg(row_limit);
+
+-- name: ListAllocationsToCheck :many
+-- Rows whose server can be gone. A start takes less than a minute, so a row
+-- that is pending for 15 minutes belongs to a server process that stopped.
+SELECT id, status::text AS status, backend_ref
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND backend = sqlc.arg(backend)
+  AND released_at IS NULL
+  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes');
+
+-- name: ListEndedAllocationLabels :many
+-- Those of the given labels whose row has ended: their servers must not run.
+SELECT id, (metadata->>'ggscale.dev/resolution-id')::text AS label
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND backend = sqlc.arg(backend)
+  AND released_at IS NOT NULL
+  AND metadata->>'ggscale.dev/resolution-id' = ANY(sqlc.arg(labels)::text[]);
+
+-- name: DeleteOldAllocations :execrows
+DELETE FROM game_server_allocations
+WHERE id IN (
+    SELECT a.id FROM game_server_allocations a
+    WHERE a.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND a.released_at < now() - sqlc.arg(retention)::interval
+    ORDER BY a.id
+    LIMIT 5000);

@@ -177,12 +177,34 @@ type Backend interface {
 // matchmaker.
 var ErrNotFound = errors.New("fleet: allocation not found")
 
+// ErrCapacity is returned by Backend.Allocate when there is no free server now
+// and none was started. The matchmaker lets the players wait and does not count
+// it as a failure.
+var ErrCapacity = errors.New("fleet: no free game server")
+
+// ResolutionLabel is on each server that the manager starts. It finds a server
+// whose reference was not saved.
+const ResolutionLabel = "ggscale.dev/resolution-id"
+
+// RunningServer is one server of the backend that carries a ResolutionLabel.
+type RunningServer struct {
+	BackendRef string
+	Label      string
+	Status     Status
+}
+
+// ServerLister is a Backend that can list its labelled servers. The cleanup job
+// uses it to find a server that no live row names.
+type ServerLister interface {
+	ListServers(ctx context.Context) ([]RunningServer, error)
+}
+
 // ErrUnsupported is returned by a Backend when asked to perform an operation
 // it does not implement (e.g. Watch on a backend that only supports polling).
 var ErrUnsupported = errors.New("fleet: operation not supported by backend")
 
 // ResolutionCleaner removes resources created before the backend reference was
-// saved. Backends use the durable ggscale.dev/resolution-id allocation label.
+// saved. Backends use the durable ResolutionLabel of the allocation.
 // projectID is the project of the allocation; it is 0 over the plugin
 // protocol.
 type ResolutionCleaner interface {

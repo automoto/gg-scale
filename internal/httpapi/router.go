@@ -189,9 +189,9 @@ type Deps struct {
 	// worker's game_session mode).
 	GameSessions *gamesession.Service
 
-	// ServerList is the in-memory game-server heartbeat registry that
-	// backs the server-browser endpoint. nil disables /v1/fleets/*.
-	ServerList *serverlist.Registry
+	// ServerList has the game servers of the server-browser endpoint. nil
+	// disables /v1/fleets/*.
+	ServerList *serverlist.Store
 
 	// RelayIssuer mints TURN-REST credentials. nil disables /v1/relay/*.
 	RelayIssuer *relay.Issuer

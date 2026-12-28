@@ -382,6 +382,22 @@ type GameServerAllocation struct {
 	FleetID     *int64
 }
 
+type GameServerHeartbeat struct {
+	TenantID       int64
+	ProjectID      int64
+	Fleet          string
+	AgonesName     string
+	Address        string
+	Region         string
+	Name           string
+	CurrentPlayers int32
+	MaxPlayers     int32
+	GameMode       string
+	Level          string
+	Version        string
+	LastSeenAt     pgtype.Timestamptz
+}
+
 type GameSession struct {
 	ID           string
 	JoinCode     string

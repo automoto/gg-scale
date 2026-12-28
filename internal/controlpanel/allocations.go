@@ -368,6 +368,11 @@ func (h *Handler) fleetBackendsPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The page is not about one project. Roles are for the whole tenant, so
+	// each project ID gives the same answer.
+	if !h.requireControlPanelPermission(w, r, tenantID, rbac.ProjectFleetObject(0), rbac.ActionRead) {
+		return
+	}
 	session, _ := sessionFromContext(r.Context())
 	view := FleetBackendsView{
 		UserEmail:      session.User.Email,
@@ -392,7 +397,9 @@ func (h *Handler) fleetBackendsPage(w http.ResponseWriter, r *http.Request) {
 	probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := h.fleet.Backend().HealthCheck(probeCtx); err != nil {
-		view.HealthErr = err.Error()
+		// The error can have internal addresses of the cluster.
+		slog.WarnContext(r.Context(), "fleet backend health check failed", "err", err)
+		view.HealthErr = "the cluster does not answer. The server log has the details."
 	}
 	webutil.Render(r, w, FleetBackendsPage(view))
 }

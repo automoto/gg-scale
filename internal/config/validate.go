@@ -543,6 +543,9 @@ func (c *Config) checkFields() error {
 		{"MATCHMAKER_REGION_RELAX_AFTER", c.MatchmakerRegionRelaxAfter},
 		{"MATCHMAKER_TICKET_TTL", c.MatchmakerTicketTTL},
 		{"MATCHMAKER_ALLOCATE_TIMEOUT", c.MatchmakerAllocateTimeout},
+		{"MATCHMAKER_FLEET_RETRY_AFTER", c.MatchmakerFleetRetryAfter},
+		{"MATCHMAKER_UNCLAIMED_SERVER_TTL", c.MatchmakerUnclaimedServerTTL},
+		{"FLEET_ALLOCATION_RETENTION", c.FleetAllocationRetention},
 		{"MANAGEMENT_TOKEN_CACHE_TTL", c.ManagementTokenCacheTTL},
 		{"REALTIME_CAP_TIMEOUT", c.RealtimeCapTimeout},
 		{"PRESENCE_OFFLINE_AFTER", c.PresenceOfflineAfter},
@@ -570,6 +573,7 @@ func (c *Config) checkFields() error {
 		{"MANAGEMENT_MAX_PROJECT_API_KEYS", int64(c.ManagementMaxProjectAPIKeys)},
 		{"CORS_MAX_PROJECT_ORIGINS", int64(c.CORSMaxProjectOrigins)},
 		{"LEADERBOARD_MAX_PER_PROJECT", int64(c.LeaderboardMaxPerProject)},
+		{"SERVER_LIST_MAX_PER_TENANT", int64(c.ServerListMaxPerTenant)},
 		{"FLEET_ALLOCATION_MAX_CAPACITY", int64(c.FleetAllocationMaxCapacity)},
 		{"FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT", int64(c.FleetMaxLiveAllocationsPerProject)},
 	} {

@@ -62,8 +62,8 @@ func TestSweepMatchmakerRecords_deallocatesOnlyExpiredUnclaimedMatches(t *testin
 		t.Helper()
 		_, err := raw.Exec(ctx,
 			`INSERT INTO matchmaker_matches
-			 (id, tenant_id, project_id, mode, fleet_id, roster, expires_at, allocation_id, claimed_at)
-			 VALUES ($1, $2, $3, 'fleet_allocation', $4, '[]', $5, $6, $7)`,
+			 (id, tenant_id, project_id, mode, fleet_id, roster, expires_at, allocation_id, claimed_at, created_at)
+			 VALUES ($1, $2, $3, 'fleet_allocation', $4, '[]', $5, $6, $7, now() - interval '25 hours')`,
 			id, tenantID, projectID, fleetID, expiresAt, allocationID, claimedAt)
 		require.NoError(t, err)
 	}

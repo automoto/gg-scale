@@ -108,7 +108,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 		d.Matchmaker = queue
 		d.PartyEnqueueEnabled = true
 		d.MatchmakerTicketTTL = time.Minute
-		d.ServerList = serverlist.New(time.Minute)
+		d.ServerList = serverlist.New(d.Pool, time.Minute, 1000)
 		d.RelayNodeAdmin = relaynode.NewStore(d.Pool)
 		d.PlatformAdminToken = relayNodesAdminToken
 		d.ManagementAPIEnabled = true

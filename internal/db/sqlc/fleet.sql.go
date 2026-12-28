@@ -68,6 +68,38 @@ func (q *Queries) CreatePendingAllocation(ctx context.Context, arg CreatePending
 	return i, err
 }
 
+const deleteOldAllocations = `-- name: DeleteOldAllocations :execrows
+DELETE FROM game_server_allocations
+WHERE id IN (
+    SELECT a.id FROM game_server_allocations a
+    WHERE a.tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND a.released_at < now() - $1::interval
+    ORDER BY a.id
+    LIMIT 5000)
+`
+
+func (q *Queries) DeleteOldAllocations(ctx context.Context, retention pgtype.Interval) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldAllocations, retention)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deletePendingAllocationWithoutRef = `-- name: DeletePendingAllocationWithoutRef :exec
+DELETE FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+  AND status = 'pending'
+  AND COALESCE(backend_ref, '') = ''
+`
+
+// For a start that made no server. The events of the row go with it.
+func (q *Queries) DeletePendingAllocationWithoutRef(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deletePendingAllocationWithoutRef, id)
+	return err
+}
+
 const getAllocation = `-- name: GetAllocation :one
 SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
        status::text AS status, metadata, requested_at, ready_at, released_at
@@ -371,6 +403,83 @@ func (q *Queries) ListAllocationsPageForProject(ctx context.Context, arg ListAll
 	return items, nil
 }
 
+const listAllocationsToCheck = `-- name: ListAllocationsToCheck :many
+SELECT id, status::text AS status, backend_ref
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND backend = $1
+  AND released_at IS NULL
+  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+`
+
+type ListAllocationsToCheckRow struct {
+	ID         int64
+	Status     string
+	BackendRef string
+}
+
+// Rows whose server can be gone. A start takes less than a minute, so a row
+// that is pending for 15 minutes belongs to a server process that stopped.
+func (q *Queries) ListAllocationsToCheck(ctx context.Context, backend string) ([]ListAllocationsToCheckRow, error) {
+	rows, err := q.db.Query(ctx, listAllocationsToCheck, backend)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllocationsToCheckRow
+	for rows.Next() {
+		var i ListAllocationsToCheckRow
+		if err := rows.Scan(&i.ID, &i.Status, &i.BackendRef); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEndedAllocationLabels = `-- name: ListEndedAllocationLabels :many
+SELECT id, (metadata->>'ggscale.dev/resolution-id')::text AS label
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND backend = $1
+  AND released_at IS NOT NULL
+  AND metadata->>'ggscale.dev/resolution-id' = ANY($2::text[])
+`
+
+type ListEndedAllocationLabelsParams struct {
+	Backend string
+	Labels  []string
+}
+
+type ListEndedAllocationLabelsRow struct {
+	ID    int64
+	Label string
+}
+
+// Those of the given labels whose row has ended: their servers must not run.
+func (q *Queries) ListEndedAllocationLabels(ctx context.Context, arg ListEndedAllocationLabelsParams) ([]ListEndedAllocationLabelsRow, error) {
+	rows, err := q.db.Query(ctx, listEndedAllocationLabels, arg.Backend, arg.Labels)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEndedAllocationLabelsRow
+	for rows.Next() {
+		var i ListEndedAllocationLabelsRow
+		if err := rows.Scan(&i.ID, &i.Label); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockProjectForAllocationCap = `-- name: LockProjectForAllocationCap :exec
 SELECT pg_advisory_xact_lock(hashtextextended('fleet_live_alloc_cap', $1))
 `
@@ -385,16 +494,24 @@ func (q *Queries) LockProjectForAllocationCap(ctx context.Context, projectID int
 const markAllocationFailed = `-- name: MarkAllocationFailed :exec
 UPDATE game_server_allocations
 SET status      = 'failed',
-    released_at = COALESCE(released_at, now())
+    backend_ref = CASE WHEN $1::text = '' THEN backend_ref ELSE $1::text END,
+    released_at = CASE WHEN $1::text = '' THEN COALESCE(released_at, now()) END
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1
+  AND id = $2
   AND status <> 'shutdown'
 `
 
+type MarkAllocationFailedParams struct {
+	BackendRef string
+	ID         int64
+}
+
 // A released row stays 'shutdown'. A 'ready' row can still fail, because the
-// commit of MarkAllocationReady can succeed and report an error.
-func (q *Queries) MarkAllocationFailed(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, markAllocationFailed, id)
+// commit of MarkAllocationReady can succeed and report an error. A backend_ref
+// names a server that can still run: that row stays live, so that it counts
+// for the limit and the cleanup job stops the server.
+func (q *Queries) MarkAllocationFailed(ctx context.Context, arg MarkAllocationFailedParams) error {
+	_, err := q.db.Exec(ctx, markAllocationFailed, arg.BackendRef, arg.ID)
 	return err
 }
 

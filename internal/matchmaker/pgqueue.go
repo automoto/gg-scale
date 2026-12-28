@@ -1131,6 +1131,16 @@ func (q *PGQueue) CommitMatch(ctx context.Context, claim *Claim, ids []int64, m 
 	return n, err
 }
 
+// EndResolution drops the row of BeginResolution when no server start left an
+// allocation row. With such a row, the cleanup job still needs it.
+func (q *PGQueue) EndResolution(ctx context.Context, m *Match) error {
+	return q.pool.Q(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM matchmaking_resolutions r WHERE id=$1
+			AND NOT EXISTS(SELECT 1 FROM game_server_allocations a WHERE a.metadata->>'ggscale.dev/resolution-id'=r.id)`, m.ID)
+		return err
+	})
+}
+
 // BeginResolution makes backend work discoverable if the worker crashes before
 // the match transaction. Allocations carry this ID in their persisted labels.
 func (q *PGQueue) BeginResolution(ctx context.Context, m *Match) error {
