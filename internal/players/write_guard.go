@@ -23,7 +23,7 @@ func (h *Handler) guardAccountWrites(next http.Handler) http.Handler {
 
 // withLiveAccountSession makes each transaction of the context need the
 // session of the request. The check locks the row of the account, so the
-// transactions of one session run one at a time. sessionWrites makes them wait
+// transactions of one account run one at a time. accountWrites makes them wait
 // for that without a connection.
 func (h *Handler) withLiveAccountSession(r *http.Request) context.Context {
 	c, err := r.Cookie(accountSessionCookieName)
@@ -31,7 +31,11 @@ func (h *Handler) withLiveAccountSession(r *http.Request) context.Context {
 		return r.Context()
 	}
 	hash := sha256.Sum256([]byte(c.Value))
-	return db.WithTxCheck(h.sessionWrites.Context(r.Context(), hash), func(ctx context.Context, tx pgx.Tx) error {
+	var account any = hash
+	if sess, err := h.accountSessionFromRequest(r); err == nil {
+		account = sess.AccountID // One person can have many sessions.
+	}
+	return db.WithTxCheck(h.accountWrites.Context(r.Context(), account), func(ctx context.Context, tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if err := q.LockPlayerAccountOfSession(ctx, hash[:]); err != nil {
 			return err

@@ -69,7 +69,8 @@ type Store interface {
 // (MethodTOTP or MethodBackupCode). A nil cipher means the feature is off. A valid code
 // always releases its reserved attempt, so only wrong codes count toward the
 // lockout. An accepted code also clears the count; a valid code that was
-// already used releases only its own attempt.
+// already used, and a code that a fault left unused, release only their own
+// attempt.
 func Verify(ctx context.Context, cipher *Cipher, s Store, code string, now time.Time, allowBackup bool) (string, error) {
 	if cipher == nil {
 		return "", ErrBadCode
@@ -116,7 +117,7 @@ func verifyTOTP(ctx context.Context, cipher *Cipher, s Store, cred Credential, c
 	}
 	accepted, err := s.AcceptStep(ctx, step)
 	if err != nil {
-		return "", err
+		return "", releaseAfterFault(ctx, s, err)
 	}
 	if !accepted {
 		// The code was valid but its timestep is already consumed (a replay of
@@ -135,10 +136,20 @@ func verifyTOTP(ctx context.Context, cipher *Cipher, s Store, cred Credential, c
 func consumeBackup(ctx context.Context, s Store, code string) (string, error) {
 	accepted, err := s.AcceptBackupCode(ctx, HashBackupCode(code))
 	if err != nil {
-		return "", err
+		return "", releaseAfterFault(ctx, s, err)
 	}
 	if !accepted {
 		return "", ErrBadCode
 	}
 	return MethodBackupCode, nil
+}
+
+// releaseAfterFault gives back the attempt of a code that a fault left unused:
+// the person can send a correct code again and again until the fault ends. The
+// caller learns nothing about a wrong backup code from a fault, so this gives no
+// free guess. It also runs when the caller has left.
+func releaseAfterFault(ctx context.Context, s Store, fault error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return errors.Join(fault, s.ReleaseAttempt(ctx))
 }

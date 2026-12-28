@@ -978,3 +978,34 @@ func TestProfile_xuid_uniqueness_conflict(t *testing.T) {
 		map[string]string{"xuid": "dup"})
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, string(body))
 }
+
+// A game that crashed did not end its sessions. They must not keep the player
+// from hosting, and they must not stay open next to the new one.
+func TestGameSession_should_end_a_silent_session_of_the_host_at_the_limit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		silence string
+		status  int
+	}{
+		"the games crashed":          {"10 minutes", http.StatusCreated},
+		"the sessions still answer":  {"0 minutes", http.StatusTooManyRequests},
+		"a short break of the peers": {"1 minute", http.StatusTooManyRequests},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+			srv := newServerForCluster(t, c)
+			host, _ := anonymousLoginWithID(t, srv.URL, "k")
+			for range 10 {
+				require.Equal(t, http.StatusCreated, createSessionStatus(t, srv.URL, host, nil))
+			}
+			_, err := c.bootstrapPool.Exec(t.Context(), `WITH s AS (UPDATE game_session SET created_at = now() - interval '20 minutes')
+				UPDATE game_session_peer SET last_seen = now() - $1::text::interval`, tc.silence)
+			require.NoError(t, err)
+
+			status := createSessionStatus(t, srv.URL, host, nil)
+
+			assert.Equal(t, tc.status, status)
+			assert.Equal(t, 10, countSQL(t, c, `SELECT count(*) FROM game_session WHERE state <> 'ended'`))
+		})
+	}
+}

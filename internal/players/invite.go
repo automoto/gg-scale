@@ -189,6 +189,9 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				return errInvitePlayerExists
 			}
+			if err := refuseBannedPlayer(r.Context(), q, row.ProjectPlayerID); err != nil {
+				return err
+			}
 			return markPlayerInviteAccepted(r.Context(), q, row.ID)
 		}
 		qc, qerr := q.GetTenantQuotaContext(r.Context())
@@ -214,19 +217,20 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 			if xerr != nil {
 				return xerr
 			}
-			if _, cerr := q.CreateLinkedPlayer(r.Context(), sqlcgen.CreateLinkedPlayerParams{
+			player, cerr := q.CreateLinkedPlayer(r.Context(), sqlcgen.CreateLinkedPlayerParams{
 				ProjectID:       projectID,
 				ExternalID:      externalID,
 				Email:           emailPtr,
 				PlayerAccountID: accountID,
-			}); cerr != nil {
-				if webutil.IsUniqueViolation(cerr) {
-					return errInvitePlayerExists
-				}
+			})
+			if webutil.IsUniqueViolation(cerr) {
+				return errInvitePlayerExists
+			}
+			if cerr != nil {
 				return cerr
 			}
 			created = true
-			return nil
+			return refuseBannedPlayer(r.Context(), q, player)
 		}
 		switch {
 		case eerr == nil:
@@ -239,6 +243,9 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 				ID: existing.ID, PlayerAccountID: accountID,
 			}); lerr != nil {
 				return lerr
+			}
+			if berr := refuseBannedPlayer(r.Context(), q, existing.ID); berr != nil {
+				return berr
 			}
 		case errors.Is(eerr, pgx.ErrNoRows):
 			if cerr := createPlayer(); cerr != nil {
@@ -271,7 +278,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, errInviteNeedsPassword):
 		view.NewAccount = true
-		view.FieldErrors = map[string]string{"password": "Set a password (8–72 characters) to create your account."}
+		view.FieldErrors = map[string]string{"password": "Set a password (8–72 characters) to create your account. Accented letters and emoji count as more than one."}
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, InviteAcceptPage(view))
 		return
 	case errors.Is(err, errInviteBanned):
@@ -359,6 +366,19 @@ func (h *Handler) lookupPlayerInvite(ctx context.Context, projectID int64, code 
 		return InviteAcceptView{}, err
 	}
 	return out, nil
+}
+
+// refuseBannedPlayer returns errInviteBanned when the player could not sign in
+// to the game: a ban also applies to the address of a purged player.
+func refuseBannedPlayer(ctx context.Context, q *sqlcgen.Queries, playerID int64) error {
+	_, err := q.IsPlayerBannedByTenant(ctx, playerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errInviteBanned
 }
 
 // markPlayerInviteAccepted fails the transaction when a revoke or another accept

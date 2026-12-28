@@ -214,3 +214,29 @@ func otherTenantStatus(t *testing.T, c *cluster, listURL string, forms []tenantF
 	wg.Wait()
 	return status
 }
+
+// One person has many sessions of one account.
+func TestAccountLock_many_sessions_of_one_account_should_not_stop_the_others(t *testing.T) {
+	const (
+		conns    = 10
+		password = "correct-horse-battery-staple"
+	)
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "other")
+	reader := insertPlayer(t, c, tenantID, projectID, "reader")
+	seedVerifiedPlayerAccount(t, c, "me@example.com", password)
+	setMaxConns(t, c, conns)
+	srv, _ := newControlPanelAndPlayerServerWithLimiter(t, c, controlpanel.Config{}, branchAllowAllLimiter{})
+	base := srv.URL + "/v1/players/account"
+	var forms []tenantForm
+	for range 2 * conns {
+		client := loginPlayerAccount(t, base, "me@example.com", password)
+		csrf := getPlayerCSRF(t, client, base+"/friends")
+		forms = append(forms, tenantForm{client, nil, base + "/friends/request", url.Values{"_csrf": {csrf}, "target": {"friend@example.com"}}})
+	}
+
+	status := otherTenantStatus(t, c, serverStorageURL(srv.URL, reader, ""), forms,
+		`SELECT 1 FROM player_accounts WHERE email = $1 FOR NO KEY UPDATE`, "me@example.com")
+
+	assert.Equal(t, http.StatusOK, status)
+}

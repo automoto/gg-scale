@@ -193,3 +193,60 @@ func TestBansPage_should_not_lift_a_ban_of_another_tenant(t *testing.T) {
 	assert.NotContains(t, page, "x@example.test")
 	assert.NotContains(t, page, "Player 77")
 }
+
+// An admin disabled the player, the person deleted it, the purge ran. Later
+// an admin invites the same address again.
+func TestInvite_after_a_purge_should_let_in_only_a_player_that_can_sign_in(t *testing.T) {
+	const email = "person@example.test"
+	for name, disabled := range map[string]bool{"control: not disabled": false, "disabled before the purge": true} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t)
+			tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, banPageKey)
+			adminID := seedControlPanelUser(t, c, "admin@example.test", "correct-horse-battery-staple", false)
+			seedControlPanelMembership(t, c, adminID, tenantID, "admin")
+			srv, rec := newControlPanelAndPlayerServer(t, c)
+			w := &purgedWorld{t: t, c: c, url: srv.URL}
+			p := signupVerifiedPlayer(t, srv.URL, banPageKey, rec, email, linkOwnerPW)
+			if disabled {
+				w.exec(`UPDATE project_players SET disabled_at = now() - interval '40 days' WHERE id = $1`, p.PlayerID)
+			}
+			w.deleteAndPurge(p.PlayerID)
+			cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.test", "correct-horse-battery-staple")
+
+			accept := invitePlayerAndTryAccept(t, srv.URL, rec, cookie, csrf, tenantID, projectID, email, linkOwnerPW)
+			mails := len(rec.Snapshot())
+			resp, body := doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset", banPageKey, map[string]string{"email": email})
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+			status := 0
+			if sent := rec.Snapshot(); len(sent) > mails {
+				code := extractVerifyToken(t, sent[len(sent)-1].Body)
+				resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/password-reset/confirm", banPageKey,
+					map[string]string{"email": email, "code": code, "new_password": linkOwnerPW})
+				require.Less(t, resp.StatusCode, 500, string(body))
+				resp, body = doJSON(t, http.MethodPost, srv.URL+"/v1/auth/login", banPageKey, map[string]string{"email": email, "password": linkOwnerPW})
+				status = resp.StatusCode
+			}
+
+			want := []int{http.StatusSeeOther, http.StatusOK}
+			if disabled {
+				want = []int{http.StatusForbidden, 0}
+			}
+			assert.Equal(t, want, []int{accept.StatusCode, status}, string(body))
+		})
+	}
+}
+
+// A cheater asks for deletion before the admin acts. The admin can still
+// disable the player, and then the purge keeps the person out.
+func TestDisable_should_keep_out_a_player_that_asked_for_deletion_first(t *testing.T) {
+	w := newPurgedWorld(t)
+	_, player := customTokenLogin(t, w.url, banPageKey, w.priv, "person-1")
+	w.exec(`UPDATE project_players SET delete_requested_at = now() - interval '31 days', disabled_at = now() - interval '31 days' WHERE id = $1`, player)
+
+	disabled := w.post(fmt.Sprintf("/%d/disable", player), url.Values{"enable": {"false"}})
+	enabled := w.post(fmt.Sprintf("/%d/disable", player), url.Values{"enable": {"true"}})
+	require.NoError(t, jobs.SweepDuePlayerDeletes(t.Context(), db.NewPool(w.c.appPool), 720*time.Hour, time.Now()))
+	require.Zero(t, countSQL(t, w.c, `SELECT count(*) FROM project_players WHERE id = $1`, player))
+
+	assert.Equal(t, []int{http.StatusSeeOther, http.StatusConflict, http.StatusForbidden}, []int{disabled, enabled, w.signIn()})
+}

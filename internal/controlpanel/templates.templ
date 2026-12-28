@@ -1795,6 +1795,16 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 					<button type="submit" class="btn-inline">Cancel deletion</button>
 				</form>
+				if vm.Player.DisabledAt.Equal(vm.Player.DeleteRequestedAt) {
+					<p>After the deletion, the same person can come back as a new player.</p>
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players/" + stringFromInt(vm.Player.ID) + "/disable") }>
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<input type="hidden" name="enable" value="false"/>
+						<button type="submit" class="contrast outline btn-inline">Keep this player out after the deletion</button>
+					</form>
+				} else {
+					<p>This player was also disabled. If an administrator did that, the person stays out after the deletion, and the Bans page can let the person in again.</p>
+				}
 				if !vm.Player.DeleteRequestedByAdmin {
 					<p>The player requested this deletion and can still cancel it.</p>
 					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players/" + stringFromInt(vm.Player.ID) + "/request-delete") } data-confirm="Stop the player from cancelling this deletion?">

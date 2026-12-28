@@ -566,7 +566,7 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validPlayerPassword(password) {
-		view.FieldErrors = map[string]string{"password": "Password must be between 8 and 72 characters."}
+		view.FieldErrors = map[string]string{"password": "Password must be between 8 and 72 characters. Accented letters and emoji count as more than one."}
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountSignupPage(view))
 		return
 	}

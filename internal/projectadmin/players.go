@@ -31,7 +31,7 @@ import (
 var (
 	// ErrPlayerNotFound means the player is not in the project, or is gone.
 	ErrPlayerNotFound = errors.New("player not found")
-	// ErrPlayerDeletePending means a pending deletion owns the disabled state.
+	// ErrPlayerDeletePending means that a player with a pending deletion cannot be enabled.
 	ErrPlayerDeletePending = errors.New("deletion pending; cancel the deletion first")
 	// ErrPlayerDeleteRequested means an administrator already requested the deletion.
 	ErrPlayerDeleteRequested = errors.New("deletion already requested")
@@ -101,7 +101,7 @@ func SetPlayerDisabled(ctx context.Context, pool *db.Pool, tenantID, projectID, 
 			return err
 		}
 		if updated == 0 {
-			// The guarded UPDATE skips players with a pending deletion.
+			// The guarded UPDATE does not enable a player with a pending deletion.
 			return playerGone(ctx, q, tenantID, projectID, playerID, ErrPlayerDeletePending)
 		}
 		if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, playerID); err != nil {

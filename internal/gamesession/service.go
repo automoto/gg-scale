@@ -312,7 +312,18 @@ func (s *Service) checkHostLimit(ctx context.Context, q *sqlcgen.Queries, p Crea
 	if err != nil {
 		return err
 	}
-	if n >= int64(s.maxPerHost) {
+	if n < int64(s.maxPerHost) {
+		return nil
+	}
+	// A game that crashed did not end its session, and the player cannot name
+	// it any more. The new session takes its place.
+	ended, err := q.EndSilentGameSessionOfHost(ctx, sqlcgen.EndSilentGameSessionOfHostParams{
+		ProjectID: p.ProjectID, HostPlayerID: p.HostPlayerID,
+	})
+	if err != nil {
+		return err
+	}
+	if ended == 0 {
 		return ErrHostCapped
 	}
 	return nil

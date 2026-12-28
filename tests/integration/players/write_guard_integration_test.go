@@ -79,15 +79,16 @@ func waitForRowLock(t *testing.T, raw *pgxpool.Pool) {
 	}, 8*time.Second, 10*time.Millisecond, "no request waits for the account row")
 }
 
-type secondConfirm int
+// secondRequest tells when, and on which server, the second request starts.
+type secondRequest int
 
 const (
-	afterTheFirst secondConfirm = iota
+	afterTheFirst secondRequest = iota
 	duringOnTheSameServer
 	duringOnAnotherServer
 )
 
-func confirmTwice(t *testing.T, when secondConfirm) string {
+func confirmTwice(t *testing.T, when secondRequest) string {
 	t.Helper()
 	const email = "double@example.com"
 	// The last write of the confirm: its transaction holds the account row.
@@ -131,7 +132,7 @@ func confirmTwice(t *testing.T, when secondConfirm) string {
 }
 
 func TestGuard_should_not_send_a_signed_in_owner_to_the_sign_in_page_when_the_confirm_is_sent_twice(t *testing.T) {
-	for name, when := range map[string]secondConfirm{
+	for name, when := range map[string]secondRequest{
 		"same server":    duringOnTheSameServer,
 		"another server": duringOnAnotherServer,
 	} {
@@ -149,7 +150,7 @@ func TestGuard_control_should_show_the_two_factor_page_when_the_confirm_is_sent_
 // linksAroundTurnOff: another person has a session and the password, and is
 // at the provider for a link. The owner turns two-factor off, which revokes
 // the other sessions. It returns the number of links after both.
-func linksAroundTurnOff(t *testing.T, during bool) int {
+func linksAroundTurnOff(t *testing.T, when secondRequest) int {
 	t.Helper()
 	const email = "turn-off@example.com"
 	_, raw := startPlayersDB(t)
@@ -172,13 +173,22 @@ func linksAroundTurnOff(t *testing.T, during bool) int {
 	resp, _ = browserGet(t, other, resp.Header.Get("Location"))
 	callback := resp.Header.Get("Location")
 
-	turnOff := async(owner, http.MethodPost, s.url+accountTwoFactorPath+"/disable",
+	turnOffURL := s.url
+	if when == duringOnAnotherServer {
+		turnOffURL = newPlayersServer(t, gated, cipher).URL
+	}
+	turnOff := async(owner, http.MethodPost, turnOffURL+accountTwoFactorPath+"/disable",
 		url.Values{"_csrf": {ownerCSRF}, "current_password": {tfTestPassword}, "code": {totpNow(t, secret)}}, true)
 	waitReached(t, gate)
 	var link redirectAnswer
-	if during {
+	if when != afterTheFirst {
 		pending := async(other, http.MethodGet, callback, nil, false)
-		waitForRowLock(t, raw)
+		if when == duringOnAnotherServer {
+			waitForRowLock(t, raw)
+		} else {
+			// It waits in the server, so no database session shows the wait.
+			time.Sleep(300 * time.Millisecond)
+		}
 		gate.open()
 		link = <-pending
 	}
@@ -186,7 +196,7 @@ func linksAroundTurnOff(t *testing.T, during bool) int {
 	done := <-turnOff
 	require.NoError(t, done.err)
 	require.Equal(t, "200 OK ", done.answer)
-	if !during {
+	if when == afterTheFirst {
 		link = <-async(other, http.MethodGet, callback, nil, false)
 	}
 	require.NoError(t, link.err)
@@ -196,10 +206,17 @@ func linksAroundTurnOff(t *testing.T, during bool) int {
 }
 
 func TestGuard_should_refuse_a_link_when_the_session_is_revoked_while_the_check_waits(t *testing.T) {
-	assert.Equal(t, 0, linksAroundTurnOff(t, true), "a revoked session linked a provider")
+	for name, when := range map[string]secondRequest{
+		"same server":    duringOnTheSameServer,
+		"another server": duringOnAnotherServer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, 0, linksAroundTurnOff(t, when), "a revoked session linked a provider")
+		})
+	}
 }
 
 // Control: the callback arrives after the turn-off.
 func TestGuard_control_should_refuse_a_link_after_the_session_was_revoked(t *testing.T) {
-	assert.Equal(t, 0, linksAroundTurnOff(t, false))
+	assert.Equal(t, 0, linksAroundTurnOff(t, afterTheFirst))
 }

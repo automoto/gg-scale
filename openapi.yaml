@@ -7481,7 +7481,7 @@ paths:
         - Project Management
   /v1/project/players/{player_id}/disabled:
     put:
-      description: Sets disabled for one player of the Game Project and returns the player. Answers 404 for a player of another Game Project, and 409 when a delete request is pending.
+      description: Sets disabled for one player of the Game Project and returns the player. Answers 404 for a player of another Game Project, and 409 for enable when a delete request is pending.
       operationId: setProjectPlayerDisabled
       parameters:
         - description: Player ID.

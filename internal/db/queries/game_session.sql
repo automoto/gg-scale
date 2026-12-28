@@ -90,6 +90,28 @@ WHERE project_id = sqlc.arg('project_id')
   AND host_player_id = sqlc.arg('host_player_id')
   AND NOT props @> '{"matchmade": true}';
 
+-- name: EndSilentGameSessionOfHost :execrows
+-- Ends the oldest live session of this player that no peer answers in, for
+-- example after a crash of the game. A locked row is in use, so it is skipped.
+UPDATE game_session
+SET state = 'ended'
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = (
+    SELECT s.id FROM game_session s
+    WHERE s.project_id = sqlc.arg('project_id')
+      AND s.tenant_id  = current_setting('app.tenant_id', true)::bigint
+      AND s.state     != 'ended'
+      AND s.expires_at > now()
+      AND s.created_at < now() - interval '2 minutes'
+      AND s.host_player_id = sqlc.arg('host_player_id')
+      AND NOT s.props @> '{"matchmade": true}'
+      AND NOT EXISTS (
+          SELECT 1 FROM game_session_peer p
+          WHERE p.session_id = s.id AND p.last_seen > now() - interval '2 minutes')
+    ORDER BY s.created_at
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED);
+
 -- name: ExtendGameSessionExpiry :exec
 -- Pushes a session's expiry out to the given time when that is later. The
 -- join handler uses it to promote a short-lived pending matchmade session

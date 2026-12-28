@@ -113,7 +113,7 @@ type Deps struct {
 type Handler struct {
 	pool          *db.Pool
 	tenantWrites  *db.TxLimit
-	sessionWrites *db.TxLimit
+	accountWrites *db.TxLimit
 	mailer        mailer.Mailer
 	mailFrom      string
 	cfg           Config
@@ -236,7 +236,7 @@ func newHandler(d Deps) *Handler {
 	h := &Handler{
 		pool:                 d.Pool,
 		tenantWrites:         d.TenantWrites,
-		sessionWrites:        db.NewTxLimit(1),
+		accountWrites:        db.NewTxLimit(1),
 		mailer:               d.Mailer,
 		mailFrom:             d.MailFrom,
 		cfg:                  d.Config,

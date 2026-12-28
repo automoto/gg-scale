@@ -102,7 +102,7 @@ func (h *Handler) accountResetPassword(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountResetPasswordPage(AccountResetPasswordView{
 			CSRFToken:   h.csrf(r),
 			Token:       token,
-			FieldErrors: map[string]string{"password": "Password must be between 8 and 72 characters."},
+			FieldErrors: map[string]string{"password": "Password must be between 8 and 72 characters. Accented letters and emoji count as more than one."},
 		}))
 		return
 	}

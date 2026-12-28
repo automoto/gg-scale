@@ -776,13 +776,13 @@ var projectOps = []projectOp{
 		tool: "set_player_disabled",
 		description: "Changes player access. Disable or enable one player in this Game Project (disabled: true or false). A disabled player cannot sign in, " +
 			"and its live sessions stop working. This is not a ban: a ban of the whole Account Tenant is not available here. " +
-			"A player with a pending delete request answers 409; cancel the deletion first.",
+			"Enable answers 409 for a player with a pending delete request; cancel the deletion first.",
 		scope: managementtoken.ScopePlayersWrite,
 		op: huma.Operation{
 			Method: http.MethodPut, Path: "/v1/project/players/{player_id}/disabled", OperationID: "setProjectPlayerDisabled",
 			Summary: "Disable or enable a player",
 			Description: "Sets disabled for one player of the Game Project and returns the player. Answers 404 for a player of another " +
-				"Game Project, and 409 when a delete request is pending.",
+				"Game Project, and 409 for enable when a delete request is pending.",
 		},
 		handler: projectHandler(setPlayerDisabled),
 	},

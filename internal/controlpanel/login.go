@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/automoto/gg-scale/internal/auditlog"
+	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/turnstile"
@@ -27,7 +28,7 @@ const (
 	// maxControlPanelPassBytes is bcrypt's input limit; longer passwords make
 	// GenerateFromPassword fail, so reject them as a validation error.
 	maxControlPanelPassBytes = 72
-	msgControlPanelPassword  = "Password must be between 12 and 72 characters"
+	msgControlPanelPassword  = "Password must be between 12 and 72 characters. Accented letters and emoji count as more than one"
 )
 
 // validControlPanelPassword checks the length of a new password.
@@ -199,7 +200,7 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			return auditlog.WritePlatform(ctx, tx, session.User.ID, "control_panel.logout", session.User.Email, nil)
-		}); err != nil {
+		}); err != nil && !errors.Is(err, db.ErrAccessEnded) {
 			webutil.SignOutFailed(w, "control panel sign-out", err)
 			return
 		}

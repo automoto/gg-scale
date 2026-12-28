@@ -330,6 +330,11 @@ func (s controlPanelTOTPStore) accept(ctx context.Context, method string, use fu
 	accepted := false
 	err := s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
+		// The settings pages lock the user before the two-factor row, and the
+		// session of a sign-in needs the user too. Use the same order.
+		if err := q.LockControlPanelUser(ctx, s.userID); err != nil {
+			return err
+		}
 		ok, err := use(q)
 		if err != nil || !ok {
 			return err

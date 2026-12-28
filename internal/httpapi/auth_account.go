@@ -128,7 +128,7 @@ func changePassword(d Deps) func(context.Context, *changePasswordInput) (*struct
 			return nil, err
 		}
 		if !validPassword(in.Body.NewPassword) {
-			return nil, huma.Error400BadRequest("new_password must be 8–72 characters")
+			return nil, huma.Error400BadRequest("new_password must be 8–72 characters (accented letters and emoji count as more than one)")
 		}
 
 		row, err := playerCredentials(ctx, d, me)

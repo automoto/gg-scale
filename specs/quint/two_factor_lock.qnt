@@ -18,7 +18,8 @@
 //
 // Each store call is a transaction of its own, so each call is one step.
 // AcceptStep and AcceptBackupCode use up the code, clear the count and make the
-// session of a sign-in in one transaction. A fault there changes nothing. A
+// session of a sign-in in one transaction. A fault there changes nothing, and
+// Verify then gives back the attempt of the request. A
 // request reads the row first and writes later. The steps of other requests
 // can come between. Each caller of Verify does these steps: the sign-in
 // challenge, disable, new backup codes, and the identity check before a
@@ -36,9 +37,11 @@
 // correct code, with AcceptBackupCode in place of AcceptStep), the
 // limit of requests for each source address, and different clocks on two
 // servers. Store faults are left out: a code is compared only after its
-// attempt is reserved, and an error from a store call ends the request and
-// keeps that attempt in the count, so a fault does not give a guess that is
-// not in the count. A request that stops between two statements is an open
+// attempt is reserved, and an error from a store call ends the request. The
+// attempt then stays in the count, but releaseAfterFault gives it back when
+// the fault comes from AcceptStep or AcceptBackupCode. That is the same write
+// as releaseUsedCode, and the answer of a fault does not tell if a backup code
+// is right. Also left out: a commit that works while its answer is lost. A request that stops between two statements is an open
 // request that does no more steps.
 module two_factor_lock {
   // twofactor.MaxAttempts: the wrong codes before the lock.
