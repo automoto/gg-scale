@@ -39,6 +39,9 @@ const (
 	// msgSetPasswordFirst refuses two-factor setup for a user with no
 	// password: setup must be confirmed with the current password.
 	msgSetPasswordFirst = "Set a password first: use the forgot-password page, then come back."
+	// msgTwoFactorAlreadyOn answers a second confirm, for example from a double
+	// click: the browser does not show the page of the first one.
+	msgTwoFactorAlreadyOn = "Two-factor authentication is enabled. If you did not save your backup codes, make new ones below."
 )
 
 // These alias the shared twofactor verify sentinels so the challenge and
@@ -88,7 +91,16 @@ func (h *Handler) finishLoginWith(w http.ResponseWriter, r *http.Request, user c
 // completeLogin mints the session with its audit row, and lands the user on
 // the control panel.
 func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, user controlPanelUser, auditPayload any) {
-	err := h.issueSession(r.Context(), w, user, h.clientIP(r), r.UserAgent(), auditPayload)
+	var cookie *http.Cookie
+	err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) (err error) {
+		cookie, err = h.insertSession(r.Context(), tx, user, h.clientIP(r), r.UserAgent(), auditPayload)
+		return err
+	})
+	h.endLogin(w, r, cookie, err)
+}
+
+// endLogin sends the cookie of a new session, or the answer to err.
+func (h *Handler) endLogin(w http.ResponseWriter, r *http.Request, cookie *http.Cookie, err error) {
 	if errors.Is(err, errSignInEnded) {
 		h.metrics.Login(observability.SurfaceControlPanel, observability.LoginInvalid)
 		htmxRedirect(w, r, pathControlPanelLogin)
@@ -99,6 +111,7 @@ func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, user con
 		http.Error(w, "session create failed", http.StatusInternalServerError)
 		return
 	}
+	http.SetCookie(w, cookie)
 	h.metrics.Login(observability.SurfaceControlPanel, observability.LoginOK)
 	htmxRedirect(w, r, pathControlPanel)
 }
@@ -247,12 +260,6 @@ func (h *Handler) reserveTOTPAttempt(ctx context.Context, userID int64) error {
 	return err
 }
 
-func (h *Handler) resetTOTPAttempts(ctx context.Context, userID int64) error {
-	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).ResetControlPanelTOTPAttempts(ctx, userID)
-	})
-}
-
 // verifyTwoFactorCode validates a TOTP or backup code against the confirmed
 // credential under the shared attempt cap, returning the method used
 // ("totp" | "backup_code"). The security-sensitive flow (lockout, replay,
@@ -262,11 +269,24 @@ func (h *Handler) verifyTwoFactorCode(ctx context.Context, userID int64, code st
 	return twofactor.Verify(ctx, h.twoFactor, controlPanelTOTPStore{h: h, userID: userID}, code, h.now(), allowBackup)
 }
 
+// verifySignInCode is verifyTwoFactorCode for a sign-in: the session is made in
+// the transaction that uses up the code.
+func (h *Handler) verifySignInCode(r *http.Request, user controlPanelUser, code string) (cookie *http.Cookie, err error) {
+	store := controlPanelTOTPStore{h: h, userID: user.ID, onAccept: func(tx pgx.Tx, method string) (err error) {
+		cookie, err = h.insertSession(r.Context(), tx, user, h.clientIP(r), r.UserAgent(), map[string]string{"method": method})
+		return err
+	}}
+	_, err = twofactor.Verify(r.Context(), h.twoFactor, store, code, h.now(), true)
+	return cookie, err
+}
+
 // controlPanelTOTPStore adapts one control panel user's TOTP persistence to
 // twofactor.Store.
 type controlPanelTOTPStore struct {
 	h      *Handler
 	userID int64
+	// onAccept can be nil. It runs in the transaction that uses up the code.
+	onAccept func(tx pgx.Tx, method string) error
 }
 
 func (s controlPanelTOTPStore) Credential(ctx context.Context) (twofactor.Credential, bool, error) {
@@ -284,10 +304,6 @@ func (s controlPanelTOTPStore) Credential(ctx context.Context) (twofactor.Creden
 
 func (s controlPanelTOTPStore) ReserveAttempt(ctx context.Context) error {
 	return s.h.reserveTOTPAttempt(ctx, s.userID)
-}
-
-func (s controlPanelTOTPStore) ResetAttempts(ctx context.Context) error {
-	return s.h.resetTOTPAttempts(ctx, s.userID)
 }
 
 func (s controlPanelTOTPStore) ReleaseAttempt(ctx context.Context) error {
@@ -308,33 +324,49 @@ func (s controlPanelTOTPStore) ClearEndedLock(ctx context.Context, now time.Time
 	})
 }
 
-func (s controlPanelTOTPStore) SetLastUsedStep(ctx context.Context, step int64) (int64, error) {
-	var rows int64
+// accept runs use, and when it reports true, clears the attempts and runs
+// onAccept, all in one transaction.
+func (s controlPanelTOTPStore) accept(ctx context.Context, method string, use func(q *sqlcgen.Queries) (bool, error)) (bool, error) {
+	accepted := false
 	err := s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var qerr error
-		rows, qerr = sqlcgen.New(tx).SetControlPanelTOTPLastUsedStep(ctx, sqlcgen.SetControlPanelTOTPLastUsedStepParams{
+		q := sqlcgen.New(tx)
+		ok, err := use(q)
+		if err != nil || !ok {
+			return err
+		}
+		if err := q.ResetControlPanelTOTPAttempts(ctx, s.userID); err != nil {
+			return err
+		}
+		accepted = true
+		if s.onAccept == nil {
+			return nil
+		}
+		return s.onAccept(tx, method)
+	})
+	return accepted && err == nil, err
+}
+
+func (s controlPanelTOTPStore) AcceptStep(ctx context.Context, step int64) (bool, error) {
+	return s.accept(ctx, twofactor.MethodTOTP, func(q *sqlcgen.Queries) (bool, error) {
+		rows, err := q.SetControlPanelTOTPLastUsedStep(ctx, sqlcgen.SetControlPanelTOTPLastUsedStepParams{
 			ControlPanelUserID: s.userID,
 			LastUsedStep:       step,
 		})
-		return qerr
+		return rows > 0, err
 	})
-	return rows, err
 }
 
-func (s controlPanelTOTPStore) ConsumeBackupCode(ctx context.Context, hash []byte) (bool, error) {
-	consumed := false
-	err := s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, qerr := sqlcgen.New(tx).ConsumeControlPanelTOTPBackupCode(ctx, sqlcgen.ConsumeControlPanelTOTPBackupCodeParams{
+func (s controlPanelTOTPStore) AcceptBackupCode(ctx context.Context, hash []byte) (bool, error) {
+	return s.accept(ctx, twofactor.MethodBackupCode, func(q *sqlcgen.Queries) (bool, error) {
+		_, err := q.ConsumeControlPanelTOTPBackupCode(ctx, sqlcgen.ConsumeControlPanelTOTPBackupCodeParams{
 			ControlPanelUserID: s.userID,
 			CodeHash:           hash,
 		})
-		if errors.Is(qerr, pgx.ErrNoRows) {
-			return nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
 		}
-		consumed = qerr == nil
-		return qerr
+		return err == nil, err
 	})
-	return consumed, err
 }
 
 func (h *Handler) twoFactorChallengePage(w http.ResponseWriter, r *http.Request) {
@@ -373,7 +405,7 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, pathControlPanelLogin, http.StatusSeeOther)
 		return
 	}
-	method, err := h.verifyTwoFactorCode(r.Context(), user.ID, r.Form.Get("code"), true)
+	cookie, err := h.verifySignInCode(r, user, r.Form.Get("code"))
 	switch {
 	case errors.Is(err, errTwoFactorLocked):
 		h.metrics.Login(observability.SurfaceControlPanel, observability.LoginLocked)
@@ -387,7 +419,7 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusServiceUnavailable, TwoFactorChallengePage(TwoFactorChallengeView{Error: msgTwoFactorBroken}))
 		return
 	case err != nil:
-		http.Error(w, "two-factor verification failed", http.StatusInternalServerError)
+		h.endLogin(w, r, nil, err)
 		return
 	}
 
@@ -400,7 +432,7 @@ func (h *Handler) twoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 			slog.ErrorContext(r.Context(), "trusted device create", "err", err)
 		}
 	}
-	h.completeLogin(w, r, controlPanelUser{ID: row.ID, Email: row.Email, IsPlatformAdmin: row.IsPlatformAdmin, SessionEpoch: user.SessionEpoch}, map[string]string{"method": method})
+	h.endLogin(w, r, cookie, nil)
 }
 
 // accountView assembles the account page view, including 2FA status.
@@ -525,8 +557,15 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "two-factor lookup failed", http.StatusInternalServerError)
 		return
 	}
-	if !found || row.ConfirmedAt.Valid {
+	alreadyOn := func() {
+		h.renderAccount(w, r, session, http.StatusOK, func(vm *AccountView) { vm.Message = msgTwoFactorAlreadyOn })
+	}
+	if !found {
 		http.Redirect(w, r, pathControlPanelAccount, http.StatusSeeOther)
+		return
+	}
+	if row.ConfirmedAt.Valid {
+		alreadyOn()
 		return
 	}
 	secret, err := h.twoFactor.Decrypt(row.SecretEnc)
@@ -598,7 +637,7 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !confirmed {
-		http.Redirect(w, r, pathControlPanelAccount, http.StatusSeeOther)
+		alreadyOn()
 		return
 	}
 	webutil.NoStore(w)

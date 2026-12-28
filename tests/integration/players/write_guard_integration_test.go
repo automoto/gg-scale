@@ -136,14 +136,14 @@ func TestGuard_should_not_send_a_signed_in_owner_to_the_sign_in_page_when_the_co
 		"another server": duringOnAnotherServer,
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, "303 See Other "+accountTwoFactorPath, confirmTwice(t, when))
+			assert.Equal(t, "200 OK ", confirmTwice(t, when))
 		})
 	}
 }
 
 // Control: the second confirm starts after the first one ended.
 func TestGuard_control_should_show_the_two_factor_page_when_the_confirm_is_sent_again(t *testing.T) {
-	assert.Equal(t, "303 See Other "+accountTwoFactorPath, confirmTwice(t, afterTheFirst))
+	assert.Equal(t, "200 OK ", confirmTwice(t, afterTheFirst))
 }
 
 // linksAroundTurnOff: another person has a session and the password, and is

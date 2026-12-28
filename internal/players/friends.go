@@ -38,9 +38,8 @@ var (
 )
 
 func (h *Handler) friendsPage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	flash, flashErr := flashFromRequest(r)
@@ -164,9 +163,8 @@ func (h *Handler) enrichEdges(ctx context.Context, tx pgx.Tx, me pgtype.UUID, ro
 
 // POST /account/friends/request — by email or display name.
 func (h *Handler) friendRequest(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	if !webutil.ParseForm(w, r) {
@@ -231,9 +229,8 @@ func (h *Handler) resolveFriendTarget(ctx context.Context, tx pgx.Tx, target str
 // POST /account/friends/{accountID}/{action}
 func (h *Handler) friendAction(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		sess, ok := h.accountSessionFromRequest(r)
+		sess, ok := h.requireAccountSession(w, r)
 		if !ok {
-			http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 			return
 		}
 		if !webutil.ParseForm(w, r) {

@@ -43,6 +43,7 @@ const (
 var (
 	errAccountVerificationDelivery = errors.New("player account: verification email delivery failed")
 	errAccountVerifyResendTooSoon  = errors.New("player account: verification resend too soon")
+	errNoAccountSession            = errors.New("player account: no live session")
 )
 
 func toPgUUID(u uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: u, Valid: true} }
@@ -96,9 +97,8 @@ func (h *Handler) accountVerifyPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) accountHomePage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	projects, err := h.listAccountLinkedProjects(r.Context(), sess.AccountID)
@@ -308,9 +308,8 @@ func connectionAddressRows(row sqlcgen.GetPlayerAccountRemoteAddrsRow) []Connect
 }
 
 func (h *Handler) accountRemoteAddrListPage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	addrs, err := h.getAccountRemoteAddrs(r.Context(), sess.AccountID)
@@ -331,9 +330,8 @@ func (h *Handler) accountRemoteAddrListPage(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handler) accountRemoteAddrNewPage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	webutil.Render(r, w, ConnectionAddressFormPage(ConnectionAddressFormView{
@@ -344,9 +342,8 @@ func (h *Handler) accountRemoteAddrNewPage(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) accountRemoteAddrCreate(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	if !webutil.ParseForm(w, r) {
@@ -391,9 +388,8 @@ func (h *Handler) accountRemoteAddrCreate(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) accountRemoteAddrEditPage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	slot, ok := parseConnectionAddressSlot(chi.URLParam(r, "slot"))
@@ -422,9 +418,8 @@ func (h *Handler) accountRemoteAddrEditPage(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handler) accountRemoteAddrUpdateSlot(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	slot, ok := parseConnectionAddressSlot(chi.URLParam(r, "slot"))
@@ -487,9 +482,8 @@ func (h *Handler) accountRemoteAddrUpdateSlot(w http.ResponseWriter, r *http.Req
 // player site ships no JavaScript, so an in-place confirm dialog can't gate the
 // POST — a dedicated GET page is the JS-less equivalent.
 func (h *Handler) accountRemoteAddrDeletePage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	slot, ok := parseConnectionAddressSlot(chi.URLParam(r, "slot"))
@@ -517,9 +511,8 @@ func (h *Handler) accountRemoteAddrDeletePage(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handler) accountRemoteAddrDelete(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	slot, ok := parseConnectionAddressSlot(chi.URLParam(r, "slot"))
@@ -629,7 +622,7 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 				accountVerificationUnavailable(w)
 				return
 			}
-			h.setAccountVerifyCookie(w, uuid.New(), email)
+			h.setAccountVerifyCookie(w, uuid.New(), email, newAccountEpoch)
 			http.Redirect(w, r, accountBasePath+"/verify", http.StatusSeeOther)
 			return
 		}
@@ -654,7 +647,7 @@ func (h *Handler) accountSignup(w http.ResponseWriter, r *http.Request) {
 		accountVerificationUnavailable(w)
 		return
 	}
-	h.setAccountVerifyCookie(w, fromPgUUID(accountID), email)
+	h.setAccountVerifyCookie(w, fromPgUUID(accountID), email, newAccountEpoch)
 	http.Redirect(w, r, accountBasePath+"/verify", http.StatusSeeOther)
 }
 
@@ -713,7 +706,7 @@ func (h *Handler) accountLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginUnverified)
-		h.setAccountVerifyCookie(w, fromPgUUID(row.ID), email)
+		h.setAccountVerifyCookie(w, fromPgUUID(row.ID), email, row.SessionEpoch)
 		http.Redirect(w, r, accountBasePath+"/verify", http.StatusSeeOther)
 		return
 	}
@@ -747,7 +740,7 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, AccountVerifyPage(view))
 		return
 	}
-	epoch, err := h.confirmAccountCode(r.Context(), toPgUUID(p.AccountID), code)
+	err := h.confirmAccountCode(r.Context(), toPgUUID(p.AccountID), p.SessionEpoch, code)
 	switch {
 	case errors.Is(err, errBadVerifyCode), errors.Is(err, errVerifyExpired):
 		h.metrics.Verification(observability.VerifyInvalid)
@@ -757,7 +750,7 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 		h.metrics.Verification(observability.VerifyOK)
 	}
 	switch {
-	case errors.Is(err, errAlreadyVerified):
+	case errors.Is(err, errAlreadyVerified), errors.Is(err, errNoAccountSession):
 		h.clearAccountVerifyCookie(w)
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
@@ -780,7 +773,7 @@ func (h *Handler) accountVerify(w http.ResponseWriter, r *http.Request) {
 	h.clearAccountVerifyCookie(w)
 	// Finish through the shared gate so a 2FA-enabled account is still
 	// challenged after email verification.
-	h.finishAccountLogin(w, r, toPgUUID(p.AccountID), p.Email, epoch)
+	h.finishAccountLogin(w, r, toPgUUID(p.AccountID), p.Email, p.SessionEpoch)
 }
 
 func (h *Handler) accountVerifyResend(w http.ResponseWriter, r *http.Request) {
@@ -809,9 +802,15 @@ func (h *Handler) accountVerifyResend(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) accountLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(accountSessionCookieName); err == nil {
 		hash := sha256.Sum256([]byte(c.Value))
-		_ = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-			return sqlcgen.New(tx).RevokePlayerAccountSession(r.Context(), hash[:])
-		})
+		// The session ends also when the browser disconnects.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), webutil.SignOutTimeout)
+		defer cancel()
+		if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+			return sqlcgen.New(tx).RevokePlayerAccountSession(ctx, hash[:])
+		}); err != nil {
+			webutil.SignOutFailed(w, "account sign-out", err)
+			return
+		}
 		h.metrics.PlayerSessionClosed()
 	}
 	h.clearAccountSessionCookie(w)
@@ -884,9 +883,8 @@ func (h *Handler) restorePlayerAccountVerification(ctx context.Context, state sq
 	})
 }
 
-func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID, code string) (int32, error) {
+func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID, epoch int32, code string) error {
 	var locked, bad bool
-	var epoch int32
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		state, err := q.GetPlayerAccountVerificationState(ctx, accountID)
@@ -898,7 +896,9 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 		if err != nil {
 			return err
 		}
-		epoch = state.SessionEpoch
+		if state.SessionEpoch != epoch {
+			return errNoAccountSession
+		}
 		if state.EmailVerifiedAt.Valid {
 			return errAlreadyVerified
 		}
@@ -955,15 +955,15 @@ func (h *Handler) confirmAccountCode(ctx context.Context, accountID pgtype.UUID,
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if locked {
-		return 0, errVerifyAccountLocked
+		return errVerifyAccountLocked
 	}
 	if bad {
-		return 0, errBadVerifyCode
+		return errBadVerifyCode
 	}
-	return epoch, nil
+	return nil
 }
 
 func (h *Handler) sendAccountVerifyEmail(ctx context.Context, email, bodyTmpl, code string) error {
@@ -1067,26 +1067,24 @@ func accountVerificationUnavailable(w http.ResponseWriter) {
 
 // --- account sessions ------------------------------------------------------
 
-func (h *Handler) issueAccountSession(ctx context.Context, w http.ResponseWriter, accountID pgtype.UUID, epoch int32) error {
+// insertAccountSession makes the session and returns the cookie to send after
+// the commit.
+func (h *Handler) insertAccountSession(ctx context.Context, tx pgx.Tx, accountID pgtype.UUID, epoch int32) (*http.Cookie, error) {
 	refreshToken, err := webutil.RandomHex("", 32)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	hash := sha256.Sum256([]byte(refreshToken))
 	expires := h.now().Add(sessionTTL)
-	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, qerr := sqlcgen.New(tx).CreatePlayerAccountSession(ctx, sqlcgen.CreatePlayerAccountSessionParams{
-			PlayerAccountID: accountID,
-			RefreshHash:     hash[:],
-			SessionEpoch:    epoch,
-			ExpiresAt:       pgtype.Timestamptz{Time: expires, Valid: true},
-		})
-		return qerr
+	if _, err := sqlcgen.New(tx).CreatePlayerAccountSession(ctx, sqlcgen.CreatePlayerAccountSessionParams{
+		PlayerAccountID: accountID,
+		RefreshHash:     hash[:],
+		SessionEpoch:    epoch,
+		ExpiresAt:       pgtype.Timestamptz{Time: expires, Valid: true},
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	h.metrics.PlayerSessionOpened()
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure follows the CookieSecure config; HttpOnly and SameSite are set
+	return &http.Cookie{ //nolint:gosec // Secure follows the CookieSecure config; HttpOnly and SameSite are set
 		Name:     accountSessionCookieName,
 		Value:    refreshToken,
 		Path:     "/v1/players",
@@ -1094,14 +1092,30 @@ func (h *Handler) issueAccountSession(ctx context.Context, w http.ResponseWriter
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   h.cfg.CookieSecure,
-	})
-	return nil
+	}, nil
 }
 
-func (h *Handler) accountSessionFromRequest(r *http.Request) (accountSession, bool) {
+// requireAccountSession returns false when it has written the response: the
+// redirect to the sign-in page, or 500 when the database failed.
+func (h *Handler) requireAccountSession(w http.ResponseWriter, r *http.Request) (accountSession, bool) {
+	sess, err := h.accountSessionFromRequest(r)
+	if errors.Is(err, errNoAccountSession) {
+		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
+		return accountSession{}, false
+	}
+	if err != nil {
+		webutil.InternalError(w, "account session", err)
+		return accountSession{}, false
+	}
+	return sess, true
+}
+
+// accountSessionFromRequest returns errNoAccountSession when the request has no
+// live session.
+func (h *Handler) accountSessionFromRequest(r *http.Request) (accountSession, error) {
 	c, err := r.Cookie(accountSessionCookieName)
 	if err != nil {
-		return accountSession{}, false
+		return accountSession{}, errNoAccountSession
 	}
 	hash := sha256.Sum256([]byte(c.Value))
 	var row sqlcgen.GetPlayerAccountSessionRow
@@ -1109,23 +1123,25 @@ func (h *Handler) accountSessionFromRequest(r *http.Request) (accountSession, bo
 		var qerr error
 		row, qerr = sqlcgen.New(tx).GetPlayerAccountSession(r.Context(), hash[:])
 		return qerr
-	}); err != nil {
-		return accountSession{}, false
+	}); errors.Is(err, pgx.ErrNoRows) {
+		return accountSession{}, errNoAccountSession
+	} else if err != nil {
+		return accountSession{}, err
 	}
 	// Reject revoked, expired, disabled, or epoch-stale sessions. The epoch
 	// check is the account-level revocation lever: a password change / disable
 	// bumps player_accounts.session_epoch past the session's snapshot.
 	if row.RevokedAt.Valid || row.ExpiresAt.Time.Before(h.now()) || row.DisabledAt.Valid {
-		return accountSession{}, false
+		return accountSession{}, errNoAccountSession
 	}
 	if row.SnapshotEpoch != row.AccountEpoch {
-		return accountSession{}, false
+		return accountSession{}, errNoAccountSession
 	}
 	out := accountSession{AccountID: fromPgUUID(row.PlayerAccountID), SessionID: row.ID, Email: row.Email, HasPassword: row.HasPassword}
 	if row.DisplayName != nil {
 		out.DisplayName = *row.DisplayName
 	}
-	return out, true
+	return out, nil
 }
 
 func (h *Handler) clearAccountSessionCookie(w http.ResponseWriter) {
@@ -1236,9 +1252,8 @@ func (h *Handler) linkedProjectForRequest(r *http.Request, accountID uuid.UUID) 
 // ships no JavaScript, so the confirm is a dedicated GET page (same pattern
 // as the connection-address delete).
 func (h *Handler) accountProjectUnlinkPage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	lp, found, err := h.linkedProjectForRequest(r, sess.AccountID)
@@ -1271,9 +1286,8 @@ func (h *Handler) redirectUnlinkBlockedByDelete(w http.ResponseWriter, r *http.R
 }
 
 func (h *Handler) accountProjectUnlink(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	lp, found, err := h.linkedProjectForRequest(r, sess.AccountID)
@@ -1307,9 +1321,8 @@ func (h *Handler) accountProjectUnlink(w http.ResponseWriter, r *http.Request) {
 // pattern, same as the unlink confirm). A pending request renders the same
 // page in its "already scheduled" state.
 func (h *Handler) accountProjectDeletePage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	lp, found, err := h.linkedProjectForRequest(r, sess.AccountID)
@@ -1332,9 +1345,8 @@ func (h *Handler) accountProjectDeletePage(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) accountProjectDelete(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	lp, found, err := h.linkedProjectForRequest(r, sess.AccountID)
@@ -1354,9 +1366,8 @@ func (h *Handler) accountProjectDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) accountProjectDeleteCancel(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	lp, found, err := h.linkedProjectForRequest(r, sess.AccountID)
@@ -1497,18 +1508,26 @@ func (h *Handler) unlinkProjectPlayer(ctx context.Context, accountID uuid.UUID, 
 
 // --- verify-pending cookie (account variant) -------------------------------
 
+// newAccountEpoch is the session epoch of a new row. The cookie of a sign-up
+// for a known address has it too, so the two cookies look the same.
+const newAccountEpoch = 0
+
 type accountVerifyPayload struct {
 	AccountID uuid.UUID
 	Email     string
 	ExpiresAt int64
+	// SessionEpoch is the epoch that the password step read. After a password
+	// reset it is old, and the code gives no session.
+	SessionEpoch int32
 }
 
-func (h *Handler) setAccountVerifyCookie(w http.ResponseWriter, accountID uuid.UUID, email string) {
+func (h *Handler) setAccountVerifyCookie(w http.ResponseWriter, accountID uuid.UUID, email string, epoch int32) {
 	expiresAt := h.now().Add(playerVerifyTTL).Unix()
 	val := encodeVerifyCookie(verifyCookiePayload{
-		AccountID: accountID.String(),
-		ExpiresAt: expiresAt,
-		Email:     email,
+		AccountID:    accountID.String(),
+		ExpiresAt:    expiresAt,
+		Email:        email,
+		SessionEpoch: epoch,
 	}, h.verifySigningKey)
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure follows the CookieSecure config; HttpOnly and SameSite are set
 		Name:     accountVerifyCookieName,
@@ -1549,5 +1568,5 @@ func (h *Handler) accountVerifyCookie(r *http.Request) (accountVerifyPayload, bo
 	if err != nil {
 		return accountVerifyPayload{}, false
 	}
-	return accountVerifyPayload{AccountID: id, Email: p.Email, ExpiresAt: p.ExpiresAt}, true
+	return accountVerifyPayload{AccountID: id, Email: p.Email, ExpiresAt: p.ExpiresAt, SessionEpoch: p.SessionEpoch}, true
 }

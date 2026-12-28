@@ -95,7 +95,7 @@ func (h *Handler) completeSetup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "verification start failed", http.StatusInternalServerError)
 			return
 		}
-		h.setVerifyPendingCookie(w, verifyPendingPayload{UserID: user.ID, Email: user.Email})
+		h.setVerifyPendingCookie(w, verifyPendingPayload{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch})
 		htmxRedirect(w, r, "/v1/control-panel/verify")
 		return
 	}
@@ -144,7 +144,7 @@ func (h *Handler) requireVerification(w http.ResponseWriter, r *http.Request, us
 		http.Error(w, "verification start failed", http.StatusInternalServerError)
 		return
 	}
-	h.setVerifyPendingCookie(w, verifyPendingPayload{UserID: user.ID, Email: user.Email})
+	h.setVerifyPendingCookie(w, verifyPendingPayload{UserID: user.ID, Email: user.Email, SessionEpoch: user.SessionEpoch})
 	htmxRedirect(w, r, "/v1/control-panel/verify")
 }
 
@@ -191,12 +191,18 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	session, ok := sessionFromContext(r.Context())
 	if ok {
-		_ = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
-			if err := sqlcgen.New(tx).RevokeControlPanelSession(r.Context(), session.ID); err != nil {
+		// The session ends also when the browser disconnects.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), webutil.SignOutTimeout)
+		defer cancel()
+		if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+			if err := sqlcgen.New(tx).RevokeControlPanelSession(ctx, session.ID); err != nil {
 				return err
 			}
-			return auditlog.WritePlatform(r.Context(), tx, session.User.ID, "control_panel.logout", session.User.Email, nil)
-		})
+			return auditlog.WritePlatform(ctx, tx, session.User.ID, "control_panel.logout", session.User.Email, nil)
+		}); err != nil {
+			webutil.SignOutFailed(w, "control panel sign-out", err)
+			return
+		}
 	}
 	h.clearSessionCookie(w)
 	htmxRedirect(w, r, pathControlPanelLogin)

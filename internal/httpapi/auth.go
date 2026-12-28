@@ -946,7 +946,7 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 				reuseDetected = true
 				return nil
 			}
-			if row.ExpiresAt.Time.Before(now) {
+			if row.Blocked || row.ExpiresAt.Time.Before(now) {
 				return errSessionRevoked
 			}
 			if err := playerBanCheck(ctx, q, row.PlayerID); err != nil {

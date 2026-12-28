@@ -28,6 +28,8 @@ const (
 	flashSSOUnlinked       flashCode = "sso_unlinked"
 	flashSSONotLinked      flashCode = "sso_not_linked"
 	flashSSOLastMethod     flashCode = "sso_last_method"
+	flashInviteAccepted    flashCode = "invite_accepted"
+	flashInviteSignIn      flashCode = "invite_sign_in"
 	flashUnlinkBlocked     flashCode = "unlink_blocked"
 	flashUnlinkBanned      flashCode = "unlink_banned"
 	flashProjectUnlinked   flashCode = "project_unlinked"
@@ -70,6 +72,8 @@ var flashNotices = map[flashCode]flashNotice{
 		text: "That provider is your only sign-in method. Set a password or link a different provider first.",
 		err:  true,
 	},
+	flashInviteAccepted: {text: "Invite accepted. The game is linked to your account."},
+	flashInviteSignIn:   {text: "Invite accepted. Sign in to see your games."},
 	flashUnlinkBlocked: {
 		text: "A data deletion is scheduled for this game. Cancel the deletion before unlinking.",
 		err:  true,

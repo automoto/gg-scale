@@ -272,7 +272,8 @@ type verifyCookiePayload struct {
 	Email     string
 	// AccountID is set only for the global-account verify cookie (a UUID
 	// string); empty for the per-project player verify cookie.
-	AccountID string `json:",omitempty"`
+	AccountID    string `json:",omitempty"`
+	SessionEpoch int32  `json:",omitempty"`
 }
 
 // playerVerifyTTL is the lifetime of a verify-pending cookie. Mirrors the

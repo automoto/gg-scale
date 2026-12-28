@@ -757,7 +757,9 @@ module account_link {
   // password of the row (accountLogin sends a row that is not verified to
   // the verify page). The person typed the code of the mail: only the person
   // who reads the mailbox has that code. A row that is verified ends the
-  // request here with no session (errAlreadyVerified).
+  // request here with no session (errAlreadyVerified). A password reset after
+  // the cookie also ends it (session_epoch). The model does not have that
+  // check, so it has more orders than the code.
   action webRead: bool = all {
     WEBSITE,
     web == "idle",

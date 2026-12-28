@@ -35,7 +35,7 @@ func TestAccountVerifyCookieSurvivesHandlerReconstruction(t *testing.T) {
 	accountID := uuid.New()
 	recorder := httptest.NewRecorder()
 
-	first.setAccountVerifyCookie(recorder, accountID, "player@example.com")
+	first.setAccountVerifyCookie(recorder, accountID, "player@example.com", 0)
 	request := httptest.NewRequest(http.MethodGet, "/account/verify", nil)
 	request.AddCookie(recorder.Result().Cookies()[0])
 	got, ok := second.accountVerifyCookie(request)

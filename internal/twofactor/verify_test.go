@@ -35,11 +35,6 @@ func (s *staleLockStore) ReserveAttempt(context.Context) error {
 	return nil
 }
 
-func (s *staleLockStore) ResetAttempts(context.Context) error {
-	s.attempts, s.lockedUntil = 0, nil
-	return nil
-}
-
 func (s *staleLockStore) ReleaseAttempt(context.Context) error {
 	if s.attempts == MaxAttempts {
 		s.lockedUntil = nil
@@ -58,9 +53,9 @@ func (s *staleLockStore) ClearEndedLock(_ context.Context, now time.Time) error 
 	return nil
 }
 
-func (s *staleLockStore) SetLastUsedStep(context.Context, int64) (int64, error) { return 0, nil }
+func (s *staleLockStore) AcceptStep(context.Context, int64) (bool, error) { return false, nil }
 
-func (s *staleLockStore) ConsumeBackupCode(context.Context, []byte) (bool, error) {
+func (s *staleLockStore) AcceptBackupCode(context.Context, []byte) (bool, error) {
 	return false, nil
 }
 

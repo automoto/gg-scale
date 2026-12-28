@@ -244,10 +244,10 @@ Tests: `TestControlPanelTwoFactorLock_should_compare_five_wrong_codes_at_most_wh
 ### 9. Fixed: a used code cleared the count of wrong codes
 
 A valid code that was used before gives back the attempt that its request
-took, so that a retry of the owner does not cause a lock. This used
-`ResetAttempts`, which cleared the full count. A person with the password
-and a used code could send wrong codes with no lock: four wrong codes, the
-used code, four wrong codes, and so on.
+took, so that a retry of the owner does not cause a lock. This used the
+statement of a correct code, which clears the full count. A person with the
+password and a used code could send wrong codes with no lock: four wrong
+codes, the used code, four wrong codes, and so on.
 
 Fix (`RELEASE_OWN_ATTEMPT`): `ReleaseAttempt` (`ReleaseControlPanelTOTPAttempt`,
 `ReleasePlayerAccountTOTPAttempt`) subtracts one attempt, and clears the lock
@@ -261,21 +261,20 @@ Tests: `TestControlPanelTwoFactorLock_should_keep_the_count_of_wrong_codes_when_
 ### 10. A used code can give back the attempt of a later wrong code
 
 `ReleaseAttempt` subtracts one attempt from the count that is in the row when
-it runs. That is not always the attempt of its own request. TLC finds this
-order in 11 steps (`releaseKeepsWrongCodes` fails in
+it runs. That is not always the attempt of its own request. TLC finds an
+order of this kind (`releaseKeepsWrongCodes` fails in
 `two_factor_lock_replay_two`):
 
-1. The owner sends a correct code. Its request reserves an attempt and sets
-   the used step.
-2. A second request sends the same code and reserves an attempt. The count
-   is 2.
-3. The request of the owner calls `ResetAttempts`. The count is 0.
+1. The owner signs in with a code. The code is used.
+2. A second request sends the used code and reserves an attempt. The count
+   is 1.
+3. The owner signs in with the next code (`AcceptStep`). The count is 0.
 4. A wrong code reserves an attempt and is compared. The count is 1.
 5. The second request finds the step used (0 rows) and calls
    `ReleaseAttempt`. The count is 0, after one wrong code.
 
-Each step is a separate statement in its own transaction, so the real code
-can do this order. The tests stop the used code before its release. In that
+Each step is a transaction of its own, so the real code can do this order.
+The tests stop the used code before its release. In that
 time the owner signs in with the next code, and the person sends wrong codes
 until the lock. When the release runs at the maximum, it also clears that
 lock. The server then compares 6 wrong codes after the sign-in of the owner.
@@ -553,8 +552,8 @@ guard. Tests:
   store outage the region can be above the ceiling. `noFaultNoOverAdmission`
   therefore claims the ceiling only while no store call has failed.
 - `lockPeriodKeepsBudget` fails for `two_factor_lock_strict`. A correct code
-  clears the count of wrong codes (`ResetAttempts` in `verifyTOTP` and
-  `consumeBackup`), so each sign-in of the owner gives a person who guesses
+  clears the count of wrong codes (`AcceptStep` in `verifyTOTP`,
+  `AcceptBackupCode` in `consumeBackup`), so each sign-in of the owner gives a person who guesses
   five more wrong codes. `Verify` does this on purpose: only wrong codes
   count toward the lock.
 

@@ -25,7 +25,7 @@
 //
 // Writers of the row of the secret: the Upsert statement (setup), the Confirm
 // statement (confirm) and the Delete statement (disable). They are in the
-// model. The Reserve, Reset, ClearEnded, Release and SetLastUsedStep
+// model. The Reserve, Reset, ClearEnded, Release and LastUsedStep
 // statements write only the lock columns: see two_factor_lock.qnt. Writers of
 // the backup codes: the replace in confirm and in "new backup codes". They are
 // in the model. Left out: Verify uses one backup code, and the model does not

@@ -850,9 +850,13 @@ func (h *Handler) revokeAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		session, ok := h.sessionFromRequest(r)
-		if !ok {
+		session, err := h.sessionFromRequest(r)
+		if errors.Is(err, errInvalidSession) {
 			http.Redirect(w, r, pathControlPanelLogin, http.StatusSeeOther)
+			return
+		}
+		if err != nil {
+			webutil.InternalError(w, "control panel session", err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(h.sessionContext(r.Context(), session)))

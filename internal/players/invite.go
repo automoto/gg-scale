@@ -3,7 +3,9 @@ package players
 // Player invite acceptance for global accounts. An admin invites an email; the
 // magic link delivered to that inbox proves email ownership. Accepting it links
 // (or creates) the invitee's GLOBAL gg-scale
-// account to the project and signs them in. Invites bypass the public-join
+// account to the project. It signs in only to an account that it made: the link
+// is open for days, and it must not replace the password of an account that
+// exists. Invites bypass the public-join
 // toggles by design. A tenant-banned account cannot be re-linked via invite.
 
 import (
@@ -81,6 +83,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 
 	var accountID pgtype.UUID
 	var epoch int32
+	var newAccount bool
 	err = h.pool.BootstrapQ(h.tenantWrites.Context(r.Context(), view.TenantID), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		// Re-validate the invite inside the tx (SECURITY DEFINER lookup).
@@ -106,6 +109,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		case aerr == nil:
 			accountID = acc
 		case errors.Is(aerr, pgx.ErrNoRows):
+			newAccount = true
 			if !validPlayerPassword(password) {
 				return errInviteNeedsPassword
 			}
@@ -288,9 +292,24 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !newAccount {
+		h.endInviteOfKnownAccount(w, r, accountID)
+		return
+	}
 	// Sign the invitee into their global account through the shared 2FA gate
 	// so an enrolled account is still challenged for its second factor.
 	h.finishAccountLogin(w, r, accountID, view.Email, epoch)
+}
+
+// endInviteOfKnownAccount sends a person who is signed in to the account home,
+// and each other person to the sign-in page.
+func (h *Handler) endInviteOfKnownAccount(w http.ResponseWriter, r *http.Request, accountID pgtype.UUID) {
+	sess, err := h.accountSessionFromRequest(r)
+	if err == nil && sess.AccountID == fromPgUUID(accountID) {
+		redirectAccountHome(w, r, flashInviteAccepted)
+		return
+	}
+	redirectFlash(w, r, accountBasePath+"/login", flashInviteSignIn)
 }
 
 func playerQuotaExceeded(err error) bool {
