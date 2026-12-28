@@ -5371,7 +5371,7 @@ paths:
         - Parties
   /v1/parties/join:
     post:
-      description: 404 when the code is unknown, expired, revoked, or used up. Wrong codes count against the player and against the source IP in this project; when either limit is reached, the call returns 429 code_redemption_cooldown with Retry-After in seconds.
+      description: 404 when the code is unknown, expired, revoked, or used up, or when the caller or the leader blocked the other one. 403 when the caller is banned. Wrong codes count against the player and against the source IP in this project; when either limit is reached, the call returns 429 code_redemption_cooldown with Retry-After in seconds.
       operationId: joinPartyCode
       requestBody:
         content:

@@ -115,7 +115,7 @@ var partyDescriptions = map[string]string{
 	"declinePartyInvite": "The invited player declines, or the leader revokes. 404 for any other player, and when the invite is unknown or expired. A stale expected_version is 409.",
 	"createPartyCode":    "Leader only. A stale expected_version is 409.",
 	"revokePartyCode":    "Leader only. 404 when the code is unknown or already revoked. A stale expected_version is 409.",
-	"joinPartyCode":      "404 when the code is unknown, expired, revoked, or used up. Wrong codes count against the player and against the source IP in this project; when either limit is reached, the call returns 429 code_redemption_cooldown with Retry-After in seconds.",
+	"joinPartyCode":      "404 when the code is unknown, expired, revoked, or used up, or when the caller or the leader blocked the other one. 403 when the caller is banned. Wrong codes count against the player and against the source IP in this project; when either limit is reached, the call returns 429 code_redemption_cooldown with Retry-After in seconds.",
 	"queueParty":         "Leader only. Requires an Idempotency-Key header. 503 party_enqueue_disabled when the server turns party queue off. A stale expected_version is 409.",
 	"cancelPartyQueue":   "Leader only. A stale expected_version is 409.",
 	"rematchParty":       "Leader only. Requires an Idempotency-Key header. 503 party_enqueue_disabled when the server turns party queue off. A stale expected_version is 409.",
@@ -135,6 +135,15 @@ func registerPartyOperation[I, O any](api huma.API, d Deps, id, method, path, su
 		if d.Pool == nil {
 			return nil, huma.Error503ServiceUnavailable("parties unavailable")
 		}
+		if refuseBannedPartyCaller(id, method) {
+			banned, err := playerTenantBanned(ctx, d, mc.playerID)
+			if err != nil {
+				return nil, serverError(ctx, "party ban check", err)
+			}
+			if banned {
+				return nil, huma.Error403Forbidden("account banned")
+			}
+		}
 		s := partyStore(d)
 		result, err := fn(ctx, s, mc, in)
 		if err != nil {
@@ -142,6 +151,14 @@ func registerPartyOperation[I, O any](api huma.API, d Deps, id, method, path, su
 		}
 		return &partyOutput[O]{Body: result}, nil
 	})
+}
+
+// refuseBannedPartyCaller reports whether an operation needs the ban check. The
+// message that ends the sessions of a banned player can be late, so the writes
+// check the ban, as the route for one ticket does. A banned player can still
+// leave. The heartbeat is too frequent for one more query and gives nothing new.
+func refuseBannedPartyCaller(id, method string) bool {
+	return method != http.MethodGet && method != http.MethodDelete && id != "heartbeatParty"
 }
 
 // partyStore sends party events through the hub, which relays them to
