@@ -1529,7 +1529,7 @@ templ InvitePlatformAdminPage(vm InvitePlatformAdminView) {
 templ BansPage(vm BansView) {
 	@appLayout("Bans — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
-			Players
+			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players") }>Players</a> / Bans
 		}
 		<div class="page-header">
 			<div>
