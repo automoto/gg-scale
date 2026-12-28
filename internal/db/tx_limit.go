@@ -4,25 +4,27 @@ import (
 	"context"
 	"slices"
 	"sync"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // TxLimit limits the open transactions that wait for one row, such as the row
 // of a tenant. Without it, the requests that wait for the same row can hold
 // all database connections, and no other tenant gets one.
 type TxLimit struct {
-	places int
+	places int64
 	mu     sync.Mutex
 	rows   map[any]*limitedRow
 }
 
 type limitedRow struct {
-	taken chan struct{}
-	users int // the transactions that wait or run; at 0 the entry goes away
+	places *semaphore.Weighted
+	users  int // the transactions that wait or run; at 0 the entry goes away
 }
 
 // NewTxLimit returns a limit of places open transactions for each row.
 func NewTxLimit(places int) *TxLimit {
-	return &TxLimit{places: places, rows: map[any]*limitedRow{}}
+	return &TxLimit{places: int64(places), rows: map[any]*limitedRow{}}
 }
 
 type txLimitKey struct{}
@@ -71,22 +73,20 @@ func (l *TxLimit) acquire(ctx context.Context, key any) (release func(), err err
 	l.mu.Lock()
 	row, ok := l.rows[key]
 	if !ok {
-		row = &limitedRow{taken: make(chan struct{}, l.places)}
+		row = &limitedRow{places: semaphore.NewWeighted(l.places)}
 		l.rows[key] = row
 	}
 	row.users++
 	l.mu.Unlock()
 
-	select {
-	case row.taken <- struct{}{}:
-		return func() {
-			<-row.taken
-			l.leave(key, row)
-		}, nil
-	case <-ctx.Done():
+	if err := row.places.Acquire(ctx, 1); err != nil {
 		l.leave(key, row)
-		return nil, ctx.Err()
+		return nil, err
 	}
+	return func() {
+		row.places.Release(1)
+		l.leave(key, row)
+	}, nil
 }
 
 func (l *TxLimit) leave(key any, row *limitedRow) {
