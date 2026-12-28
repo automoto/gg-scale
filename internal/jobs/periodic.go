@@ -51,6 +51,7 @@ func PeriodicRegistrations() []PeriodicRegistration {
 		{Args: FleetCleanupArgs{}, Interval: 2 * time.Minute},
 		{Args: StorageWarnArgs{}, Interval: time.Hour},
 		{Args: PasswordResetGCArgs{}, Interval: 24 * time.Hour},
+		{Args: SignInGCArgs{}, Interval: time.Hour},
 		{Args: PlayerDeletePurgeArgs{}, Interval: time.Hour},
 		{Args: RealtimeTicketGCArgs{}, Interval: time.Hour},
 		{Args: TenantSignupExpiryArgs{}, Interval: time.Hour},
