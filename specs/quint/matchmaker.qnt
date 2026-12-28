@@ -15,6 +15,12 @@
 // internal/jobs/fleet_cleanup.go stops the server), the server limit of a
 // project, and a message to the players whose claim fails (notifyAndClaim tries
 // it again).
+//
+// A worker reads the waiting tickets with no lock (ListWaiting), forms the
+// groups, and then claims the tickets of these groups. The claim checks each
+// ticket again, so the model starts at the claim. When a ticket of a group is
+// not free any more, the worker drops the group and gives its other tickets
+// back (wholeGroups). In the model, such a claim does not occur.
 module matchmaker {
   // The match transaction can commit while the worker gets an error.
   const AMBIGUOUS_COMMIT: bool

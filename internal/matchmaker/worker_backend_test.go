@@ -142,7 +142,7 @@ type claimClock struct {
 	claimed atomic.Int64
 }
 
-func (q *claimClock) ClaimBucket(ctx context.Context, b matchmaker.Bucket, limit int, ttl time.Duration) (*matchmaker.Claim, error) {
+func (q *claimClock) ClaimBucket(ctx context.Context, b matchmaker.Bucket, limit int, ttl time.Duration, only ...int64) (*matchmaker.Claim, error) {
 	q.claimed.Store(time.Now().UnixNano())
-	return q.MemQueue.ClaimBucket(ctx, b, limit, ttl)
+	return q.MemQueue.ClaimBucket(ctx, b, limit, ttl, only...)
 }

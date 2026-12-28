@@ -26,7 +26,7 @@ func (q *claimSpy) ListReadyBuckets(context.Context) ([]matchmaker.Bucket, error
 	return append([]matchmaker.Bucket(nil), q.ready...), nil
 }
 
-func (q *claimSpy) ClaimBucket(ctx context.Context, b matchmaker.Bucket, _ int, _ time.Duration) (*matchmaker.Claim, error) {
+func (q *claimSpy) ListWaiting(ctx context.Context, b matchmaker.Bucket, _ int) ([]*matchmaker.Ticket, error) {
 	q.mu.Lock()
 	q.claims[b]++
 	q.mu.Unlock()
@@ -76,4 +76,25 @@ func TestWorker_should_process_each_bucket_of_one_tenant_after_one_scan(t *testi
 	runWorker(t, matchmaker.NewWorker(q, nil, nil, matchmaker.WorkerConfig{WorkerCount: 2, Interval: time.Hour}))
 
 	assert.Eventually(t, func() bool { return q.claimed() == 6 }, 3*time.Second, 10*time.Millisecond)
+}
+
+// A search of a large queue can take long, and each new ticket starts one. One
+// tenant must not keep the processor busy with it.
+func TestWorker_should_rest_after_a_long_search(t *testing.T) {
+	busy, quiet := tenantBuckets(1, "busy")[0], tenantBuckets(2, "duel")[0]
+	q := &claimSpy{ready: []matchmaker.Bucket{busy, quiet}, claims: map[matchmaker.Bucket]int{}}
+	q.hold = func(_ context.Context, b matchmaker.Bucket) {
+		if b == busy {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	runWorker(t, matchmaker.NewWorker(q, nil, nil, matchmaker.WorkerConfig{WorkerCount: 1, Interval: 5 * time.Millisecond}))
+
+	time.Sleep(1500 * time.Millisecond)
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	assert.LessOrEqual(t, q.claims[busy], 7, "one search of 50 ms, then 200 ms of rest")
+	assert.GreaterOrEqual(t, q.claims[busy], 3, "a ticket that arrives in the rest is seen after it")
+	assert.Greater(t, q.claims[quiet], 30, "the worker is free for others in the rest")
 }

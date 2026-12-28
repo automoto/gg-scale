@@ -61,15 +61,17 @@ WITH candidates AS MATERIALIZED (
     FROM matchmaking_entries e
     WHERE e.status='queued'
       AND e.tenant_id=$4 AND e.project_id=$5
+      AND ($6::bigint[] IS NULL OR e.id IN (
+        SELECT mt.entry_id FROM matchmaking_tickets mt WHERE mt.id = ANY($6::bigint[])))
       AND EXISTS (
         SELECT 1 FROM matchmaking_tickets mt WHERE mt.entry_id=e.id
          AND mt.tenant_id=$4 AND mt.project_id=$5
          AND mt.status='queued' AND mt.claim_id IS NULL
          AND (mt.expires_at IS NULL OR mt.expires_at>now())
-         AND mt.mode=$6
-         AND mt.fleet_id IS NOT DISTINCT FROM $7::bigint
-         AND (mt.mode<>'fleet_allocation' OR mt.region=$8)
-         AND mt.game_mode=$9
+         AND mt.mode=$7
+         AND mt.fleet_id IS NOT DISTINCT FROM $8::bigint
+         AND (mt.mode<>'fleet_allocation' OR mt.region=$9)
+         AND mt.game_mode=$10
       )
       AND NOT EXISTS (SELECT 1 FROM matchmaking_tickets mt WHERE mt.entry_id=e.id
         AND (mt.status<>'queued' OR mt.claim_id IS NOT NULL OR mt.expires_at<=now()))
@@ -106,6 +108,7 @@ type ClaimMatchmakerBucketParams struct {
 	Limit     int32
 	TenantID  int64
 	ProjectID int64
+	TicketIds []int64
 	Mode      string
 	FleetID   *int64
 	Region    string
@@ -145,7 +148,8 @@ type ClaimMatchmakerBucketRow struct {
 // via CommitMatchmakerTickets (success) or ReleaseMatchmakerTickets (failure);
 // a crashed caller's claim is released by the sweeper once
 // claim_expires_at < now(). fleet_id is NULL for non-fleet modes, hence
-// IS NOT DISTINCT FROM.
+// IS NOT DISTINCT FROM. With ticket_ids, only the entries of these tickets are
+// claimed.
 func (q *Queries) ClaimMatchmakerBucket(ctx context.Context, arg ClaimMatchmakerBucketParams) ([]ClaimMatchmakerBucketRow, error) {
 	rows, err := q.db.Query(ctx, claimMatchmakerBucket,
 		arg.ClaimID,
@@ -153,6 +157,7 @@ func (q *Queries) ClaimMatchmakerBucket(ctx context.Context, arg ClaimMatchmaker
 		arg.Limit,
 		arg.TenantID,
 		arg.ProjectID,
+		arg.TicketIds,
 		arg.Mode,
 		arg.FleetID,
 		arg.Region,
@@ -1202,6 +1207,115 @@ func (q *Queries) ListTenantsWithUnclaimedFleetMatches(ctx context.Context, uncl
 			return nil, err
 		}
 		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitingMatchmakerTickets = `-- name: ListWaitingMatchmakerTickets :many
+SELECT t.id, t.entry_id, t.party_id, t.tenant_id, t.project_id, t.fleet_id, t.player_id, t.region,
+       t.game_mode, t.attributes, t.status::text AS status,
+       t.match_address, t.match_protocol, t.mode, t.min_count, t.max_count,
+       t.count_multiple, t.allow_cross_region, t.query,
+       t.string_properties, t.numeric_properties, t.created_at, t.matched_at
+FROM matchmaking_tickets t
+WHERE t.status = 'queued'
+  AND t.claim_id IS NULL
+  AND t.tenant_id = $1 AND t.project_id = $2
+  AND (t.expires_at IS NULL OR t.expires_at > now())
+  AND t.mode = $3
+  AND t.fleet_id IS NOT DISTINCT FROM $4::bigint
+  AND (t.mode <> 'fleet_allocation' OR t.region = $5)
+  AND t.game_mode = $6
+ORDER BY t.created_at, t.entry_id, t.id
+LIMIT $7::int
+`
+
+type ListWaitingMatchmakerTicketsParams struct {
+	TenantID  int64
+	ProjectID int64
+	Mode      string
+	FleetID   *int64
+	Region    string
+	GameMode  string
+	Limit     int32
+}
+
+type ListWaitingMatchmakerTicketsRow struct {
+	ID                int64
+	EntryID           int64
+	PartyID           *int64
+	TenantID          int64
+	ProjectID         int64
+	FleetID           *int64
+	PlayerID          int64
+	Region            string
+	GameMode          string
+	Attributes        []byte
+	Status            string
+	MatchAddress      string
+	MatchProtocol     string
+	Mode              string
+	MinCount          int32
+	MaxCount          int32
+	CountMultiple     int32
+	AllowCrossRegion  bool
+	Query             string
+	StringProperties  []byte
+	NumericProperties []byte
+	CreatedAt         pgtype.Timestamptz
+	MatchedAt         pgtype.Timestamptz
+}
+
+// The oldest waiting tickets of a bucket. It has no lock and writes nothing:
+// the claim checks each ticket again. The tickets of an entry are together.
+func (q *Queries) ListWaitingMatchmakerTickets(ctx context.Context, arg ListWaitingMatchmakerTicketsParams) ([]ListWaitingMatchmakerTicketsRow, error) {
+	rows, err := q.db.Query(ctx, listWaitingMatchmakerTickets,
+		arg.TenantID,
+		arg.ProjectID,
+		arg.Mode,
+		arg.FleetID,
+		arg.Region,
+		arg.GameMode,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWaitingMatchmakerTicketsRow
+	for rows.Next() {
+		var i ListWaitingMatchmakerTicketsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EntryID,
+			&i.PartyID,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.FleetID,
+			&i.PlayerID,
+			&i.Region,
+			&i.GameMode,
+			&i.Attributes,
+			&i.Status,
+			&i.MatchAddress,
+			&i.MatchProtocol,
+			&i.Mode,
+			&i.MinCount,
+			&i.MaxCount,
+			&i.CountMultiple,
+			&i.AllowCrossRegion,
+			&i.Query,
+			&i.StringProperties,
+			&i.NumericProperties,
+			&i.CreatedAt,
+			&i.MatchedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

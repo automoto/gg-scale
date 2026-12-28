@@ -520,7 +520,7 @@ func (q *PGQueue) ListReadyBuckets(ctx context.Context) ([]Bucket, error) {
 // ClaimBucket stakes a UUID-keyed claim on up to max unclaimed queued
 // tickets, oldest first. Status stays 'queued'; only claim_id / claimed_at /
 // claim_expires_at are set. Returns nil when nothing was claimable.
-func (q *PGQueue) ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl time.Duration) (*Claim, error) {
+func (q *PGQueue) ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl time.Duration, only ...int64) (*Claim, error) {
 	claimUUID, err := uuid.NewRandom()
 	if err != nil {
 		return nil, fmt.Errorf("matchmaker: generate claim uuid: %w", err)
@@ -528,20 +528,16 @@ func (q *PGQueue) ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl t
 	pgUUID := pgtype.UUID{Bytes: claimUUID, Valid: true}
 	pgTTL := pgtype.Interval{Microseconds: ttl.Microseconds(), Valid: true}
 
-	var fleetID *int64
-	if bucket.FleetID != 0 {
-		f := bucket.FleetID
-		fleetID = &f
-	}
 	var rows []sqlcgen.ClaimMatchmakerBucketRow
 	err = q.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		r, qerr := sqlcgen.New(tx).ClaimMatchmakerBucket(ctx, sqlcgen.ClaimMatchmakerBucketParams{
 			TenantID:  bucket.TenantID,
 			ProjectID: bucket.ProjectID,
 			Mode:      string(bucket.Mode),
-			FleetID:   fleetID,
+			FleetID:   bucket.fleetRef(),
 			Region:    bucket.Region,
 			GameMode:  bucket.GameMode,
+			TicketIds: only,
 			ClaimID:   pgUUID,
 			Ttl:       pgTTL,
 			Limit:     int32(max), //nolint:gosec // worker batch cap, small constant
@@ -559,6 +555,60 @@ func (q *PGQueue) ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl t
 		// Another worker won the race; the next tick or notify retries.
 		return nil, nil
 	}
+	tickets, err := decodeTickets(rows)
+	if err != nil {
+		return nil, err
+	}
+	claim := &Claim{ID: claimUUID.String(), Tickets: tickets}
+	claim.Tickets, err = q.cancelBlocked(db.WithTenant(ctx, bucket.TenantID), tickets)
+	if err != nil {
+		// No player did anything wrong, so the claim costs no attempt.
+		settleCtx, cancel := settleContext(ctx)
+		defer cancel()
+		return nil, errors.Join(err, q.ReturnUnmatched(settleCtx, claim))
+	}
+	return claim, nil
+}
+
+// ListWaiting returns the oldest waiting tickets of the bucket. It drops the
+// last entry of a full list, which can have more tickets behind the limit.
+func (q *PGQueue) ListWaiting(ctx context.Context, bucket Bucket, max int) ([]*Ticket, error) {
+	var rows []sqlcgen.ClaimMatchmakerBucketRow
+	err := q.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		found, err := sqlcgen.New(tx).ListWaitingMatchmakerTickets(ctx, sqlcgen.ListWaitingMatchmakerTicketsParams{
+			TenantID:  bucket.TenantID,
+			ProjectID: bucket.ProjectID,
+			Mode:      string(bucket.Mode),
+			FleetID:   bucket.fleetRef(),
+			Region:    bucket.Region,
+			GameMode:  bucket.GameMode,
+			Limit:     int32(max), //nolint:gosec // small constant of the worker
+		})
+		for _, r := range found {
+			rows = append(rows, sqlcgen.ClaimMatchmakerBucketRow(r))
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	tickets, err := decodeTickets(rows)
+	if err != nil || len(tickets) < max {
+		return tickets, err
+	}
+	last := tickets[len(tickets)-1].EntryID
+	return slices.DeleteFunc(tickets, func(t *Ticket) bool { return t.EntryID == last }), nil
+}
+
+// fleetRef is the fleet of the bucket as a query argument: nil for no fleet.
+func (b Bucket) fleetRef() *int64 {
+	if b.FleetID == 0 {
+		return nil
+	}
+	return &b.FleetID
+}
+
+func decodeTickets(rows []sqlcgen.ClaimMatchmakerBucketRow) ([]*Ticket, error) {
 	tickets := make([]*Ticket, 0, len(rows))
 	for _, r := range rows {
 		stringProps, perr := unmarshalProps[string](r.StringProperties)
@@ -593,15 +643,7 @@ func (q *PGQueue) ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl t
 			CreatedAt:         r.CreatedAt.Time,
 		})
 	}
-	claim := &Claim{ID: claimUUID.String(), Tickets: tickets}
-	claim.Tickets, err = q.cancelBlocked(db.WithTenant(ctx, bucket.TenantID), tickets)
-	if err != nil {
-		// No player did anything wrong, so the claim costs no attempt.
-		settleCtx, cancel := settleContext(ctx)
-		defer cancel()
-		return nil, errors.Join(err, q.ReturnUnmatched(settleCtx, claim))
-	}
-	return claim, nil
+	return tickets, nil
 }
 
 // cancelBlocked cancels the entries of players who may not play any more, for

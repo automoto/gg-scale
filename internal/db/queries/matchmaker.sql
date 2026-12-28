@@ -92,6 +92,26 @@ GROUP BY tenant_id, project_id, mode, fleet_id,
 HAVING count(*) >= min(min_count)
 ORDER BY tenant_id, project_id, mode, fleet_id, region, game_mode;
 
+-- name: ListWaitingMatchmakerTickets :many
+-- The oldest waiting tickets of a bucket. It has no lock and writes nothing:
+-- the claim checks each ticket again. The tickets of an entry are together.
+SELECT t.id, t.entry_id, t.party_id, t.tenant_id, t.project_id, t.fleet_id, t.player_id, t.region,
+       t.game_mode, t.attributes, t.status::text AS status,
+       t.match_address, t.match_protocol, t.mode, t.min_count, t.max_count,
+       t.count_multiple, t.allow_cross_region, t.query,
+       t.string_properties, t.numeric_properties, t.created_at, t.matched_at
+FROM matchmaking_tickets t
+WHERE t.status = 'queued'
+  AND t.claim_id IS NULL
+  AND t.tenant_id = sqlc.arg(tenant_id) AND t.project_id = sqlc.arg(project_id)
+  AND (t.expires_at IS NULL OR t.expires_at > now())
+  AND t.mode = sqlc.arg(mode)
+  AND t.fleet_id IS NOT DISTINCT FROM sqlc.narg(fleet_id)::bigint
+  AND (t.mode <> 'fleet_allocation' OR t.region = sqlc.arg(region))
+  AND t.game_mode = sqlc.arg(game_mode)
+ORDER BY t.created_at, t.entry_id, t.id
+LIMIT sqlc.arg('limit')::int;
+
 -- name: ClaimMatchmakerBucket :many
 -- Bound the player count without splitting entries. The oldest entry can
 -- exceed a small budget so it is never starved. Their tickets
@@ -100,13 +120,16 @@ ORDER BY tenant_id, project_id, mode, fleet_id, region, game_mode;
 -- via CommitMatchmakerTickets (success) or ReleaseMatchmakerTickets (failure);
 -- a crashed caller's claim is released by the sweeper once
 -- claim_expires_at < now(). fleet_id is NULL for non-fleet modes, hence
--- IS NOT DISTINCT FROM.
+-- IS NOT DISTINCT FROM. With ticket_ids, only the entries of these tickets are
+-- claimed.
 WITH candidates AS MATERIALIZED (
     SELECT e.id,e.created_at,
            (SELECT count(*) FROM matchmaking_tickets mt WHERE mt.entry_id=e.id) AS players
     FROM matchmaking_entries e
     WHERE e.status='queued'
       AND e.tenant_id=sqlc.arg(tenant_id) AND e.project_id=sqlc.arg(project_id)
+      AND (sqlc.narg(ticket_ids)::bigint[] IS NULL OR e.id IN (
+        SELECT mt.entry_id FROM matchmaking_tickets mt WHERE mt.id = ANY(sqlc.narg(ticket_ids)::bigint[])))
       AND EXISTS (
         SELECT 1 FROM matchmaking_tickets mt WHERE mt.entry_id=e.id
          AND mt.tenant_id=sqlc.arg(tenant_id) AND mt.project_id=sqlc.arg(project_id)

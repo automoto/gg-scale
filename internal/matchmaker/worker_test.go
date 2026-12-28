@@ -424,7 +424,7 @@ func (q *gatedListenerQueue) Listen(ctx context.Context, fn func(matchmaker.Buck
 	}
 }
 
-func (q *gatedListenerQueue) ClaimBucket(ctx context.Context, b matchmaker.Bucket, max int, ttl time.Duration) (*matchmaker.Claim, error) {
+func (q *gatedListenerQueue) ListWaiting(ctx context.Context, b matchmaker.Bucket, max int) ([]*matchmaker.Ticket, error) {
 	q.mu.Lock()
 	q.entered[b]++
 	q.active[b]++
@@ -441,7 +441,7 @@ func (q *gatedListenerQueue) ClaimBucket(ctx context.Context, b matchmaker.Bucke
 	case <-q.gate:
 	case <-ctx.Done():
 	}
-	return q.MemQueue.ClaimBucket(ctx, b, max, ttl)
+	return q.MemQueue.ListWaiting(ctx, b, max)
 }
 
 func (q *gatedListenerQueue) enteredCount(b matchmaker.Bucket) int {
