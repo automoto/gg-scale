@@ -256,9 +256,9 @@ func promoteInvitedUser(ctx context.Context, q *sqlcgen.Queries, userID int64) e
 }
 
 // createInviteUser provisions a verified control_panel_user for a first-time
-// invitee, enforcing the password floor.
+// invitee, enforcing the password length.
 func (h *Handler) createInviteUser(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.GetControlPanelInvitationByCodeHashRow, in acceptInviteInput) (acceptInviteResult, error) {
-	if len(in.Password) < minControlPanelPassLen {
+	if !validControlPanelPassword(in.Password) {
 		return acceptInviteResult{}, errWeakPassword
 	}
 	pwHash, hashErr := bcrypt.GenerateFromPassword([]byte(in.Password), bcryptCost)

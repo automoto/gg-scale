@@ -24,7 +24,16 @@ const (
 	loginFailureLimit      = 10
 	loginLockoutPeriod     = 15 * time.Minute
 	minControlPanelPassLen = 12
+	// maxControlPanelPassBytes is bcrypt's input limit; longer passwords make
+	// GenerateFromPassword fail, so reject them as a validation error.
+	maxControlPanelPassBytes = 72
+	msgControlPanelPassword  = "Password must be between 12 and 72 characters"
 )
+
+// validControlPanelPassword checks the length of a new password.
+func validControlPanelPassword(password string) bool {
+	return len(password) >= minControlPanelPassLen && len(password) <= maxControlPanelPassBytes
+}
 
 var dummyControlPanelBcryptHash = mustGenerateControlPanelDummyHash()
 
@@ -104,12 +113,12 @@ func (h *Handler) completeSetup(w http.ResponseWriter, r *http.Request) {
 		if !validControlPanelEmail(in.Email) {
 			view.FieldErrors["email"] = "Enter a valid email address"
 		}
-		if len(in.Password) < minControlPanelPassLen {
-			view.FieldErrors["password"] = "Password must be at least 12 characters"
+		if !validControlPanelPassword(in.Password) {
+			view.FieldErrors["password"] = msgControlPanelPassword
 		}
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, SetupAdminPage(view))
 	default:
-		http.Error(w, "Setup failed", http.StatusInternalServerError)
+		webutil.InternalError(w, "control panel setup: create first admin", err)
 	}
 }
 
@@ -160,10 +169,17 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusUnauthorized
 		msg := "Invalid email or password"
 		result := observability.LoginInvalid
-		if errors.Is(err, errLockedAccount) {
+		switch {
+		case errors.Is(err, errInvalidCredentials):
+		case errors.Is(err, errLockedAccount):
 			status = http.StatusLocked
 			msg = "Account is temporarily locked"
 			result = observability.LoginLocked
+		default:
+			slog.ErrorContext(r.Context(), "control panel login", "err", err)
+			status = http.StatusInternalServerError
+			msg = "We could not sign you in because of a server error. Your password was not refused. Try again."
+			result = observability.LoginError
 		}
 		h.metrics.Login(observability.SurfaceControlPanel, result)
 		h.renderLogin(w, r, status, email, msg)
@@ -193,7 +209,7 @@ func (h *Handler) createFirstAdmin(r *http.Request, in setupInput) (controlPanel
 	if !h.bootstrap.tokenMatches(in.Token) {
 		return controlPanelUser{}, errInvalidCredentials
 	}
-	if !validControlPanelEmail(in.Email) || len(in.Password) < minControlPanelPassLen {
+	if !validControlPanelEmail(in.Email) || !validControlPanelPassword(in.Password) {
 		return controlPanelUser{}, errInvalidSignup
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcryptCost)

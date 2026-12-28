@@ -588,8 +588,8 @@ func (c *Config) checkFields() error {
 		{"REALTIME_MAX_PER_PLAYER", c.RealtimeMaxPerPlayer},
 		{"GAME_SESSION_MAX_PROPS_BYTES", int64(c.GameSessionMaxPropsBytes)},
 		{"GAME_SESSION_MAX_QOS_BYTES", int64(c.GameSessionMaxQoSBytes)},
-		{"DB_MIN_CONNS", int64(c.DBMinConns)},
 		{"GAME_SESSION_MAX_OPEN_PER_HOST", int64(c.GameSessionMaxOpenPerHost)},
+		{"DB_MIN_CONNS", int64(c.DBMinConns)},
 	} {
 		if n.val < 0 {
 			return fmt.Errorf("%s %d: must be a non-negative integer", n.name, n.val)

@@ -62,6 +62,7 @@ const (
 	LoginInvalid    = "invalid"
 	LoginLocked     = "locked"
 	LoginUnverified = "unverified"
+	LoginError      = "error" // a fault of the server, not of the credentials
 	// LoginTwoFactorRequired counts password-valid logins parked at the
 	// TOTP challenge; the eventual outcome lands as ok/invalid/locked.
 	LoginTwoFactorRequired = "2fa_required"

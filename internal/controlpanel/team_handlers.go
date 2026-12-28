@@ -392,7 +392,7 @@ func (h *Handler) acceptInviteHandler(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, errWeakPassword):
 			status = http.StatusUnprocessableEntity
-			view.FieldErrors = map[string]string{"password": "Password must be at least 12 characters."}
+			view.FieldErrors = map[string]string{"password": msgControlPanelPassword + "."}
 		case errors.Is(err, errInvalidCredentials):
 			status = http.StatusUnauthorized
 			view.FieldErrors = map[string]string{"password": "Incorrect password for that account."}

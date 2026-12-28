@@ -251,14 +251,14 @@ type Config struct {
 	// GameSessionMaxQoSBytes is the largest qos that a game session peer can
 	// store with a heartbeat, in bytes. 0 means no limit. Default 4096.
 	GameSessionMaxQoSBytes int `env:"GAME_SESSION_MAX_QOS_BYTES" envDefault:"4096"`
-
-	// TURN relay tunables. The relay is disabled unless RelayPublicIP and
-	// RelaySharedSecret are both set.
-	RelayPublicIP     string        `env:"RELAY_PUBLIC_IP"`
 	// GameSessionMaxOpenPerHost is the largest number of open game sessions
 	// that one player can create in a project. Sessions of the matchmaker do
 	// not count. 0 is no limit.
 	GameSessionMaxOpenPerHost int `env:"GAME_SESSION_MAX_OPEN_PER_HOST" envDefault:"10"`
+
+	// TURN relay tunables. The relay is disabled unless RelayPublicIP and
+	// RelaySharedSecret are both set.
+	RelayPublicIP     string        `env:"RELAY_PUBLIC_IP"`
 	RelayBindAddr     string        `env:"RELAY_BIND_ADDR" envDefault:"0.0.0.0"`
 	RelayUDPPort      int           `env:"RELAY_UDP_PORT" envDefault:"3478"`
 	RelayRealm        string        `env:"RELAY_REALM" envDefault:"ggscale"`
@@ -381,15 +381,15 @@ type Config struct {
 	// request, verify resend and an email change in a profile, for all games
 	// together. A request with a secret key does not count. 0 is no limit.
 	AuthCodeMailIPMaxPerHour int `env:"AUTH_CODE_MAIL_IP_MAX_PER_HOUR" envDefault:"60"`
-	// AuthAnonymousIPPerMinute / AuthAnonymousIPBurst limit anonymous sign-in
-	// for each tenant and source address, on top of the limit of the other
-	// token routes. A request with a secret key does not count. A rate of 0
-	// is no limit.
 	// PasswordResetMailInterval is the time in which one address gets at most
 	// one forgot-password mail from the control panel and one from the player
 	// site. 0 is no limit. The job queue keeps the count, so a server with no
 	// job queue has no limit.
 	PasswordResetMailInterval time.Duration `env:"PASSWORD_RESET_MAIL_INTERVAL" envDefault:"15m"`
+	// AuthAnonymousIPPerMinute / AuthAnonymousIPBurst limit anonymous sign-in
+	// for each tenant and source address, on top of the limit of the other
+	// token routes. A request with a secret key does not count. A rate of 0
+	// is no limit.
 	AuthAnonymousIPPerMinute int `env:"AUTH_ANONYMOUS_IP_PER_MINUTE" envDefault:"120"`
 	AuthAnonymousIPBurst     int `env:"AUTH_ANONYMOUS_IP_BURST" envDefault:"50"`
 
