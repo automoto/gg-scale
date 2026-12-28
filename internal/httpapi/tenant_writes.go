@@ -1,10 +1,8 @@
 package httpapi
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,43 +12,22 @@ import (
 // defaultTenantWritesMaxParallel is the default of TENANT_WRITES_MAX_PARALLEL.
 const defaultTenantWritesMaxParallel = 8
 
-// tenantWrites limits the transactions that change the counters of one tenant.
-// They wait for each other on the tenant row. A request takes its place before
-// a database connection, so the requests of one tenant cannot hold all
-// connections while they wait, for example during a purge.
-type tenantWrites struct {
-	limit  int
-	places sync.Map // tenant ID to chan struct{}
-}
-
-func newTenantWrites(limit int) *tenantWrites {
-	return &tenantWrites{limit: cmp.Or(limit, defaultTenantWritesMaxParallel)}
-}
-
-// signIn runs fn in a transaction. Only a sign-in that makes a player changes
-// the counters, so fn runs first without a place, and again with one when it
-// returns errPlayerIsNew.
-func (w *tenantWrites) signIn(ctx context.Context, pool *db.Pool, fn func(tx pgx.Tx, create bool) error) error {
-	err := pool.Q(ctx, func(tx pgx.Tx) error { return fn(tx, false) })
-	if !errors.Is(err, errPlayerIsNew) {
-		return err
-	}
-	return w.run(ctx, pool, func(tx pgx.Tx) error { return fn(tx, true) })
-}
-
-// run runs fn in a transaction, like pool.Q, when a place is free.
-func (w *tenantWrites) run(ctx context.Context, pool *db.Pool, fn func(pgx.Tx) error) error {
+// tenantTx is Pool.Q for a transaction that changes the counters of its tenant.
+func (d Deps) tenantTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	tenantID, err := db.TenantFromContext(ctx)
 	if err != nil {
 		return err
 	}
-	v, _ := w.places.LoadOrStore(tenantID, make(chan struct{}, w.limit))
-	places := v.(chan struct{})
-	select {
-	case places <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	return d.Pool.Q(d.tenantWrites.Context(ctx, tenantID), fn)
+}
+
+// signInTx runs fn in a transaction. Only a sign-in that makes a player changes
+// the counters of the tenant, so fn runs first in a plain transaction, and
+// again in a tenantTx when it returns errPlayerIsNew.
+func (d Deps) signInTx(ctx context.Context, fn func(tx pgx.Tx, create bool) error) error {
+	err := d.Pool.Q(ctx, func(tx pgx.Tx) error { return fn(tx, false) })
+	if !errors.Is(err, errPlayerIsNew) {
+		return err
 	}
-	defer func() { <-places }()
-	return pool.Q(ctx, fn)
+	return d.tenantTx(ctx, func(tx pgx.Tx) error { return fn(tx, true) })
 }

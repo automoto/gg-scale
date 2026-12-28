@@ -25,6 +25,7 @@ import (
 
 // InviteAcceptView is the data rendered by the player invite-accept page.
 type InviteAcceptView struct {
+	TenantID    int64
 	ProjectID   int64
 	Code        string
 	Email       string
@@ -80,7 +81,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 
 	var accountID pgtype.UUID
 	var epoch int32
-	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+	err = h.pool.BootstrapQ(h.tenantWrites.Context(r.Context(), view.TenantID), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		// Re-validate the invite inside the tx (SECURITY DEFINER lookup).
 		row, qerr := q.PlayerInviteLookup(r.Context(), verifycode.HashToken(code))
@@ -323,6 +324,7 @@ func (h *Handler) lookupPlayerInvite(ctx context.Context, projectID int64, code 
 		if verifycode.Expired(row.ExpiresAt.Time, h.now()) {
 			return errInviteExpired
 		}
+		out.TenantID = row.TenantID
 		out.ProjectID = projectID
 		out.Email = row.Email
 		out.ProjectName = row.ProjectName

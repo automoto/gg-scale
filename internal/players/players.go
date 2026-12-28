@@ -75,10 +75,13 @@ func (c Config) Enabled() bool { return c.Mount }
 
 // Deps groups everything players.New needs.
 type Deps struct {
-	Pool     *db.Pool
-	Mailer   mailer.Mailer
-	MailFrom string
-	Config   Config
+	Pool *db.Pool
+	// TenantWrites limits the transactions that lock the row of one tenant.
+	// nil = no limit (unit tests).
+	TenantWrites *db.TxLimit
+	Mailer       mailer.Mailer
+	MailFrom     string
+	Config       Config
 	// Limiter and Registry may be nil — typically only in unit tests.
 	// When nil the per-IP auth rate limiter is skipped; production
 	// callers always supply both.
@@ -108,13 +111,15 @@ type Deps struct {
 
 // Handler owns player UI HTTP routes.
 type Handler struct {
-	pool       *db.Pool
-	mailer     mailer.Mailer
-	mailFrom   string
-	cfg        Config
-	now        func() time.Time
-	metrics    *observability.Metrics
-	epochCache *playerauth.CachedEpochValidator
+	pool          *db.Pool
+	tenantWrites  *db.TxLimit
+	sessionWrites *db.TxLimit
+	mailer        mailer.Mailer
+	mailFrom      string
+	cfg           Config
+	now           func() time.Time
+	metrics       *observability.Metrics
+	epochCache    *playerauth.CachedEpochValidator
 	// verifySigningKey signs the short-lived verify-pending cookie and is shared
 	// across processes and the control panel.
 	verifySigningKey     []byte
@@ -158,34 +163,34 @@ func New(d Deps) http.Handler {
 			r.With(humanCheck).Post("/forgot-password", h.accountForgotPassword)
 			r.Post("/reset-password", h.accountResetPassword)
 			r.Post("/sso/{provider}/start", h.accountSSOStart)
-			r.With(guardAccountWrites).Post("/sso/{provider}/link", h.accountSSOLink)
-			r.With(guardAccountWrites).Post("/sso/{provider}/unlink", h.accountSSOUnlink)
+			r.With(h.guardAccountWrites).Post("/sso/{provider}/link", h.accountSSOLink)
+			r.With(h.guardAccountWrites).Post("/sso/{provider}/unlink", h.accountSSOUnlink)
 			r.With(humanCheck).Get("/sso/{provider}/callback", h.accountSSOCallback)
-			r.With(guardAccountWrites).Post("/2fa/setup", h.accountTwoFactorSetup)
-			r.With(guardAccountWrites).Post("/2fa/confirm", h.accountTwoFactorConfirm)
-			r.With(guardAccountWrites).Post("/2fa/disable", h.accountTwoFactorDisable)
-			r.With(guardAccountWrites).Post("/2fa/backup-codes", h.accountTwoFactorBackupCodes)
+			r.With(h.guardAccountWrites).Post("/2fa/setup", h.accountTwoFactorSetup)
+			r.With(h.guardAccountWrites).Post("/2fa/confirm", h.accountTwoFactorConfirm)
+			r.With(h.guardAccountWrites).Post("/2fa/disable", h.accountTwoFactorDisable)
+			r.With(h.guardAccountWrites).Post("/2fa/backup-codes", h.accountTwoFactorBackupCodes)
 		})
 		r.Get("/", h.accountHomePage)
 		r.Get("/projects/{playerID}/unlink", h.accountProjectUnlinkPage)
-		r.With(guardAccountWrites).Post("/projects/{playerID}/unlink", h.accountProjectUnlink)
+		r.With(h.guardAccountWrites).Post("/projects/{playerID}/unlink", h.accountProjectUnlink)
 		r.Get("/projects/{playerID}/delete", h.accountProjectDeletePage)
-		r.With(guardAccountWrites).Post("/projects/{playerID}/delete", h.accountProjectDelete)
-		r.With(guardAccountWrites).Post("/projects/{playerID}/delete/cancel", h.accountProjectDeleteCancel)
+		r.With(h.guardAccountWrites).Post("/projects/{playerID}/delete", h.accountProjectDelete)
+		r.With(h.guardAccountWrites).Post("/projects/{playerID}/delete/cancel", h.accountProjectDeleteCancel)
 		r.Get("/remote-addrs", h.accountRemoteAddrListPage)
 		r.Get("/remote-addrs/new", h.accountRemoteAddrNewPage)
-		r.With(guardAccountWrites).Post("/remote-addrs", h.accountRemoteAddrCreate)
+		r.With(h.guardAccountWrites).Post("/remote-addrs", h.accountRemoteAddrCreate)
 		r.Get("/remote-addrs/{slot}/edit", h.accountRemoteAddrEditPage)
-		r.With(guardAccountWrites).Post("/remote-addrs/{slot}", h.accountRemoteAddrUpdateSlot)
+		r.With(h.guardAccountWrites).Post("/remote-addrs/{slot}", h.accountRemoteAddrUpdateSlot)
 		r.Get("/remote-addrs/{slot}/delete", h.accountRemoteAddrDeletePage)
-		r.With(guardAccountWrites).Post("/remote-addrs/{slot}/delete", h.accountRemoteAddrDelete)
+		r.With(h.guardAccountWrites).Post("/remote-addrs/{slot}/delete", h.accountRemoteAddrDelete)
 		r.Get("/friends", h.friendsPage)
-		r.With(guardAccountWrites).Post("/friends/request", h.friendRequest)
-		r.With(guardAccountWrites).Post("/friends/{accountID}/accept", h.friendAction("accept"))
-		r.With(guardAccountWrites).Post("/friends/{accountID}/reject", h.friendAction("reject"))
-		r.With(guardAccountWrites).Post("/friends/{accountID}/unfriend", h.friendAction("unfriend"))
-		r.With(guardAccountWrites).Post("/friends/{accountID}/block", h.friendAction("block"))
-		r.With(guardAccountWrites).Post("/friends/{accountID}/unblock", h.friendAction("unblock"))
+		r.With(h.guardAccountWrites).Post("/friends/request", h.friendRequest)
+		r.With(h.guardAccountWrites).Post("/friends/{accountID}/accept", h.friendAction("accept"))
+		r.With(h.guardAccountWrites).Post("/friends/{accountID}/reject", h.friendAction("reject"))
+		r.With(h.guardAccountWrites).Post("/friends/{accountID}/unfriend", h.friendAction("unfriend"))
+		r.With(h.guardAccountWrites).Post("/friends/{accountID}/block", h.friendAction("block"))
+		r.With(h.guardAccountWrites).Post("/friends/{accountID}/unblock", h.friendAction("unblock"))
 		r.With(humanCheck).Get("/login", h.accountLoginPage)
 		r.With(humanCheck).Get("/forgot-password", h.accountForgotPasswordPage)
 		r.Get("/reset-password", h.accountResetPasswordPage)
@@ -230,6 +235,8 @@ func newHandler(d Deps) *Handler {
 	}
 	h := &Handler{
 		pool:                 d.Pool,
+		tenantWrites:         d.TenantWrites,
+		sessionWrites:        db.NewTxLimit(1),
 		mailer:               d.Mailer,
 		mailFrom:             d.MailFrom,
 		cfg:                  d.Config,

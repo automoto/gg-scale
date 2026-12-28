@@ -507,7 +507,7 @@ func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pe
 		return
 	}
 	notice := noticeLinked
-	err := h.pool.BootstrapQ(withLiveSession(r.Context(), session), func(tx pgx.Tx) error {
+	err := h.pool.BootstrapQ(h.withLiveSession(r.Context(), session), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		holder, qerr := q.GetControlPanelUserByConnection(r.Context(), sqlcgen.GetControlPanelUserByConnectionParams{
 			Provider: id.Provider, Subject: id.Subject,

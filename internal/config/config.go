@@ -466,9 +466,11 @@ type Config struct {
 	// DBReadMaxConns sizes the read pool. Only consulted when DBReadURL is set.
 	DBReadMaxConns int `env:"DB_READ_MAX_CONNS" envDefault:"25"`
 
-	// TenantWritesMaxParallel is how many saves and sign-ups of one
-	// tenant a server runs at the same time. More of them wait without a
-	// database connection. The server uses at most half of DB_MAX_CONNS.
+	// TenantWritesMaxParallel is how many writes that lock the row of one
+	// tenant a server runs at the same time: saves, sign-ups, new projects,
+	// accepted invites and changes of the team or the tenant. More of them wait
+	// without a database connection. The server uses at most half of
+	// DB_MAX_CONNS.
 	TenantWritesMaxParallel int `env:"TENANT_WRITES_MAX_PARALLEL" envDefault:"8"`
 
 	// StorageMaxValueBytes is the platform default cap on a single storage

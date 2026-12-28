@@ -79,7 +79,15 @@ func waitForRowLock(t *testing.T, raw *pgxpool.Pool) {
 	}, 8*time.Second, 10*time.Millisecond, "no request waits for the account row")
 }
 
-func confirmTwice(t *testing.T, atTheSameTime bool) string {
+type secondConfirm int
+
+const (
+	afterTheFirst secondConfirm = iota
+	duringOnTheSameServer
+	duringOnAnotherServer
+)
+
+func confirmTwice(t *testing.T, when secondConfirm) string {
 	t.Helper()
 	const email = "double@example.com"
 	// The last write of the confirm: its transaction holds the account row.
@@ -92,12 +100,20 @@ func confirmTwice(t *testing.T, atTheSameTime bool) string {
 	require.True(t, found)
 	form := url.Values{"_csrf": {csrf}, "current_password": {tfTestPassword}, "code": {totpNow(t, secret)}}
 	confirmURL := srv.URL + twoFactorConfirmPath
+	other := newPlayersServer(t, raw, cipher)
 
 	first := async(owner, http.MethodPost, confirmURL, form, true)
 	waitReached(t, gate)
 	var second redirectAnswer
-	if atTheSameTime {
+	switch when {
+	case duringOnTheSameServer:
+		// It waits in the server, so no database session shows the wait.
 		pending := async(owner, http.MethodPost, confirmURL, form, false)
+		time.Sleep(300 * time.Millisecond)
+		gate.open()
+		second = <-pending
+	case duringOnAnotherServer:
+		pending := async(owner, http.MethodPost, other.URL+twoFactorConfirmPath, form, false)
 		waitForRowLock(t, raw)
 		gate.open()
 		second = <-pending
@@ -106,7 +122,7 @@ func confirmTwice(t *testing.T, atTheSameTime bool) string {
 	firstAnswer := <-first
 	require.NoError(t, firstAnswer.err)
 	require.Equal(t, "200 OK ", firstAnswer.answer)
-	if !atTheSameTime {
+	if when == afterTheFirst {
 		second = <-async(owner, http.MethodPost, confirmURL, form, false)
 	}
 	require.NoError(t, second.err)
@@ -115,12 +131,19 @@ func confirmTwice(t *testing.T, atTheSameTime bool) string {
 }
 
 func TestGuard_should_not_send_a_signed_in_owner_to_the_sign_in_page_when_the_confirm_is_sent_twice(t *testing.T) {
-	assert.Equal(t, "303 See Other "+accountTwoFactorPath, confirmTwice(t, true))
+	for name, when := range map[string]secondConfirm{
+		"same server":    duringOnTheSameServer,
+		"another server": duringOnAnotherServer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, "303 See Other "+accountTwoFactorPath, confirmTwice(t, when))
+		})
+	}
 }
 
 // Control: the second confirm starts after the first one ended.
 func TestGuard_control_should_show_the_two_factor_page_when_the_confirm_is_sent_again(t *testing.T) {
-	assert.Equal(t, "303 See Other "+accountTwoFactorPath, confirmTwice(t, false))
+	assert.Equal(t, "303 See Other "+accountTwoFactorPath, confirmTwice(t, afterTheFirst))
 }
 
 // linksAroundTurnOff: another person has a session and the password, and is

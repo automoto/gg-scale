@@ -366,7 +366,7 @@ func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pe
 		return
 	}
 	// This GET writes, so it checks the session again with the write.
-	outcome, err := h.linkAccountConnection(withLiveAccountSession(r), toPgUUID(sess.AccountID), id)
+	outcome, err := h.linkAccountConnection(h.withLiveAccountSession(r), toPgUUID(sess.AccountID), id)
 	switch {
 	case webutil.IsUniqueViolation(err):
 		redirectAccountHome(w, r, flashSSORetry)

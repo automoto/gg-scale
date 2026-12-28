@@ -307,7 +307,7 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 		now := apiNow(d)
 		accessExpiresAt := now.Add(accessTokenTTL)
 		var playerID int64
-		err = d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
+		err = d.tenantTx(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			qc, err := playerQuotaContext(ctx, q)
 			if err != nil {
@@ -565,7 +565,7 @@ func authVerify(d Deps) func(context.Context, *verifyInput) (*verifyOutput, erro
 			badCode            bool
 			lockedAfterAttempt bool
 		)
-		err = d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
+		err = d.tenantTx(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			var qc sqlcgen.GetTenantQuotaContextRow
 			if !signedIn {
@@ -1083,7 +1083,7 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 		now := apiNow(d)
 
 		var playerID, sessionEpoch int64
-		err = d.tenantWrites.signIn(ctx, d.Pool, func(tx pgx.Tx, create bool) error {
+		err = d.signInTx(ctx, func(tx pgx.Tx, create bool) error {
 			q := sqlcgen.New(tx)
 			parsed, err := parseTenantCustomToken(ctx, q, in.Body.Token, now)
 			if err != nil {

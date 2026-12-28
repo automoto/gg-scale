@@ -334,7 +334,7 @@ func putStorageObject(ctx context.Context, d Deps, projectID, ownerID int64, in 
 		version   int64
 		updatedAt time.Time
 	)
-	err := d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
+	err := d.tenantTx(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if lerr := q.LockStorageObjectForWrite(ctx, sqlcgen.LockStorageObjectForWriteParams{
 			ProjectID: projectID, OwnerUserID: ownerID, Key: in.Key,
@@ -460,7 +460,7 @@ func storageDelete(d Deps) func(context.Context, *storageKeyInput) (*struct{}, e
 			return nil, err
 		}
 
-		err := d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
+		err := d.tenantTx(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			if lerr := q.LockStorageObjectForWrite(ctx, sqlcgen.LockStorageObjectForWriteParams{
 				ProjectID: projectID, OwnerUserID: ownerID, Key: in.Key,

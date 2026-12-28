@@ -114,9 +114,17 @@ func startGatedPlayers(t *testing.T, gate *writeGate) (*httptest.Server, *pgxpoo
 	t.Cleanup(gated.Close)
 	cipher, err := twofactor.NewCipher(testTwoFactorHexKey)
 	require.NoError(t, err)
+	srv := newPlayersServer(t, gated, cipher)
+	t.Cleanup(gate.open)
+	return srv, raw, cipher
+}
+
+// newPlayersServer starts one server. Two of them on one database are as two
+// API servers.
+func newPlayersServer(t *testing.T, pool *pgxpool.Pool, cipher *twofactor.Cipher) *httptest.Server {
+	t.Helper()
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
-
 	root := chi.NewRouter()
 	root.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,13 +135,12 @@ func startGatedPlayers(t *testing.T, gate *writeGate) (*httptest.Server, *pgxpoo
 		})
 	})
 	root.Mount("/v1/players", players.New(players.Deps{
-		Pool: db.NewPool(gated), Mailer: noopMailer, MailFrom: "noreply@test", Config: players.Config{Mount: true},
+		Pool: db.NewPool(pool), Mailer: noopMailer, MailFrom: "noreply@test", Config: players.Config{Mount: true},
 		TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey),
 	}))
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)
-	t.Cleanup(gate.open)
-	return srv, raw, cipher
+	return srv
 }
 
 // enrollTwoFactor stores a confirmed two-factor secret for the player

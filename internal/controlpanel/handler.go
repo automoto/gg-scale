@@ -41,8 +41,11 @@ var staticFS embed.FS
 // of seven positional params) keeps the call site readable as
 // dependencies grow.
 type Deps struct {
-	Pool  *db.Pool
-	Cache cache.Store
+	Pool *db.Pool
+	// TenantWrites limits the transactions that lock the row of one tenant.
+	// nil = no limit (unit tests).
+	TenantWrites *db.TxLimit
+	Cache        cache.Store
 	// APIKeyCache (may be nil) is the server's API key cache. A write that
 	// changes a key or its tenant drops the tenant's entries from it.
 	APIKeyCache *tenant.KeyCache
@@ -120,6 +123,8 @@ type PluginSnapshot struct {
 // Handler owns control panel HTTP routes.
 type Handler struct {
 	pool             *db.Pool
+	tenantWrites     *db.TxLimit
+	userWrites       *db.TxLimit
 	cache            cache.Store
 	keyCache         *tenant.KeyCache
 	epochCache       *playerauth.CachedEpochValidator
@@ -189,7 +194,7 @@ func New(d Deps) http.Handler {
 	r.Group(func(r chi.Router) {
 		r.Use(h.requireSession)
 		r.Use(h.requireCSRF)
-		r.Use(guardWrites)
+		r.Use(h.guardWrites)
 		r.Get("/", h.home)
 		r.Get("/help", h.helpPage)
 		// Tenant creation is platform-admin only; everyone else gets tenants
@@ -415,6 +420,8 @@ func newHandler(d Deps) *Handler {
 	}
 	h := &Handler{
 		pool:                 d.Pool,
+		tenantWrites:         d.TenantWrites,
+		userWrites:           db.NewTxLimit(1),
 		cache:                d.Cache,
 		keyCache:             d.APIKeyCache,
 		epochCache:           d.SessionEpochCache,

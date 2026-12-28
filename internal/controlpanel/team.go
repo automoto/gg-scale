@@ -260,7 +260,7 @@ func (h *Handler) revokePlatformInvite(ctx context.Context, actorID, inviteID in
 // own row — the SQL WHERE clause folds the self-check into a single
 // statement so we don't have to scan every member row to enforce it.
 func (h *Handler) removeMember(ctx context.Context, actorID int64, tenantID, membershipID int64) error {
-	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+	err := h.pool.BootstrapQ(h.tenantWrites.Context(ctx, tenantID), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		// The membership before the tenant, as in a write of the member:
 		// guardTenantWrites locks the membership, then the write can lock the

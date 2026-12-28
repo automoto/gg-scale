@@ -15,11 +15,11 @@ import (
 // guardWrites checks the session again in each transaction of a request that
 // can write. The first check runs before the body arrives, and the client
 // decides when it sends the body.
-func guardWrites(next http.Handler) http.Handler {
+func (h *Handler) guardWrites(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		session, ok := sessionFromContext(r.Context())
 		if ok && canWrite(r) {
-			r = r.WithContext(withLiveSession(r.Context(), session))
+			r = r.WithContext(h.withLiveSession(r.Context(), session))
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -27,8 +27,10 @@ func guardWrites(next http.Handler) http.Handler {
 
 // withLiveSession makes each transaction of the context need the session. A GET
 // that writes, such as the return from a sign-in provider, calls it directly.
-func withLiveSession(ctx context.Context, session controlPanelSession) context.Context {
-	return db.WithTxCheck(ctx, func(ctx context.Context, tx pgx.Tx) error {
+// The check locks the row of the user, so the transactions of one user run one
+// at a time. userWrites makes them wait for that without a connection.
+func (h *Handler) withLiveSession(ctx context.Context, session controlPanelSession) context.Context {
+	return db.WithTxCheck(h.userWrites.Context(ctx, session.User.ID), func(ctx context.Context, tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if err := q.LockControlPanelUser(ctx, session.User.ID); err != nil {
 			return err

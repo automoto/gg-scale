@@ -61,10 +61,12 @@ type Deps struct {
 	// playerInviter sends player invites for management tokens. NewRouter
 	// builds it from the other Deps.
 	playerInviter *projectadmin.PlayerInviter
-	// tenantWrites is built from TenantWritesMaxParallel.
-	tenantWrites *tenantWrites
-	// TenantWritesMaxParallel is how many saves and player sign-ins of one
-	// tenant run at the same time; 0 uses the default (8).
+	// tenantWrites limits the transactions that lock the row of one tenant. It
+	// is built from TenantWritesMaxParallel. The game API, the control panel
+	// and the player site share it.
+	tenantWrites *db.TxLimit
+	// TenantWritesMaxParallel is how many of these transactions of one tenant
+	// run at the same time; 0 uses the default (8).
 	TenantWritesMaxParallel int
 	// PartyEnqueueEnabled lets party leaders queue and rematch. When false,
 	// both return 503 party_enqueue_disabled.
@@ -311,7 +313,7 @@ func panicRecover() func(http.Handler) http.Handler {
 
 // NewRouter builds the ggscale-server HTTP handler.
 func NewRouter(d Deps) http.Handler {
-	d.tenantWrites = newTenantWrites(d.TenantWritesMaxParallel)
+	d.tenantWrites = db.NewTxLimit(cmp.Or(d.TenantWritesMaxParallel, defaultTenantWritesMaxParallel))
 	reg := d.Registry
 	if reg == nil {
 		reg = prometheus.NewRegistry()
@@ -424,6 +426,7 @@ func NewRouter(d Deps) http.Handler {
 		if d.ControlPanel.Enabled() {
 			r.Mount("/control-panel", controlpanel.New(controlpanel.Deps{
 				Pool:                 d.Pool,
+				TenantWrites:         d.tenantWrites,
 				Cache:                d.Cache,
 				ManagementTokenCache: tokenDeps.Cache,
 				OriginsChanged:       d.origins.drop,
@@ -453,6 +456,7 @@ func NewRouter(d Deps) http.Handler {
 		if d.Players.Enabled() && d.Pool != nil {
 			r.Mount("/players", players.New(players.Deps{
 				Pool:                 d.Pool,
+				TenantWrites:         d.tenantWrites,
 				Mailer:               d.Mailer,
 				MailFrom:             d.MailFrom,
 				Config:               d.Players,
