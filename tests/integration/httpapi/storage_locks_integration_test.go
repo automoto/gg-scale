@@ -303,7 +303,7 @@ func TestStorage_a_purge_and_an_open_save_delete_should_free_the_bytes_once(t *t
 	var counted, live int64
 	require.NoError(t, c.bootstrapPool.QueryRow(ctx, `
 SELECT (SELECT total_bytes FROM tenant_storage_usage WHERE tenant_id = $1),
-       (SELECT sum(octet_length(value::text)) FROM storage_objects WHERE tenant_id = $1 AND deleted_at IS NULL)`, tenantID).Scan(&counted, &live))
+       (SELECT sum(octet_length(value::text) + octet_length(key)) FROM storage_objects WHERE tenant_id = $1 AND deleted_at IS NULL)`, tenantID).Scan(&counted, &live))
 	t.Logf("counter %d, live bytes %d", counted, live)
 	assert.Equal(t, live, counted)
 }

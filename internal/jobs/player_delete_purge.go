@@ -207,8 +207,10 @@ func purgeOneBatch(ctx context.Context, tx pgx.Tx, cutoff pgtype.Timestamptz, ba
 	if err := cacheinvalidation.NotifySessionEpochs(ctx, tx, ids...); err != nil {
 		return 0, err
 	}
-	if freed > 0 {
-		if err := q.ApplyTenantStorageDelta(ctx, -freed); err != nil {
+	if freed.ValueBytes > 0 {
+		if err := q.ApplyTenantStorageDelta(ctx, sqlcgen.ApplyTenantStorageDeltaParams{
+			ValueDelta: -freed.ValueBytes, KeyDelta: -freed.KeyBytes,
+		}); err != nil {
 			return 0, err
 		}
 	}

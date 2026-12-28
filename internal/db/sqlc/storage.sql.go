@@ -12,19 +12,48 @@ import (
 )
 
 const applyTenantStorageDelta = `-- name: ApplyTenantStorageDelta :exec
-INSERT INTO tenant_storage_usage (tenant_id, total_bytes, updated_at)
-VALUES (current_setting('app.tenant_id', true)::bigint, GREATEST(0, $1::bigint), now())
+INSERT INTO tenant_storage_usage (tenant_id, total_bytes, counts_keys, updated_at)
+VALUES (current_setting('app.tenant_id', true)::bigint,
+        GREATEST(0, $1::bigint + $2::bigint), true, now())
 ON CONFLICT (tenant_id) DO UPDATE
-    SET total_bytes = GREATEST(0, tenant_storage_usage.total_bytes + $1::bigint),
+    SET total_bytes = GREATEST(0, tenant_storage_usage.total_bytes + $1::bigint
+            + CASE WHEN tenant_storage_usage.counts_keys THEN $2::bigint ELSE 0 END),
         updated_at = now()
 `
 
-// Adjust the current tenant's storage counter by delta (bytes; negative on
-// delete/shrink), clamped at zero. Called in the write tx after a successful
+type ApplyTenantStorageDeltaParams struct {
+	ValueDelta int64
+	KeyDelta   int64
+}
+
+// Adjust the current tenant's storage counter by the bytes of the values and
+// of the keys (negative on delete/shrink), clamped at zero. The key bytes apply
+// only to a counter that has them. Called in the write tx after a successful
 // object write so the counter stays in lockstep. Runs in tenant context.
-func (q *Queries) ApplyTenantStorageDelta(ctx context.Context, delta int64) error {
-	_, err := q.db.Exec(ctx, applyTenantStorageDelta, delta)
+func (q *Queries) ApplyTenantStorageDelta(ctx context.Context, arg ApplyTenantStorageDeltaParams) error {
+	_, err := q.db.Exec(ctx, applyTenantStorageDelta, arg.ValueDelta, arg.KeyDelta)
 	return err
+}
+
+const countStoredKeys = `-- name: CountStoredKeys :one
+UPDATE tenant_storage_usage u
+SET total_bytes = u.total_bytes + (
+        SELECT COALESCE(SUM(octet_length(o.key)), 0) FROM storage_objects o
+        WHERE o.tenant_id = u.tenant_id AND o.deleted_at IS NULL),
+    counts_keys = true,
+    updated_at = now()
+WHERE u.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND NOT u.counts_keys
+RETURNING u.total_bytes
+`
+
+// Adds the keys of the stored objects to a counter that has only the values,
+// one time for each tenant. Returns the new total.
+func (q *Queries) CountStoredKeys(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countStoredKeys)
+	var total_bytes int64
+	err := row.Scan(&total_bytes)
+	return total_bytes, err
 }
 
 const deleteStorageObject = `-- name: DeleteStorageObject :one
@@ -43,7 +72,7 @@ type DeleteStorageObjectParams struct {
 	Key         string
 }
 
-// Removes the row and returns the freed byte count (octet_length(value::text))
+// Removes the row and returns the freed bytes of the value (octet_length(value::text))
 // so the caller can decrement the tenant storage counter in the same tx.
 // Returns no rows when the object is already absent (delete is idempotent).
 func (q *Queries) DeleteStorageObject(ctx context.Context, arg DeleteStorageObjectParams) (int64, error) {
@@ -381,6 +410,8 @@ const storageUsageForWrite = `-- name: StorageUsageForWrite :one
 SELECT
     COALESCE((SELECT total_bytes FROM tenant_storage_usage
               WHERE tenant_id = current_setting('app.tenant_id', true)::bigint), 0)::bigint AS total_bytes,
+    COALESCE((SELECT counts_keys FROM tenant_storage_usage
+              WHERE tenant_id = current_setting('app.tenant_id', true)::bigint), true)::boolean AS counts_keys,
     COALESCE((SELECT octet_length(value::text) FROM storage_objects
               WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
                 AND project_id = $1 AND owner_user_id = $2 AND key = $3
@@ -397,14 +428,16 @@ type StorageUsageForWriteParams struct {
 
 type StorageUsageForWriteRow struct {
 	TotalBytes int64
+	CountsKeys bool
 	OldBytes   int64
 	NewBytes   int64
 }
 
 // One-shot inputs for the pre-write storage-quota check: the tenant's current
-// metered total, the existing object's size (0 if new), and the incoming
+// metered total, the existing value's size (0 if new), and the incoming
 // value's size — all measured as octet_length(value::text) so they match the
-// counter maintained by ApplyTenantStorageDelta. Runs in the write tx
+// counter maintained by ApplyTenantStorageDelta. With counts_keys false, the
+// caller runs CountStoredKeys first. Runs in the write tx
 // (app.tenant_id set), serialized per object by LockStorageObjectForWrite.
 func (q *Queries) StorageUsageForWrite(ctx context.Context, arg StorageUsageForWriteParams) (StorageUsageForWriteRow, error) {
 	row := q.db.QueryRow(ctx, storageUsageForWrite,
@@ -414,23 +447,34 @@ func (q *Queries) StorageUsageForWrite(ctx context.Context, arg StorageUsageForW
 		arg.NewValue,
 	)
 	var i StorageUsageForWriteRow
-	err := row.Scan(&i.TotalBytes, &i.OldBytes, &i.NewBytes)
+	err := row.Scan(
+		&i.TotalBytes,
+		&i.CountsKeys,
+		&i.OldBytes,
+		&i.NewBytes,
+	)
 	return i, err
 }
 
 const sumLiveStorageBytesForPlayers = `-- name: SumLiveStorageBytesForPlayers :one
-SELECT COALESCE(SUM(octet_length(value::text)), 0)::bigint
+SELECT COALESCE(SUM(octet_length(value::text)), 0)::bigint AS value_bytes,
+       COALESCE(SUM(octet_length(key)), 0)::bigint AS key_bytes
 FROM storage_objects
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND owner_user_id = ANY($1::bigint[])
   AND deleted_at IS NULL
 `
 
+type SumLiveStorageBytesForPlayersRow struct {
+	ValueBytes int64
+	KeyBytes   int64
+}
+
 // Live (not soft-deleted) storage bytes owned by these players, measured like
 // every other storage delta. The purge subtracts it before the row cascade.
-func (q *Queries) SumLiveStorageBytesForPlayers(ctx context.Context, ids []int64) (int64, error) {
+func (q *Queries) SumLiveStorageBytesForPlayers(ctx context.Context, ids []int64) (SumLiveStorageBytesForPlayersRow, error) {
 	row := q.db.QueryRow(ctx, sumLiveStorageBytesForPlayers, ids)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	var i SumLiveStorageBytesForPlayersRow
+	err := row.Scan(&i.ValueBytes, &i.KeyBytes)
+	return i, err
 }
