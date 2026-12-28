@@ -45,8 +45,11 @@ func registerPresence(api huma.API, d Deps) {
 		Method:      http.MethodPut,
 		Path:        "/v1/presence",
 		Summary:     "Update the caller's presence",
-		Tags:        []string{"Friends & Presence"},
-		Security:    playerSecurity,
+		Description: "Accepted friends see the status. When the last realtime connection of the player closes, " +
+			"the player reads as offline a short time later. Set the presence again after a reconnect. " +
+			"A player that never opens a realtime connection keeps the last status that it set.",
+		Tags:     []string{"Friends & Presence"},
+		Security: playerSecurity,
 	}, func(ctx context.Context, in *presenceUpdateInput) (*presenceUpdateOutput, error) {
 		callerID, ok := playerauth.IDFromContext(ctx)
 		if !ok {
@@ -67,22 +70,28 @@ func registerPresence(api huma.API, d Deps) {
 		// Best-effort WS fan-out to accepted friends' project_players in this
 		// project. Friends are account-scoped; a block overwrites the
 		// accepted edge, so blocked pairs are excluded here automatically.
-		if d.Hub != nil {
-			tenantID, _ := db.TenantFromContext(ctx)
-			projectID, _ := playerauth.ProjectIDFromContext(ctx)
-			payload, _ := json.Marshal(map[string]any{
-				"player_id":  callerID,
-				"status":     in.Body.Status,
-				"session_id": in.Body.SessionID,
-			})
-			msg := realtime.Message{Type: "presence", Payload: json.RawMessage(payload)}
-			_ = d.Hub.PushMany(ctx, tenantID, acceptedFriendPlayersInProject(ctx, d, callerID, projectID), msg)
-		}
+		projectID, _ := playerauth.ProjectIDFromContext(ctx)
+		pushPresence(ctx, d, callerID, projectID, in.Body.Status, in.Body.SessionID)
 
 		out := &presenceUpdateOutput{}
 		out.Body.OK = true
 		return out, nil
 	})
+}
+
+// pushPresence tells the friends of the player, best effort. ctx has the tenant.
+func pushPresence(ctx context.Context, d Deps, playerID, projectID int64, status string, sessionID *string) {
+	if d.Hub == nil {
+		return
+	}
+	tenantID, _ := db.TenantFromContext(ctx)
+	payload, _ := json.Marshal(map[string]any{
+		"player_id":  playerID,
+		"status":     status,
+		"session_id": sessionID,
+	})
+	msg := realtime.Message{Type: "presence", Payload: json.RawMessage(payload)}
+	_ = d.Hub.PushMany(ctx, tenantID, acceptedFriendPlayersInProject(ctx, d, playerID, projectID), msg)
 }
 
 // acceptedFriendPlayersInProject resolves the caller's account, lists their

@@ -58,11 +58,11 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- session_generation is the value that the sign-in read with the player, not
 -- the current one: a revoke of every session (RevokeActivePlayerSessions)
 -- that commits between that read and this insert makes the session dead.
-INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, session_generation)
+INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, session_generation, login_id)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
     sqlc.arg(project_id), sqlc.arg(player_id), sqlc.arg(refresh_hash),
-    sqlc.arg(expires_at), sqlc.arg(session_generation)::int
+    sqlc.arg(expires_at), sqlc.arg(session_generation)::int, sqlc.arg(login_id)::text
 )
 RETURNING id, created_at;
 
@@ -73,7 +73,7 @@ RETURNING id, created_at;
 -- from a logged-out one.
 -- A session from an older generation reads as unknown. NULL is a session from
 -- a release that did not store the generation.
-SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
+SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason, s.login_id,
        u.session_epoch, u.session_generation
 FROM sessions s
 JOIN project_players u ON u.id = s.player_id

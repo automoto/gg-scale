@@ -536,6 +536,9 @@ func friendsList(d Deps) func(context.Context, *friendsListInput) (*friendsListO
 							return qerr
 						}
 						for _, pr := range presRows {
+							if pr.Ended {
+								pr.Status, pr.SessionID = "offline", nil
+							}
 							presMap[pr.PlayerID] = pr
 						}
 					}

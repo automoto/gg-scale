@@ -39,6 +39,19 @@ func requireAPIKeyPermission(d Deps, obj, act string) func(http.Handler) http.Ha
 	}
 }
 
+// lifecycleCloseReason is the metric label of an error of wsConnState.check.
+func lifecycleCloseReason(err error) string {
+	switch {
+	case errors.Is(err, errRealtimeUnverifiable):
+		return observability.RealtimeCloseUnverifiable
+	case errors.Is(err, errRealtimeTokenEnded):
+		return observability.RealtimeCloseTokenEnded
+	case errors.Is(err, errRealtimeSignedOut):
+		return observability.RealtimeCloseSignedOut
+	}
+	return observability.RealtimeCloseRevoked
+}
+
 // realtimeHandler returns the /v1/ws handler, or nil when realtime is off.
 // The caller puts the authentication in front of it (headers or a ticket).
 func realtimeHandler(d Deps) http.HandlerFunc {
@@ -51,7 +64,7 @@ func realtimeHandler(d Deps) http.HandlerFunc {
 	}
 	var lifecycle *wsLifecycle
 	if d.Pool != nil {
-		lifecycle = newWSLifecycle(d.Pool, heartbeat, d.Metrics)
+		lifecycle = newWSLifecycle(d, heartbeat)
 	}
 	base := realtime.Options{
 		Hub:               d.Hub,
@@ -68,6 +81,7 @@ func realtimeHandler(d Deps) http.HandlerFunc {
 		if lifecycle != nil {
 			if st, ok := lifecycle.register(req.Context()); ok {
 				defer lifecycle.unregister(st)
+				opts.OnClose = func() { lifecycle.presence.end(st) }
 				grace := lifecycle.grace()
 				// Pure in-memory per heartbeat: the sweeper does the batched
 				// DB work; the connection just reads its verdict. A non-nil
@@ -79,10 +93,7 @@ func realtimeHandler(d Deps) http.HandlerFunc {
 					if err == nil {
 						return nil
 					}
-					reason := observability.RealtimeCloseRevoked
-					if errors.Is(err, errRealtimeUnverifiable) {
-						reason = observability.RealtimeCloseUnverifiable
-					}
+					reason := lifecycleCloseReason(err)
 					d.Metrics.RealtimeLifecycleClose(reason)
 					slog.InfoContext(req.Context(), "realtime: closing socket on lifecycle revalidation",
 						"reason", reason, "err", err, "tenant_id", st.tenantID, "player_id", st.playerID)

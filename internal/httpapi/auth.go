@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -299,7 +300,7 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 		if err != nil {
 			return nil, serverError(ctx, "anonymous: external_id rand", err)
 		}
-		refreshToken, err := webutil.RandomHex("", 32)
+		sess, err := makeSession()
 		if err != nil {
 			return nil, serverError(ctx, "anonymous: refresh rand", err)
 		}
@@ -324,7 +325,7 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 				return fmt.Errorf("insert player: %w", err)
 			}
 			playerID = user.ID
-			if err := insertSession(ctx, tx, projectID, user.ID, user.SessionGeneration, refreshToken, now); err != nil {
+			if err := insertSession(ctx, tx, projectID, user.ID, user.SessionGeneration, sess, now); err != nil {
 				return err
 			}
 			if err := auditlog.Write(ctx, tx, user.ID, "auth.anonymous", "", map[string]any{"external_id": externalID}); err != nil {
@@ -343,6 +344,7 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 
 		accessToken, err := d.Signer.Sign(auth.Claims{
 			PlayerID: playerID, TenantID: tenantID, ProjectID: projectID,
+			LoginID:   sess.loginID,
 			ExpiresAt: accessExpiresAt,
 		})
 		if err != nil {
@@ -350,7 +352,7 @@ func authAnonymous(d Deps) func(context.Context, *struct{}) (*anonymousOutput, e
 		}
 
 		return &anonymousOutput{Body: anonymousResponse{
-			AccessToken: accessToken, RefreshToken: refreshToken,
+			AccessToken: accessToken, RefreshToken: sess.refreshToken,
 			PlayerID: playerID, ExternalID: externalID,
 			ExpiresAt: accessExpiresAt.UTC().Format(time.RFC3339),
 		}}, nil
@@ -840,7 +842,7 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 			return nil, err
 		}
 
-		refreshToken, err := webutil.RandomHex("", 32)
+		sess, err := makeSession()
 		if err != nil {
 			return nil, serverError(ctx, "login: refresh rand", err)
 		}
@@ -867,7 +869,7 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 			}
 			playerID = row.ID
 			sessionEpoch = int64(row.SessionEpoch)
-			if err := insertSession(ctx, tx, projectID, row.ID, row.SessionGeneration, refreshToken, now); err != nil {
+			if err := insertSession(ctx, tx, projectID, row.ID, row.SessionGeneration, sess, now); err != nil {
 				return err
 			}
 			return auditlog.Write(ctx, tx, row.ID, "auth.login", strconv.FormatInt(row.ID, 10), nil)
@@ -894,7 +896,7 @@ func authLogin(d Deps) func(context.Context, *loginInput) (*sessionOutput, error
 			PlayerID: playerID, TenantID: tenantID, ProjectID: projectID,
 			SessionEpoch: sessionEpoch,
 			ExpiresAt:    now.Add(accessTokenTTL),
-		}, refreshToken)
+		}, sess)
 	}
 }
 
@@ -906,7 +908,7 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 			return nil, err
 		}
 		oldHash := sha256.Sum256([]byte(in.Body.RefreshToken))
-		newRefresh, err := webutil.RandomHex("", 32)
+		sess, err := makeSession()
 		if err != nil {
 			return nil, serverError(ctx, "refresh: rand", err)
 		}
@@ -948,6 +950,9 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 			}
 			playerID = row.PlayerID
 			sessionEpoch = int64(row.SessionEpoch)
+			if row.LoginID != nil {
+				sess.loginID = *row.LoginID
+			}
 			revokedRows, err := q.RevokeSession(ctx, row.ID)
 			if err != nil {
 				return err
@@ -955,7 +960,7 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 			if revokedRows == 0 {
 				return errSessionRevoked
 			}
-			if err := insertSession(ctx, tx, row.ProjectID, row.PlayerID, row.SessionGeneration, newRefresh, now); err != nil {
+			if err := insertSession(ctx, tx, row.ProjectID, row.PlayerID, row.SessionGeneration, sess, now); err != nil {
 				return err
 			}
 			return auditlog.Write(ctx, tx, row.PlayerID, "auth.refresh", "", nil)
@@ -978,7 +983,7 @@ func authRefresh(d Deps) func(context.Context, *refreshInput) (*sessionOutput, e
 			PlayerID: playerID, TenantID: tenantID, ProjectID: projectID,
 			SessionEpoch: sessionEpoch,
 			ExpiresAt:    now.Add(accessTokenTTL),
-		}, newRefresh)
+		}, sess)
 	}
 }
 
@@ -1076,7 +1081,7 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 		if err != nil {
 			return nil, err
 		}
-		refreshTok, err := webutil.RandomHex("", 32)
+		sess, err := makeSession()
 		if err != nil {
 			return nil, serverError(ctx, "custom-token: rand", err)
 		}
@@ -1089,7 +1094,7 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 			if err != nil {
 				return err
 			}
-			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, create, projectID, parsed.External, "auth.custom_token", identityCustom, refreshTok, now)
+			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, create, projectID, parsed.External, "auth.custom_token", identityCustom, sess, now)
 			return err
 		})
 		switch {
@@ -1116,7 +1121,7 @@ func authCustomToken(d Deps) func(context.Context, *customTokenInput) (*sessionO
 			PlayerID: playerID, TenantID: tenantID, ProjectID: projectID,
 			SessionEpoch: sessionEpoch,
 			ExpiresAt:    now.Add(accessTokenTTL),
-		}, refreshTok)
+		}, sess)
 	}
 }
 
@@ -1144,7 +1149,7 @@ func parseTenantCustomToken(ctx context.Context, q *sqlcgen.Queries, token strin
 // quota), enforce bans, read the session epoch, audit, persist the refresh
 // session, and reserve a quota slot when the player is fresh. Without create, a
 // player that does not exist gives errPlayerIsNew.
-func signInExternalPlayer(ctx context.Context, tx pgx.Tx, create bool, projectID int64, externalID, auditAction, kind, refreshTok string, now time.Time) (playerID, sessionEpoch int64, err error) {
+func signInExternalPlayer(ctx context.Context, tx pgx.Tx, create bool, projectID int64, externalID, auditAction, kind string, sess newSession, now time.Time) (playerID, sessionEpoch int64, err error) {
 	q := sqlcgen.New(tx)
 	qc, err := playerQuotaContext(ctx, q)
 	if err != nil {
@@ -1212,7 +1217,7 @@ func signInExternalPlayer(ctx context.Context, tx pgx.Tx, create bool, projectID
 	if err := auditlog.Write(ctx, tx, playerID, auditAction, strconv.FormatInt(playerID, 10), nil); err != nil {
 		return 0, 0, err
 	}
-	if err := insertSession(ctx, tx, projectID, playerID, generation, refreshTok, now); err != nil {
+	if err := insertSession(ctx, tx, projectID, playerID, generation, sess, now); err != nil {
 		return 0, 0, err
 	}
 	if created {
@@ -1419,30 +1424,44 @@ func isPlayerQuotaError(err error) bool {
 // refreshToken into the shared session response. op labels the 500 log line
 // on a signing failure. Reading PlayerID and ExpiresAt back off claims keeps
 // the response body and the signed token from ever disagreeing.
-func mintSession(ctx context.Context, d Deps, op string, claims auth.Claims, refreshToken string) (*sessionOutput, error) {
+func mintSession(ctx context.Context, d Deps, op string, claims auth.Claims, sess newSession) (*sessionOutput, error) {
+	claims.LoginID = sess.loginID
 	accessToken, err := d.Signer.Sign(claims)
 	if err != nil {
 		return nil, serverError(ctx, op+": sign", err)
 	}
 	return &sessionOutput{Body: sessionResponse{
 		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
+		RefreshToken: sess.refreshToken,
 		PlayerID:     claims.PlayerID,
 		ExpiresAt:    claims.ExpiresAt.UTC().Format(time.RFC3339),
 	}}, nil
 }
 
+// newSession is what a sign-in or a refresh makes for its session row.
+type newSession struct {
+	refreshToken string
+	// loginID is the same for all session rows of one sign-in.
+	loginID string
+}
+
+func makeSession() (newSession, error) {
+	refreshToken, err := webutil.RandomHex("", 32)
+	return newSession{refreshToken: refreshToken, loginID: rand.Text()}, err
+}
+
 // insertSession stores the generation that the caller read with the player:
 // see CreateSession.
-func insertSession(ctx context.Context, tx pgx.Tx, projectID, playerID int64, generation int32, refreshToken string, now time.Time) error {
+func insertSession(ctx context.Context, tx pgx.Tx, projectID, playerID int64, generation int32, sess newSession, now time.Time) error {
 	q := sqlcgen.New(tx)
-	sum := sha256.Sum256([]byte(refreshToken))
+	sum := sha256.Sum256([]byte(sess.refreshToken))
 	_, err := q.CreateSession(ctx, sqlcgen.CreateSessionParams{
 		ProjectID:         projectID,
 		PlayerID:          playerID,
 		RefreshHash:       sum[:],
 		ExpiresAt:         pgtype.Timestamptz{Time: now.Add(refreshTokenTTL), Valid: true},
 		SessionGeneration: generation,
+		LoginID:           sess.loginID,
 	})
 	if err != nil {
 		return fmt.Errorf("insert session: %w", err)

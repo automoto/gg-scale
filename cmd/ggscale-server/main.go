@@ -620,6 +620,7 @@ func run() error {
 		Hub:                      hub,
 		RealtimeMaxPerTenant:     cfg.RealtimeMaxPerTenant,
 		RealtimeMaxPerPlayer:     cfg.RealtimeMaxPerPlayer,
+		PresenceOfflineAfter:     cfg.PresenceOfflineAfter,
 		TenantConnectionCap:      tenantCap,
 		Matchmaker:               mmQueue,
 		MatchmakerTicketTTL:      cfg.MatchmakerTicketTTL,

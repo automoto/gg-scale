@@ -50,8 +50,12 @@ type Options struct {
 	// every heartbeat tick using the connection's request context (session
 	// epoch, tenant disabled). A non-nil error closes the connection, so a
 	// ban / unlink / tenant disable reaches sockets that outlive the
-	// handshake instead of only the next connect.
+	// handshake instead of only the next connect. When the error wraps a
+	// websocket.CloseError, the client gets its code and reason.
 	Revalidate func(ctx context.Context) error
+
+	// OnClose, when non-nil, runs after a socket that was open has closed.
+	OnClose func()
 
 	// AllowOrigin, when non-nil, accepts a browser Origin from another host
 	// (the same check as CORS). Without it, or when it refuses, the WebSocket
@@ -178,6 +182,10 @@ func ServeWS(opts Options) http.HandlerFunc {
 		conn.SetReadLimit(maxReadSize)
 		defer conn.CloseNow() //nolint:errcheck // best-effort cleanup
 
+		if opts.OnClose != nil {
+			defer opts.OnClose()
+		}
+
 		writer := &wsWriter{ws: conn}
 		unregister := opts.Hub.Register(tenantID, playerID, writer)
 		defer unregister()
@@ -202,6 +210,7 @@ func appendRefresh(current func(context.Context), next func(context.Context)) fu
 type realtimeConnection interface {
 	Read(context.Context) (websocket.MessageType, []byte, error)
 	Ping(context.Context) error
+	Close(websocket.StatusCode, string) error
 	CloseNow() error
 }
 
@@ -252,6 +261,12 @@ func runConnectionWithClock(ctx context.Context, conn realtimeConnection, heartb
 	go func() {
 		err := runHeartbeatWithClock(ctx, conn, heartbeat, refreshSlots, revalidate, clock)
 		if err != nil && !errors.Is(err, context.Canceled) {
+			// Before the cancel, which ends the read and drops the socket.
+			if frame, ok := errors.AsType[websocket.CloseError](err); ok {
+				if closeErr := conn.Close(frame.Code, frame.Reason); closeErr != nil {
+					logger.Debug("realtime: ws close frame", "err", closeErr)
+				}
+			}
 			cancel()
 			if closeErr := conn.CloseNow(); closeErr != nil {
 				logger.Debug("realtime: ws close after heartbeat failure", "err", closeErr)

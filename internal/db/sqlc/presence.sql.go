@@ -9,8 +9,30 @@ import (
 	"context"
 )
 
+const endPresence = `-- name: EndPresence :exec
+UPDATE presence
+SET online_until = now() + make_interval(secs => $1::float8)
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND player_id = $2
+  AND (connection_id IS NULL OR connection_id = $3::text)
+`
+
+type EndPresenceParams struct {
+	OfflineAfterSeconds float64
+	PlayerID            int64
+	ConnectionID        string
+}
+
+// The connection closed. A newer connection of the player keeps the row online:
+// it has its own id in the row, or writes it at the next check.
+func (q *Queries) EndPresence(ctx context.Context, arg EndPresenceParams) error {
+	_, err := q.db.Exec(ctx, endPresence, arg.OfflineAfterSeconds, arg.PlayerID, arg.ConnectionID)
+	return err
+}
+
 const listPresenceForUsers = `-- name: ListPresenceForUsers :many
-SELECT player_id, status, session_id
+SELECT player_id, status, session_id,
+       COALESCE(online_until <= now(), false)::boolean AS ended
 FROM presence
 WHERE tenant_id   = current_setting('app.tenant_id', true)::bigint
   AND player_id = ANY($1::bigint[])
@@ -20,8 +42,11 @@ type ListPresenceForUsersRow struct {
 	PlayerID  int64
 	Status    string
 	SessionID *string
+	Ended     bool
 }
 
+// ended: the last live connection of the player closed, so it is offline and
+// status and session_id are old.
 func (q *Queries) ListPresenceForUsers(ctx context.Context, playerIds []int64) ([]ListPresenceForUsersRow, error) {
 	rows, err := q.db.Query(ctx, listPresenceForUsers, playerIds)
 	if err != nil {
@@ -31,7 +56,12 @@ func (q *Queries) ListPresenceForUsers(ctx context.Context, playerIds []int64) (
 	var items []ListPresenceForUsersRow
 	for rows.Next() {
 		var i ListPresenceForUsersRow
-		if err := rows.Scan(&i.PlayerID, &i.Status, &i.SessionID); err != nil {
+		if err := rows.Scan(
+			&i.PlayerID,
+			&i.Status,
+			&i.SessionID,
+			&i.Ended,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -40,6 +70,29 @@ func (q *Queries) ListPresenceForUsers(ctx context.Context, playerIds []int64) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const presenceWentOffline = `-- name: PresenceWentOffline :one
+SELECT EXISTS (
+    SELECT 1 FROM presence
+    WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND player_id = $1
+      AND (connection_id IS NULL OR connection_id = $2::text)
+      AND online_until <= now()
+      AND status <> 'offline'
+)
+`
+
+type PresenceWentOfflineParams struct {
+	PlayerID     int64
+	ConnectionID string
+}
+
+func (q *Queries) PresenceWentOffline(ctx context.Context, arg PresenceWentOfflineParams) (bool, error) {
+	row := q.db.QueryRow(ctx, presenceWentOffline, arg.PlayerID, arg.ConnectionID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const upsertPresence = `-- name: UpsertPresence :exec
@@ -55,6 +108,8 @@ ON CONFLICT (tenant_id, player_id)
 DO UPDATE SET
     status     = EXCLUDED.status,
     session_id = EXCLUDED.session_id,
+    connection_id = CASE WHEN presence.online_until <= now() THEN NULL ELSE presence.connection_id END,
+    online_until = CASE WHEN presence.online_until <= now() THEN NULL ELSE presence.online_until END,
     updated_at = now()
 `
 
@@ -64,6 +119,8 @@ type UpsertPresenceParams struct {
 	SessionID *string
 }
 
+// A row whose time has ended starts again as a row with no live connection. The
+// next check of the live connections adds the connection.
 func (q *Queries) UpsertPresence(ctx context.Context, arg UpsertPresenceParams) error {
 	_, err := q.db.Exec(ctx, upsertPresence, arg.PlayerID, arg.Status, arg.SessionID)
 	return err

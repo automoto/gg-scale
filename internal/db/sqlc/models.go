@@ -726,11 +726,13 @@ type PlayerInvitation struct {
 }
 
 type Presence struct {
-	TenantID  int64
-	PlayerID  int64
-	Status    string
-	SessionID *string
-	UpdatedAt pgtype.Timestamptz
+	TenantID     int64
+	PlayerID     int64
+	Status       string
+	SessionID    *string
+	UpdatedAt    pgtype.Timestamptz
+	ConnectionID *string
+	OnlineUntil  pgtype.Timestamptz
 }
 
 type Project struct {
@@ -814,14 +816,16 @@ type RealtimeConnectionGrant struct {
 }
 
 type RealtimeTicket struct {
-	ID           int64
-	TenantID     int64
-	TicketHash   []byte
-	ApiKeyHash   []byte
-	PlayerID     int64
-	ProjectID    int64
-	SessionEpoch int64
-	ExpiresAt    pgtype.Timestamptz
+	ID               int64
+	TenantID         int64
+	TicketHash       []byte
+	ApiKeyHash       []byte
+	PlayerID         int64
+	ProjectID        int64
+	SessionEpoch     int64
+	ExpiresAt        pgtype.Timestamptz
+	LoginID          *string
+	SessionExpiresAt pgtype.Timestamptz
 }
 
 type RelayNode struct {
@@ -928,6 +932,7 @@ type Session struct {
 	ProjectID         int64
 	RevokedReason     *string
 	SessionGeneration *int32
+	LoginID           *string
 }
 
 type SettingsRevision struct {

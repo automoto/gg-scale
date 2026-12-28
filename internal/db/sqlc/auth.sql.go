@@ -187,11 +187,11 @@ func (q *Queries) CreateAnonymousPlayer(ctx context.Context, arg CreateAnonymous
 }
 
 const createSession = `-- name: CreateSession :one
-INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, session_generation)
+INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, session_generation, login_id)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
     $1, $2, $3,
-    $4, $5::int
+    $4, $5::int, $6::text
 )
 RETURNING id, created_at
 `
@@ -202,6 +202,7 @@ type CreateSessionParams struct {
 	RefreshHash       []byte
 	ExpiresAt         pgtype.Timestamptz
 	SessionGeneration int32
+	LoginID           string
 }
 
 type CreateSessionRow struct {
@@ -219,6 +220,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (C
 		arg.RefreshHash,
 		arg.ExpiresAt,
 		arg.SessionGeneration,
+		arg.LoginID,
 	)
 	var i CreateSessionRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
@@ -498,7 +500,7 @@ func (q *Queries) GetPlayerPendingDeleteByEmail(ctx context.Context, arg GetPlay
 }
 
 const getSessionByRefreshHash = `-- name: GetSessionByRefreshHash :one
-SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
+SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason, s.login_id,
        u.session_epoch, u.session_generation
 FROM sessions s
 JOIN project_players u ON u.id = s.player_id
@@ -523,6 +525,7 @@ type GetSessionByRefreshHashRow struct {
 	ExpiresAt         pgtype.Timestamptz
 	RevokedAt         pgtype.Timestamptz
 	RevokedReason     *string
+	LoginID           *string
 	SessionEpoch      int32
 	SessionGeneration int32
 }
@@ -543,6 +546,7 @@ func (q *Queries) GetSessionByRefreshHash(ctx context.Context, arg GetSessionByR
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.RevokedReason,
+		&i.LoginID,
 		&i.SessionEpoch,
 		&i.SessionGeneration,
 	)

@@ -60,6 +60,18 @@ func dialWithTicket(t *testing.T, srvURL, ticket string) int {
 	return resp.StatusCode
 }
 
+// dialWithNewTicket opens a socket with a ticket of the session.
+func dialWithNewTicket(t *testing.T, srvURL, apiKey, sessionToken string) *websocket.Conn {
+	t.Helper()
+	url := "ws" + strings.TrimPrefix(srvURL, "http") + "/v1/ws?ticket=" + realtimeTicket(t, srvURL, apiKey, sessionToken)
+	conn, resp, err := websocket.Dial(t.Context(), url, nil)
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	require.NoError(t, err)
+	return conn
+}
+
 func TestRealtimeTicket_opens_a_socket_without_headers(t *testing.T) {
 	c := startCluster(t)
 	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "key-ticket-ok")

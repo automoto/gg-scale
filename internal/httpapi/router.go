@@ -169,6 +169,9 @@ type Deps struct {
 	Hub                  *realtime.Hub
 	RealtimeMaxPerTenant int64
 	RealtimeMaxPerPlayer int64
+	// PresenceOfflineAfter is how long after its last live connection closed a
+	// player reads as offline. 0 means 90 seconds.
+	PresenceOfflineAfter time.Duration
 	// RealtimeHeartbeat overrides the WS heartbeat/revalidation interval.
 	// Zero uses the production default (30s); tests shorten it.
 	RealtimeHeartbeat time.Duration
