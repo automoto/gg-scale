@@ -155,10 +155,10 @@ func registerPartyOperation[I, O any](api huma.API, d Deps, id, method, path, su
 
 // refuseBannedPartyCaller reports whether an operation needs the ban check. The
 // message that ends the sessions of a banned player can be late, so the writes
-// check the ban, as the route for one ticket does. A banned player can still
+// check the ban, as the route for one ticket does. A banned player can only
 // leave. The heartbeat is too frequent for one more query and gives nothing new.
 func refuseBannedPartyCaller(id, method string) bool {
-	return method != http.MethodGet && method != http.MethodDelete && id != "heartbeatParty"
+	return method != http.MethodGet && id != "leaveParty" && id != "heartbeatParty"
 }
 
 // partyStore sends party events through the hub, which relays them to

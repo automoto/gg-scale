@@ -56,14 +56,20 @@ func TestPartyWrites_should_refuse_a_player_whose_ban_this_server_did_not_hear_o
 	version := map[string]any{"expected_version": p.Version}
 
 	got := map[string]int{
-		"create": partyCall(t, srv.URL, token, http.MethodPost, "/v1/parties", map[string]any{"settings": settings}, nil),
-		"join":   partyCall(t, srv.URL, token, http.MethodPost, "/v1/parties/join", map[string]any{"code": "0123456789abcdef"}, nil),
-		"ready":  partyCall(t, srv.URL, token, http.MethodPut, path+"/members/me/ready", map[string]any{"expected_version": p.Version, "ready": true, "properties": map[string]any{}}, nil),
-		"queue":  partyCall(t, srv.URL, token, http.MethodPost, path+"/queue", version, nil),
-		"leave":  partyCall(t, srv.URL, token, http.MethodDelete, path+"/members/me", version, nil),
+		"create":           partyCall(t, srv.URL, token, http.MethodPost, "/v1/parties", map[string]any{"settings": settings}, nil),
+		"join":             partyCall(t, srv.URL, token, http.MethodPost, "/v1/parties/join", map[string]any{"code": "0123456789abcdef"}, nil),
+		"ready":            partyCall(t, srv.URL, token, http.MethodPut, path+"/members/me/ready", map[string]any{"expected_version": p.Version, "ready": true, "properties": map[string]any{}}, nil),
+		"queue":            partyCall(t, srv.URL, token, http.MethodPost, path+"/queue", version, nil),
+		"cancel the queue": partyCall(t, srv.URL, token, http.MethodDelete, path+"/queue", version, nil),
+		"kick":             partyCall(t, srv.URL, token, http.MethodDelete, path+"/members/1", version, nil),
+		"decline":          partyCall(t, srv.URL, token, http.MethodDelete, "/v1/party-invites/1", version, nil),
+		"revoke a code":    partyCall(t, srv.URL, token, http.MethodDelete, path+"/invite-codes/1", version, nil),
+		"disband":          partyCall(t, srv.URL, token, http.MethodDelete, path, version, nil),
+		"leave":            partyCall(t, srv.URL, token, http.MethodDelete, path+"/members/me", version, nil),
 	}
 
-	assert.Equal(t, map[string]int{"create": 403, "join": 403, "ready": 403, "queue": 403, "leave": 200}, got)
+	assert.Equal(t, map[string]int{"create": 403, "join": 403, "ready": 403, "queue": 403, "cancel the queue": 403,
+		"kick": 403, "decline": 403, "revoke a code": 403, "disband": 403, "leave": 200}, got)
 }
 
 // partyCall sends one party request and returns its status. A nil out ignores
