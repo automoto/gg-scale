@@ -29,9 +29,6 @@ const (
 	// passwordResetSendTimeout bounds the detached lookup+mint+send fallback
 	// when no job queue is available.
 	passwordResetSendTimeout = 30 * time.Second
-	// maxControlPanelPassBytes is bcrypt's input limit; longer passwords make
-	// GenerateFromPassword fail, so reject them as a validation error.
-	maxControlPanelPassBytes = 72
 )
 
 var errResetTokenInvalid = errors.New("control panel: reset token invalid")
@@ -104,10 +101,10 @@ func (h *Handler) resetPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	password := r.Form.Get("password")
 	// Validate and hash BEFORE consuming: a rejected password (or a bcrypt
 	// failure) must not burn the single-use link.
-	if len(password) < minControlPanelPassLen || len(password) > maxControlPanelPassBytes {
+	if !validControlPanelPassword(password) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, ResetPasswordPage(ResetPasswordView{
 			Token:       token,
-			FieldErrors: map[string]string{"password": "Password must be between 12 and 72 characters"},
+			FieldErrors: map[string]string{"password": msgControlPanelPassword},
 		}))
 		return
 	}

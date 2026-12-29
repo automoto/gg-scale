@@ -40,8 +40,9 @@ func (MatchmakerGCArgs) Kind() string { return MatchmakerGCKind }
 // tickets past retention.
 type MatchmakerGCWorker struct {
 	river.WorkerDefaults[MatchmakerGCArgs]
-	pool     *db.Pool
-	releaser MatchmakerAllocationReleaser
+	pool                *db.Pool
+	releaser            MatchmakerAllocationReleaser
+	allocationRetention time.Duration
 }
 
 // MatchmakerAllocationReleaser is the fleet manager surface used by GC.
@@ -51,13 +52,15 @@ type MatchmakerAllocationReleaser interface {
 
 // NewMatchmakerGCWorker returns a worker bound to the app pool and fleet
 // allocation releaser. A nil releaser preserves candidates for a later retry.
-func NewMatchmakerGCWorker(pool *db.Pool, releaser MatchmakerAllocationReleaser) *MatchmakerGCWorker {
-	return &MatchmakerGCWorker{pool: pool, releaser: releaser}
+// Ended game server rows are deleted after allocationRetention; 0 keeps them.
+func NewMatchmakerGCWorker(pool *db.Pool, releaser MatchmakerAllocationReleaser, allocationRetention time.Duration) *MatchmakerGCWorker {
+	return &MatchmakerGCWorker{pool: pool, releaser: releaser, allocationRetention: allocationRetention}
 }
 
 // Work implements river.Worker by sweeping matchmaker retention.
 func (w *MatchmakerGCWorker) Work(ctx context.Context, _ *river.Job[MatchmakerGCArgs]) error {
-	return SweepMatchmakerRecords(ctx, w.pool, w.releaser)
+	oldErr := deleteOldAllocations(ctx, w.pool, w.allocationRetention)
+	return errors.Join(oldErr, SweepMatchmakerRecords(ctx, w.pool, w.releaser))
 }
 
 // SweepMatchmakerRecords drops expired match rows and terminal tickets, then
@@ -106,36 +109,43 @@ func releaseUnclaimedMatches(ctx context.Context, pool *db.Pool, releaser Matchm
 		return fmt.Errorf("matchmaker GC: no allocation releaser for %d expired match(es)", len(candidates))
 	}
 	var errs []error
-	released := 0
+	var released int64
 	for _, c := range candidates {
-		if err := releaseUnclaimedMatch(db.WithTenant(ctx, c.TenantID), pool, releaser, c); err != nil {
+		deleted, err := releaseUnclaimedMatch(db.WithTenant(ctx, c.TenantID), pool, releaser, c)
+		if err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		released++
+		released += deleted
+	}
+	if released == 0 && len(errs) == 0 {
+		return nil // Only matches whose row stays for its first hour.
 	}
 	slog.InfoContext(ctx, "matchmaker GC: unclaimed servers", "allocations_released", released, "allocations_kept", len(errs))
 	return errors.Join(errs...)
 }
 
-func releaseUnclaimedMatch(ctx context.Context, pool *db.Pool, releaser MatchmakerAllocationReleaser, c sqlcgen.ListExpiredUnclaimedMatchmakerAllocationsRow) error {
+// releaseUnclaimedMatch returns the number of deleted match rows. The release of
+// a server that is already stopped does nothing.
+func releaseUnclaimedMatch(ctx context.Context, pool *db.Pool, releaser MatchmakerAllocationReleaser, c sqlcgen.ListExpiredUnclaimedMatchmakerAllocationsRow) (int64, error) {
 	if err := pool.Q(ctx, func(tx pgx.Tx) error {
 		return sqlcgen.New(tx).MarkMatchmakerReleaseAttempt(ctx, c.ID)
 	}); err != nil {
-		return fmt.Errorf("mark release of match %s: %w", c.ID, err)
+		return 0, fmt.Errorf("mark release of match %s: %w", c.ID, err)
 	}
 	releaseCtx, cancel := context.WithTimeout(ctx, releaseTimeout)
 	defer cancel()
 	if err := releaser.Deallocate(releaseCtx, fleet.AllocationID(c.AllocationID)); err != nil {
-		return fmt.Errorf("deallocate match %s allocation %d: %w", c.ID, c.AllocationID, err)
+		return 0, fmt.Errorf("deallocate match %s allocation %d: %w", c.ID, c.AllocationID, err)
 	}
+	var deleted int64
 	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, err := sqlcgen.New(tx).DeleteExpiredUnclaimedMatchmakerMatch(ctx, c.ID)
+		var err error
+		deleted, err = sqlcgen.New(tx).DeleteExpiredUnclaimedMatchmakerMatch(ctx, c.ID)
 		return err
 	}); err != nil {
-		return fmt.Errorf("delete match %s after deallocation: %w", c.ID, err)
+		return 0, fmt.Errorf("delete match %s after deallocation: %w", c.ID, err)
 	}
-	return nil
+	return deleted, nil
 }
 
 func deleteExpiredMatchmakerRows(ctx context.Context, pool *db.Pool) error {

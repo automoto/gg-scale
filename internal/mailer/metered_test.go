@@ -1,8 +1,10 @@
 package mailer
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,4 +40,17 @@ func TestMetered_records_error_and_propagates(t *testing.T) {
 func TestMetered_nil_recorder_returns_inner(t *testing.T) {
 	inner := stubMailer{}
 	assert.Equal(t, Mailer(inner), Metered(inner, nil), "nil recorder is a pass-through")
+}
+
+func TestMetered_logs_a_failed_send_without_the_address(t *testing.T) {
+	var out bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	m := Metered(stubMailer{err: errors.New("server replied 550")}, &recorder{})
+
+	_ = m.Send(t.Context(), Message{To: []string{"player@example.com"}, Subject: "Reset your password"})
+
+	assert.Contains(t, out.String(), `subject="Reset your password" err="server replied 550"`)
+	assert.NotContains(t, out.String(), "player@example.com")
 }

@@ -25,6 +25,10 @@ service FleetBackend {
   rpc Ping(PingRequest) returns (PingResponse);
   // Optional recovery for allocations interrupted before their reference was saved.
   rpc CleanupResolution(CleanupResolutionRequest) returns (CleanupResolutionResponse);
+  // Optional: all servers of the backend that carry the label
+  // "ggscale.dev/resolution-id". The host uses the list to find a server that no
+  // allocation names. Leave it out when the plugin cannot see all of them.
+  rpc ListServers(ListServersRequest) returns (ListServersResponse);
 }
 
 // AllocationStatus mirrors fleet.Status. The zero value is UNSPECIFIED so a
@@ -119,5 +123,20 @@ message PingResponse {}
 message CleanupResolutionRequest {
  string resolution_id = 1;
  map<string,string> config = 2;
+ // The project of the allocation.
+ int64 project_id = 3;
 }
 message CleanupResolutionResponse {}
+
+message ListServersRequest {}
+message ListServersResponse {
+  repeated RunningServer servers = 1;
+}
+
+// RunningServer mirrors fleet.RunningServer. label is the value of the label
+// "ggscale.dev/resolution-id".
+message RunningServer {
+  string backend_ref = 1;
+  string label = 2;
+  AllocationStatus status = 3;
+}

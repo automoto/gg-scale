@@ -5,13 +5,17 @@ package httpapi
 // per-process sweeper sends the queries of
 // many tenants to the database in one round trip, so the time of a pass does
 // not grow with each tenant. Definitive answers (revoked
-// API key, revoked epoch, disabled/missing tenant, deleted player) mark the connection stale
-// and the next heartbeat closes it. Infrastructure errors do NOT fail open
+// API key, revoked epoch, disabled/missing tenant, deleted player, a sign-out)
+// mark the connection stale and the next heartbeat closes it. A connection also
+// ends with the access token that opened it: the client refreshes the token and
+// connects again. Infrastructure errors do NOT fail open
 // indefinitely: they stop advancing the connection's last-verified stamp, and
 // after a bounded grace the connection closes as unverifiable.
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"maps"
@@ -20,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/db"
@@ -31,6 +36,10 @@ import (
 var (
 	errRealtimeSessionRevoked = errors.New("realtime: session revoked")
 	errRealtimeUnverifiable   = errors.New("realtime: lifecycle unverifiable past grace")
+	// The SDKs connect again after "going away", with a new token, and stop
+	// after "policy violation".
+	errRealtimeTokenEnded = websocket.CloseError{Code: websocket.StatusGoingAway, Reason: "session token ended: refresh it and connect again"}
+	errRealtimeSignedOut  = websocket.CloseError{Code: websocket.StatusPolicyViolation, Reason: "signed out"}
 )
 
 // wsGraceIntervals bounds how many sweep intervals a connection may go
@@ -44,38 +53,60 @@ const sweepTenantsPerBatch = 100
 // the connection's heartbeat reads; both sides stay lock-free via the
 // owning wsLifecycle mutex (sweeper) and value copies (check).
 type wsConnState struct {
+	// id names this connection in the presence row of the player.
+	id         string
+	projectID  int64
 	tenantID   int64
 	apiKeyID   int64
 	playerID   int64
 	claimEpoch int64
+	// loginID is empty for a token from a release that did not set it.
+	loginID  string
+	tokenEnd time.Time
 
 	mu           sync.Mutex
-	stale        bool
+	staleErr     error
 	lastVerified time.Time
+	closed       bool
 }
 
-func (s *wsConnState) markStale() {
+func (s *wsConnState) markClosed() {
 	s.mu.Lock()
-	s.stale = true
+	s.closed = true
+	s.mu.Unlock()
+}
+
+func (s *wsConnState) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func (s *wsConnState) markStale(cause error) {
+	s.mu.Lock()
+	s.staleErr = cause
 	s.mu.Unlock()
 }
 
 func (s *wsConnState) markVerified(now time.Time) {
 	s.mu.Lock()
-	if !s.stale {
+	if s.staleErr == nil {
 		s.lastVerified = now
 	}
 	s.mu.Unlock()
 }
 
 // check is the per-heartbeat revalidation hook: no I/O, just the sweeper's
-// latest verdict plus the bounded-grace clock.
+// latest verdict plus the end of the token and the bounded-grace clock.
 func (s *wsConnState) check(grace time.Duration) error {
 	s.mu.Lock()
-	stale, lastVerified := s.stale, s.lastVerified
+	staleErr, lastVerified := s.staleErr, s.lastVerified
 	s.mu.Unlock()
-	if stale {
-		return errRealtimeSessionRevoked
+	if staleErr != nil {
+		return staleErr
+	}
+	if !time.Now().Before(s.tokenEnd) {
+		return errRealtimeTokenEnded
 	}
 	if time.Since(lastVerified) > grace {
 		return errRealtimeUnverifiable
@@ -89,17 +120,19 @@ type wsLifecycle struct {
 	pool     *db.Pool
 	interval time.Duration
 	metrics  *observability.Metrics
+	presence *presenceLiveness
 
 	mu      sync.Mutex
 	conns   map[*wsConnState]struct{}
 	running bool
 }
 
-func newWSLifecycle(pool *db.Pool, interval time.Duration, metrics *observability.Metrics) *wsLifecycle {
+func newWSLifecycle(d Deps, interval time.Duration) *wsLifecycle {
 	return &wsLifecycle{
-		pool:     pool,
+		pool:     d.Pool,
 		interval: interval,
-		metrics:  metrics,
+		metrics:  d.Metrics,
+		presence: newPresenceLiveness(d, interval),
 		conns:    map[*wsConnState]struct{}{},
 	}
 }
@@ -117,16 +150,21 @@ func (l *wsLifecycle) register(ctx context.Context) (*wsConnState, bool) {
 		return nil, false
 	}
 	playerID, okPlayer := playerauth.IDFromContext(ctx)
-	claimEpoch, okEpoch := playerauth.SessionEpochFromContext(ctx)
-	if !okPlayer || !okEpoch {
+	claims, okClaims := playerauth.ClaimsFromContext(ctx)
+	if !okPlayer || !okClaims {
 		return nil, false
 	}
 	key, _ := tenant.APIKeyFromContext(ctx)
+	projectID, _ := playerauth.ProjectIDFromContext(ctx)
 	st := &wsConnState{
+		id:           rand.Text(),
+		projectID:    projectID,
 		tenantID:     tenantID,
 		apiKeyID:     key.ID,
 		playerID:     playerID,
-		claimEpoch:   claimEpoch,
+		claimEpoch:   claims.SessionEpoch,
+		loginID:      claims.LoginID,
+		tokenEnd:     claims.ExpiresAt,
 		lastVerified: time.Now(), // the handshake just validated everything
 	}
 	l.mu.Lock()
@@ -170,8 +208,8 @@ func (l *wsLifecycle) run() {
 }
 
 // distinctIDs returns one of each id that id reads from conns.
-func distinctIDs(conns []*wsConnState, id func(*wsConnState) int64) []int64 {
-	ids := make([]int64, 0, len(conns))
+func distinctIDs[T cmp.Ordered](conns []*wsConnState, id func(*wsConnState) T) []T {
+	ids := make([]T, 0, len(conns))
 	for _, st := range conns {
 		ids = append(ids, id(st))
 	}
@@ -184,6 +222,8 @@ type tenantState struct {
 	live   bool
 	epochs map[int64]int64
 	keys   []int64
+	// signedOut has the sign-ins that a logout ended.
+	signedOut []string
 }
 
 // sweepTenants verifies the connections of some tenants in one transaction
@@ -216,17 +256,24 @@ func (l *wsLifecycle) sweepTenants(tenants []int64, byTenant map[int64][]*wsConn
 	}
 
 	now := time.Now()
+	live := make(map[int64][]*wsConnState, len(tenants))
 	for _, tenantID := range tenants {
 		state := states[tenantID]
 		for _, st := range byTenant[tenantID] {
 			epoch, ok := state.epochs[st.playerID]
 			if !state.live || !ok || epoch != st.claimEpoch || !slices.Contains(state.keys, st.apiKeyID) {
-				st.markStale()
+				st.markStale(errRealtimeSessionRevoked)
+				continue
+			}
+			if slices.Contains(state.signedOut, st.loginID) {
+				st.markStale(errRealtimeSignedOut)
 				continue
 			}
 			st.markVerified(now)
+			live[tenantID] = append(live[tenantID], st)
 		}
 	}
+	l.presence.keepOnline(live)
 }
 
 // queueTenantState adds the queries of one tenant. A player or a key that is
@@ -250,6 +297,13 @@ func queueTenantState(batch *pgx.Batch, tenantID int64, conns []*wsConnState, st
 		Query(func(rows pgx.Rows) error {
 			var err error
 			state.keys, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+			return err
+		})
+	logins := distinctIDs(conns, func(st *wsConnState) string { return st.loginID })
+	batch.Queue(`SELECT DISTINCT login_id FROM sessions WHERE tenant_id = $1 AND login_id = ANY($2::text[]) AND revoked_reason = 'logout'`, tenantID, logins).
+		Query(func(rows pgx.Rows) error {
+			var err error
+			state.signedOut, err = pgx.CollectRows(rows, pgx.RowTo[string])
 			return err
 		})
 }

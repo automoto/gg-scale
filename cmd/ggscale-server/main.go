@@ -471,16 +471,12 @@ func run() error {
 		relaySelector = relaynode.NewSelector(relayNodes.Eligible, embedded)
 	}
 
-	// Server-browser heartbeat registry. TTL=15s tolerates a missed
-	// heartbeat or two (game-servers send every 5s) without dropping
-	// live entries; GC every 10s reclaims stale rows. Built only when fleets
-	// are enabled — the server browser is part of the dedicated-servers
-	// feature, so with the kill switch off the registry stays nil and its
-	// /v1/fleets/* routes unmount (mirrors relayIssuer/fleetMgr).
-	var serverListRegistry *serverlist.Registry
+	// The server browser is part of the dedicated-servers feature: with the
+	// kill switch off the list stays nil and its /v1/fleets/* routes unmount.
+	// Game servers report every 5s, so 15s allows two lost heartbeats.
+	var serverList *serverlist.Store
 	if cfg.FeatureFleetEnabled {
-		serverListRegistry = serverlist.New(15 * time.Second)
-		go serverListRegistry.RunGC(appCtx, 10*time.Second)
+		serverList = serverlist.New(db.NewPool(pool), 15*time.Second, cfg.ServerListMaxPerTenant)
 	}
 
 	// Background jobs (River). Expired game-session/invite cleanup runs as a
@@ -498,7 +494,7 @@ func run() error {
 	// never cancels.
 	relayMonitor := relaynode.NewMonitor(relayNodes, relaynode.NewProber(cfg.RelayProbeToken, relaynode.DefaultProbeTimeout), logger).
 		WithDrainNotifier(relayDrainBroadcaster{hub: hub, logger: logger})
-	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, matchReleaser(fleetMgr), m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
+	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, fleetMgr, cfg, m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
 	if stopRiver != nil {
 		defer stopRiver()
 	}
@@ -513,7 +509,8 @@ func run() error {
 	var enqueuePasswordReset func(ctx context.Context, surface, email string) error
 	if riverClient != nil {
 		enqueuePasswordReset = func(ctx context.Context, surface, email string) error {
-			_, err := riverClient.Insert(ctx, jobs.PasswordResetEmailArgs{Surface: surface, Email: email}, nil)
+			_, err := riverClient.Insert(ctx, jobs.PasswordResetEmailArgs{Surface: surface, Email: email},
+				jobs.PasswordResetInsertOpts(cfg.PasswordResetMailInterval))
 			return err
 		}
 	}
@@ -527,7 +524,7 @@ func run() error {
 	defer cancelWorker()
 	// The matchmaker worker always runs: match-only tickets need no fleet.
 	// Without a fleet backend the allocator stays nil and fleet buckets
-	// fail through the attempt counter.
+	// stay in the queue.
 	var mmAlloc matchmaker.Allocator
 	if fleetMgr != nil {
 		mmAlloc = fleetMgr
@@ -536,7 +533,8 @@ func run() error {
 	}
 	gameSessions := gamesession.NewService(appPool).
 		WithMaxPropsBytes(cfg.GameSessionMaxPropsBytes).
-		WithMaxQoSBytes(cfg.GameSessionMaxQoSBytes)
+		WithMaxQoSBytes(cfg.GameSessionMaxQoSBytes).
+		WithMaxOpenPerHost(cfg.GameSessionMaxOpenPerHost)
 	worker := matchmaker.NewWorker(mmQueue, mmAlloc, hub, matchmaker.WorkerConfig{
 		RelaxAfter:            cfg.MatchmakerRelaxAfter,
 		RegionRelaxAfter:      cfg.MatchmakerRegionRelaxAfter,
@@ -544,6 +542,7 @@ func run() error {
 		ClaimTTL:              cfg.MatchmakerClaimTTL,
 		AllocateTimeout:       cfg.MatchmakerAllocateTimeout,
 		MaxAttempts:           cfg.MatchmakerMaxAttempts,
+		FleetRetryAfter:       cfg.MatchmakerFleetRetryAfter,
 		WorkerCount:           cfg.MatchmakerWorkerCount,
 		SweepInterval:         cfg.MatchmakerSweepInterval,
 		MatchCounter:          matchCounter{metrics},
@@ -618,6 +617,7 @@ func run() error {
 		Hub:                      hub,
 		RealtimeMaxPerTenant:     cfg.RealtimeMaxPerTenant,
 		RealtimeMaxPerPlayer:     cfg.RealtimeMaxPerPlayer,
+		PresenceOfflineAfter:     cfg.PresenceOfflineAfter,
 		TenantConnectionCap:      tenantCap,
 		Matchmaker:               mmQueue,
 		MatchmakerTicketTTL:      cfg.MatchmakerTicketTTL,
@@ -634,7 +634,7 @@ func run() error {
 			Cooldown:       cfg.PartyCodeCooldown,
 		},
 		GameSessions: gameSessions,
-		ServerList:   serverListRegistry,
+		ServerList:   serverList,
 		RelayIssuer:  relayIssuer,
 		RelayNodes:   relaySelector,
 		RelayRegion:  cfg.AppRegion,
@@ -866,16 +866,18 @@ func riverPeriodicJobs() []*river.PeriodicJob {
 // nil if River couldn't start. River runs under the app DB role via the
 // pool's SET ROLE; its tables are granted in migration 0055. Failures are
 // logged and swallowed so a River problem never blocks boot.
-func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, releaser jobs.MatchmakerAllocationReleaser, m mailer.Mailer, mailFrom string, resetDeps jobs.PasswordResetDeps, deleteGrace time.Duration, relayProber jobs.RelayNodeProber, logger *slog.Logger) (*river.Client[pgx.Tx], func()) {
+func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, fleetMgr *fleet.Manager, cfg *config.Config, m mailer.Mailer, mailFrom string, resetDeps jobs.PasswordResetDeps, deleteGrace time.Duration, relayProber jobs.RelayNodeProber, logger *slog.Logger) (*river.Client[pgx.Tx], func()) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, jobs.NewGameSessionGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewTrustedDeviceGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewRealtimeTicketGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewConnectionGrantGCWorker(appPool))
-	river.AddWorker(workers, jobs.NewMatchmakerGCWorker(appPool, releaser))
+	river.AddWorker(workers, jobs.NewMatchmakerGCWorker(appPool, matchReleaser(fleetMgr), cfg.FleetAllocationRetention))
+	river.AddWorker(workers, jobs.NewFleetCleanupWorker(appPool, fleetMgr, cfg.MatchmakerUnclaimedServerTTL))
 	river.AddWorker(workers, jobs.NewStorageWarnWorker(appPool, m, mailFrom))
 	river.AddWorker(workers, jobs.NewPasswordResetEmailWorker(resetDeps))
 	river.AddWorker(workers, jobs.NewPasswordResetGCWorker(appPool))
+	river.AddWorker(workers, jobs.NewSignInGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewTenantSignupExpiryWorker(appPool))
 	river.AddWorker(workers, jobs.NewLeaderboardPeriodResetWorker(appPool))
 	river.AddWorker(workers, jobs.NewPlayerDeletePurgeWorker(appPool, deleteGrace))
@@ -889,6 +891,7 @@ func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, r
 			// The relay probe gets its own worker so slow jobs on the
 			// default queue cannot delay it past the eligibility window.
 			jobs.RelayNodeProbeQueue: {MaxWorkers: 1},
+			jobs.FleetCleanupQueue:   {MaxWorkers: 1},
 		},
 		PeriodicJobs: riverPeriodicJobs(),
 		// Below stopRiver's 10 s limit: River cancels jobs still running
@@ -958,11 +961,11 @@ func newDBPool(ctx context.Context, url string, maxConns, minConns int, cfg *con
 // (agones) return a nil closer.
 func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, logger *slog.Logger) (*fleet.Manager, io.Closer, error) {
 	if !cfg.FeatureFleetEnabled {
-		logger.Warn("fleet disabled: FEATURE_FLEET_ENABLED=false; matchmaker will reject Allocate")
+		logger.Warn("fleet disabled: FEATURE_FLEET_ENABLED=false; fleet tickets stay queued")
 		return nil, nil, nil
 	}
 	if cfg.FleetBackend == "" {
-		logger.Warn("fleet disabled: FLEET_BACKEND unset; matchmaker will reject Allocate until a backend + fleet template are configured")
+		logger.Warn("fleet disabled: FLEET_BACKEND unset; fleet tickets stay queued until a backend and a fleet are configured")
 		return nil, nil, nil
 	}
 

@@ -3,6 +3,7 @@ package fleet_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -121,7 +122,7 @@ func (s *fakeStore) MarkReady(_ context.Context, id fleet.AllocationID, ref, add
 	return nil
 }
 
-func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID) error {
+func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string, _ bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.markFailedIDs = append(s.markFailedIDs, id)
@@ -132,6 +133,9 @@ func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID) error
 		return fleet.ErrNotFound
 	}
 	a.Status = fleet.StatusFailed
+	if ref != "" {
+		a.BackendRef = ref
+	}
 	return nil
 }
 
@@ -155,6 +159,15 @@ func (s *fakeStore) ReleasePendingWithoutRef(_ context.Context, id fleet.Allocat
 	}
 	a.Status = fleet.StatusShutdown
 	return true, nil
+}
+
+func (s *fakeStore) DeletePendingWithoutRef(_ context.Context, id fleet.AllocationID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a, ok := s.allocations[id]; ok && a.Status == fleet.StatusPending && a.BackendRef == "" {
+		delete(s.allocations, id)
+	}
+	return nil
 }
 
 func (s *fakeStore) Get(_ context.Context, id fleet.AllocationID) (*fleet.Allocation, error) {
@@ -326,7 +339,7 @@ func TestManager_Allocate_persists_pending_then_ready(t *testing.T) {
 	backend := &fakeBackend{
 		name: "fake",
 		allocateImpl: func(_ int) (*fleet.Allocation, error) {
-			return &fleet.Allocation{BackendRef: "container-abc", Address: "10.0.0.1:7777"}, nil
+			return &fleet.Allocation{BackendRef: "container-abc", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 		},
 	}
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 0, Clock: zeroClock})
@@ -344,15 +357,15 @@ func TestManager_Allocate_persists_pending_then_ready(t *testing.T) {
 
 func TestManager_Allocate_retries_then_succeeds(t *testing.T) {
 	store := newFakeStore()
-	backend := &fakeBackend{
+	backend := &cleanupBackend{fakeBackend: &fakeBackend{
 		name: "fake",
 		allocateImpl: func(attempt int) (*fleet.Allocation, error) {
 			if attempt < 3 {
 				return nil, errors.New("transient")
 			}
-			return &fleet.Allocation{BackendRef: "ok", Address: "10.0.0.2:7777"}, nil
+			return &fleet.Allocation{BackendRef: "ok", Address: "10.0.0.2:7777", Status: fleet.StatusReady}, nil
 		},
-	}
+	}}
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 3, Clock: zeroClock})
 
 	got, err := mgr.Allocate(context.Background(), sampleReq())
@@ -361,14 +374,43 @@ func TestManager_Allocate_retries_then_succeeds(t *testing.T) {
 	assert.Equal(t, fleet.StatusReady, got.Status)
 }
 
+func TestManager_Allocate_with_no_free_server(t *testing.T) {
+	full := fmt.Errorf("agones: %w", fleet.ErrCapacity)
+	for name, tc := range map[string]struct {
+		answers []error // the last one repeats
+		calls   int
+		rows    []fleet.Status
+	}{
+		"should leave no row":                            {[]error{full}, 1, nil},
+		"should end as failed after an earlier lost try": {[]error{errors.New("timeout"), full}, 3, []fleet.Status{fleet.StatusFailed}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeStore()
+			backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake", allocateImpl: func(call int) (*fleet.Allocation, error) {
+				return nil, tc.answers[min(call, len(tc.answers))-1]
+			}}}
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 2, Clock: zeroClock})
+
+			_, err := mgr.Allocate(context.Background(), sampleReq())
+
+			require.ErrorIs(t, err, fleet.ErrCapacity)
+			var rows []fleet.Status
+			for _, row := range store.allocations {
+				rows = append(rows, row.Status)
+			}
+			assert.Equal(t, []any{tc.calls, tc.rows}, []any{backend.allocateCalls, rows})
+		})
+	}
+}
+
 func TestManager_Allocate_marks_failed_after_exhausting_retries(t *testing.T) {
 	store := newFakeStore()
-	backend := &fakeBackend{
+	backend := &cleanupBackend{fakeBackend: &fakeBackend{
 		name: "fake",
 		allocateImpl: func(_ int) (*fleet.Allocation, error) {
 			return nil, errors.New("backend down")
 		},
-	}
+	}}
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 2, Clock: zeroClock})
 
 	got, err := mgr.Allocate(context.Background(), sampleReq())
@@ -394,7 +436,7 @@ func TestManager_Allocate_markReadyFailureCleansBackendAndPersistsFailure(t *tes
 	backend := &fakeBackend{
 		name: "fake",
 		allocateImpl: func(_ int) (*fleet.Allocation, error) {
-			return &fleet.Allocation{BackendRef: "container-orphan", Address: "10.0.0.9:7777"}, nil
+			return &fleet.Allocation{BackendRef: "container-orphan", Address: "10.0.0.9:7777", Status: fleet.StatusReady}, nil
 		},
 		deallocateImpl: func(cleanupCtx context.Context, _ fleet.AllocationID, _ string) error {
 			cleanupContextActive = cleanupCtx.Err() == nil
@@ -432,7 +474,7 @@ func TestManager_Deallocate_calls_backend_and_releases_row(t *testing.T) {
 	backend := &fakeBackend{
 		name: "fake",
 		allocateImpl: func(_ int) (*fleet.Allocation, error) {
-			return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777"}, nil
+			return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 		},
 	}
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
@@ -457,7 +499,7 @@ func TestManager_Watch_pipes_backend_updates_to_caller(t *testing.T) {
 	backend := &fakeBackend{
 		name: "fake",
 		allocateImpl: func(_ int) (*fleet.Allocation, error) {
-			return &fleet.Allocation{BackendRef: "ref-2", Address: "10.0.0.3:7777"}, nil
+			return &fleet.Allocation{BackendRef: "ref-2", Address: "10.0.0.3:7777", Status: fleet.StatusReady}, nil
 		},
 		watchImpl: func() <-chan fleet.StatusUpdate { return src },
 	}
@@ -477,7 +519,7 @@ func TestManager_Allocate_appends_pending_and_ready_events(t *testing.T) {
 	backend := &fakeBackend{
 		name: "fake",
 		allocateImpl: func(_ int) (*fleet.Allocation, error) {
-			return &fleet.Allocation{BackendRef: "ref", Address: "1.2.3.4:1"}, nil
+			return &fleet.Allocation{BackendRef: "ref", Address: "1.2.3.4:1", Status: fleet.StatusReady}, nil
 		},
 	}
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
@@ -535,7 +577,7 @@ func drainStatuses(t *testing.T, ch <-chan fleet.StatusUpdate) []fleet.Status {
 func TestManagerDeallocatesKnownResolutionWithoutOptionalCleaner(t *testing.T) {
 	store := newFakeStore()
 	backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
-		return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777"}, nil
+		return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 	}}
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
 	req := sampleReq()
@@ -584,7 +626,7 @@ func (b *cleanupBackend) CleanupResolution(_ context.Context, projectID int64, _
 
 func TestManagerResolutionCleanup_should_pass_the_project_of_the_allocation(t *testing.T) {
 	backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
-		return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777"}, nil
+		return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 	}}}
 	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
 	req := sampleReq()
@@ -604,7 +646,7 @@ func TestManagerResolutionCleanupHandlesMissingFleetAndAuditsShutdown(t *testing
 		t.Run(map[bool]string{false: "existing fleet", true: "missing fleet"}[missing], func(t *testing.T) {
 			store := newFakeStore()
 			backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
-				return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777"}, nil
+				return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 			}}}
 			fleets := newFakeFleetStoreSeed(backend.name)
 			mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Clock: zeroClock})
@@ -670,7 +712,7 @@ func TestManagerAllocate_plugin_backend_names(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &fakeBackend{name: tc.running, allocateImpl: func(int) (*fleet.Allocation, error) {
-				return &fleet.Allocation{BackendRef: "ref", Address: "127.0.0.1:1"}, nil
+				return &fleet.Allocation{BackendRef: "ref", Address: "127.0.0.1:1", Status: fleet.StatusReady}, nil
 			}}
 			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(tc.stored), backend, fleet.ManagerOptions{Clock: zeroClock})
 

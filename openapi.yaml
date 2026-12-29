@@ -4303,6 +4303,97 @@ paths:
       summary: Remove a friend by account_id, also one with no player in this project
       tags:
         - Friends & Presence
+  /v1/friends/accounts/{account_id}/accept:
+    post:
+      operationId: acceptFriendByAccount
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            examples:
+              - 6f9619ff-8b86-4d01-b42d-00cf4fc964ff
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendStatusResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlayerSession: []
+          PublishableKey: []
+      summary: Accept a friend request by account_id, also of a person with no player in this project
+      tags:
+        - Friends & Presence
+  /v1/friends/accounts/{account_id}/block:
+    post:
+      description: The person must be in the friends list of the caller with any status. 404 for each other account.
+      operationId: blockFriendByAccount
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            examples:
+              - 6f9619ff-8b86-4d01-b42d-00cf4fc964ff
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendStatusResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlayerSession: []
+          PublishableKey: []
+      summary: Block a person by account_id, also one with no player in this project
+      tags:
+        - Friends & Presence
+  /v1/friends/accounts/{account_id}/reject:
+    post:
+      operationId: rejectFriendByAccount
+      parameters:
+        - in: path
+          name: account_id
+          required: true
+          schema:
+            examples:
+              - 6f9619ff-8b86-4d01-b42d-00cf4fc964ff
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendStatusResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - PlayerSession: []
+          PublishableKey: []
+      summary: Reject a friend request by account_id, also of a person with no player in this project
+      tags:
+        - Friends & Presence
   /v1/friends/accounts/{account_id}/unblock:
     post:
       operationId: unblockFriendByAccount
@@ -5371,7 +5462,7 @@ paths:
         - Parties
   /v1/parties/join:
     post:
-      description: 404 when the code is unknown, expired, revoked, or used up. Wrong codes count against the player and against the source IP in this project; when either limit is reached, the call returns 429 code_redemption_cooldown with Retry-After in seconds.
+      description: 404 when the code is unknown, expired, revoked, or used up, or when the caller or the leader blocked the other one. 403 when the caller is banned. Wrong codes count against the player and against the source IP in this project; when either limit is reached, the call returns 429 code_redemption_cooldown with Retry-After in seconds.
       operationId: joinPartyCode
       requestBody:
         content:
@@ -6097,6 +6188,7 @@ paths:
         - Player Profiles
   /v1/presence:
     put:
+      description: Accepted friends see the status. When the last realtime connection of the player closes, the player reads as offline a short time later. Set the presence again after a reconnect. A player that never opens a realtime connection keeps the last status that it set.
       operationId: updatePresence
       requestBody:
         content:
@@ -7389,7 +7481,7 @@ paths:
         - Project Management
   /v1/project/players/{player_id}/disabled:
     put:
-      description: Sets disabled for one player of the Game Project and returns the player. Answers 404 for a player of another Game Project, and 409 when a delete request is pending.
+      description: Sets disabled for one player of the Game Project and returns the player. Answers 404 for a player of another Game Project, and 409 for enable when a delete request is pending.
       operationId: setProjectPlayerDisabled
       parameters:
         - description: Player ID.
@@ -8142,6 +8234,8 @@ paths:
         Upgrades to a WebSocket for realtime player events; not a JSON endpoint. Authenticate with your Game Project's publishable API key (the key the player logged in with) and the player session token in headers, or, from a browser (which cannot set WebSocket headers), with a one-time ticket from POST /v1/ws/ticket in the ticket query parameter and no headers.
 
         The server sends JSON text frames of the form {"type": ..., "payload": {...}}. Events are best effort: a client that misses one recovers the state with the matching GET.
+
+        The server closes the connection when the access token that opened it expires, with code 1001. Refresh the token and connect again; the SDKs do this. After a logout it closes the connection with code 1008. Do not connect again then.
 
         - matchmaker_matched: a ticket matched. Payload: ticket_id, match_id, mode, address, protocol_hint, session_id, join_code, host_player_id, users.
         - presence: a friend changed status. Payload: player_id, status, session_id.

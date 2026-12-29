@@ -133,6 +133,16 @@ func RenderStatus(r *http.Request, w http.ResponseWriter, status int, c templ.Co
 	}
 }
 
+// SignOutTimeout limits the write that ends a session.
+const SignOutTimeout = 10 * time.Second
+
+// SignOutFailed answers a sign-out whose session is still live. The caller
+// keeps the session cookie, so the person can try again.
+func SignOutFailed(w http.ResponseWriter, msg string, err error) {
+	slog.Error(msg, "error", err)
+	http.Error(w, "You are still signed in, because of a server problem. Go back and sign out again.", http.StatusServiceUnavailable)
+}
+
 // InternalError slogs the underlying err and writes a generic 500 so
 // internals are not leaked to the user. A person who lost the right during the
 // request gets a 403: that is no error of the server.

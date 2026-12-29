@@ -61,6 +61,7 @@ export const pages: PageDef[] = [
   // (the fleet and allocation detail pages answer 503).
   page('players', `${project}/players`, 'owner', 'project'),
   page('player detail', `${project}/players/1`, 'owner', 'project'),
+  page('bans', `${project}/players/bans`, 'owner', 'project', false),
   page('invite player', `${project}/players/invite`, 'owner', 'project', false),
   page('leaderboards', `${project}/leaderboards`, 'owner', 'project'),
   page('new leaderboard', `${project}/leaderboards/new`, 'owner', 'project'),

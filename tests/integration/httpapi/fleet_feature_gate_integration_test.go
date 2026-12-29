@@ -41,7 +41,7 @@ func newServerListServer(t *testing.T, c *cluster) *httptest.Server {
 		Signer:     signer,
 		Cache:      c.cache,
 		RBAC:       authorizer,
-		ServerList: serverlist.New(time.Minute),
+		ServerList: serverlist.New(pool, time.Minute, 1000),
 	})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)

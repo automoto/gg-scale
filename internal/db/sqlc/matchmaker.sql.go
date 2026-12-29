@@ -61,15 +61,17 @@ WITH candidates AS MATERIALIZED (
     FROM matchmaking_entries e
     WHERE e.status='queued'
       AND e.tenant_id=$4 AND e.project_id=$5
+      AND ($6::bigint[] IS NULL OR e.id IN (
+        SELECT mt.entry_id FROM matchmaking_tickets mt WHERE mt.id = ANY($6::bigint[])))
       AND EXISTS (
         SELECT 1 FROM matchmaking_tickets mt WHERE mt.entry_id=e.id
          AND mt.tenant_id=$4 AND mt.project_id=$5
          AND mt.status='queued' AND mt.claim_id IS NULL
          AND (mt.expires_at IS NULL OR mt.expires_at>now())
-         AND mt.mode=$6
-         AND mt.fleet_id IS NOT DISTINCT FROM $7::bigint
-         AND (mt.mode<>'fleet_allocation' OR mt.region=$8)
-         AND mt.game_mode=$9
+         AND mt.mode=$7
+         AND mt.fleet_id IS NOT DISTINCT FROM $8::bigint
+         AND (mt.mode<>'fleet_allocation' OR mt.region=$9)
+         AND mt.game_mode=$10
       )
       AND NOT EXISTS (SELECT 1 FROM matchmaking_tickets mt WHERE mt.entry_id=e.id
         AND (mt.status<>'queued' OR mt.claim_id IS NOT NULL OR mt.expires_at<=now()))
@@ -106,6 +108,7 @@ type ClaimMatchmakerBucketParams struct {
 	Limit     int32
 	TenantID  int64
 	ProjectID int64
+	TicketIds []int64
 	Mode      string
 	FleetID   *int64
 	Region    string
@@ -145,7 +148,8 @@ type ClaimMatchmakerBucketRow struct {
 // via CommitMatchmakerTickets (success) or ReleaseMatchmakerTickets (failure);
 // a crashed caller's claim is released by the sweeper once
 // claim_expires_at < now(). fleet_id is NULL for non-fleet modes, hence
-// IS NOT DISTINCT FROM.
+// IS NOT DISTINCT FROM. With ticket_ids, only the entries of these tickets are
+// claimed.
 func (q *Queries) ClaimMatchmakerBucket(ctx context.Context, arg ClaimMatchmakerBucketParams) ([]ClaimMatchmakerBucketRow, error) {
 	rows, err := q.db.Query(ctx, claimMatchmakerBucket,
 		arg.ClaimID,
@@ -153,6 +157,7 @@ func (q *Queries) ClaimMatchmakerBucket(ctx context.Context, arg ClaimMatchmaker
 		arg.Limit,
 		arg.TenantID,
 		arg.ProjectID,
+		arg.TicketIds,
 		arg.Mode,
 		arg.FleetID,
 		arg.Region,
@@ -205,14 +210,16 @@ UPDATE matchmaker_matches
 SET claimed_at = COALESCE(claimed_at, now())
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
-  AND expires_at > now()
+  AND expires_at > clock_timestamp()
 RETURNING id, tenant_id, project_id, mode, fleet_id, address, protocol,
           session_id, join_code, roster, created_at, expires_at, allocation_id,
           claimed_at, host_player_id, release_attempted_at
 `
 
 // Poll/realtime delivery claims only live matches. The expiry guard prevents a
-// late poll from reviving an allocation after the GC lease has elapsed.
+// late poll from reviving an allocation after the GC lease has elapsed. It uses
+// the real time: now() is the start of the transaction, and the cleanup job can
+// end the match after that.
 func (q *Queries) ClaimMatchmakerMatch(ctx context.Context, id string) (MatchmakerMatch, error) {
 	row := q.db.QueryRow(ctx, claimMatchmakerMatch, id)
 	var i MatchmakerMatch
@@ -433,10 +440,12 @@ WHERE id = $1
   AND allocation_id IS NOT NULL
   AND claimed_at IS NULL
   AND expires_at < now()
+  AND created_at < now() - interval '1 hour'
 `
 
 // Delete only after its allocation has been successfully deallocated. The
-// guards make retries and a concurrent cleanup safe.
+// guards make retries and a concurrent cleanup safe. A row stays for an hour,
+// because CountPlayerFleetAllocationsLastHour counts it.
 func (q *Queries) DeleteExpiredUnclaimedMatchmakerMatch(ctx context.Context, id string) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredUnclaimedMatchmakerMatch, id)
 	if err != nil {
@@ -548,6 +557,26 @@ type ExpirePlayerQueuedTicketParams struct {
 // left for the claim path to settle.
 func (q *Queries) ExpirePlayerQueuedTicket(ctx context.Context, arg ExpirePlayerQueuedTicketParams) (int64, error) {
 	result, err := q.db.Exec(ctx, expirePlayerQueuedTicket, arg.ProjectID, arg.PlayerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const expireUnclaimedFleetMatches = `-- name: ExpireUnclaimedFleetMatches :execrows
+UPDATE matchmaker_matches
+SET expires_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND allocation_id IS NOT NULL
+  AND claimed_at IS NULL
+  AND expires_at > now()
+  AND created_at < now() - $1::interval
+`
+
+// Ends the lease of a match server that no player asked for. A later poll then
+// cannot claim it.
+func (q *Queries) ExpireUnclaimedFleetMatches(ctx context.Context, unclaimedFor pgtype.Interval) (int64, error) {
+	result, err := q.db.Exec(ctx, expireUnclaimedFleetMatches, unclaimedFor)
 	if err != nil {
 		return 0, err
 	}
@@ -1155,6 +1184,145 @@ func (q *Queries) ListReadyMatchmakerBuckets(ctx context.Context) ([]ListReadyMa
 	return items, nil
 }
 
+const listTenantsWithUnclaimedFleetMatches = `-- name: ListTenantsWithUnclaimedFleetMatches :many
+SELECT DISTINCT tenant_id
+FROM matchmaker_matches
+WHERE allocation_id IS NOT NULL
+  AND claimed_at IS NULL
+  AND expires_at > now()
+  AND created_at < now() - $1::interval
+`
+
+// Privileged — runs without a tenant GUC.
+func (q *Queries) ListTenantsWithUnclaimedFleetMatches(ctx context.Context, unclaimedFor pgtype.Interval) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listTenantsWithUnclaimedFleetMatches, unclaimedFor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var tenant_id int64
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitingMatchmakerTickets = `-- name: ListWaitingMatchmakerTickets :many
+SELECT t.id, t.entry_id, t.party_id, t.tenant_id, t.project_id, t.fleet_id, t.player_id, t.region,
+       t.game_mode, t.attributes, t.status::text AS status,
+       t.match_address, t.match_protocol, t.mode, t.min_count, t.max_count,
+       t.count_multiple, t.allow_cross_region, t.query,
+       t.string_properties, t.numeric_properties, t.created_at, t.matched_at
+FROM matchmaking_tickets t
+WHERE t.status = 'queued'
+  AND t.claim_id IS NULL
+  AND t.tenant_id = $1 AND t.project_id = $2
+  AND (t.expires_at IS NULL OR t.expires_at > now())
+  AND t.mode = $3
+  AND t.fleet_id IS NOT DISTINCT FROM $4::bigint
+  AND (t.mode <> 'fleet_allocation' OR t.region = $5)
+  AND t.game_mode = $6
+ORDER BY t.created_at, t.entry_id, t.id
+LIMIT $7::int
+`
+
+type ListWaitingMatchmakerTicketsParams struct {
+	TenantID  int64
+	ProjectID int64
+	Mode      string
+	FleetID   *int64
+	Region    string
+	GameMode  string
+	Limit     int32
+}
+
+type ListWaitingMatchmakerTicketsRow struct {
+	ID                int64
+	EntryID           int64
+	PartyID           *int64
+	TenantID          int64
+	ProjectID         int64
+	FleetID           *int64
+	PlayerID          int64
+	Region            string
+	GameMode          string
+	Attributes        []byte
+	Status            string
+	MatchAddress      string
+	MatchProtocol     string
+	Mode              string
+	MinCount          int32
+	MaxCount          int32
+	CountMultiple     int32
+	AllowCrossRegion  bool
+	Query             string
+	StringProperties  []byte
+	NumericProperties []byte
+	CreatedAt         pgtype.Timestamptz
+	MatchedAt         pgtype.Timestamptz
+}
+
+// The oldest waiting tickets of a bucket. It has no lock and writes nothing:
+// the claim checks each ticket again. The tickets of an entry are together.
+func (q *Queries) ListWaitingMatchmakerTickets(ctx context.Context, arg ListWaitingMatchmakerTicketsParams) ([]ListWaitingMatchmakerTicketsRow, error) {
+	rows, err := q.db.Query(ctx, listWaitingMatchmakerTickets,
+		arg.TenantID,
+		arg.ProjectID,
+		arg.Mode,
+		arg.FleetID,
+		arg.Region,
+		arg.GameMode,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWaitingMatchmakerTicketsRow
+	for rows.Next() {
+		var i ListWaitingMatchmakerTicketsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EntryID,
+			&i.PartyID,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.FleetID,
+			&i.PlayerID,
+			&i.Region,
+			&i.GameMode,
+			&i.Attributes,
+			&i.Status,
+			&i.MatchAddress,
+			&i.MatchProtocol,
+			&i.Mode,
+			&i.MinCount,
+			&i.MaxCount,
+			&i.CountMultiple,
+			&i.AllowCrossRegion,
+			&i.Query,
+			&i.StringProperties,
+			&i.NumericProperties,
+			&i.CreatedAt,
+			&i.MatchedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockMatchmakerClaimEntries = `-- name: LockMatchmakerClaimEntries :exec
 SELECT e.id FROM matchmaking_entries e
 WHERE e.id IN (SELECT entry_id FROM matchmaking_tickets
@@ -1181,6 +1349,21 @@ SELECT pg_advisory_xact_lock(hashtextextended('fleet_alloc_cap', $1))
 func (q *Queries) LockPlayerForFleetAllocation(ctx context.Context, playerID int64) error {
 	_, err := q.db.Exec(ctx, lockPlayerForFleetAllocation, playerID)
 	return err
+}
+
+const lockTicketMatchID = `-- name: LockTicketMatchID :one
+SELECT match_id FROM matchmaking_tickets
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+FOR SHARE
+`
+
+// The lock makes this wait for a commit that still runs.
+func (q *Queries) LockTicketMatchID(ctx context.Context, id int64) (string, error) {
+	row := q.db.QueryRow(ctx, lockTicketMatchID, id)
+	var match_id string
+	err := row.Scan(&match_id)
+	return match_id, err
 }
 
 const markMatchmakerReleaseAttempt = `-- name: MarkMatchmakerReleaseAttempt :exec

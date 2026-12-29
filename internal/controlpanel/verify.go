@@ -57,6 +57,9 @@ type verifyPendingPayload struct {
 	UserID    int64
 	Email     string
 	ExpiresAt int64
+	// SessionEpoch is the epoch that the password step read. After a password
+	// reset it is old, and the code gives no session.
+	SessionEpoch int32
 }
 
 func (h *Handler) setVerifyPendingCookie(w http.ResponseWriter, p verifyPendingPayload) {
@@ -110,7 +113,7 @@ func (h *Handler) verifyCookieKey() []byte {
 }
 
 func encodeVerifyCookie(p verifyPendingPayload, key []byte) string {
-	payload := fmt.Sprintf("%d:%d:%s", p.UserID, p.ExpiresAt, p.Email)
+	payload := fmt.Sprintf("%d:%d:%d:%s", p.UserID, p.ExpiresAt, p.SessionEpoch, p.Email)
 	return signedcookie.Sign(key, []byte(payload))
 }
 
@@ -119,12 +122,16 @@ func decodeVerifyCookie(raw string, key []byte) (verifyPendingPayload, bool) {
 	if !ok {
 		return verifyPendingPayload{}, false
 	}
-	// payload layout: userID:expiresAtUnix:email
+	// payload layout: userID:expiresAtUnix:sessionEpoch:email
 	idRaw, rest, ok := strings.Cut(string(payload), ":")
 	if !ok {
 		return verifyPendingPayload{}, false
 	}
-	expRaw, email, ok := strings.Cut(rest, ":")
+	expRaw, rest, ok := strings.Cut(rest, ":")
+	if !ok {
+		return verifyPendingPayload{}, false
+	}
+	epochRaw, email, ok := strings.Cut(rest, ":")
 	if !ok {
 		return verifyPendingPayload{}, false
 	}
@@ -136,7 +143,11 @@ func decodeVerifyCookie(raw string, key []byte) (verifyPendingPayload, bool) {
 	if err != nil {
 		return verifyPendingPayload{}, false
 	}
-	return verifyPendingPayload{UserID: id, ExpiresAt: exp, Email: email}, true
+	epoch, err := strconv.ParseInt(epochRaw, 10, 32)
+	if err != nil {
+		return verifyPendingPayload{}, false
+	}
+	return verifyPendingPayload{UserID: id, ExpiresAt: exp, SessionEpoch: int32(epoch), Email: email}, true
 }
 
 // startVerification mints a fresh 8-digit code, persists it, and emails
@@ -218,17 +229,19 @@ func verificationDeliveryUnavailable(w http.ResponseWriter) {
 
 // confirmVerification is one transaction from the locked read to the last
 // write, so the compare always uses the code and the counters that the
-// reserve changed. It returns the session epoch from that read.
-func (h *Handler) confirmVerification(ctx context.Context, userID int64, code string) (int32, error) {
+// reserve changed. errSignInEnded: the epoch is not the one of the password
+// step.
+func (h *Handler) confirmVerification(ctx context.Context, userID int64, epoch int32, code string) error {
 	var locked, bad bool
-	var epoch int32
 	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		state, err := q.GetControlPanelUserVerificationState(ctx, userID)
 		if err != nil {
 			return err
 		}
-		epoch = state.SessionEpoch
+		if state.SessionEpoch != epoch {
+			return errSignInEnded
+		}
 		if state.EmailVerifiedAt.Valid {
 			return errAlreadyVerified
 		}
@@ -282,15 +295,15 @@ func (h *Handler) confirmVerification(ctx context.Context, userID int64, code st
 		return q.MarkControlPanelUserVerified(ctx, userID)
 	})
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if locked {
-		return 0, errVerifyAccountLocked
+		return errVerifyAccountLocked
 	}
 	if bad {
-		return 0, errBadVerifyCode
+		return errBadVerifyCode
 	}
-	return epoch, nil
+	return nil
 }
 
 func (h *Handler) verifyPage(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +329,7 @@ func (h *Handler) verifyHandler(w http.ResponseWriter, r *http.Request) {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, VerifyPage(VerifyView{Email: p.Email, Error: "Enter the 8-digit code from your email."}))
 		return
 	}
-	epoch, err := h.confirmVerification(r.Context(), p.UserID, code)
+	err := h.confirmVerification(r.Context(), p.UserID, p.SessionEpoch, code)
 	switch {
 	case errors.Is(err, errBadVerifyCode), errors.Is(err, errVerifyExpired):
 		h.metrics.Verification(observability.VerifyInvalid)
@@ -326,7 +339,7 @@ func (h *Handler) verifyHandler(w http.ResponseWriter, r *http.Request) {
 		h.metrics.Verification(observability.VerifyOK)
 	}
 	switch {
-	case errors.Is(err, errAlreadyVerified):
+	case errors.Is(err, errAlreadyVerified), errors.Is(err, errSignInEnded):
 		// Account already verified — do not issue a session from the verify
 		// path. Send the user to login instead so they re-authenticate with
 		// a password.
@@ -354,7 +367,7 @@ func (h *Handler) verifyHandler(w http.ResponseWriter, r *http.Request) {
 	// Verified — clear the verify-pending cookie and finish the login
 	// through the shared gate so a 2FA-enabled account is still challenged.
 	h.clearVerifyPendingCookie(w)
-	h.finishLogin(w, r, controlPanelUser{ID: p.UserID, Email: p.Email, SessionEpoch: epoch})
+	h.finishLogin(w, r, controlPanelUser{ID: p.UserID, Email: p.Email, SessionEpoch: p.SessionEpoch})
 }
 
 func (h *Handler) verifyResendHandler(w http.ResponseWriter, r *http.Request) {

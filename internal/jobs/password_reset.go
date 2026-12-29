@@ -41,13 +41,21 @@ type PasswordResetEmailArgs struct {
 // Kind implements river.JobArgs.
 func (PasswordResetEmailArgs) Kind() string { return PasswordResetEmailKind }
 
-// InsertOpts implements river.JobArgsWithInsertOpts. One surface and one
-// address get at most one job in each clock minute, so repeated requests
-// cannot mail one inbox again and again. River skips a duplicate insert with
-// no error, so the handler gives the same answer. The tries end after about 40
-// minutes: nobody waits longer for the mail.
+// InsertOpts implements river.JobArgsWithInsertOpts. The tries end after about
+// 40 minutes: nobody waits longer for the mail.
 func (PasswordResetEmailArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{MaxAttempts: 7, UniqueOpts: river.UniqueOpts{ByArgs: true, ByPeriod: time.Minute}}
+	return river.InsertOpts{MaxAttempts: 7}
+}
+
+// PasswordResetInsertOpts limits one surface and one address to one job in each
+// interval of the clock, so repeated requests cannot mail one inbox again and
+// again. River skips a duplicate insert with no error, so the handler gives the
+// same answer. An interval of 0 is no limit.
+func PasswordResetInsertOpts(interval time.Duration) *river.InsertOpts {
+	if interval == 0 {
+		return nil
+	}
+	return &river.InsertOpts{UniqueOpts: river.UniqueOpts{ByArgs: true, ByPeriod: interval}}
 }
 
 // PasswordResetEmailWorker delivers forgot-password emails for both stacks.

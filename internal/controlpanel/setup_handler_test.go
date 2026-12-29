@@ -96,6 +96,7 @@ func TestCompleteSetup_RejectsInvalidEmailOrPassword(t *testing.T) {
 		{"short password", "admin@example.com", "short", false, true},
 		{"bad email", "not-an-email", "long-enough-password", true, false},
 		{"both invalid", "not-an-email", "short", true, true},
+		{"password above the limit of bcrypt", "admin@example.com", strings.Repeat("a", 73), false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -114,7 +115,7 @@ func TestCompleteSetup_RejectsInvalidEmailOrPassword(t *testing.T) {
 				assert.Contains(t, body, "Enter a valid email address")
 			}
 			if tc.wantPasswrd {
-				assert.Contains(t, body, "Password must be at least 12 characters")
+				assert.Contains(t, body, msgControlPanelPassword)
 			}
 		})
 	}

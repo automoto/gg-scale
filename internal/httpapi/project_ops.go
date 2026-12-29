@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/mcp"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/managementtoken"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/rbac"
@@ -112,7 +113,13 @@ func projectHandler[I, B any](run func(ctx context.Context, d Deps, p management
 			if err := row.authorize(ctx, d, p); err != nil {
 				return nil, err
 			}
+			if row.op.Method != http.MethodGet {
+				ctx = managementtoken.WithLiveToken(ctx, p)
+			}
 			body, err := run(ctx, d, p, in)
+			if errors.Is(err, db.ErrAccessEnded) {
+				return nil, huma.Error401Unauthorized("unauthorized")
+			}
 			var se huma.StatusError
 			if err != nil && !errors.As(err, &se) {
 				return nil, serverError(ctx, "project management: "+row.tool, err)
@@ -769,13 +776,13 @@ var projectOps = []projectOp{
 		tool: "set_player_disabled",
 		description: "Changes player access. Disable or enable one player in this Game Project (disabled: true or false). A disabled player cannot sign in, " +
 			"and its live sessions stop working. This is not a ban: a ban of the whole Account Tenant is not available here. " +
-			"A player with a pending delete request answers 409; cancel the deletion first.",
+			"Enable answers 409 for a player with a pending delete request; cancel the deletion first.",
 		scope: managementtoken.ScopePlayersWrite,
 		op: huma.Operation{
 			Method: http.MethodPut, Path: "/v1/project/players/{player_id}/disabled", OperationID: "setProjectPlayerDisabled",
 			Summary: "Disable or enable a player",
 			Description: "Sets disabled for one player of the Game Project and returns the player. Answers 404 for a player of another " +
-				"Game Project, and 409 when a delete request is pending.",
+				"Game Project, and 409 for enable when a delete request is pending.",
 		},
 		handler: projectHandler(setPlayerDisabled),
 	},

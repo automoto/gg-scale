@@ -365,3 +365,16 @@ func (s *Supervisor) CleanupResolution(ctx context.Context, projectID int64, id 
 	}
 	return cleaner.CleanupResolution(ctx, projectID, id, config)
 }
+
+// ListServers forwards the search for lost servers to capable plugins.
+func (s *Supervisor) ListServers(ctx context.Context) ([]fleet.RunningServer, error) {
+	backend, err := s.backend()
+	if err != nil {
+		return nil, err
+	}
+	lister, ok := backend.(fleet.ServerLister)
+	if !ok {
+		return nil, fleet.ErrUnsupported
+	}
+	return lister.ListServers(ctx)
+}

@@ -42,7 +42,7 @@ func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest
 			if err := q.LockProjectForAllocationCap(ctx, req.ProjectID); err != nil {
 				return err
 			}
-			n, err := q.CountAllocationsForProject(ctx, sqlcgen.CountAllocationsForProjectParams{ProjectID: req.ProjectID})
+			n, err := q.CountLiveAllocationsOfBackend(ctx, sqlcgen.CountLiveAllocationsOfBackendParams{ProjectID: req.ProjectID, Backend: backend})
 			if err != nil {
 				return err
 			}
@@ -111,9 +111,9 @@ func (s *PostgresStore) MarkReady(ctx context.Context, id AllocationID, backendR
 }
 
 // MarkFailed is invoked once the manager has exhausted its retries.
-func (s *PostgresStore) MarkFailed(ctx context.Context, id AllocationID) error {
+func (s *PostgresStore) MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error {
 	return s.pool.Q(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).MarkAllocationFailed(ctx, int64(id))
+		return sqlcgen.New(tx).MarkAllocationFailed(ctx, sqlcgen.MarkAllocationFailedParams{ID: int64(id), BackendRef: backendRef, MayRun: mayRun})
 	})
 }
 
@@ -142,6 +142,15 @@ func (s *PostgresStore) ReleasePendingWithoutRef(ctx context.Context, id Allocat
 		return runCommitHook(ctx, tx, id)
 	})
 	return released && err == nil, err
+}
+
+// DeletePendingWithoutRef deletes the row and its events only while it is
+// pending with no backend ref. It runs no commit hook, because no server
+// started.
+func (s *PostgresStore) DeletePendingWithoutRef(ctx context.Context, id AllocationID) error {
+	return s.pool.Q(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).DeletePendingAllocationWithoutRef(ctx, int64(id))
+	})
 }
 
 // Get returns the persisted view of an allocation.

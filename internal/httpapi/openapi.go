@@ -116,6 +116,9 @@ func addWebSocketStub(doc *huma.OpenAPI) {
 				"POST /v1/ws/ticket in the ticket query parameter and no headers.\n\n" +
 				"The server sends JSON text frames of the form {\"type\": ..., \"payload\": {...}}. Events are " +
 				"best effort: a client that misses one recovers the state with the matching GET.\n\n" +
+				"The server closes the connection when the access token that opened it expires, with code 1001. " +
+				"Refresh the token and connect again; the SDKs do this. After a logout it closes the connection " +
+				"with code 1008. Do not connect again then.\n\n" +
 				"- matchmaker_matched: a ticket matched. Payload: ticket_id, match_id, mode, address, " +
 				"protocol_hint, session_id, join_code, host_player_id, users.\n" +
 				"- presence: a friend changed status. Payload: player_id, status, session_id.\n" +

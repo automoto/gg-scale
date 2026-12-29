@@ -99,7 +99,7 @@ type banningAllocator struct {
 
 func (a *banningAllocator) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	a.ban()
-	return &fleet.Allocation{ID: 1, BackendRef: "r", Address: "10.0.0.1:7777"}, nil
+	return &fleet.Allocation{ID: 1, BackendRef: "r", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 }
 
 func (a *banningAllocator) Deallocate(context.Context, fleet.AllocationID) error {

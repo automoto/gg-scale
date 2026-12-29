@@ -417,7 +417,6 @@ func AllocateServer(ctx context.Context, m *Manager, tenantID int64, in ServerAl
 		Region:    in.Region,
 		GameMode:  in.GameMode,
 		Capacity:  in.Capacity,
-		MaxLive:   m.opts.MaxLiveAllocations,
 	})
 }
 

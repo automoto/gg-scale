@@ -10,6 +10,13 @@ VALUES (
 )
 RETURNING id, entry_id, status::text AS status, created_at;
 
+-- name: LockTicketMatchID :one
+-- The lock makes this wait for a commit that still runs.
+SELECT match_id FROM matchmaking_tickets
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg(id)
+FOR SHARE;
+
 -- name: GetMatchmakingTicket :one
 SELECT id, entry_id, party_id, tenant_id, project_id, fleet_id, player_id, region, game_mode,
        attributes, status::text AS status, match_address, match_protocol,
@@ -85,6 +92,26 @@ GROUP BY tenant_id, project_id, mode, fleet_id,
 HAVING count(*) >= min(min_count)
 ORDER BY tenant_id, project_id, mode, fleet_id, region, game_mode;
 
+-- name: ListWaitingMatchmakerTickets :many
+-- The oldest waiting tickets of a bucket. It has no lock and writes nothing:
+-- the claim checks each ticket again. The tickets of an entry are together.
+SELECT t.id, t.entry_id, t.party_id, t.tenant_id, t.project_id, t.fleet_id, t.player_id, t.region,
+       t.game_mode, t.attributes, t.status::text AS status,
+       t.match_address, t.match_protocol, t.mode, t.min_count, t.max_count,
+       t.count_multiple, t.allow_cross_region, t.query,
+       t.string_properties, t.numeric_properties, t.created_at, t.matched_at
+FROM matchmaking_tickets t
+WHERE t.status = 'queued'
+  AND t.claim_id IS NULL
+  AND t.tenant_id = sqlc.arg(tenant_id) AND t.project_id = sqlc.arg(project_id)
+  AND (t.expires_at IS NULL OR t.expires_at > now())
+  AND t.mode = sqlc.arg(mode)
+  AND t.fleet_id IS NOT DISTINCT FROM sqlc.narg(fleet_id)::bigint
+  AND (t.mode <> 'fleet_allocation' OR t.region = sqlc.arg(region))
+  AND t.game_mode = sqlc.arg(game_mode)
+ORDER BY t.created_at, t.entry_id, t.id
+LIMIT sqlc.arg('limit')::int;
+
 -- name: ClaimMatchmakerBucket :many
 -- Bound the player count without splitting entries. The oldest entry can
 -- exceed a small budget so it is never starved. Their tickets
@@ -93,13 +120,16 @@ ORDER BY tenant_id, project_id, mode, fleet_id, region, game_mode;
 -- via CommitMatchmakerTickets (success) or ReleaseMatchmakerTickets (failure);
 -- a crashed caller's claim is released by the sweeper once
 -- claim_expires_at < now(). fleet_id is NULL for non-fleet modes, hence
--- IS NOT DISTINCT FROM.
+-- IS NOT DISTINCT FROM. With ticket_ids, only the entries of these tickets are
+-- claimed.
 WITH candidates AS MATERIALIZED (
     SELECT e.id,e.created_at,
            (SELECT count(*) FROM matchmaking_tickets mt WHERE mt.entry_id=e.id) AS players
     FROM matchmaking_entries e
     WHERE e.status='queued'
       AND e.tenant_id=sqlc.arg(tenant_id) AND e.project_id=sqlc.arg(project_id)
+      AND (sqlc.narg(ticket_ids)::bigint[] IS NULL OR e.id IN (
+        SELECT mt.entry_id FROM matchmaking_tickets mt WHERE mt.id = ANY(sqlc.narg(ticket_ids)::bigint[])))
       AND EXISTS (
         SELECT 1 FROM matchmaking_tickets mt WHERE mt.entry_id=e.id
          AND mt.tenant_id=sqlc.arg(tenant_id) AND mt.project_id=sqlc.arg(project_id)
@@ -379,12 +409,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: ClaimMatchmakerMatch :one
 -- Poll/realtime delivery claims only live matches. The expiry guard prevents a
--- late poll from reviving an allocation after the GC lease has elapsed.
+-- late poll from reviving an allocation after the GC lease has elapsed. It uses
+-- the real time: now() is the start of the transaction, and the cleanup job can
+-- end the match after that.
 UPDATE matchmaker_matches
 SET claimed_at = COALESCE(claimed_at, now())
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
-  AND expires_at > now()
+  AND expires_at > clock_timestamp()
 RETURNING id, tenant_id, project_id, mode, fleet_id, address, protocol,
           session_id, join_code, roster, created_at, expires_at, allocation_id,
           claimed_at, host_player_id, release_attempted_at;
@@ -425,6 +457,26 @@ WHERE allocation_id IS NOT NULL
   AND expires_at < now()
 ORDER BY release_attempted_at NULLS FIRST, expires_at, id;
 
+-- name: ListTenantsWithUnclaimedFleetMatches :many
+-- Privileged — runs without a tenant GUC.
+SELECT DISTINCT tenant_id
+FROM matchmaker_matches
+WHERE allocation_id IS NOT NULL
+  AND claimed_at IS NULL
+  AND expires_at > now()
+  AND created_at < now() - sqlc.arg(unclaimed_for)::interval;
+
+-- name: ExpireUnclaimedFleetMatches :execrows
+-- Ends the lease of a match server that no player asked for. A later poll then
+-- cannot claim it.
+UPDATE matchmaker_matches
+SET expires_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND allocation_id IS NOT NULL
+  AND claimed_at IS NULL
+  AND expires_at > now()
+  AND created_at < now() - sqlc.arg(unclaimed_for)::interval;
+
 -- name: MarkMatchmakerReleaseAttempt :exec
 -- Written before the call to the backend, which can use all the time of the run.
 UPDATE matchmaker_matches
@@ -434,12 +486,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 
 -- name: DeleteExpiredUnclaimedMatchmakerMatch :execrows
 -- Delete only after its allocation has been successfully deallocated. The
--- guards make retries and a concurrent cleanup safe.
+-- guards make retries and a concurrent cleanup safe. A row stays for an hour,
+-- because CountPlayerFleetAllocationsLastHour counts it.
 DELETE FROM matchmaker_matches
 WHERE id = sqlc.arg(id)
   AND allocation_id IS NOT NULL
   AND claimed_at IS NULL
-  AND expires_at < now();
+  AND expires_at < now()
+  AND created_at < now() - interval '1 hour';
 
 -- name: LockPlayerForFleetAllocation :exec
 -- Transaction-scoped advisory lock serializing the per-player fleet-allocation

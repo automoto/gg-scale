@@ -154,7 +154,7 @@ type recordingBackend struct {
 
 func (b *recordingBackend) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b.got = req.Config
-	return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777"}, nil
+	return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 }
 
 func TestManagerAllocate_should_give_the_plugin_the_plain_value_of_a_sealed_row(t *testing.T) {

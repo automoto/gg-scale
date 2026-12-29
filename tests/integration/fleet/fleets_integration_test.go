@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -217,4 +218,37 @@ func TestPostgresFleetStore_isolated_per_tenant(t *testing.T) {
 	out, err := store.ListForProject(ctxOther, projectA)
 	require.NoError(t, err)
 	assert.Empty(t, out)
+}
+
+func TestUpdateFleet_should_keep_a_config_that_was_saved_during_a_rename(t *testing.T) {
+	pool, tenantID, projectID := startMigratedDB(t)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	store := fleet.NewPostgresFleetStore(pool, nil)
+	f, err := store.CreateFleet(ctx, tenantID, fleet.FleetCreate{
+		ProjectID: projectID, Name: "primary", Backend: "plugin:docker", Config: map[string]string{"image": "x:1"},
+	}, actor)
+	require.NoError(t, err)
+	renamed := make(chan error, 1)
+
+	require.NoError(t, pool.Q(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE fleets SET config = '{"image":"x:2"}' WHERE id = $1`, f.ID); err != nil {
+			return err
+		}
+		go func() {
+			name := "secondary"
+			_, err := store.UpdateFleet(ctx, tenantID, projectID, f.ID, &name, nil, actor)
+			renamed <- err
+		}()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)`).Scan(&waiting)
+			return err == nil && waiting
+		}, 10*time.Second, 20*time.Millisecond)
+		return nil
+	}))
+	require.NoError(t, <-renamed)
+
+	got, err := store.GetByID(ctx, f.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"secondary", "x:2"}, []string{got.Name, got.Config["image"]})
 }

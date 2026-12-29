@@ -51,11 +51,11 @@ func WithTxCheck(ctx context.Context, check func(context.Context, pgx.Tx) error)
 	})
 }
 
-// WithoutTxCheck returns ctx with no check. Use it for the writes that must
-// follow a change outside the database, such as a server that was started:
-// the change is there, also when the right ended since.
+// WithoutTxCheck returns ctx with no check and no TxLimit. Use it for the
+// writes that must follow a change outside the database, such as a server that
+// was started: the change is there, also when the right ended since.
 func WithoutTxCheck(ctx context.Context) context.Context {
-	return context.WithValue(ctx, txCheckKey{}, nil)
+	return context.WithValue(context.WithValue(ctx, txCheckKey{}, nil), txLimitKey{}, nil)
 }
 
 func runTxCheck(ctx context.Context, tx pgx.Tx) error {
@@ -146,6 +146,12 @@ func (p *Pool) Q(ctx context.Context, fn func(pgx.Tx) error) error {
 	txOpts := pgx.TxOptions{}
 	if p.readOnly {
 		txOpts.AccessMode = pgx.ReadOnly
+	} else {
+		release, err := takePlaces(ctx)
+		if err != nil {
+			return fmt.Errorf("wait for a place: %w", err)
+		}
+		defer release()
 	}
 	tx, err := p.pool.BeginTx(ctx, txOpts)
 	if err != nil {
@@ -283,6 +289,11 @@ func (p *Pool) Notify(ctx context.Context, channel, payload string) error {
 // Keep this for narrow bootstrap paths such as control panel tenant creation;
 // tenant-scoped request handlers should use Q so RLS receives app.tenant_id.
 func (p *Pool) BootstrapQ(ctx context.Context, fn func(pgx.Tx) error) error {
+	release, err := takePlaces(ctx)
+	if err != nil {
+		return fmt.Errorf("wait for a place: %w", err)
+	}
+	defer release()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)

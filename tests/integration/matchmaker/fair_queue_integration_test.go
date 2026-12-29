@@ -160,31 +160,43 @@ func (s *countedSessions) CreateMatchSession(context.Context, int64, string, []i
 	return "", "", matchmaker.ErrCapacity
 }
 
-// countedQueue counts the claims that a worker makes.
+// countedQueue counts the tickets that a worker claims. A claim costs two writes
+// for each ticket.
 type countedQueue struct {
 	*matchmaker.PGQueue
-	claims int
+	claimed int
 }
 
-func (q *countedQueue) ClaimBucket(ctx context.Context, b matchmaker.Bucket, limit int, ttl time.Duration) (*matchmaker.Claim, error) {
-	q.claims++
-	return q.PGQueue.ClaimBucket(ctx, b, limit, ttl)
-}
-
-// Tickets that fit no group come back in each claim, so a pass must end when a
-// claim brings no new ticket.
-func TestWorker_should_stop_claiming_when_no_ticket_is_new(t *testing.T) {
-	w := newCleanupWorld(t)
-	for i := range 130 {
-		w.enqueue(t, w.player(t, fmt.Sprintf("p%d", i)), 0, matchmaker.EnqueueRequest{
-			Mode: matchmaker.ModeMatchOnly, MinCount: 2, MaxCount: 2, Query: "never:yes"})
+func (q *countedQueue) ClaimBucket(ctx context.Context, b matchmaker.Bucket, limit int, ttl time.Duration, only ...int64) (*matchmaker.Claim, error) {
+	claim, err := q.PGQueue.ClaimBucket(ctx, b, limit, ttl, only...)
+	if claim != nil {
+		q.claimed += len(claim.Tickets)
 	}
-	queue := &countedQueue{PGQueue: w.queue}
+	return claim, err
+}
 
-	err := matchmaker.NewWorker(queue, nil, nil, matchmaker.WorkerConfig{}).Tick(context.Background())
+// A pass starts with each new ticket, so tickets that fit no group must not cost
+// a write in each pass.
+func TestWorker_should_claim_only_the_tickets_of_a_group(t *testing.T) {
+	for name, fitting := range map[string]int{"no group": 0, "one group behind the others": 2} {
+		t.Run(name, func(t *testing.T) {
+			w := newCleanupWorld(t)
+			for i := range 130 {
+				w.enqueue(t, w.player(t, fmt.Sprintf("p%d", i)), time.Minute, matchmaker.EnqueueRequest{
+					Mode: matchmaker.ModeMatchOnly, MinCount: 2, MaxCount: 2, Query: "never:yes"})
+			}
+			for i := range fitting {
+				w.enqueue(t, w.player(t, fmt.Sprintf("f%d", i)), 0, matchmaker.EnqueueRequest{
+					Mode: matchmaker.ModeMatchOnly, MinCount: 2, MaxCount: 2, StringProperties: map[string]string{"never": "no"}})
+			}
+			queue := &countedQueue{PGQueue: w.queue}
 
-	require.NoError(t, err)
-	assert.LessOrEqual(t, queue.claims, 3)
+			err := matchmaker.NewWorker(queue, nil, nil, matchmaker.WorkerConfig{}).Tick(context.Background())
+
+			require.NoError(t, err)
+			assert.Equal(t, []int{fitting, fitting}, []int{queue.claimed, w.count(t, matchedSQL)})
+		})
+	}
 }
 
 // stopAtBlockedCheck ends the context of the worker after the claim is written

@@ -102,7 +102,7 @@ func assertTenantStorageUsageMatches(t *testing.T, c *cluster, tenantID int64) i
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(), `
 		SELECT
 			COALESCE((SELECT total_bytes FROM tenant_storage_usage WHERE tenant_id = $1), 0),
-			COALESCE((SELECT sum(octet_length(value::text)) FROM storage_objects
+			COALESCE((SELECT sum(octet_length(value::text) + octet_length(key)) FROM storage_objects
 			          WHERE tenant_id = $1 AND deleted_at IS NULL), 0)`, tenantID).Scan(&metered, &actual))
 	assert.Equal(t, actual, metered)
 	assert.GreaterOrEqual(t, metered, int64(0))
@@ -207,6 +207,48 @@ func TestBranchFollowup_storage_failed_writes_roll_back_object_and_counter(t *te
 	assert.JSONEq(t, `{"v":4}`, value)
 }
 
+// During an update, a server of the previous release also writes objects. It
+// adds only the bytes of the values, before and after the first save of the new
+// release.
+func TestStorage_should_count_the_keys_that_a_server_of_the_old_release_wrote(t *testing.T) {
+	c := startCluster(t)
+	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "k")
+	srv := newQuotaServerWithAllowAllLimiter(t, c)
+	access := anonymousLogin(t, srv.URL, "k")
+	save := func(method, key string, body []byte, want int) {
+		t.Helper()
+		res := storageRequestStatus(method, srv.URL+"/v1/storage/objects/"+key, "k", access, body, "")
+		require.NoError(t, res.err)
+		require.Equal(t, want, res.status, res.body)
+	}
+	save(http.MethodPut, "one", []byte(`1`), http.StatusOK)
+	save(http.MethodPut, "two", []byte(`2`), http.StatusOK)
+	oldRelease := func(objects string, args ...any) {
+		t.Helper()
+		_, err := c.bootstrapPool.Exec(t.Context(), objects, args...)
+		require.NoError(t, err)
+		_, err = c.bootstrapPool.Exec(t.Context(), `
+			UPDATE tenant_storage_usage SET updated_at = now(), total_bytes = total_bytes + $2 WHERE tenant_id = $1`, tenantID, 1)
+		require.NoError(t, err)
+	}
+	const oldSave = `INSERT INTO storage_objects (tenant_id, project_id, owner_user_id, key, value, version)
+		SELECT tenant_id, project_id, owner_user_id, $2, '4', 1 FROM storage_objects WHERE tenant_id = $1 AND key = 'two'`
+	// The state before the update: the row has only the values.
+	_, err := c.bootstrapPool.Exec(t.Context(), `DELETE FROM tenant_storage_usage WHERE tenant_id = $1`, tenantID)
+	require.NoError(t, err)
+	_, err = c.bootstrapPool.Exec(t.Context(), `INSERT INTO tenant_storage_usage (tenant_id, total_bytes) VALUES ($1, 2)`, tenantID)
+	require.NoError(t, err)
+
+	save(http.MethodDelete, "one", nil, http.StatusNoContent)
+	save(http.MethodPut, "three", []byte(`3`), http.StatusOK)
+	first := assertTenantStorageUsageMatches(t, c, tenantID)
+	oldRelease(oldSave, tenantID, "written-by-the-old-release")
+	save(http.MethodPut, "three", []byte(`33`), http.StatusOK)
+
+	assert.Equal(t, int64(len("2")+len("two")+len("3")+len("three")), first)
+	assertTenantStorageUsageMatches(t, c, tenantID)
+}
+
 func TestBranchFollowup_storage_boundary_recovery_isolation_and_opt_out(t *testing.T) {
 	c := startCluster(t)
 	tenantID, _ := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "storage-boundary")
@@ -242,7 +284,7 @@ func TestBranchFollowup_storage_boundary_recovery_isolation_and_opt_out(t *testi
 		return total
 	}
 
-	setUsage(tenantID, limit-valueBytes)
+	setUsage(tenantID, limit-valueBytes-int64(len("exact")))
 	exactTarget := srv.URL + "/v1/storage/objects/exact"
 	exact := storageRequestStatus(http.MethodPut, exactTarget, "storage-boundary", access, payload, "")
 	require.NoError(t, exact.err)
@@ -280,14 +322,14 @@ func TestBranchFollowup_storage_boundary_recovery_isolation_and_opt_out(t *testi
 		"storage-other", otherAccess, payload, "")
 	require.NoError(t, other.err)
 	assert.Equal(t, http.StatusOK, other.status, other.body)
-	assert.Equal(t, valueBytes, usage(otherTenantID))
+	assert.Equal(t, valueBytes+int64(len("other")), usage(otherTenantID))
 
 	setUsage(unenforcedTenantID, limit)
 	optOut := storageRequestStatus(http.MethodPut, srv.URL+"/v1/storage/objects/opt-out",
 		"storage-unenforced", unenforcedAccess, payload, "")
 	require.NoError(t, optOut.err)
 	assert.Equal(t, http.StatusOK, optOut.status, optOut.body)
-	assert.Equal(t, limit+valueBytes, usage(unenforcedTenantID))
+	assert.Equal(t, limit+valueBytes+int64(len("opt-out")), usage(unenforcedTenantID))
 }
 
 func TestBranchFollowup_storage_quota_serializes_different_keys_tenant_wide(t *testing.T) {
@@ -323,6 +365,7 @@ func TestBranchFollowup_storage_quota_serializes_different_keys_tenant_wide(t *t
 	var valueBytes int64
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT octet_length($1::jsonb::text)::bigint`, payload).Scan(&valueBytes))
+	saveBytes := valueBytes + int64(len("race-a-00"))
 	limit := quota.LimitsForClass(0).StorageBytes
 
 	for iteration := 0; iteration < 50; iteration++ {
@@ -330,7 +373,7 @@ func TestBranchFollowup_storage_quota_serializes_different_keys_tenant_wide(t *t
 			INSERT INTO tenant_storage_usage (tenant_id, total_bytes)
 			VALUES ($1, $2)
 			ON CONFLICT (tenant_id) DO UPDATE SET total_bytes = EXCLUDED.total_bytes`,
-			tenantID, limit-valueBytes)
+			tenantID, limit-saveBytes)
 		require.NoError(t, err)
 
 		paths := []string{

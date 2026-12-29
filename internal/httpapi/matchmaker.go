@@ -442,6 +442,11 @@ func matchmakerGetTicket(d Deps) func(context.Context, *matchmakerTicketIDInput)
 				return nil, huma.Error500InternalServerError("internal error")
 			}
 			match = m
+			// Nobody asked for the server in time, so it was stopped.
+			if match == nil && ticket.Mode == matchmaker.ModeFleetAllocation && ticket.Status == matchmaker.StatusMatched {
+				ticket.Status, ticket.FailureReason = matchmaker.StatusFailed, "expired"
+				ticket.MatchAddress, ticket.MatchProtocol = "", ""
+			}
 		}
 		return &matchmakerTicketOutput{Body: ticketResponse(ticket, match)}, nil
 	}

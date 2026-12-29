@@ -62,6 +62,7 @@ const (
 	LoginInvalid    = "invalid"
 	LoginLocked     = "locked"
 	LoginUnverified = "unverified"
+	LoginError      = "error" // a fault of the server, not of the credentials
 	// LoginTwoFactorRequired counts password-valid logins parked at the
 	// TOTP challenge; the eventual outcome lands as ok/invalid/locked.
 	LoginTwoFactorRequired = "2fa_required"
@@ -425,6 +426,8 @@ func (m *Metrics) MailSend(result string) {
 const (
 	RealtimeCloseRevoked      = "revoked"      // definitive: epoch bump, tenant disabled, row gone
 	RealtimeCloseUnverifiable = "unverifiable" // sweep failures exhausted the bounded grace
+	RealtimeCloseTokenEnded   = "token_ended"  // the access token of the connection expired
+	RealtimeCloseSignedOut    = "signed_out"   // the player signed out
 )
 
 // RealtimeSweepFailure counts one failed lifecycle sweep (one tenant, one
@@ -438,7 +441,7 @@ func (m *Metrics) RealtimeSweepFailure() {
 }
 
 // RealtimeLifecycleClose counts a WebSocket closed by lifecycle
-// revalidation, by reason (RealtimeCloseRevoked / RealtimeCloseUnverifiable).
+// revalidation, by reason (the RealtimeClose* constants).
 func (m *Metrics) RealtimeLifecycleClose(reason string) {
 	if m == nil {
 		return

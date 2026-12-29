@@ -2,6 +2,7 @@ package matchmaker
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -78,6 +79,17 @@ func (q *MemQueue) GetMatch(ctx context.Context, id string) (*Match, error) {
 		return nil, ErrNotFound
 	}
 	return cloneMatch(m), nil
+}
+
+// MatchOf returns the match id of a ticket, "" when it has none.
+func (q *MemQueue) MatchOf(_ context.Context, ticketID int64) (string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t, ok := q.tickets[ticketID]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return t.MatchID, nil
 }
 
 // ClaimMatch atomically claims and returns an unexpired tenant match.
@@ -260,10 +272,23 @@ func bucketKey(t *Ticket) Bucket {
 	return Bucket{TenantID: t.TenantID, ProjectID: t.ProjectID, Mode: t.Mode, FleetID: t.FleetID, Region: region, GameMode: t.GameMode}
 }
 
-// ClaimBucket stakes a claim on up to max complete entries, oldest first. Returns nil when nothing was claimable.
-func (q *MemQueue) ClaimBucket(_ context.Context, bucket Bucket, max int, ttl time.Duration) (*Claim, error) {
+// ListWaiting returns up to max unclaimed tickets of the bucket, oldest first.
+func (q *MemQueue) ListWaiting(_ context.Context, bucket Bucket, max int) ([]*Ticket, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	var out []*Ticket
+	for _, t := range q.waiting(bucket) {
+		if len(out) == max {
+			break
+		}
+		out = append(out, cloneTicket(&t.Ticket))
+	}
+	return out, nil
+}
+
+// waiting returns the unclaimed tickets of the bucket, oldest first. The caller
+// holds mu.
+func (q *MemQueue) waiting(bucket Bucket) []*memTicket {
 	candidates := make([]*memTicket, 0)
 	for _, t := range q.tickets {
 		if t.Status != StatusQueued || t.claimID != "" || expired(&t.Ticket) {
@@ -280,8 +305,16 @@ func (q *MemQueue) ClaimBucket(_ context.Context, bucket Bucket, max int, ttl ti
 		}
 		return candidates[i].CreatedAt.Before(candidates[j].CreatedAt)
 	})
-	if len(candidates) == 0 {
-		return nil, nil
+	return candidates
+}
+
+// ClaimBucket stakes a claim on up to max complete entries, oldest first. Returns nil when nothing was claimable.
+func (q *MemQueue) ClaimBucket(_ context.Context, bucket Bucket, max int, ttl time.Duration, only ...int64) (*Claim, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	candidates := q.waiting(bucket)
+	if len(only) > 0 {
+		candidates = slices.DeleteFunc(candidates, func(t *memTicket) bool { return !slices.Contains(only, t.ID) })
 	}
 	var taken []*memTicket
 	entries := map[int64]bool{}

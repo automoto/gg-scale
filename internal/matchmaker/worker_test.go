@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -423,7 +424,7 @@ func (q *gatedListenerQueue) Listen(ctx context.Context, fn func(matchmaker.Buck
 	}
 }
 
-func (q *gatedListenerQueue) ClaimBucket(ctx context.Context, b matchmaker.Bucket, max int, ttl time.Duration) (*matchmaker.Claim, error) {
+func (q *gatedListenerQueue) ListWaiting(ctx context.Context, b matchmaker.Bucket, max int) ([]*matchmaker.Ticket, error) {
 	q.mu.Lock()
 	q.entered[b]++
 	q.active[b]++
@@ -440,7 +441,7 @@ func (q *gatedListenerQueue) ClaimBucket(ctx context.Context, b matchmaker.Bucke
 	case <-q.gate:
 	case <-ctx.Done():
 	}
-	return q.MemQueue.ClaimBucket(ctx, b, max, ttl)
+	return q.MemQueue.ListWaiting(ctx, b, max)
 }
 
 func (q *gatedListenerQueue) enteredCount(b matchmaker.Bucket) int {
@@ -607,7 +608,9 @@ func TestWorkerRunWaitsForGoroutinesOnShutdown(t *testing.T) {
 	}
 }
 
-func TestWorkerWithNilAllocatorFailsFleetTicketsSafely(t *testing.T) {
+// Another server can have a backend, and this one must not use up the attempts
+// of the tickets.
+func TestWorkerWithNilAllocatorLeavesFleetTicketsQueued(t *testing.T) {
 	q := matchmaker.NewMemQueue()
 	w := matchmaker.NewWorker(q, nil, nil, matchmaker.WorkerConfig{MaxAttempts: 1})
 	ticket := enqueue(t, q, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: 42, Region: "us-east-1", GameMode: "1v1"})
@@ -616,7 +619,87 @@ func TestWorkerWithNilAllocatorFailsFleetTicketsSafely(t *testing.T) {
 
 	got, err := q.Get(db.WithTenant(context.Background(), 1), ticket.ID, 42)
 	require.NoError(t, err)
-	assert.Equal(t, matchmaker.StatusFailed, got.Status, "no allocator → ticket fails through the attempt counter, no panic")
+	assert.Equal(t, matchmaker.StatusQueued, got.Status)
+}
+
+func fleetTicket(t *testing.T, q *matchmaker.MemQueue, player int64, region string) *matchmaker.Ticket {
+	t.Helper()
+	return enqueue(t, q, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: player, Region: region, GameMode: "1v1"})
+}
+
+func ticketStatus(t *testing.T, q *matchmaker.MemQueue, ticket *matchmaker.Ticket, player int64) matchmaker.Status {
+	t.Helper()
+	got, err := q.Get(db.WithTenant(context.Background(), 1), ticket.ID, player)
+	require.NoError(t, err)
+	return got.Status
+}
+
+func TestWorkerLeavesFleetTicketsQueuedWhenTheFleetIsFull(t *testing.T) {
+	q := matchmaker.NewMemQueue()
+	alloc := &fakeAllocator{err: fmt.Errorf("allocate: %w", fleet.ErrCapacity)}
+	w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{MaxAttempts: 1})
+	ticket := fleetTicket(t, q, 42, "us-east-1")
+
+	require.NoError(t, w.Tick(context.Background()))
+
+	assert.Equal(t, matchmaker.StatusQueued, ticketStatus(t, q, ticket, 42))
+}
+
+func TestWorkerWaitsAfterAFailedServerStart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err      error
+		waitTime time.Duration
+		region   string
+		want     int64
+	}{
+		"a full fleet":            {fleet.ErrCapacity, time.Hour, "us-east-1", 1},
+		"a full project":          {fleet.ErrLiveAllocationLimit, time.Hour, "us-east-1", 1},
+		"a provider error":        {errors.New("backend down"), time.Hour, "us-east-1", 1},
+		"control: no wait time":   {errors.New("backend down"), 0, "us-east-1", 4},
+		"control: another region": {errors.New("backend down"), time.Hour, "eu-west-1", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := matchmaker.NewMemQueue()
+			alloc := &fakeAllocator{err: tc.err}
+			w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{MaxAttempts: 10, FleetRetryAfter: tc.waitTime})
+			fleetTicket(t, q, 42, "us-east-1")
+			fleetTicket(t, q, 43, tc.region)
+
+			require.NoError(t, w.Tick(context.Background()))
+			require.NoError(t, w.Tick(context.Background()))
+
+			assert.Equal(t, tc.want, alloc.Called())
+		})
+	}
+}
+
+func TestWorkerStartsAServerAgainAfterTheWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := matchmaker.NewMemQueue()
+		alloc := &fakeAllocator{err: fleet.ErrCapacity, address: "10.0.0.1:7777"}
+		w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{FleetRetryAfter: 10 * time.Second})
+		ticket := fleetTicket(t, q, 42, "us-east-1")
+		require.NoError(t, w.Tick(t.Context()))
+		alloc.err = nil
+
+		time.Sleep(10 * time.Second)
+		require.NoError(t, w.Tick(t.Context()))
+
+		assert.Equal(t, matchmaker.StatusMatched, ticketStatus(t, q, ticket, 42))
+	})
+}
+
+// The groups behind the first one did not try, so they lose no attempt.
+func TestWorkerFailsOnlyTheGroupThatTriedTheServerStart(t *testing.T) {
+	q := matchmaker.NewMemQueue()
+	alloc := &fakeAllocator{err: errors.New("backend down")}
+	w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{MaxAttempts: 1, FleetRetryAfter: time.Hour})
+	first, second := fleetTicket(t, q, 42, "us-east-1"), fleetTicket(t, q, 43, "us-east-1")
+
+	require.NoError(t, w.Tick(context.Background()))
+
+	assert.Equal(t, []matchmaker.Status{matchmaker.StatusFailed, matchmaker.StatusQueued},
+		[]matchmaker.Status{ticketStatus(t, q, first, 42), ticketStatus(t, q, second, 43)})
 }
 
 func TestWorkerMatchesMatchOnlyTicketsWithSharedMatchID(t *testing.T) {
@@ -763,9 +846,6 @@ func (q *lostCommitResponseQueue) CommitTickets(ctx context.Context, claim *matc
 
 // A counterexample from the Quint model in specs/quint/matchmaker.qnt.
 func TestWorkerKeepsFleetAllocationWhenCommitResponseIsLost(t *testing.T) {
-	t.Skip("known gap: when the match commits and the worker gets an error, the worker " +
-		"deallocates the server that the matched tickets point to. See specs/quint/README.md.")
-
 	mq := matchmaker.NewMemQueue()
 	first := enqueue(t, mq, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: 61, Mode: matchmaker.ModeFleetAllocation, Region: "us-east-1", GameMode: "1v1", MinCount: 2, MaxCount: 2})
 	enqueue(t, mq, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: 62, Mode: matchmaker.ModeFleetAllocation, Region: "us-east-1", GameMode: "1v1", MinCount: 2, MaxCount: 2})
@@ -1037,4 +1117,35 @@ func TestWorkerFailsFleetTicketWhenCommitErrorsPastCap(t *testing.T) {
 	assert.Equal(t, matchmaker.StatusFailed, got.Status,
 		"commit error should bump attempts to the cap, not un-claim penalty-free")
 	assert.Len(t, alloc.Deallocated(), 1, "the orphaned allocation should be reclaimed on commit error")
+}
+
+type claimFailsOnce struct {
+	*matchmaker.MemQueue
+	calls int
+	id    string
+}
+
+func (q *claimFailsOnce) ClaimMatch(ctx context.Context, id string) (*matchmaker.Match, error) {
+	q.calls++
+	q.id = id
+	if q.calls == 1 {
+		return nil, errors.New("connection reset")
+	}
+	return q.MemQueue.ClaimMatch(ctx, id)
+}
+
+func TestWorker_should_claim_a_delivered_match_after_a_database_error(t *testing.T) {
+	q := &claimFailsOnce{MemQueue: matchmaker.NewMemQueue()}
+	for p := int64(1); p <= 2; p++ {
+		enqueue(t, q.MemQueue, matchmaker.EnqueueRequest{TenantID: 1, ProjectID: 7, FleetID: 5, PlayerID: p, Mode: matchmaker.ModeFleetAllocation, Region: "eu", GameMode: "g", MinCount: 2, MaxCount: 2})
+	}
+	hub := &fakeNotifier{}
+	w := matchmaker.NewWorker(q, &fakeAllocator{address: "10.0.0.9:7777"}, hub, matchmaker.WorkerConfig{})
+	require.NoError(t, w.Tick(t.Context()))
+	require.Len(t, hub.Sent(), 2, "both players have the address")
+
+	m, err := q.GetMatch(db.WithTenant(t.Context(), 1), q.id)
+
+	require.NoError(t, err)
+	assert.False(t, m.ClaimedAt.IsZero(), "the cleanup job stops this server after 5 minutes")
 }

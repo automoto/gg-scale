@@ -99,8 +99,10 @@ func (h *Handler) signInMethods(ctx context.Context, accountID pgtype.UUID) ([]S
 }
 
 func (h *Handler) renderAccountLogin(w http.ResponseWriter, r *http.Request, status int, email, errMsg string) {
+	msg, _ := flashFromRequest(r)
 	webutil.RenderStatus(r, w, status, AccountLoginPage(AccountLoginView{
 		Email:            email,
+		Message:          msg,
 		Error:            errMsg,
 		CSRFToken:        h.csrf(r),
 		Providers:        h.ssoButtons(),
@@ -142,9 +144,8 @@ func (h *Handler) confirmAccountIdentity(ctx context.Context, sess accountSessio
 // signInMethodChange runs the checks that link and unlink share. It returns
 // false when it has written the response.
 func (h *Handler) signInMethodChange(w http.ResponseWriter, r *http.Request) (accountSession, string, bool) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return accountSession{}, "", false
 	}
 	provider := chi.URLParam(r, "provider")
@@ -360,13 +361,17 @@ const (
 )
 
 func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pending, id sso.Identity) {
-	sess, ok := h.accountSessionFromRequest(r)
-	if !ok || linkActor(sess) != pending.Actor {
+	sess, err := h.accountSessionFromRequest(r)
+	if err != nil && !errors.Is(err, errNoAccountSession) {
+		webutil.InternalError(w, "account sso: session", err)
+		return
+	}
+	if err != nil || linkActor(sess) != pending.Actor {
 		h.renderAccountLogin(w, r, http.StatusForbidden, "", "Sign in, then start the link again.")
 		return
 	}
 	// This GET writes, so it checks the session again with the write.
-	outcome, err := h.linkAccountConnection(withLiveAccountSession(r), toPgUUID(sess.AccountID), id)
+	outcome, err := h.linkAccountConnection(h.withLiveAccountSession(r), toPgUUID(sess.AccountID), id)
 	switch {
 	case webutil.IsUniqueViolation(err):
 		redirectAccountHome(w, r, flashSSORetry)

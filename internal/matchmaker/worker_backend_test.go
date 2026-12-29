@@ -102,7 +102,7 @@ func TestWorker_should_go_on_after_a_panic(t *testing.T) {
 		if calls.Add(1) == 1 {
 			panic("empty answer")
 		}
-		return &fleet.Allocation{BackendRef: "r", Address: "10.0.0.1:7777"}, nil
+		return &fleet.Allocation{BackendRef: "r", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 	}}
 	matches := &matchCount{}
 
@@ -110,4 +110,39 @@ func TestWorker_should_go_on_after_a_panic(t *testing.T) {
 		Interval: 20 * time.Millisecond, ClaimTTL: 50 * time.Millisecond, SweepInterval: 20 * time.Millisecond, MatchCounter: matches}))
 
 	assert.Eventually(t, func() bool { return matches.n.Load() == 1 }, 3*time.Second, 10*time.Millisecond)
+}
+
+// The claim lasts 400 ms and a start takes 250 ms, so the second start would
+// end after the claim.
+func TestWorker_should_not_start_a_server_that_its_claim_cannot_cover(t *testing.T) {
+	const claimTTL = 400 * time.Millisecond
+	q := &claimClock{MemQueue: matchmaker.NewMemQueue()}
+	var late atomic.Int64
+	alloc := &scriptedAllocator{fn: func(context.Context) (*fleet.Allocation, error) {
+		time.Sleep(250 * time.Millisecond)
+		if time.Since(time.Unix(0, q.claimed.Load())) > claimTTL {
+			late.Add(1)
+		}
+		return &fleet.Allocation{BackendRef: "r", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
+	}}
+	for player := range int64(3) {
+		enqueue(t, q.MemQueue, fleetRequest(10, 100+player))
+	}
+	matches := &matchCount{}
+	w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{ClaimTTL: claimTTL, AllocateTimeout: 300 * time.Millisecond, MatchCounter: matches})
+
+	require.NoError(t, w.Tick(t.Context()))
+
+	assert.Equal(t, []int64{3, 0}, []int64{matches.n.Load(), late.Load()})
+}
+
+// claimClock has the time of the last claim.
+type claimClock struct {
+	*matchmaker.MemQueue
+	claimed atomic.Int64
+}
+
+func (q *claimClock) ClaimBucket(ctx context.Context, b matchmaker.Bucket, limit int, ttl time.Duration, only ...int64) (*matchmaker.Claim, error) {
+	q.claimed.Store(time.Now().UnixNano())
+	return q.MemQueue.ClaimBucket(ctx, b, limit, ttl, only...)
 }

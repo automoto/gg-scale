@@ -171,7 +171,7 @@ func (h *Handler) createProject(ctx context.Context, actorID, tenantID int64, na
 	}
 	var out ProjectOption
 	ctx = db.WithTenant(ctx, tenantID)
-	err := h.pool.Q(ctx, func(tx pgx.Tx) error {
+	err := h.pool.Q(h.tenantWrites.Context(ctx, tenantID), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if err := checkProjectQuota(ctx, q); err != nil {
 			return err

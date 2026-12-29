@@ -11,6 +11,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countOpenGameSessionsCreatedByHost = `-- name: CountOpenGameSessionsCreatedByHost :one
+SELECT count(*) FROM game_session
+WHERE project_id = $1
+  AND tenant_id  = current_setting('app.tenant_id', true)::bigint
+  AND state     != 'ended'
+  AND expires_at > now()
+  AND host_player_id = $2
+  AND NOT props @> '{"matchmade": true}'
+`
+
+type CountOpenGameSessionsCreatedByHostParams struct {
+	ProjectID    int64
+	HostPlayerID int64
+}
+
+// Counts the live sessions that this player created. A session of the
+// matchmaker has the flag; the server removes it from the props of a player.
+func (q *Queries) CountOpenGameSessionsCreatedByHost(ctx context.Context, arg CountOpenGameSessionsCreatedByHostParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenGameSessionsCreatedByHost, arg.ProjectID, arg.HostPlayerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOpenGameSessionsForProject = `-- name: CountOpenGameSessionsForProject :one
 SELECT count(*) FROM game_session
 WHERE project_id = $1
@@ -96,6 +120,42 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 // per tenant by the GC goroutine.
 func (q *Queries) DeleteExpiredGameSessionsForTenant(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredGameSessionsForTenant)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const endSilentGameSessionOfHost = `-- name: EndSilentGameSessionOfHost :execrows
+UPDATE game_session
+SET state = 'ended'
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = (
+    SELECT s.id FROM game_session s
+    WHERE s.project_id = $1
+      AND s.tenant_id  = current_setting('app.tenant_id', true)::bigint
+      AND s.state     != 'ended'
+      AND s.expires_at > now()
+      AND s.created_at < now() - interval '2 minutes'
+      AND s.host_player_id = $2
+      AND NOT s.props @> '{"matchmade": true}'
+      AND NOT EXISTS (
+          SELECT 1 FROM game_session_peer p
+          WHERE p.session_id = s.id AND p.last_seen > now() - interval '2 minutes')
+    ORDER BY s.created_at
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED)
+`
+
+type EndSilentGameSessionOfHostParams struct {
+	ProjectID    int64
+	HostPlayerID int64
+}
+
+// Ends the oldest live session of this player that no peer answers in, for
+// example after a crash of the game. A locked row is in use, so it is skipped.
+func (q *Queries) EndSilentGameSessionOfHost(ctx context.Context, arg EndSilentGameSessionOfHostParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endSilentGameSessionOfHost, arg.ProjectID, arg.HostPlayerID)
 	if err != nil {
 		return 0, err
 	}

@@ -128,8 +128,8 @@ func TestSweepMatchmakerRecords_a_release_without_an_answer_should_not_stop_the_
 				require.NoError(t, w.pool.QueryRow(w.ctx, `INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, status)
 					VALUES ($1, $2, $3, 'fake', 'allocated') RETURNING id`, w.tenant, w.project, fleetID).Scan(&id))
 				age := map[string]string{"old": "2 hours", "new": "1 hour"}[m]
-				_, err := w.pool.Exec(w.ctx, `INSERT INTO matchmaker_matches (id, tenant_id, project_id, mode, fleet_id, roster, expires_at, allocation_id)
-					VALUES ($1, $2, $3, 'fleet_allocation', $4, '[]', now() - $5::text::interval, $6)`, m, w.tenant, w.project, fleetID, age, id)
+				_, err := w.pool.Exec(w.ctx, `INSERT INTO matchmaker_matches (id, tenant_id, project_id, mode, fleet_id, roster, expires_at, allocation_id, created_at)
+					VALUES ($1, $2, $3, 'fleet_allocation', $4, '[]', now() - $5::text::interval, $6, now() - interval '1 day')`, m, w.tenant, w.project, fleetID, age, id)
 				require.NoError(t, err)
 				ids = append(ids, id)
 			}
@@ -249,4 +249,30 @@ func TestParty_leader_should_remove_a_member_who_changes_ready(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Len(t, p.Members, 1)
+}
+
+func TestPGQueue_EndResolution(t *testing.T) {
+	for name, withServerRow := range map[string]bool{
+		"should delete the row when the start left nothing": false,
+		"should keep the row when an allocation has its ID": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newCleanupWorld(t)
+			m := &matchmaker.Match{ID: "mm_end", TenantID: w.tenant, ProjectID: w.project, ExpiresAt: time.Now().Add(time.Hour)}
+			require.NoError(t, w.queue.BeginResolution(w.ctx, m))
+			want := 0
+			if withServerRow {
+				want = 1
+				_, err := fleet.NewPostgresStore(w.app).InsertPending(w.ctx, fleet.AllocationRequest{
+					TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet(t),
+					Labels: map[string]string{"ggscale.dev/resolution-id": m.ID},
+				}, "fake")
+				require.NoError(t, err)
+			}
+
+			require.NoError(t, w.queue.EndResolution(w.ctx, m))
+
+			assert.Equal(t, want, w.count(t, `SELECT count(*) FROM matchmaking_resolutions`))
+		})
+	}
 }

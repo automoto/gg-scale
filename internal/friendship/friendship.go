@@ -105,16 +105,28 @@ func Remove(ctx context.Context, tx pgx.Tx, me, other pgtype.UUID) (int64, error
 // Block blocks other. The pair keeps no friendship and no open request, but a
 // block that other made stays.
 func Block(ctx context.Context, tx pgx.Tx, me, other pgtype.UUID) error {
-	q, err := lock(ctx, tx, me, other)
-	if err != nil {
+	if _, err := Remove(ctx, tx, me, other); err != nil {
 		return err
 	}
-	if _, err := q.DeleteFriendEdgeByAccount(ctx, sqlcgen.DeleteFriendEdgeByAccountParams{Me: me, Other: other}); err != nil {
-		return err
-	}
-	return q.UpsertFriendEdgeStatusByAccount(ctx, sqlcgen.UpsertFriendEdgeStatusByAccountParams{
+	return sqlcgen.New(tx).UpsertFriendEdgeStatusByAccount(ctx, sqlcgen.UpsertFriendEdgeStatusByAccountParams{
 		FromAccountID: me, ToAccountID: other, Status: statusBlocked,
 	})
+}
+
+// BlockKnown blocks other only when me can see an edge of the pair: one that is
+// not a block, or a block that me made. It returns 0 when there is none.
+func BlockKnown(ctx context.Context, tx pgx.Tx, me, other pgtype.UUID) (int64, error) {
+	seen, err := Remove(ctx, tx, me, other)
+	if err != nil {
+		return 0, err
+	}
+	if seen == 0 {
+		// Unblock counts the block of me, and Block makes it again.
+		if seen, err = Unblock(ctx, tx, me, other); err != nil || seen == 0 {
+			return 0, err
+		}
+	}
+	return seen, Block(ctx, tx, me, other)
 }
 
 // Unblock removes the block that me made. It returns the number of blocks.

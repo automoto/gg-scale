@@ -134,7 +134,7 @@ func authLinkEmail(d Deps) func(context.Context, *linkEmailInput) (*struct{}, er
 			return nil, huma.Error400BadRequest("email invalid")
 		}
 		if !validPassword(in.Body.Password) {
-			return nil, huma.Error400BadRequest("password must be 8–72 characters")
+			return nil, huma.Error400BadRequest("password must be 8–72 characters (accented letters and emoji count as more than one)")
 		}
 		projectID, _, err := pinnedProject(ctx)
 		if err != nil {

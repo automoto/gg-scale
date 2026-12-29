@@ -51,6 +51,10 @@ const (
 	// DefaultMaxQoSBytes is the qos size limit of a Service that gets no
 	// setting. GAME_SESSION_MAX_QOS_BYTES has the same default.
 	DefaultMaxQoSBytes = 4096
+	// DefaultMaxOpenPerHost is the limit of open sessions that one player can
+	// create, for a Service that gets no setting.
+	// GAME_SESSION_MAX_OPEN_PER_HOST has the same default.
+	DefaultMaxOpenPerHost = 10
 )
 
 // ErrProjectCapped is returned by Create when the project is at its
@@ -58,6 +62,10 @@ const (
 // tenants. The quota case additionally wraps *quota.ErrQuotaExceeded so
 // callers can label the rejection metric.
 var ErrProjectCapped = errors.New("game session: project cap reached")
+
+// ErrHostCapped is returned by Create when the host already has the largest
+// number of open sessions that one player can create.
+var ErrHostCapped = errors.New("game session: host cap reached")
 
 // TooLargeError reports a props or qos value that is over its size limit.
 type TooLargeError struct {
@@ -102,6 +110,9 @@ type CreateParams struct {
 	Private      bool
 	Members      []Member
 	TTL          time.Duration
+	// Matchmade is true for a session of the matchmaker. It does not count
+	// toward the limit of its host.
+	Matchmade bool
 }
 
 // Created is the persisted session view.
@@ -118,12 +129,17 @@ type Service struct {
 	pool          *db.Pool
 	maxPropsBytes int
 	maxQoSBytes   int
+	maxPerHost    int
 }
 
-// NewService returns a Service bound to the app pool, with the default size
-// limits.
+// NewService returns a Service bound to the app pool, with the default limits.
 func NewService(pool *db.Pool) *Service {
-	return &Service{pool: pool, maxPropsBytes: DefaultMaxPropsBytes, maxQoSBytes: DefaultMaxQoSBytes}
+	return &Service{
+		pool:          pool,
+		maxPropsBytes: DefaultMaxPropsBytes,
+		maxQoSBytes:   DefaultMaxQoSBytes,
+		maxPerHost:    DefaultMaxOpenPerHost,
+	}
 }
 
 // WithMaxPropsBytes sets the largest props that a session can store. 0 means
@@ -137,6 +153,13 @@ func (s *Service) WithMaxPropsBytes(n int) *Service {
 // limit. Returns the service for chaining.
 func (s *Service) WithMaxQoSBytes(n int) *Service {
 	s.maxQoSBytes = n
+	return s
+}
+
+// WithMaxOpenPerHost sets the largest number of open sessions that one player
+// can create. 0 means no limit. Returns the service for chaining.
+func (s *Service) WithMaxOpenPerHost(n int) *Service {
+	s.maxPerHost = n
 	return s
 }
 
@@ -165,6 +188,12 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Created, error) 
 	props := p.Props
 	if len(props) == 0 {
 		props = json.RawMessage("{}")
+	}
+	if !p.Matchmade {
+		var err error
+		if props, err = withoutMatchmade(props); err != nil {
+			return nil, err
+		}
 	}
 
 	sessionID, err := webutil.RandomHex("gs_", 16)
@@ -195,6 +224,9 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Created, error) 
 				return qerr
 			}
 			if qerr := checkOpenSessionLimit(ctx, q, openCount); qerr != nil {
+				return qerr
+			}
+			if qerr := s.checkHostLimit(ctx, q, p); qerr != nil {
 				return qerr
 			}
 			sess, qerr = q.CreateGameSession(ctx, sqlcgen.CreateGameSessionParams{
@@ -268,6 +300,35 @@ func checkOpenSessionLimit(ctx context.Context, q *sqlcgen.Queries, openCount in
 	return nil
 }
 
+// checkHostLimit refuses one more session of a player who is at the limit. The
+// caller holds the create lock of the project.
+func (s *Service) checkHostLimit(ctx context.Context, q *sqlcgen.Queries, p CreateParams) error {
+	if p.Matchmade || s.maxPerHost <= 0 {
+		return nil
+	}
+	n, err := q.CountOpenGameSessionsCreatedByHost(ctx, sqlcgen.CountOpenGameSessionsCreatedByHostParams{
+		ProjectID: p.ProjectID, HostPlayerID: p.HostPlayerID,
+	})
+	if err != nil {
+		return err
+	}
+	if n < int64(s.maxPerHost) {
+		return nil
+	}
+	// A game that crashed did not end its session, and the player cannot name
+	// it any more. The new session takes its place.
+	ended, err := q.EndSilentGameSessionOfHost(ctx, sqlcgen.EndSilentGameSessionOfHostParams{
+		ProjectID: p.ProjectID, HostPlayerID: p.HostPlayerID,
+	})
+	if err != nil {
+		return err
+	}
+	if ended == 0 {
+		return ErrHostCapped
+	}
+	return nil
+}
+
 // EffectiveState is the state a client should see. A session past its expiry
 // must never read as live, even while the row lingers before GC removes it.
 func EffectiveState(state string, expiresAt time.Time) string {
@@ -275,6 +336,26 @@ func EffectiveState(state string, expiresAt time.Time) string {
 		return "expired"
 	}
 	return state
+}
+
+// withoutMatchmade removes the flag of the matchmaker from props that a player
+// sent. With the flag, the session would not count toward the limit of its
+// host.
+func withoutMatchmade(props json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(props, &fields); err != nil {
+		// Props that are not an object cannot have the flag.
+		return props, nil //nolint:nilerr // the insert refuses invalid JSON
+	}
+	if _, ok := fields["matchmade"]; !ok {
+		return props, nil
+	}
+	delete(fields, "matchmade")
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return nil, fmt.Errorf("game session: props: %w", err)
+	}
+	return out, nil
 }
 
 // IsMatchmade reports whether the session props carry the matchmade flag the

@@ -38,6 +38,9 @@ const (
 	// msgSetPasswordFirst refuses two-factor setup for an account with no
 	// password: setup must be confirmed with the current password.
 	msgSetPasswordFirst = "Set a password first: use the forgot-password page, then come back."
+	// msgTwoFactorAlreadyOn answers a second confirm, for example from a double
+	// click: the browser does not show the page of the first one.
+	msgTwoFactorAlreadyOn = "Two-factor authentication is enabled. If you did not save your backup codes, make new ones below."
 )
 
 // These alias the shared twofactor verify sentinels so the challenge and
@@ -78,10 +81,20 @@ func (h *Handler) finishAccountLogin(w http.ResponseWriter, r *http.Request, acc
 		http.Redirect(w, r, accountChallengePath, http.StatusSeeOther)
 		return
 	}
-	if err := h.issueAccountSession(r.Context(), w, accountID, epoch); err != nil {
+	var cookie *http.Cookie
+	if err := h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) (err error) {
+		cookie, err = h.insertAccountSession(r.Context(), tx, accountID, epoch)
+		return err
+	}); err != nil {
 		webutil.InternalError(w, "account login: session", err)
 		return
 	}
+	h.endAccountLogin(w, r, cookie)
+}
+
+func (h *Handler) endAccountLogin(w http.ResponseWriter, r *http.Request, cookie *http.Cookie) {
+	http.SetCookie(w, cookie)
+	h.metrics.PlayerSessionOpened()
 	h.metrics.Login(observability.SurfacePlayer, observability.LoginOK)
 	http.Redirect(w, r, accountBasePath+"/", http.StatusSeeOther)
 }
@@ -230,12 +243,6 @@ func (h *Handler) reserveAccountTOTPAttempt(ctx context.Context, accountID pgtyp
 	return err
 }
 
-func (h *Handler) resetAccountTOTPAttempts(ctx context.Context, accountID pgtype.UUID) error {
-	return h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).ResetPlayerAccountTOTPAttempts(ctx, accountID)
-	})
-}
-
 // verifyAccountTwoFactorCode validates a TOTP or backup code against the
 // confirmed credential under the shared attempt cap. The security-sensitive
 // flow (lockout, replay, attempt accounting) lives in twofactor.Verify; this
@@ -245,11 +252,24 @@ func (h *Handler) verifyAccountTwoFactorCode(ctx context.Context, accountID pgty
 	return err
 }
 
+// verifyAccountSignInCode is verifyAccountTwoFactorCode for a sign-in: the
+// session is made in the transaction that uses up the code.
+func (h *Handler) verifyAccountSignInCode(ctx context.Context, accountID pgtype.UUID, epoch int32, code string) (cookie *http.Cookie, err error) {
+	store := accountTOTPStore{h: h, accountID: accountID, onAccept: func(tx pgx.Tx, _ string) (err error) {
+		cookie, err = h.insertAccountSession(ctx, tx, accountID, epoch)
+		return err
+	}}
+	_, err = twofactor.Verify(ctx, h.twoFactor, store, code, h.now(), true)
+	return cookie, err
+}
+
 // accountTOTPStore adapts one player account's TOTP persistence to
 // twofactor.Store.
 type accountTOTPStore struct {
 	h         *Handler
 	accountID pgtype.UUID
+	// onAccept can be nil. It runs in the transaction that uses up the code.
+	onAccept func(tx pgx.Tx, method string) error
 }
 
 func (s accountTOTPStore) Credential(ctx context.Context) (twofactor.Credential, bool, error) {
@@ -267,10 +287,6 @@ func (s accountTOTPStore) Credential(ctx context.Context) (twofactor.Credential,
 
 func (s accountTOTPStore) ReserveAttempt(ctx context.Context) error {
 	return s.h.reserveAccountTOTPAttempt(ctx, s.accountID)
-}
-
-func (s accountTOTPStore) ResetAttempts(ctx context.Context) error {
-	return s.h.resetAccountTOTPAttempts(ctx, s.accountID)
 }
 
 func (s accountTOTPStore) ReleaseAttempt(ctx context.Context) error {
@@ -291,33 +307,49 @@ func (s accountTOTPStore) ClearEndedLock(ctx context.Context, now time.Time) err
 	})
 }
 
-func (s accountTOTPStore) SetLastUsedStep(ctx context.Context, step int64) (int64, error) {
-	var rows int64
+// accept runs use, and when it reports true, clears the attempts and runs
+// onAccept, all in one transaction.
+func (s accountTOTPStore) accept(ctx context.Context, method string, use func(q *sqlcgen.Queries) (bool, error)) (bool, error) {
+	accepted := false
 	err := s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var qerr error
-		rows, qerr = sqlcgen.New(tx).SetPlayerAccountTOTPLastUsedStep(ctx, sqlcgen.SetPlayerAccountTOTPLastUsedStepParams{
+		q := sqlcgen.New(tx)
+		ok, err := use(q)
+		if err != nil || !ok {
+			return err
+		}
+		if err := q.ResetPlayerAccountTOTPAttempts(ctx, s.accountID); err != nil {
+			return err
+		}
+		accepted = true
+		if s.onAccept == nil {
+			return nil
+		}
+		return s.onAccept(tx, method)
+	})
+	return accepted && err == nil, err
+}
+
+func (s accountTOTPStore) AcceptStep(ctx context.Context, step int64) (bool, error) {
+	return s.accept(ctx, twofactor.MethodTOTP, func(q *sqlcgen.Queries) (bool, error) {
+		rows, err := q.SetPlayerAccountTOTPLastUsedStep(ctx, sqlcgen.SetPlayerAccountTOTPLastUsedStepParams{
 			PlayerAccountID: s.accountID,
 			LastUsedStep:    step,
 		})
-		return qerr
+		return rows > 0, err
 	})
-	return rows, err
 }
 
-func (s accountTOTPStore) ConsumeBackupCode(ctx context.Context, hash []byte) (bool, error) {
-	consumed := false
-	err := s.h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, qerr := sqlcgen.New(tx).ConsumePlayerAccountTOTPBackupCode(ctx, sqlcgen.ConsumePlayerAccountTOTPBackupCodeParams{
+func (s accountTOTPStore) AcceptBackupCode(ctx context.Context, hash []byte) (bool, error) {
+	return s.accept(ctx, twofactor.MethodBackupCode, func(q *sqlcgen.Queries) (bool, error) {
+		_, err := q.ConsumePlayerAccountTOTPBackupCode(ctx, sqlcgen.ConsumePlayerAccountTOTPBackupCodeParams{
 			PlayerAccountID: s.accountID,
 			CodeHash:        hash,
 		})
-		if errors.Is(qerr, pgx.ErrNoRows) {
-			return nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
 		}
-		consumed = qerr == nil
-		return qerr
+		return err == nil, err
 	})
-	return consumed, err
 }
 
 // --- challenge --------------------------------------------------------------
@@ -358,7 +390,7 @@ func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Reque
 		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
-	err = h.verifyAccountTwoFactorCode(r.Context(), toPgUUID(pending.AccountID), r.Form.Get("code"), true)
+	cookie, err := h.verifyAccountSignInCode(r.Context(), row.ID, pending.SessionEpoch, r.Form.Get("code"))
 	switch {
 	case errors.Is(err, errTwoFactorLocked):
 		h.metrics.Login(observability.SurfacePlayer, observability.LoginLocked)
@@ -382,12 +414,7 @@ func (h *Handler) accountTwoFactorChallenge(w http.ResponseWriter, r *http.Reque
 			slog.ErrorContext(r.Context(), "account trusted device create", "err", err)
 		}
 	}
-	if err := h.issueAccountSession(r.Context(), w, row.ID, pending.SessionEpoch); err != nil {
-		webutil.InternalError(w, "account 2fa: session", err)
-		return
-	}
-	h.metrics.Login(observability.SurfacePlayer, observability.LoginOK)
-	http.Redirect(w, r, accountBasePath+"/", http.StatusSeeOther)
+	h.endAccountLogin(w, r, cookie)
 }
 
 // --- management -------------------------------------------------------------
@@ -434,18 +461,16 @@ func (h *Handler) renderAccountTwoFactor(w http.ResponseWriter, r *http.Request,
 }
 
 func (h *Handler) accountTwoFactorPage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	h.renderAccountTwoFactor(w, r, sess, http.StatusOK, nil)
 }
 
 func (h *Handler) accountTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	if !webutil.ParseForm(w, r) {
@@ -503,9 +528,8 @@ func (h *Handler) renderAccountTwoFactorSetup(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	if !webutil.ParseForm(w, r) {
@@ -527,8 +551,15 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 		webutil.InternalError(w, "account 2fa confirm", err)
 		return
 	}
-	if !found || row.ConfirmedAt.Valid {
+	alreadyOn := func() {
+		h.renderAccountTwoFactor(w, r, sess, http.StatusOK, func(vm *AccountTwoFactorView) { vm.Message = msgTwoFactorAlreadyOn })
+	}
+	if !found {
 		http.Redirect(w, r, accountTwoFactorPath, http.StatusSeeOther)
+		return
+	}
+	if row.ConfirmedAt.Valid {
+		alreadyOn()
 		return
 	}
 	secret, err := h.twoFactor.Decrypt(row.SecretEnc)
@@ -597,7 +628,7 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !confirmed {
-		http.Redirect(w, r, accountTwoFactorPath, http.StatusSeeOther)
+		alreadyOn()
 		return
 	}
 	webutil.NoStore(w)
@@ -710,9 +741,8 @@ func (h *Handler) accountSetupPasswordConfirmed(w http.ResponseWriter, r *http.R
 }
 
 func (h *Handler) accountTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	if !webutil.ParseForm(w, r) {
@@ -746,9 +776,8 @@ func (h *Handler) accountTwoFactorDisable(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) accountTwoFactorBackupCodes(w http.ResponseWriter, r *http.Request) {
-	sess, ok := h.accountSessionFromRequest(r)
+	sess, ok := h.requireAccountSession(w, r)
 	if !ok {
-		http.Redirect(w, r, accountBasePath+"/login", http.StatusSeeOther)
 		return
 	}
 	if !webutil.ParseForm(w, r) {

@@ -187,11 +187,11 @@ func (q *Queries) CreateAnonymousPlayer(ctx context.Context, arg CreateAnonymous
 }
 
 const createSession = `-- name: CreateSession :one
-INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, session_generation)
+INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, session_generation, login_id)
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
     $1, $2, $3,
-    $4, $5::int
+    $4, $5::int, $6::text
 )
 RETURNING id, created_at
 `
@@ -202,6 +202,7 @@ type CreateSessionParams struct {
 	RefreshHash       []byte
 	ExpiresAt         pgtype.Timestamptz
 	SessionGeneration int32
+	LoginID           string
 }
 
 type CreateSessionRow struct {
@@ -219,6 +220,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (C
 		arg.RefreshHash,
 		arg.ExpiresAt,
 		arg.SessionGeneration,
+		arg.LoginID,
 	)
 	var i CreateSessionRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
@@ -498,8 +500,9 @@ func (q *Queries) GetPlayerPendingDeleteByEmail(ctx context.Context, arg GetPlay
 }
 
 const getSessionByRefreshHash = `-- name: GetSessionByRefreshHash :one
-SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason,
-       u.session_epoch, u.session_generation
+SELECT s.id, s.player_id, s.project_id, s.expires_at, s.revoked_at, s.revoked_reason, s.login_id,
+       u.session_epoch, u.session_generation,
+       (u.disabled_at IS NOT NULL OR u.unlinked_at IS NOT NULL)::boolean AS blocked
 FROM sessions s
 JOIN project_players u ON u.id = s.player_id
 WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
@@ -507,8 +510,6 @@ WHERE s.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND s.refresh_hash = $2
   AND (s.session_generation IS NULL OR s.session_generation = u.session_generation)
   AND u.deleted_at IS NULL
-  AND u.disabled_at IS NULL
-  AND u.unlinked_at IS NULL
 `
 
 type GetSessionByRefreshHashParams struct {
@@ -523,12 +524,15 @@ type GetSessionByRefreshHashRow struct {
 	ExpiresAt         pgtype.Timestamptz
 	RevokedAt         pgtype.Timestamptz
 	RevokedReason     *string
+	LoginID           *string
 	SessionEpoch      int32
 	SessionGeneration int32
+	Blocked           bool
 }
 
-// Joined to project_players so refresh fails for disabled / deleted accounts
-// even if the refresh token is still otherwise valid. revoked_reason lets the
+// blocked: the player is disabled or left the project, so no token of it works.
+// The caller refuses it after the check for a token that comes back, which must
+// also end the sessions of a disabled player. revoked_reason lets the
 // refresh and logout handlers tell a rotated token that comes back (theft)
 // from a logged-out one.
 // A session from an older generation reads as unknown. NULL is a session from
@@ -543,8 +547,10 @@ func (q *Queries) GetSessionByRefreshHash(ctx context.Context, arg GetSessionByR
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.RevokedReason,
+		&i.LoginID,
 		&i.SessionEpoch,
 		&i.SessionGeneration,
+		&i.Blocked,
 	)
 	return i, err
 }

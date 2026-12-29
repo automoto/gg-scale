@@ -141,7 +141,7 @@ func TestAllocateServer_should_cap_the_live_allocations_of_the_project(t *testin
 				_, _ = store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 9}, "fake")
 			}
 			backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
-				return &fleet.Allocation{BackendRef: "ref", Address: "10.0.0.1:7777"}, nil
+				return &fleet.Allocation{BackendRef: "ref", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 			}}
 			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock, MaxLiveAllocations: 2})
 			f := &fleet.Fleet{ID: 1, ProjectID: 2, Name: "default", Backend: backend.name}

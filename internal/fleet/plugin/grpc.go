@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 
@@ -131,8 +132,8 @@ func allocFromProto(p *fleetpb.Allocation) *fleet.Allocation {
 }
 
 // errToStatus / errFromStatus tunnel sentinel errors through gRPC status
-// codes so the manager can re-queue (NotFound) or fall back (Unimplemented)
-// without string-matching the message.
+// codes so the manager can re-queue (NotFound), wait (ResourceExhausted) or
+// fall back (Unimplemented) without string-matching the message.
 
 func errToStatus(err error) error {
 	if err == nil {
@@ -143,6 +144,8 @@ func errToStatus(err error) error {
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, fleet.ErrUnsupported):
 		return status.Error(codes.Unimplemented, err.Error())
+	case errors.Is(err, fleet.ErrCapacity):
+		return status.Error(codes.ResourceExhausted, err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
@@ -163,6 +166,8 @@ func errFromStatus(err error) error {
 		return fleet.ErrNotFound
 	case codes.Unimplemented:
 		return fleet.ErrUnsupported
+	case codes.ResourceExhausted:
+		return fmt.Errorf("%w: %s", fleet.ErrCapacity, s.Message())
 	default:
 		return errors.New(s.Message())
 	}
@@ -298,6 +303,11 @@ func (c *grpcClient) Status(ctx context.Context, id fleet.AllocationID, backendR
 	if err != nil {
 		return fleet.StatusFailed, errFromStatus(err)
 	}
+	// An unknown state must not read as the end of the server: the cleanup job
+	// stops a server that has ended.
+	if status := resp.GetStatus(); statusToProto(statusFromProto(status)) != status {
+		return fleet.StatusFailed, fmt.Errorf("fleet plugin: unknown status %v", status)
+	}
 	return statusFromProto(resp.GetStatus()), nil
 }
 
@@ -353,15 +363,45 @@ func (s *grpcServer) CleanupResolution(ctx context.Context, req *fleetpb.Cleanup
 	if !ok {
 		return nil, errToStatus(fleet.ErrUnsupported)
 	}
-	// The plugin protocol does not carry the project id. The resolution id
-	// is unique, so a plugin cleans up by it alone.
-	if err := cleaner.CleanupResolution(ctx, 0, req.GetResolutionId(), req.GetConfig()); err != nil {
+	if err := cleaner.CleanupResolution(ctx, req.GetProjectId(), req.GetResolutionId(), req.GetConfig()); err != nil {
 		return nil, errToStatus(err)
 	}
 	return &fleetpb.CleanupResolutionResponse{}, nil
 }
 
-func (c *grpcClient) CleanupResolution(ctx context.Context, _ int64, id string, config map[string]string) error {
-	_, err := c.client.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ResolutionId: id, Config: config})
+func (c *grpcClient) CleanupResolution(ctx context.Context, projectID int64, id string, config map[string]string) error {
+	_, err := c.client.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ResolutionId: id, Config: config, ProjectId: projectID})
 	return errFromStatus(err)
+}
+
+func (s *grpcServer) ListServers(ctx context.Context, _ *fleetpb.ListServersRequest) (*fleetpb.ListServersResponse, error) {
+	lister, ok := s.impl.(fleet.ServerLister)
+	if !ok {
+		return nil, errToStatus(fleet.ErrUnsupported)
+	}
+	servers, err := lister.ListServers(ctx)
+	if err != nil {
+		return nil, errToStatus(err)
+	}
+	resp := &fleetpb.ListServersResponse{Servers: make([]*fleetpb.RunningServer, 0, len(servers))}
+	for _, server := range servers {
+		resp.Servers = append(resp.Servers, &fleetpb.RunningServer{
+			BackendRef: server.BackendRef, Label: server.Label, Status: statusToProto(server.Status),
+		})
+	}
+	return resp, nil
+}
+
+func (c *grpcClient) ListServers(ctx context.Context) ([]fleet.RunningServer, error) {
+	resp, err := c.client.ListServers(ctx, &fleetpb.ListServersRequest{})
+	if err != nil {
+		return nil, errFromStatus(err)
+	}
+	servers := make([]fleet.RunningServer, 0, len(resp.GetServers()))
+	for _, server := range resp.GetServers() {
+		servers = append(servers, fleet.RunningServer{
+			BackendRef: server.GetBackendRef(), Label: server.GetLabel(), Status: statusFromProto(server.GetStatus()),
+		})
+	}
+	return servers, nil
 }

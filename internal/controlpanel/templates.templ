@@ -1526,6 +1526,83 @@ templ InvitePlatformAdminPage(vm InvitePlatformAdminView) {
 	}
 }
 
+templ BansPage(vm BansView) {
+	@appLayout("Bans — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+		@breadcrumb() {
+			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players") }>Players</a> / Bans
+		}
+		<div class="page-header">
+			<div>
+				<h1>Bans</h1>
+			</div>
+		</div>
+		@flashSuccess(vm.Message)
+		<section class="card">
+			<p class="card-subtitle">These people cannot sign in. A ban applies to all Game Projects of the Account Tenant, and it stays when the player is deleted. A disabled player that was deleted stays out of this Game Project only.</p>
+			<form method="get" action={ templ.URL(bansPath(vm.TenantID, vm.ProjectID)) } class="filter-form">
+				<label>
+					Search email or player ID
+					<input name="q" type="search" value={ vm.Search }/>
+				</label>
+				<button type="submit" class="secondary outline btn-inline">Search</button>
+				if vm.Search != "" {
+					<a href={ templ.URL(bansPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Clear</a>
+				}
+			</form>
+		</section>
+		<section class="card">
+			if len(vm.Blocked) == 0 {
+				<div class="empty-state">
+					<p>{ emptyListText("bans", vm.Search, vm.Page) }</p>
+				</div>
+			} else {
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th role="columnheader">Who</th>
+							<th role="columnheader">Status</th>
+							<th role="columnheader">Reason</th>
+							<th role="columnheader">Since</th>
+							<th role="columnheader"></th>
+						</tr>
+					</thead>
+					<tbody role="rowgroup">
+						for _, b := range vm.Blocked {
+							<tr role="row">
+								if b.Kind == blockedAccount {
+									{{ local, domain := emailLineBreak(b.Email) }}
+									<td role="cell">{ local }<wbr/>{ domain }</td>
+									<td role="cell" data-label="Status"><span class="badge badge-revoked">banned</span></td>
+								} else {
+									<td role="cell">Player { b.Ref }</td>
+									<td role="cell" data-label="Status"><span class="badge badge-warning">disabled, then deleted</span></td>
+								}
+								<td role="cell" data-label="Reason">
+									if b.Reason == "" {
+										<span class="muted">None</span>
+									} else {
+										{ b.Reason }
+									}
+								</td>
+								<td role="cell" data-label="Since" class="date-cell">{ timeString(b.Since) }</td>
+								<td role="cell" class="actions-cell">
+									<form method="post" action={ templ.URL(bansPath(vm.TenantID, vm.ProjectID) + "/lift") } data-confirm="Let this person sign in again?">
+										<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+										<input type="hidden" name="kind" value={ b.Kind }/>
+										<input type="hidden" name="ref" value={ b.Ref }/>
+										<button type="submit" class="secondary outline btn-inline">Lift</button>
+									</form>
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+			@pager(pagerView{Base: bansPath(vm.TenantID, vm.ProjectID), Filter: searchFilter(vm.Search), Page: vm.Page, HasNext: vm.HasNext})
+		</section>
+	}
+}
+
 templ PlayersPage(vm PlayersView) {
 	@appLayout("Players — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navPlayers, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
 		@breadcrumb() {
@@ -1535,7 +1612,10 @@ templ PlayersPage(vm PlayersView) {
 			<div>
 				<h1>Players</h1>
 			</div>
-			<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players/invite") } role="button" class="btn-inline">+ Invite player</a>
+			<div>
+				<a href={ templ.URL(bansPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Bans</a>
+				<a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players/invite") } role="button" class="btn-inline">+ Invite player</a>
+			</div>
 		</div>
 		@flashSuccess(vm.Message)
 		<section class="card">
@@ -1715,6 +1795,16 @@ templ PlayerDetailPage(vm PlayerDetailView) {
 					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 					<button type="submit" class="btn-inline">Cancel deletion</button>
 				</form>
+				if vm.Player.DisabledAt.Equal(vm.Player.DeleteRequestedAt) {
+					<p>After the deletion, the same person can come back as a new player.</p>
+					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players/" + stringFromInt(vm.Player.ID) + "/disable") }>
+						<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+						<input type="hidden" name="enable" value="false"/>
+						<button type="submit" class="contrast outline btn-inline">Keep this player out after the deletion</button>
+					</form>
+				} else {
+					<p>This player was also disabled. If an administrator did that, the person stays out after the deletion, and the Bans page can let the person in again.</p>
+				}
 				if !vm.Player.DeleteRequestedByAdmin {
 					<p>The player requested this deletion and can still cancel it.</p>
 					<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/projects/" + stringFromInt(vm.ProjectID) + "/players/" + stringFromInt(vm.Player.ID) + "/request-delete") } data-confirm="Stop the player from cancelling this deletion?">

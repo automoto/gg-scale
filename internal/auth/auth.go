@@ -39,6 +39,9 @@ type Claims struct {
 	// verify rejects the token if the DB epoch has moved past it (disable /
 	// tenant ban), so revocation is immediate rather than TTL-bounded.
 	SessionEpoch int64
+	// LoginID names the sign-in that the token comes from. A refresh keeps it.
+	// It is empty in a token from a release that did not set it.
+	LoginID string
 	// ExpiresAt must be in the future at Sign time; Sign rejects zero or
 	// past values.
 	ExpiresAt time.Time
@@ -48,10 +51,11 @@ type Claims struct {
 // package's private claims (RFC 7519 §4.3).
 type wireClaims struct {
 	jwt.RegisteredClaims
-	PlayerID     int64 `json:"puid"`
-	TenantID     int64 `json:"tid"`
-	ProjectID    int64 `json:"pid,omitempty"`
-	SessionEpoch int64 `json:"sepoch,omitempty"`
+	PlayerID     int64  `json:"puid"`
+	TenantID     int64  `json:"tid"`
+	ProjectID    int64  `json:"pid,omitempty"`
+	SessionEpoch int64  `json:"sepoch,omitempty"`
+	LoginID      string `json:"sid,omitempty"`
 }
 
 // Signer issues and verifies HMAC-SHA256 JWTs. A Signer is immutable after
@@ -112,6 +116,7 @@ func (s *Signer) Sign(c Claims) (string, error) {
 		TenantID:     c.TenantID,
 		ProjectID:    c.ProjectID,
 		SessionEpoch: c.SessionEpoch,
+		LoginID:      c.LoginID,
 	}
 
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, rc)
@@ -146,6 +151,7 @@ func (s *Signer) Verify(token string) (Claims, error) {
 		TenantID:     rc.TenantID,
 		ProjectID:    rc.ProjectID,
 		SessionEpoch: rc.SessionEpoch,
+		LoginID:      rc.LoginID,
 	}
 	if rc.ExpiresAt != nil {
 		out.ExpiresAt = rc.ExpiresAt.Time

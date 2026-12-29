@@ -341,7 +341,7 @@ WHERE id = $2
   AND project_id = $3
   AND tenant_id = $4
   AND deleted_at IS NULL
-  AND delete_requested_at IS NULL
+  AND (delete_requested_at IS NULL OR $1::timestamptz IS NOT NULL)
 `
 
 type SetPlayerDisabledInProjectParams struct {
@@ -354,8 +354,9 @@ type SetPlayerDisabledInProjectParams struct {
 // Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 // Project-level disable (NOT tenant-wide — a tenant-wide ban lives in
 // tenant_player_bans). Bumps session_epoch so live JWTs are rejected at
-// server-verify immediately. A pending delete request owns the disabled
-// state: 0 rows on an existing player means "cancel the deletion first".
+// server-verify immediately. A player with a pending delete request can be
+// disabled, so that the purge keeps the person out, but not enabled: 0 rows on
+// an existing player means "cancel the deletion first".
 func (q *Queries) SetPlayerDisabledInProject(ctx context.Context, arg SetPlayerDisabledInProjectParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setPlayerDisabledInProject,
 		arg.DisabledAt,

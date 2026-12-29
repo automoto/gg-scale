@@ -712,6 +712,9 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 				return err
 			}
 		}
+		if err := q.KeepBlockedIdentities(ctx, bumped); err != nil {
+			return err
+		}
 		return cacheinvalidation.NotifySessionEpochs(ctx, tx, bumped...)
 	}
 	for range banTries {
@@ -721,6 +724,10 @@ func (h *Handler) playerToggleBanHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if errors.Is(err, errPlayerNotLinked) {
 		http.Error(w, "player has no GG Scale account to ban", http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
 		return
 	}
 	if err != nil {

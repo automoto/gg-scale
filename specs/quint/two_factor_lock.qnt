@@ -16,14 +16,17 @@
 // internal/db/queries/control_panel_totp.sql and player_totp.sql. The two
 // copies have the same statements, so one model is the two of them.
 //
-// Each store call is a transaction of its own, so each call is one step. A
+// Each store call is a transaction of its own, so each call is one step.
+// AcceptStep and AcceptBackupCode use up the code, clear the count and make the
+// session of a sign-in in one transaction. A fault there changes nothing, and
+// Verify then gives back the attempt of the request. A
 // request reads the row first and writes later. The steps of other requests
 // can come between. Each caller of Verify does these steps: the sign-in
 // challenge, disable, new backup codes, and the identity check before a
 // change of the sign-in methods.
 //
 // Writers of attempts, locked_until and last_used_step of a confirmed row:
-// the Reserve, Reset, ClearEnded, Release and SetLastUsedStep statements.
+// the Reserve, Reset, ClearEnded, Release and LastUsedStep statements.
 // They are in the model.
 // Left out: the Upsert and Confirm statements write only a row that is not
 // confirmed. The Delete statement (disable) and the delete of the account
@@ -31,12 +34,14 @@
 //
 // Not in the model: the code values (a request is wrong, correct, or correct
 // and used before), backup codes (a correct backup code does the steps of a
-// correct code, with ConsumeBackupCode in place of SetLastUsedStep), the
+// correct code, with AcceptBackupCode in place of AcceptStep), the
 // limit of requests for each source address, and different clocks on two
 // servers. Store faults are left out: a code is compared only after its
-// attempt is reserved, and an error from a store call ends the request and
-// keeps that attempt in the count, so a fault does not give a guess that is
-// not in the count. A request that stops between two statements is an open
+// attempt is reserved, and an error from a store call ends the request. The
+// attempt then stays in the count, but releaseAfterFault gives it back when
+// the fault comes from AcceptStep or AcceptBackupCode. That is the same write
+// as releaseUsedCode, and the answer of a fault does not tell if a backup code
+// is right. Also left out: a commit that works while its answer is lost. A request that stops between two statements is an open
 // request that does no more steps.
 module two_factor_lock {
   // twofactor.MaxAttempts: the wrong codes before the lock.
@@ -54,12 +59,10 @@ module two_factor_lock {
   // The rule lets a correct code clear the count of wrong codes.
   const PASS_CLEARS: bool
   // At the end of a lock, s.ClearEndedLock clears the count only while the
-  // ended lock is still stored. false: s.ResetAttempts clears it with no
-  // condition.
+  // ended lock is still stored. false: it clears it with no condition.
   const CLEAR_ONLY_ENDED_LOCK: bool
   // A code that was used before gives back only the attempt of its own
-  // request (s.ReleaseAttempt). false: s.ResetAttempts clears the full count
-  // and the lock.
+  // request (s.ReleaseAttempt). false: it clears the full count and the lock.
   const RELEASE_OWN_ATTEMPT: bool
 
   pure val SLOTS = 1.to(REQUESTS)
@@ -72,7 +75,7 @@ module two_factor_lock {
   // An open request. pc: "idle", "reset" (the row was read with a lock that
   // has ended), "reserve" (the row was read with no lock, or the reset is
   // done), "step" (the attempt is reserved and the code is valid),
-  // "passReset" and "replayReset" (SetLastUsedStep is done). now0: the time
+  // "replayReset" (AcceptStep found that the code was used). now0: the time
   // that the handler gave to Verify. ownLock: the end of the lock that the
   // reserved attempt of this request set, for a request with a valid code.
   // alone: no other request did a step while this one was open.
@@ -165,10 +168,8 @@ module two_factor_lock {
   // ClearEndedPlayerAccountTOTPLock). The UPDATE has locked_until <= now in
   // its WHERE clause, with the time that the handler gave to Verify. A
   // request that read the same ended lock after another request cleared it
-  // matches no row. With CLEAR_ONLY_ENDED_LOCK = false, the step is
-  // s.ResetAttempts (ResetControlPanelTOTPAttempts,
-  // ResetPlayerAccountTOTPAttempts): the UPDATE has no condition on the row
-  // that it finds.
+  // matches no row. With CLEAR_ONLY_ENDED_LOCK = false, the UPDATE has no
+  // condition on the row that it finds.
   action resetEnded(i: int): bool = {
     val r = reqs.get(i)
     val clears = not(CLEAR_ONLY_ENDED_LOCK) or (lockedUntil != NONE and lockedUntil <= r.now0)
@@ -214,47 +215,48 @@ module two_factor_lock {
   }
 
   // verifyTOTP in internal/twofactor/verify.go: ValidateCode passes, then
-  // s.SetLastUsedStep
-  // (SetControlPanelTOTPLastUsedStep, SetPlayerAccountTOTPLastUsedStep):
-  // UPDATE ... WHERE last_used_step < step. 0 rows: the code was used before.
-  action setStep(i: int): bool = {
+  // s.AcceptStep, in one transaction: UPDATE ... WHERE last_used_step < step
+  // (SetControlPanelTOTPLastUsedStep, SetPlayerAccountTOTPLastUsedStep), then
+  // the clear of the full count and the lock (ResetControlPanelTOTPAttempts,
+  // ResetPlayerAccountTOTPAttempts). 0 rows of the first UPDATE: the code was
+  // used before, and nothing changes.
+  action acceptStep(i: int): bool = {
     val r = reqs.get(i)
     val fresh = r.kind == Right and lastStep < r.now0
+    val cleared = fresh and PASS_CLEARS
+    val ownLockRuns = r.ownLock != NONE and lockEnd == r.ownLock
     all {
       r.pc == "step",
       lastStep' = if (fresh) r.now0 else lastStep,
-      reqs' = disturb(reqs, i).set(i, { ...r, pc: if (fresh) "passReset" else "replayReset" }),
-      attempts' = attempts, lockedUntil' = lockedUntil, now' = now,
-      periodGuesses' = periodGuesses, lockEnd' = lockEnd, overrun' = overrun,
-      ownerFailedAlone' = ownerFailedAlone, passedAfterLock' = passedAfterLock, wrongSince' = wrongSince,
+      attempts' = if (fresh) 0 else attempts,
+      lockedUntil' = if (fresh) NONE else lockedUntil,
+      reqs' = disturb(reqs, i).set(i, if (fresh) idle else { ...r, pc: "replayReset" }),
+      periodGuesses' = if (cleared) 0 else periodGuesses,
+      lockEnd' = if (cleared or (fresh and ownLockRuns)) NONE else lockEnd,
+      passedAfterLock' = (passedAfterLock or (fresh and r.sawEnded)),
+      wrongSince' = if (fresh) 0 else wrongSince,
+      overrun' = overrun, ownerFailedAlone' = ownerFailedAlone, now' = now,
     }
   }
 
-  // verifyTOTP in internal/twofactor/verify.go. After a correct code,
-  // s.ResetAttempts (ResetControlPanelTOTPAttempts,
-  // ResetPlayerAccountTOTPAttempts) clears the full count and the lock. After
-  // a code that was used before, s.ReleaseAttempt
-  // (ReleaseControlPanelTOTPAttempt, ReleasePlayerAccountTOTPAttempt) sets
-  // attempts to attempts - 1 and not below 0, and clears the lock only when
-  // the count is at MAX_ATTEMPTS. With RELEASE_OWN_ATTEMPT = false, the used
-  // code also does s.ResetAttempts.
-  action resetAfterCode(i: int): bool = {
+  // verifyTOTP in internal/twofactor/verify.go. After a code that was used
+  // before, s.ReleaseAttempt (ReleaseControlPanelTOTPAttempt,
+  // ReleasePlayerAccountTOTPAttempt) sets attempts to attempts - 1 and not
+  // below 0, and clears the lock only when the count is at MAX_ATTEMPTS. With
+  // RELEASE_OWN_ATTEMPT = false, the used code clears the full count and the
+  // lock.
+  action releaseUsedCode(i: int): bool = {
     val r = reqs.get(i)
-    val pass = r.pc == "passReset"
-    val release = not(pass) and RELEASE_OWN_ATTEMPT
-    val cleared = pass and PASS_CLEARS
     val ownLockRuns = r.ownLock != NONE and lockEnd == r.ownLock
     all {
-      r.pc == "passReset" or r.pc == "replayReset",
-      attempts' = if (release and attempts > 0) attempts - 1 else 0,
-      lockedUntil' = if (release and attempts != MAX_ATTEMPTS) lockedUntil else NONE,
+      r.pc == "replayReset",
+      attempts' = if (RELEASE_OWN_ATTEMPT and attempts > 0) attempts - 1 else 0,
+      lockedUntil' = if (RELEASE_OWN_ATTEMPT and attempts != MAX_ATTEMPTS) lockedUntil else NONE,
       reqs' = disturb(reqs, i).set(i, idle),
-      periodGuesses' = if (cleared) 0 else periodGuesses,
-      lockEnd' = if (cleared or ownLockRuns) NONE else lockEnd,
-      overrun' = overrun,
-      ownerFailedAlone' = (ownerFailedAlone or (not(pass) and r.kind == Right and r.alone)),
-      passedAfterLock' = (passedAfterLock or (pass and r.sawEnded)),
-      wrongSince' = if (release) wrongSince else 0,
+      lockEnd' = if (ownLockRuns) NONE else lockEnd,
+      ownerFailedAlone' = (ownerFailedAlone or (r.kind == Right and r.alone)),
+      wrongSince' = if (RELEASE_OWN_ATTEMPT) wrongSince else 0,
+      periodGuesses' = periodGuesses, overrun' = overrun, passedAfterLock' = passedAfterLock,
       lastStep' = lastStep, now' = now,
     }
   }
@@ -278,7 +280,7 @@ module two_factor_lock {
     },
     {
       nondet i = SLOTS.oneOf()
-      any { resetEnded(i), reserve(i), setStep(i), resetAfterCode(i) }
+      any { resetEnded(i), reserve(i), acceptStep(i), releaseUsedCode(i) }
     },
   }
 

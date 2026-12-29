@@ -501,13 +501,17 @@ func (h *Handler) ssoAcceptSignup(w http.ResponseWriter, r *http.Request, pendin
 }
 
 func (h *Handler) ssoLink(w http.ResponseWriter, r *http.Request, pending sso.Pending, id sso.Identity) {
-	session, ok := h.sessionFromRequest(r)
-	if !ok || linkActor(session) != pending.Actor {
+	session, err := h.sessionFromRequest(r)
+	if err != nil && !errors.Is(err, errInvalidSession) {
+		webutil.InternalError(w, "control panel sso: session", err)
+		return
+	}
+	if err != nil || linkActor(session) != pending.Actor {
 		redirectWithNotice(w, r, pathControlPanelLogin, noticeLinkSession, nil)
 		return
 	}
 	notice := noticeLinked
-	err := h.pool.BootstrapQ(withLiveSession(r.Context(), session), func(tx pgx.Tx) error {
+	err = h.pool.BootstrapQ(h.withLiveSession(r.Context(), session), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		holder, qerr := q.GetControlPanelUserByConnection(r.Context(), sqlcgen.GetControlPanelUserByConnectionParams{
 			Provider: id.Provider, Subject: id.Subject,

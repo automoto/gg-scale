@@ -239,6 +239,35 @@ func TestPostgresStore_ReleasePendingWithoutRef(t *testing.T) {
 		[]any{releasedPending, errPending, p.Status, releasedReady, errReady, r.Status})
 }
 
+// fullBackend has no free server.
+type fullBackend struct{ fakeBackend }
+
+func (fullBackend) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
+	return nil, fleet.ErrCapacity
+}
+
+func TestAllocateServer_should_leave_no_row_and_no_audit_line_when_the_fleet_is_full(t *testing.T) {
+	pool, tenantID, projectID := startMigratedDB(t)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	fleets := fleet.NewPostgresFleetStore(pool, nil)
+	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleets, fullBackend{fakeBackend{name: "agones"}}, fleet.ManagerOptions{})
+	tmpl, err := fleets.CreateFleet(ctx, tenantID, fleet.FleetCreate{
+		ProjectID: projectID, Name: "full", Backend: "agones", Config: map[string]string{"fleet_name": "full"},
+	}, actor)
+	require.NoError(t, err)
+
+	_, err = fleet.AllocateServer(ctx, mgr, tenantID, fleet.ServerAllocate{Fleet: tmpl, Region: "local", Capacity: 1}, actor)
+
+	require.ErrorIs(t, err, fleet.ErrCapacity)
+	var rows, events, audits int
+	require.NoError(t, pool.Q(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM game_server_allocations),
+			(SELECT count(*) FROM fleet_allocation_events),
+			(SELECT count(*) FROM audit_log WHERE action LIKE 'fleet.allocate%')`).Scan(&rows, &events, &audits)
+	}))
+	assert.Equal(t, []int{0, 0, 0}, []int{rows, events, audits})
+}
+
 // endingBackend ends the access of the caller while the server starts, and
 // while it stops.
 type endingBackend struct {

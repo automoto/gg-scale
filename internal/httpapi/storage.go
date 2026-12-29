@@ -303,7 +303,7 @@ func putStorageForOwner(ctx context.Context, d Deps, projectID, ownerID int64, i
 		return nil, huma.Error412PreconditionFailed("version mismatch")
 	case errors.As(err, &qe):
 		d.Metrics.QuotaRejection(qe.Axis)
-		return nil, huma.Error403Forbidden(fmt.Sprintf("storage quota exceeded: tenant storage limit is %d bytes", qe.Limit))
+		return nil, huma.Error403Forbidden(fmt.Sprintf("storage quota exceeded: tenant storage limit is %d bytes, keys included", qe.Limit))
 	case err != nil:
 		return nil, serverError(ctx, "storage put: tx", err)
 	}
@@ -334,7 +334,7 @@ func putStorageObject(ctx context.Context, d Deps, projectID, ownerID int64, in 
 		version   int64
 		updatedAt time.Time
 	)
-	err := d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
+	err := d.tenantTx(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if lerr := q.LockStorageObjectForWrite(ctx, sqlcgen.LockStorageObjectForWriteParams{
 			ProjectID: projectID, OwnerUserID: ownerID, Key: in.Key,
@@ -373,31 +373,41 @@ func putStorageObject(ctx context.Context, d Deps, projectID, ownerID int64, in 
 }
 
 // storageWriteDelta returns the byte delta a pending write will apply to the
-// tenant storage counter (new size − old size). When the tenant enforces
+// tenant storage counter (new size − old size, and the key of a new object). When the tenant enforces
 // quotas it also rejects a growing write that would exceed the class limit;
 // reads, deletes, and shrinking overwrites (delta<=0) always pass. The
 // per-value max_value_bytes cap in limitStorageBody is orthogonal (abuse guard).
-func storageWriteDelta(ctx context.Context, q *sqlcgen.Queries, projectID, ownerID int64, key string, value []byte) (int64, error) {
+func storageWriteDelta(ctx context.Context, q *sqlcgen.Queries, projectID, ownerID int64, key string, value []byte) (sqlcgen.ApplyTenantStorageDeltaParams, error) {
+	var delta sqlcgen.ApplyTenantStorageDeltaParams
 	// Locked: concurrent storage writes must serialize tenant-wide so the
 	// usage check and the applied delta stay exact.
 	qc, err := q.GetTenantQuotaContextLocked(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("tenant quota context: %w", err)
+		return delta, fmt.Errorf("tenant quota context: %w", err)
 	}
 	u, err := q.StorageUsageForWrite(ctx, sqlcgen.StorageUsageForWriteParams{
 		ProjectID: projectID, OwnerUserID: ownerID, Key: key, NewValue: value,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("storage usage for write: %w", err)
+		return delta, fmt.Errorf("storage usage for write: %w", err)
 	}
-	delta := u.NewBytes - u.OldBytes
+	if !u.KeysCounted {
+		if u.TotalBytes, err = q.CountStoredKeys(ctx); err != nil {
+			return delta, fmt.Errorf("count stored keys: %w", err)
+		}
+	}
+	delta.ValueDelta = u.NewBytes - u.OldBytes
+	// A stored value has at least one byte.
+	if u.OldBytes == 0 {
+		delta.KeyDelta = int64(len(key))
+	}
 	if qc.EnforceQuotas {
 		limits, err := quota.ResolveSnapshot(int(qc.Tier), qc.Overrides)
 		if err != nil {
-			return 0, err
+			return delta, err
 		}
-		if err := limits.CheckStorage(u.TotalBytes, delta); err != nil {
-			return 0, err
+		if err := limits.CheckStorage(u.TotalBytes, delta.ValueDelta+delta.KeyDelta); err != nil {
+			return delta, err
 		}
 	}
 	return delta, nil
@@ -460,7 +470,7 @@ func storageDelete(d Deps) func(context.Context, *storageKeyInput) (*struct{}, e
 			return nil, err
 		}
 
-		err := d.tenantWrites.run(ctx, d.Pool, func(tx pgx.Tx) error {
+		err := d.tenantTx(ctx, func(tx pgx.Tx) error {
 			q := sqlcgen.New(tx)
 			if lerr := q.LockStorageObjectForWrite(ctx, sqlcgen.LockStorageObjectForWriteParams{
 				ProjectID: projectID, OwnerUserID: ownerID, Key: in.Key,
@@ -479,7 +489,9 @@ func storageDelete(d Deps) func(context.Context, *storageKeyInput) (*struct{}, e
 			if derr != nil {
 				return derr
 			}
-			return q.ApplyTenantStorageDelta(ctx, -freed)
+			return q.ApplyTenantStorageDelta(ctx, sqlcgen.ApplyTenantStorageDeltaParams{
+				ValueDelta: -freed, KeyDelta: -int64(len(in.Key)),
+			})
 		})
 		if err != nil {
 			return nil, serverError(ctx, "storage delete: tx", err)

@@ -752,3 +752,22 @@ func TestKeyRevealPages_should_send_no_store(t *testing.T) {
 		})
 	}
 }
+
+func TestManagementTokens_should_show_the_active_token_behind_many_expired_ones(t *testing.T) {
+	p := newTokenPanel(t, true)
+	c, _, id := p.member(t, "owner@example.com", "owner")
+	insert := `INSERT INTO management_tokens (tenant_id, project_id, created_by_user_id, label, token_hash, token_hint, scopes, expires_at)
+		SELECT $1, $2, $3, $4 || n, sha256(($4 || n)::bytea), 'hint', '{}', now() + $5::interval FROM generate_series(1, $6::int) n`
+	_, err := p.raw.Exec(context.Background(), insert, p.tenantID, p.project, id, "still-works-", "1 day", 1)
+	require.NoError(t, err)
+	_, err = p.raw.Exec(context.Background(), insert, p.tenantID, p.project, id, "ended-", "-1 day", 100)
+	require.NoError(t, err)
+
+	resp, err := c.Get(p.tokensURL())
+
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Contains(t, string(body), "still-works-1")
+}

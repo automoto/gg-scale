@@ -238,6 +238,11 @@ func (c *Config) checkAuthLimits() error {
 			return fmt.Errorf("%s %d: must be a non-negative integer", n.name, n.val)
 		}
 	}
+	// The job queue rounds the time to whole seconds and deletes a finished job
+	// after 24 hours.
+	if d := c.PasswordResetMailInterval; d != 0 && (d < time.Second || d > 24*time.Hour) {
+		return fmt.Errorf("PASSWORD_RESET_MAIL_INTERVAL %q: must be 0 or from 1s to 24h", d)
+	}
 	// A bucket with no burst refuses every request.
 	if c.AuthAnonymousIPPerMinute > 0 && c.AuthAnonymousIPBurst == 0 {
 		return fmt.Errorf("AUTH_ANONYMOUS_IP_BURST must be 1 or more while AUTH_ANONYMOUS_IP_PER_MINUTE is not 0")
@@ -538,8 +543,12 @@ func (c *Config) checkFields() error {
 		{"MATCHMAKER_REGION_RELAX_AFTER", c.MatchmakerRegionRelaxAfter},
 		{"MATCHMAKER_TICKET_TTL", c.MatchmakerTicketTTL},
 		{"MATCHMAKER_ALLOCATE_TIMEOUT", c.MatchmakerAllocateTimeout},
+		{"MATCHMAKER_FLEET_RETRY_AFTER", c.MatchmakerFleetRetryAfter},
+		{"MATCHMAKER_UNCLAIMED_SERVER_TTL", c.MatchmakerUnclaimedServerTTL},
+		{"FLEET_ALLOCATION_RETENTION", c.FleetAllocationRetention},
 		{"MANAGEMENT_TOKEN_CACHE_TTL", c.ManagementTokenCacheTTL},
 		{"REALTIME_CAP_TIMEOUT", c.RealtimeCapTimeout},
+		{"PRESENCE_OFFLINE_AFTER", c.PresenceOfflineAfter},
 	} {
 		if d.val < 0 {
 			return fmt.Errorf("%s %q: must be a non-negative duration", d.name, d.val)
@@ -564,6 +573,7 @@ func (c *Config) checkFields() error {
 		{"MANAGEMENT_MAX_PROJECT_API_KEYS", int64(c.ManagementMaxProjectAPIKeys)},
 		{"CORS_MAX_PROJECT_ORIGINS", int64(c.CORSMaxProjectOrigins)},
 		{"LEADERBOARD_MAX_PER_PROJECT", int64(c.LeaderboardMaxPerProject)},
+		{"SERVER_LIST_MAX_PER_TENANT", int64(c.ServerListMaxPerTenant)},
 		{"FLEET_ALLOCATION_MAX_CAPACITY", int64(c.FleetAllocationMaxCapacity)},
 		{"FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT", int64(c.FleetMaxLiveAllocationsPerProject)},
 	} {
@@ -583,6 +593,7 @@ func (c *Config) checkFields() error {
 		{"REALTIME_MAX_PER_PLAYER", c.RealtimeMaxPerPlayer},
 		{"GAME_SESSION_MAX_PROPS_BYTES", int64(c.GameSessionMaxPropsBytes)},
 		{"GAME_SESSION_MAX_QOS_BYTES", int64(c.GameSessionMaxQoSBytes)},
+		{"GAME_SESSION_MAX_OPEN_PER_HOST", int64(c.GameSessionMaxOpenPerHost)},
 		{"DB_MIN_CONNS", int64(c.DBMinConns)},
 	} {
 		if n.val < 0 {

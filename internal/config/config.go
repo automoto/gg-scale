@@ -146,10 +146,15 @@ type Config struct {
 	// allocation (dashboard or management token) may ask for.
 	FleetAllocationMaxCapacity int `env:"FLEET_ALLOCATION_MAX_CAPACITY" envDefault:"100"`
 	// FleetMaxLiveAllocationsPerProject is the largest number of live
-	// allocations a project may have when a manual allocation (dashboard or
-	// management token) starts. Matchmaker allocations count but are not
-	// refused.
+	// allocations a project may have when a new one starts, by hand or for a
+	// match. A match above it waits in the queue.
 	FleetMaxLiveAllocationsPerProject int `env:"FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT" envDefault:"100"`
+	// ServerListMaxPerTenant is the largest number of live game servers that
+	// one tenant can have in the server list. One more gets 429.
+	ServerListMaxPerTenant int `env:"SERVER_LIST_MAX_PER_TENANT" envDefault:"1000"`
+	// FleetAllocationRetention is how long the row of an ended game server
+	// stays. 0 keeps it.
+	FleetAllocationRetention time.Duration `env:"FLEET_ALLOCATION_RETENTION" envDefault:"720h"`
 
 	// Agones fleet-backend host-wide tunables. Per-template values (fleet
 	// name, selector labels) live on the fleet template, not in env vars.
@@ -185,6 +190,10 @@ type Config struct {
 	// single player so one misbehaving player can't drain the per-tenant
 	// budget. 0 disables. Default 4.
 	RealtimeMaxPerPlayer int64 `env:"REALTIME_MAX_PER_PLAYER" envDefault:"4"`
+	// PresenceOfflineAfter is how long after the last live connection of a
+	// player closed its friends see it as offline. A shorter time shows a
+	// player as offline during a normal reconnect.
+	PresenceOfflineAfter time.Duration `env:"PRESENCE_OFFLINE_AFTER" envDefault:"90s"`
 	// RealtimeCapTimeout limits one database call of the per-tenant connection
 	// cap. A call needs about five round trips to the primary database. After
 	// an error, only a few emergency connections of the tenant are admitted.
@@ -210,6 +219,14 @@ type Config struct {
 	// MatchmakerAllocateTimeout ends a game server start that hangs. It must
 	// be below MATCHMAKER_CLAIM_TTL. 0 (default) means three quarters of it.
 	MatchmakerAllocateTimeout time.Duration `env:"MATCHMAKER_ALLOCATE_TIMEOUT" envDefault:"0s"`
+	// MatchmakerFleetRetryAfter is how long each server waits after a game
+	// server start failed, or the fleet was full, before it tries that fleet
+	// again. 0 is no wait.
+	MatchmakerFleetRetryAfter time.Duration `env:"MATCHMAKER_FLEET_RETRY_AFTER" envDefault:"10s"`
+	// MatchmakerUnclaimedServerTTL is how long a match server runs when no
+	// player of the match asks for its address. 0 keeps it for the life of the
+	// match (24 hours).
+	MatchmakerUnclaimedServerTTL time.Duration `env:"MATCHMAKER_UNCLAIMED_SERVER_TTL" envDefault:"5m"`
 	// MatchmakerMaxAttempts is how many allocate-failed releases a ticket
 	// survives before flipping to 'failed'. Default 3.
 	MatchmakerMaxAttempts int `env:"MATCHMAKER_MAX_ATTEMPTS" envDefault:"3"`
@@ -251,6 +268,10 @@ type Config struct {
 	// GameSessionMaxQoSBytes is the largest qos that a game session peer can
 	// store with a heartbeat, in bytes. 0 means no limit. Default 4096.
 	GameSessionMaxQoSBytes int `env:"GAME_SESSION_MAX_QOS_BYTES" envDefault:"4096"`
+	// GameSessionMaxOpenPerHost is the largest number of open game sessions
+	// that one player can create in a project. Sessions of the matchmaker do
+	// not count. 0 is no limit.
+	GameSessionMaxOpenPerHost int `env:"GAME_SESSION_MAX_OPEN_PER_HOST" envDefault:"10"`
 
 	// TURN relay tunables. The relay is disabled unless RelayPublicIP and
 	// RelaySharedSecret are both set.
@@ -377,6 +398,11 @@ type Config struct {
 	// request, verify resend and an email change in a profile, for all games
 	// together. A request with a secret key does not count. 0 is no limit.
 	AuthCodeMailIPMaxPerHour int `env:"AUTH_CODE_MAIL_IP_MAX_PER_HOUR" envDefault:"60"`
+	// PasswordResetMailInterval is the time in which one address gets at most
+	// one forgot-password mail from the control panel and one from the player
+	// site. 0 is no limit. The job queue keeps the count, so a server with no
+	// job queue has no limit.
+	PasswordResetMailInterval time.Duration `env:"PASSWORD_RESET_MAIL_INTERVAL" envDefault:"15m"`
 	// AuthAnonymousIPPerMinute / AuthAnonymousIPBurst limit anonymous sign-in
 	// for each tenant and source address, on top of the limit of the other
 	// token routes. A request with a secret key does not count. A rate of 0
@@ -466,9 +492,11 @@ type Config struct {
 	// DBReadMaxConns sizes the read pool. Only consulted when DBReadURL is set.
 	DBReadMaxConns int `env:"DB_READ_MAX_CONNS" envDefault:"25"`
 
-	// TenantWritesMaxParallel is how many saves and sign-ups of one
-	// tenant a server runs at the same time. More of them wait without a
-	// database connection. The server uses at most half of DB_MAX_CONNS.
+	// TenantWritesMaxParallel is how many writes that lock the row of one
+	// tenant a server runs at the same time: saves, sign-ups, new projects,
+	// accepted invites and changes of the team or the tenant. More of them wait
+	// without a database connection. The server uses at most half of
+	// DB_MAX_CONNS.
 	TenantWritesMaxParallel int `env:"TENANT_WRITES_MAX_PARALLEL" envDefault:"8"`
 
 	// StorageMaxValueBytes is the platform default cap on a single storage

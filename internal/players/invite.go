@@ -3,7 +3,9 @@ package players
 // Player invite acceptance for global accounts. An admin invites an email; the
 // magic link delivered to that inbox proves email ownership. Accepting it links
 // (or creates) the invitee's GLOBAL gg-scale
-// account to the project and signs them in. Invites bypass the public-join
+// account to the project. It signs in only to an account that it made: the link
+// is open for days, and it must not replace the password of an account that
+// exists. Invites bypass the public-join
 // toggles by design. A tenant-banned account cannot be re-linked via invite.
 
 import (
@@ -25,6 +27,7 @@ import (
 
 // InviteAcceptView is the data rendered by the player invite-accept page.
 type InviteAcceptView struct {
+	TenantID    int64
 	ProjectID   int64
 	Code        string
 	Email       string
@@ -80,7 +83,8 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 
 	var accountID pgtype.UUID
 	var epoch int32
-	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+	var newAccount bool
+	err = h.pool.BootstrapQ(h.tenantWrites.Context(r.Context(), view.TenantID), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		// Re-validate the invite inside the tx (SECURITY DEFINER lookup).
 		row, qerr := q.PlayerInviteLookup(r.Context(), verifycode.HashToken(code))
@@ -105,6 +109,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		case aerr == nil:
 			accountID = acc
 		case errors.Is(aerr, pgx.ErrNoRows):
+			newAccount = true
 			if !validPlayerPassword(password) {
 				return errInviteNeedsPassword
 			}
@@ -184,6 +189,9 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				return errInvitePlayerExists
 			}
+			if err := refuseBannedPlayer(r.Context(), q, row.ProjectPlayerID); err != nil {
+				return err
+			}
 			return markPlayerInviteAccepted(r.Context(), q, row.ID)
 		}
 		qc, qerr := q.GetTenantQuotaContext(r.Context())
@@ -209,19 +217,20 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 			if xerr != nil {
 				return xerr
 			}
-			if _, cerr := q.CreateLinkedPlayer(r.Context(), sqlcgen.CreateLinkedPlayerParams{
+			player, cerr := q.CreateLinkedPlayer(r.Context(), sqlcgen.CreateLinkedPlayerParams{
 				ProjectID:       projectID,
 				ExternalID:      externalID,
 				Email:           emailPtr,
 				PlayerAccountID: accountID,
-			}); cerr != nil {
-				if webutil.IsUniqueViolation(cerr) {
-					return errInvitePlayerExists
-				}
+			})
+			if webutil.IsUniqueViolation(cerr) {
+				return errInvitePlayerExists
+			}
+			if cerr != nil {
 				return cerr
 			}
 			created = true
-			return nil
+			return refuseBannedPlayer(r.Context(), q, player)
 		}
 		switch {
 		case eerr == nil:
@@ -234,6 +243,9 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 				ID: existing.ID, PlayerAccountID: accountID,
 			}); lerr != nil {
 				return lerr
+			}
+			if berr := refuseBannedPlayer(r.Context(), q, existing.ID); berr != nil {
+				return berr
 			}
 		case errors.Is(eerr, pgx.ErrNoRows):
 			if cerr := createPlayer(); cerr != nil {
@@ -266,7 +278,7 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, errInviteNeedsPassword):
 		view.NewAccount = true
-		view.FieldErrors = map[string]string{"password": "Set a password (8–72 characters) to create your account."}
+		view.FieldErrors = map[string]string{"password": "Set a password (8–72 characters) to create your account. Accented letters and emoji count as more than one."}
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, InviteAcceptPage(view))
 		return
 	case errors.Is(err, errInviteBanned):
@@ -287,9 +299,24 @@ func (h *Handler) inviteAcceptHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !newAccount {
+		h.endInviteOfKnownAccount(w, r, accountID)
+		return
+	}
 	// Sign the invitee into their global account through the shared 2FA gate
 	// so an enrolled account is still challenged for its second factor.
 	h.finishAccountLogin(w, r, accountID, view.Email, epoch)
+}
+
+// endInviteOfKnownAccount sends a person who is signed in to the account home,
+// and each other person to the sign-in page.
+func (h *Handler) endInviteOfKnownAccount(w http.ResponseWriter, r *http.Request, accountID pgtype.UUID) {
+	sess, err := h.accountSessionFromRequest(r)
+	if err == nil && sess.AccountID == fromPgUUID(accountID) {
+		redirectAccountHome(w, r, flashInviteAccepted)
+		return
+	}
+	redirectFlash(w, r, accountBasePath+"/login", flashInviteSignIn)
 }
 
 func playerQuotaExceeded(err error) bool {
@@ -323,6 +350,7 @@ func (h *Handler) lookupPlayerInvite(ctx context.Context, projectID int64, code 
 		if verifycode.Expired(row.ExpiresAt.Time, h.now()) {
 			return errInviteExpired
 		}
+		out.TenantID = row.TenantID
 		out.ProjectID = projectID
 		out.Email = row.Email
 		out.ProjectName = row.ProjectName
@@ -338,6 +366,19 @@ func (h *Handler) lookupPlayerInvite(ctx context.Context, projectID int64, code 
 		return InviteAcceptView{}, err
 	}
 	return out, nil
+}
+
+// refuseBannedPlayer returns errInviteBanned when the player could not sign in
+// to the game: a ban also applies to the address of a purged player.
+func refuseBannedPlayer(ctx context.Context, q *sqlcgen.Queries, playerID int64) error {
+	_, err := q.IsPlayerBannedByTenant(ctx, playerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errInviteBanned
 }
 
 // markPlayerInviteAccepted fails the transaction when a revoke or another accept

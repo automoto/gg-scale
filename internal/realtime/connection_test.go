@@ -20,6 +20,7 @@ type fakeRealtimeConnection struct {
 	closed     chan struct{}
 	closeOnce  sync.Once
 	closeCalls atomic.Int64
+	closeCode  atomic.Int64 // of a close with a frame
 	pingErr    error
 }
 
@@ -53,6 +54,11 @@ func (c *fakeRealtimeConnection) Read(ctx context.Context) (websocket.MessageTyp
 
 func (c *fakeRealtimeConnection) Ping(context.Context) error {
 	return c.pingErr
+}
+
+func (c *fakeRealtimeConnection) Close(code websocket.StatusCode, _ string) error {
+	c.closeCode.Store(int64(code))
+	return nil
 }
 
 func (c *fakeRealtimeConnection) CloseNow() error {
@@ -173,4 +179,17 @@ func TestRunConnection_rapidInboundFramesRefreshSlotsOncePerHeartbeatInterval(t 
 	require.Equal(t, int64(1), refreshCalls.Load())
 	assert.True(t, hasDeadline.Load())
 	assert.True(t, hasParentValue.Load())
+}
+
+func TestRunConnection_sends_the_close_code_of_the_revalidation(t *testing.T) {
+	conn := newFakeRealtimeConnection(0)
+	clock := newFakeConnectionClock()
+	revalidate := func(context.Context) error {
+		return websocket.CloseError{Code: websocket.StatusGoingAway, Reason: "token ended"}
+	}
+	clock.Tick()
+
+	runConnectionWithClock(t.Context(), conn, time.Minute, nil, revalidate, slog.Default(), clock)
+
+	assert.Equal(t, int64(websocket.StatusGoingAway), conn.closeCode.Load())
 }

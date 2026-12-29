@@ -97,7 +97,7 @@ func (h *Handler) disableTenantHandler(w http.ResponseWriter, r *http.Request) {
 	// policy is SELECT-only), so run in the tenant's scope like the tier
 	// handler does.
 	tctx := db.WithTenant(r.Context(), tenantID)
-	err = h.pool.Q(tctx, func(tx pgx.Tx) error {
+	err = h.pool.Q(h.tenantWrites.Context(tctx, tenantID), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		var n int64
 		var qerr error
@@ -150,7 +150,7 @@ func (h *Handler) enableTenantHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var changed bool
 	tctx := db.WithTenant(r.Context(), tenantID)
-	err = h.pool.Q(tctx, func(tx pgx.Tx) error {
+	err = h.pool.Q(h.tenantWrites.Context(tctx, tenantID), func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		var n int64
 		var qerr error

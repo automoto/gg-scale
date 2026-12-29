@@ -103,6 +103,7 @@ var postRouteGuards = map[string]guardTier{
 	"/tenants/{tenantID}/projects/{projectID}/management-tokens":                     tierTenantAdmin,
 	"/tenants/{tenantID}/projects/{projectID}/management-tokens/{tokenID}/revoke":    tierTenantAdmin,
 	"/tenants/{tenantID}/projects/{projectID}/steam-auth":                            tierTenantAdmin,
+	"/tenants/{tenantID}/projects/{projectID}/players/bans/lift":                     tierTenantAdmin,
 	"/tenants/{tenantID}/projects/{projectID}/players/invite":                        tierTenantAdmin,
 	"/tenants/{tenantID}/projects/{projectID}/players/{playerID}/ban":                tierTenantAdmin,
 	"/tenants/{tenantID}/projects/{projectID}/players/{playerID}/cancel-delete":      tierTenantAdmin,

@@ -209,7 +209,7 @@ func resetConfirm(d Deps) func(context.Context, *resetConfirmInput) (*struct{}, 
 		// Validate the replacement before touching the challenge, so a typo'd
 		// password never consumes the code.
 		if !validPassword(in.Body.NewPassword) {
-			return nil, huma.Error400BadRequest("new_password must be 8–72 characters")
+			return nil, huma.Error400BadRequest("new_password must be 8–72 characters (accented letters and emoji count as more than one)")
 		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(in.Body.NewPassword), bcryptCost)
 		if err != nil {

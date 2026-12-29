@@ -13,7 +13,6 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/quota"
 	"github.com/automoto/gg-scale/internal/steamauth"
-	"github.com/automoto/gg-scale/internal/webutil"
 )
 
 type steamAuthRequest struct {
@@ -100,7 +99,7 @@ func authSteam(d Deps) func(context.Context, *steamAuthInput) (*sessionOutput, e
 		if err != nil {
 			return nil, err
 		}
-		refreshTok, err := webutil.RandomHex("", 32)
+		sess, err := makeSession()
 		if err != nil {
 			return nil, serverError(ctx, "steam auth: rand", err)
 		}
@@ -113,9 +112,9 @@ func authSteam(d Deps) func(context.Context, *steamAuthInput) (*sessionOutput, e
 		externalID := "steam:" + res.SteamID
 
 		var playerID, sessionEpoch int64
-		err = d.tenantWrites.signIn(ctx, d.Pool, func(tx pgx.Tx, create bool) error {
+		err = d.signInTx(ctx, func(tx pgx.Tx, create bool) error {
 			var err error
-			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, create, projectID, externalID, "auth.steam", identitySteam, refreshTok, now)
+			playerID, sessionEpoch, err = signInExternalPlayer(ctx, tx, create, projectID, externalID, "auth.steam", identitySteam, sess, now)
 			return err
 		})
 		switch {
@@ -136,7 +135,7 @@ func authSteam(d Deps) func(context.Context, *steamAuthInput) (*sessionOutput, e
 			PlayerID: playerID, TenantID: tenantID, ProjectID: projectID,
 			SessionEpoch: sessionEpoch,
 			ExpiresAt:    now.Add(accessTokenTTL),
-		}, refreshTok)
+		}, sess)
 	}
 }
 

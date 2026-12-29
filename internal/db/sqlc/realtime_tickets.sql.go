@@ -13,22 +13,26 @@ import (
 
 const createRealtimeTicket = `-- name: CreateRealtimeTicket :exec
 INSERT INTO realtime_tickets (
-    tenant_id, ticket_hash, api_key_hash, player_id, project_id, session_epoch, expires_at
+    tenant_id, ticket_hash, api_key_hash, player_id, project_id, session_epoch, expires_at,
+    login_id, session_expires_at
 )
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
     $1, $2, $3,
-    $4, $5, $6
+    $4, $5, $6,
+    $7::text, $8::timestamptz
 )
 `
 
 type CreateRealtimeTicketParams struct {
-	TicketHash   []byte
-	ApiKeyHash   []byte
-	PlayerID     int64
-	ProjectID    int64
-	SessionEpoch int64
-	ExpiresAt    pgtype.Timestamptz
+	TicketHash       []byte
+	ApiKeyHash       []byte
+	PlayerID         int64
+	ProjectID        int64
+	SessionEpoch     int64
+	ExpiresAt        pgtype.Timestamptz
+	LoginID          string
+	SessionExpiresAt pgtype.Timestamptz
 }
 
 func (q *Queries) CreateRealtimeTicket(ctx context.Context, arg CreateRealtimeTicketParams) error {
@@ -39,6 +43,8 @@ func (q *Queries) CreateRealtimeTicket(ctx context.Context, arg CreateRealtimeTi
 		arg.ProjectID,
 		arg.SessionEpoch,
 		arg.ExpiresAt,
+		arg.LoginID,
+		arg.SessionExpiresAt,
 	)
 	return err
 }
@@ -60,15 +66,18 @@ const redeemRealtimeTicket = `-- name: RedeemRealtimeTicket :one
 DELETE FROM realtime_tickets
 WHERE ticket_hash = $1
   AND expires_at > now()
-RETURNING tenant_id, api_key_hash, player_id, project_id, session_epoch
+RETURNING tenant_id, api_key_hash, player_id, project_id, session_epoch,
+    login_id, session_expires_at
 `
 
 type RedeemRealtimeTicketRow struct {
-	TenantID     int64
-	ApiKeyHash   []byte
-	PlayerID     int64
-	ProjectID    int64
-	SessionEpoch int64
+	TenantID         int64
+	ApiKeyHash       []byte
+	PlayerID         int64
+	ProjectID        int64
+	SessionEpoch     int64
+	LoginID          *string
+	SessionExpiresAt pgtype.Timestamptz
 }
 
 // Single use: the row is deleted as it is read. Runs with no tenant set.
@@ -81,6 +90,8 @@ func (q *Queries) RedeemRealtimeTicket(ctx context.Context, ticketHash []byte) (
 		&i.PlayerID,
 		&i.ProjectID,
 		&i.SessionEpoch,
+		&i.LoginID,
+		&i.SessionExpiresAt,
 	)
 	return i, err
 }

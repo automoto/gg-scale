@@ -32,45 +32,43 @@ var (
 	errPasswordMoved = errors.New("control panel: password changed after the compare")
 )
 
-// issueSession makes the session and its login audit row, and sets the
-// cookie. user.SessionEpoch is the epoch that the sign-in read with its proof.
-func (h *Handler) issueSession(ctx context.Context, w http.ResponseWriter, user controlPanelUser, ip, userAgent string, auditPayload any) error {
+// insertSession makes the session and its login audit row, and returns the
+// cookie to send after the commit. user.SessionEpoch is the epoch that the
+// sign-in read with its proof.
+func (h *Handler) insertSession(ctx context.Context, tx pgx.Tx, user controlPanelUser, ip, userAgent string, auditPayload any) (*http.Cookie, error) {
 	refreshToken, err := randomToken()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	csrfSecret, err := randomTokenBytes()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	refreshHash := sha256.Sum256([]byte(refreshToken))
 	expires := h.now().Add(sessionTTL)
 
-	err = h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		_, err := sqlcgen.New(tx).CreateControlPanelSession(ctx, sqlcgen.CreateControlPanelSessionParams{
-			ControlPanelUserID: user.ID,
-			SessionEpoch:       user.SessionEpoch,
-			RefreshHash:        refreshHash[:],
-			CsrfSecret:         csrfSecret,
-			ExpiresAt:          pgtype.Timestamptz{Time: expires, Valid: true},
-			Ip:                 optionalString(ip),
-			UserAgent:          optionalString(userAgent),
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errSignInEnded
-		}
-		if err != nil {
-			return fmt.Errorf("create control panel session: %w", err)
-		}
-		return auditlog.WritePlatform(ctx, tx, user.ID, "control_panel.login", user.Email, auditPayload)
+	_, err = sqlcgen.New(tx).CreateControlPanelSession(ctx, sqlcgen.CreateControlPanelSessionParams{
+		ControlPanelUserID: user.ID,
+		SessionEpoch:       user.SessionEpoch,
+		RefreshHash:        refreshHash[:],
+		CsrfSecret:         csrfSecret,
+		ExpiresAt:          pgtype.Timestamptz{Time: expires, Valid: true},
+		Ip:                 optionalString(ip),
+		UserAgent:          optionalString(userAgent),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errSignInEnded
+	}
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("create control panel session: %w", err)
+	}
+	if err := auditlog.WritePlatform(ctx, tx, user.ID, "control_panel.login", user.Email, auditPayload); err != nil {
+		return nil, err
 	}
 
 	// Secure follows CONTROL_PANEL_COOKIE_SECURE: config.Validate requires it
 	// in production, and a zero-config local install runs on plain HTTP.
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: see above
+	return &http.Cookie{ //nolint:gosec // G124: see above
 		Name:     sessionCookieName,
 		Value:    refreshToken,
 		Path:     pathControlPanel,
@@ -78,8 +76,7 @@ func (h *Handler) issueSession(ctx context.Context, w http.ResponseWriter, user 
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   h.cfg.CookieSecure,
-	})
-	return nil
+	}, nil
 }
 
 func (h *Handler) clearSessionCookie(w http.ResponseWriter) {
@@ -138,13 +135,14 @@ func (h *Handler) lookupSession(ctx context.Context, cookieValue string) (contro
 	return out, nil
 }
 
-func (h *Handler) sessionFromRequest(r *http.Request) (controlPanelSession, bool) {
+// sessionFromRequest returns errInvalidSession when the request has no live
+// session.
+func (h *Handler) sessionFromRequest(r *http.Request) (controlPanelSession, error) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
-		return controlPanelSession{}, false
+		return controlPanelSession{}, errInvalidSession
 	}
-	session, err := h.lookupSession(r.Context(), cookie.Value)
-	return session, err == nil
+	return h.lookupSession(r.Context(), cookie.Value)
 }
 
 func randomToken() (string, error) {

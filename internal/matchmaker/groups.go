@@ -199,8 +199,12 @@ const minSeedWork = 20000
 // groupWork is the work that is left. The seeds for a small game have a limit of
 // their own, so that large games cannot stop them. Each seed gets a quarter of
 // what is left, and at least minSeedWork: old tickets that cost much and fit no
-// group must not stop the tickets behind them.
-type groupWork struct{ large, small int }
+// group must not stop the tickets behind them. searched is the time of the
+// searches of the event.
+type groupWork struct {
+	large, small int
+	searched     time.Duration
+}
 
 func newGroupWork() *groupWork { return &groupWork{large: maxGroupWork, small: maxGroupWork} }
 

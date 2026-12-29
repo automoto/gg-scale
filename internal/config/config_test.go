@@ -214,23 +214,25 @@ func TestLoad_party_code_limits_default(t *testing.T) {
 		[]any{cfg.PartyCodeIPMaxFailures, cfg.PartyCodePlayerMaxFailures, cfg.PartyCodeCooldown})
 }
 
-func TestLoad_should_default_the_game_session_size_limits(t *testing.T) {
+func TestLoad_should_default_the_game_session_limits(t *testing.T) {
 	devEnv(t)
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 
 	cfg, err := config.Load()
 	require.NoError(t, err)
 
-	assert.Equal(t, []int{16384, 4096}, []int{cfg.GameSessionMaxPropsBytes, cfg.GameSessionMaxQoSBytes})
+	assert.Equal(t, []int{16384, 4096, 10},
+		[]int{cfg.GameSessionMaxPropsBytes, cfg.GameSessionMaxQoSBytes, cfg.GameSessionMaxOpenPerHost})
 }
 
-func TestLoad_should_accept_a_game_session_size_limit_of_zero(t *testing.T) {
+func TestLoad_should_accept_a_game_session_limit_of_zero(t *testing.T) {
 	cases := []struct {
 		envVar string
 		got    func(*config.Config) int
 	}{
 		{"GAME_SESSION_MAX_PROPS_BYTES", func(c *config.Config) int { return c.GameSessionMaxPropsBytes }},
 		{"GAME_SESSION_MAX_QOS_BYTES", func(c *config.Config) int { return c.GameSessionMaxQoSBytes }},
+		{"GAME_SESSION_MAX_OPEN_PER_HOST", func(c *config.Config) int { return c.GameSessionMaxOpenPerHost }},
 	}
 	for _, c := range cases {
 		t.Run(c.envVar, func(t *testing.T) {
@@ -246,8 +248,8 @@ func TestLoad_should_accept_a_game_session_size_limit_of_zero(t *testing.T) {
 	}
 }
 
-func TestLoad_should_refuse_a_negative_game_session_size_limit(t *testing.T) {
-	for _, envVar := range []string{"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES"} {
+func TestLoad_should_refuse_a_negative_game_session_limit(t *testing.T) {
+	for _, envVar := range []string{"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES", "GAME_SESSION_MAX_OPEN_PER_HOST"} {
 		t.Run(envVar, func(t *testing.T) {
 			devEnv(t)
 			t.Setenv("DATABASE_URL", "postgres://localhost/test")
@@ -269,6 +271,51 @@ func TestLoad_auth_limit_defaults(t *testing.T) {
 
 	assert.Equal(t, []int{60, 120, 50},
 		[]int{cfg.AuthCodeMailIPMaxPerHour, cfg.AuthAnonymousIPPerMinute, cfg.AuthAnonymousIPBurst})
+}
+
+func TestLoad_matchmaker_fleet_retry_after(t *testing.T) {
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Second, cfg.MatchmakerFleetRetryAfter)
+	assert.Equal(t, 5*time.Minute, cfg.MatchmakerUnclaimedServerTTL)
+	assert.Equal(t, 720*time.Hour, cfg.FleetAllocationRetention)
+
+	t.Setenv("MATCHMAKER_FLEET_RETRY_AFTER", "-1s")
+	_, err = config.Load()
+	assert.ErrorContains(t, err, "MATCHMAKER_FLEET_RETRY_AFTER")
+}
+
+func TestLoad_password_reset_mail_interval(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env     string
+		want    time.Duration
+		refused bool
+	}{
+		"default":       {"", 15 * time.Minute, false},
+		"no limit":      {"0", 0, false},
+		"longest":       {"24h", 24 * time.Hour, false},
+		"negative":      {"-1m", 0, true},
+		"below 1s":      {"500ms", 0, true},
+		"over 24 hours": {"25h", 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			devEnv(t)
+			t.Setenv("DATABASE_URL", "postgres://localhost/test")
+			t.Setenv("PASSWORD_RESET_MAIL_INTERVAL", tc.env)
+
+			cfg, err := config.Load()
+
+			if tc.refused {
+				assert.ErrorContains(t, err, "PASSWORD_RESET_MAIL_INTERVAL")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.PasswordResetMailInterval)
+		})
+	}
 }
 
 // authLimitVars are the limits that 0 turns off.
@@ -549,6 +596,7 @@ func TestLoad_should_read_management_limits(t *testing.T) {
 		{"MANAGEMENT_MAX_PROJECT_TOKENS", func(c *config.Config) int { return c.ManagementMaxProjectTokens }},
 		{"MANAGEMENT_MAX_PROJECT_API_KEYS", func(c *config.Config) int { return c.ManagementMaxProjectAPIKeys }},
 		{"LEADERBOARD_MAX_PER_PROJECT", func(c *config.Config) int { return c.LeaderboardMaxPerProject }},
+		{"SERVER_LIST_MAX_PER_TENANT", func(c *config.Config) int { return c.ServerListMaxPerTenant }},
 		{"FLEET_ALLOCATION_MAX_CAPACITY", func(c *config.Config) int { return c.FleetAllocationMaxCapacity }},
 		{"FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT", func(c *config.Config) int { return c.FleetMaxLiveAllocationsPerProject }},
 	}
@@ -701,7 +749,8 @@ func clearEnv(t *testing.T) {
 		"DATABASE_URL", "DATABASE_URL_FILE", "HTTP_ADDR", "APP_REGION", "LOG_LEVEL", "ENV",
 		"PARTY_ENQUEUE_ENABLED",
 		"PARTY_CODE_IP_MAX_FAILURES", "PARTY_CODE_PLAYER_MAX_FAILURES", "PARTY_CODE_COOLDOWN",
-		"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES",
+		"GAME_SESSION_MAX_PROPS_BYTES", "GAME_SESSION_MAX_QOS_BYTES", "GAME_SESSION_MAX_OPEN_PER_HOST",
+		"PASSWORD_RESET_MAIL_INTERVAL", "MATCHMAKER_FLEET_RETRY_AFTER",
 		"AUTH_CODE_MAIL_IP_MAX_PER_HOUR", "AUTH_ANONYMOUS_IP_PER_MINUTE", "AUTH_ANONYMOUS_IP_BURST",
 		"JWT_SIGNING_KEY", "JWT_SIGNING_KEY_FILE",
 		"EMAIL_VERIFY_SIGNING_KEY", "EMAIL_VERIFY_SIGNING_KEY_FILE",
@@ -710,7 +759,7 @@ func clearEnv(t *testing.T) {
 		"RELAY_URLS", "RELAY_PROBE_TOKEN", "RELAY_PROBE_TOKEN_FILE", "PLATFORM_ADMIN_TOKEN", "PLATFORM_ADMIN_TOKEN_FILE",
 		"FEATURE_MANAGEMENT_API_ENABLED", "MANAGEMENT_TOKEN_MAX_EXPIRY_DAYS", "MANAGEMENT_MAX_PROJECT_TOKENS",
 		"ALLOW_INSECURE_DEV_BIND", "AGONES_PROJECT_ISOLATION",
-		"LEADERBOARD_MAX_PER_PROJECT", "FLEET_ALLOCATION_MAX_CAPACITY", "FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT",
+		"LEADERBOARD_MAX_PER_PROJECT", "SERVER_LIST_MAX_PER_TENANT", "FLEET_ALLOCATION_MAX_CAPACITY", "FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT",
 	} {
 		t.Setenv(k, "")
 	}

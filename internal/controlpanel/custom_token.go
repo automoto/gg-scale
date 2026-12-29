@@ -103,7 +103,7 @@ func (h *Handler) updateCustomTokenKey(ctx context.Context, actorID, tenantID in
 	// policy is SELECT-only), so run in the tenant's scope like the tier
 	// handler does.
 	tctx := db.WithTenant(ctx, tenantID)
-	return h.pool.Q(tctx, func(tx pgx.Tx) error {
+	return h.pool.Q(h.tenantWrites.Context(tctx, tenantID), func(tx pgx.Tx) error {
 		rows, err := sqlcgen.New(tx).UpdateTenantCustomTokenPublicKey(tctx, sqlcgen.UpdateTenantCustomTokenPublicKeyParams{
 			PublicKey: pemKey,
 			TenantID:  tenantID,

@@ -110,7 +110,7 @@ func fleetHeartbeat(d Deps) func(context.Context, *heartbeatInput) (*struct{}, e
 		if req.CurrentPlayers < 0 || req.CurrentPlayers > req.MaxPlayers {
 			return nil, huma.Error400BadRequest("current_players must be in [0, max_players]")
 		}
-		err = d.ServerList.Submit(serverlist.Heartbeat{
+		err = d.ServerList.Submit(ctx, serverlist.Heartbeat{
 			AgonesName:     req.AgonesName,
 			Fleet:          req.Fleet,
 			Address:        req.Address,
@@ -126,6 +126,9 @@ func fleetHeartbeat(d Deps) func(context.Context, *heartbeatInput) (*struct{}, e
 		})
 		if errors.Is(err, serverlist.ErrTenantLimitExceeded) {
 			return nil, huma.Error429TooManyRequests("server list limit exceeded")
+		}
+		if errors.Is(err, serverlist.ErrInvalid) {
+			return nil, huma.Error400BadRequest("each text must be valid UTF-8 of at most 256 bytes, and max_players at most 2147483647")
 		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("internal error")
@@ -151,6 +154,10 @@ func fleetServersList(d Deps) func(context.Context, *fleetServersInput) (*fleetS
 		if in.Fleet == "" {
 			return nil, huma.Error400BadRequest("fleet is required")
 		}
-		return &fleetServersOutput{Body: listServersResponse{Servers: d.ServerList.List(tenantID, projectID, in.Fleet)}}, nil
+		servers, err := d.ServerList.List(ctx, tenantID, projectID, in.Fleet)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		return &fleetServersOutput{Body: listServersResponse{Servers: servers}}, nil
 	}
 }

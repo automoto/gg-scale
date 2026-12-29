@@ -147,6 +147,14 @@ func (s *Store) JoinCode(ctx context.Context, project, player int64, code, ip st
 		if err != nil {
 			return err
 		}
+		// Same error as an unknown code, so the player does not learn of the block.
+		pairBlocked, err := blockedPair(ctx, tx, out.ID, player)
+		if err != nil {
+			return err
+		}
+		if pairBlocked {
+			return ErrInvite
+		}
 		result, err := tx.Exec(ctx, `UPDATE party_invite_codes SET uses=uses+1 WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() AND uses<max_uses`, codeID)
 		if err != nil {
 			return err
@@ -214,7 +222,7 @@ func (s *Store) InviteFriend(ctx context.Context, project, id, player, version, 
 func (s *Store) Invites(ctx context.Context, project, player int64) ([]Invite, error) {
 	out := []Invite{}
 	err := s.pool.Q(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT i.id,i.party_id,p.version,i.target_id,i.expires_at FROM party_invites i JOIN parties p ON p.id=i.party_id WHERE i.project_id=$1 AND i.target_id=$2 AND i.status='pending' AND i.expires_at>now() AND p.state='idle' ORDER BY i.id LIMIT 100`, project, player)
+		rows, err := tx.Query(ctx, `SELECT i.id,i.party_id,p.version,i.target_id,i.expires_at FROM party_invites i JOIN parties p ON p.id=i.party_id WHERE i.project_id=$1 AND i.target_id=$2 AND i.status='pending' AND i.expires_at>now() AND p.state='idle' AND NOT `+blockedPairSQL+` ORDER BY i.id LIMIT 100`, project, player)
 		if err != nil {
 			return err
 		}
@@ -231,11 +239,15 @@ func (s *Store) Invites(ctx context.Context, project, player int64) ([]Invite, e
 	return out, err
 }
 
-// blockedPair reports whether one of the two players blocked the other. The
-// block can be newer than the invite.
-func blockedPair(ctx context.Context, tx pgx.Tx, a, b int64) (bool, error) {
+// blockedPairSQL is true when the player $2 or the leader of the party p blocked
+// the other one.
+const blockedPairSQL = `EXISTS(SELECT 1 FROM project_players a JOIN project_players b ON b.id=$2 JOIN friend_edges f ON f.status='blocked' AND ((f.from_account_id=a.player_account_id AND f.to_account_id=b.player_account_id) OR (f.from_account_id=b.player_account_id AND f.to_account_id=a.player_account_id)) WHERE a.id=p.leader_id)`
+
+// blockedPair reports whether the player or the leader blocked the other one.
+// The block can be newer than the invite or the code.
+func blockedPair(ctx context.Context, tx pgx.Tx, partyID, player int64) (bool, error) {
 	var blocked bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM project_players a JOIN project_players b ON b.id=$2 JOIN friend_edges f ON f.status='blocked' AND ((f.from_account_id=a.player_account_id AND f.to_account_id=b.player_account_id) OR (f.from_account_id=b.player_account_id AND f.to_account_id=a.player_account_id)) WHERE a.id=$1)`, a, b).Scan(&blocked)
+	err := tx.QueryRow(ctx, `SELECT `+blockedPairSQL+` FROM parties p WHERE p.id=$1`, partyID, player).Scan(&blocked)
 	return blocked, err
 }
 
@@ -263,7 +275,7 @@ func (s *Store) ResolveInvite(ctx context.Context, project, id, player, version 
 			return ErrStale
 		}
 		if accept {
-			blocked, err := blockedPair(ctx, tx, out.LeaderID, player)
+			blocked, err := blockedPair(ctx, tx, out.ID, player)
 			if err != nil {
 				return err
 			}

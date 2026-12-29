@@ -367,7 +367,8 @@ func startPasswordResetQueue(t *testing.T, c *cluster, m mailer.Mailer, baseURL 
 
 // enqueue inserts the job as the server does.
 func (q *passwordResetQueue) enqueue(ctx context.Context, surface, email string) error {
-	_, err := q.client.Insert(ctx, jobs.PasswordResetEmailArgs{Surface: surface, Email: email}, nil)
+	_, err := q.client.Insert(ctx, jobs.PasswordResetEmailArgs{Surface: surface, Email: email},
+		jobs.PasswordResetInsertOpts(15*time.Minute))
 	return err
 }
 
@@ -400,9 +401,9 @@ func newPasswordResetQueueServer(t *testing.T, c *cluster) (string, *mailer.Reco
 	return srv.URL, rec, queue
 }
 
-// One address gets one forgot-password mail in a minute, also when a request
+// One address gets one forgot-password mail in an interval, also when a request
 // writes the address in other letter case.
-func TestForgotPassword_should_mail_a_control_panel_user_once_for_two_requests_in_a_minute(t *testing.T) {
+func TestForgotPassword_should_mail_a_control_panel_user_once_for_two_requests_in_an_interval(t *testing.T) {
 	// Arrange
 	c := startCluster(t)
 	seedControlPanelUser(t, c, "cp-flood@example.com", "old-password-123", false)
@@ -421,7 +422,7 @@ func TestForgotPassword_should_mail_a_control_panel_user_once_for_two_requests_i
 	assert.Len(t, rec.Snapshot(), 1)
 }
 
-func TestForgotPassword_should_mail_a_player_account_once_for_two_requests_in_a_minute(t *testing.T) {
+func TestForgotPassword_should_mail_a_player_account_once_for_two_requests_in_an_interval(t *testing.T) {
 	// Arrange
 	c := startCluster(t)
 	seedVerifiedPlayerAccount(t, c, "player-flood@example.com", "old-account-pass1")
@@ -443,8 +444,8 @@ func TestForgotPassword_should_mail_a_player_account_once_for_two_requests_in_a_
 	assert.Len(t, rec.Snapshot(), 1)
 }
 
-// Only the job has the limit of one mail in a minute, so a queue that fails must
-// not lead to a direct mail.
+// Only the job has the limit of one mail in an interval, so a queue that fails
+// must not lead to a direct mail.
 func TestForgotPassword_should_send_no_mail_when_the_queue_fails(t *testing.T) {
 	c := startCluster(t)
 	seedControlPanelUser(t, c, "cp-queue@example.com", "old-password-123", false)

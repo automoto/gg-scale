@@ -56,6 +56,7 @@ func registerRealtimeTicket(api huma.API, d Deps) {
 			return nil, huma.Error401Unauthorized("no player")
 		}
 		projectClaim, _ := playerauth.ProjectIDFromContext(ctx)
+		claims, _ := playerauth.ClaimsFromContext(ctx)
 
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -65,12 +66,14 @@ func registerRealtimeTicket(api huma.API, d Deps) {
 		sum := sha256.Sum256([]byte(ticket))
 		err := d.Pool.Q(ctx, func(tx pgx.Tx) error {
 			return sqlcgen.New(tx).CreateRealtimeTicket(ctx, sqlcgen.CreateRealtimeTicketParams{
-				TicketHash:   sum[:],
-				ApiKeyHash:   key.Hash,
-				PlayerID:     playerID,
-				ProjectID:    projectClaim,
-				SessionEpoch: epoch,
-				ExpiresAt:    pgtype.Timestamptz{Time: time.Now().Add(realtimeTicketTTL), Valid: true},
+				TicketHash:       sum[:],
+				ApiKeyHash:       key.Hash,
+				PlayerID:         playerID,
+				ProjectID:        projectClaim,
+				SessionEpoch:     epoch,
+				ExpiresAt:        pgtype.Timestamptz{Time: time.Now().Add(realtimeTicketTTL), Valid: true},
+				LoginID:          claims.LoginID,
+				SessionExpiresAt: pgtype.Timestamptz{Time: claims.ExpiresAt, Valid: true},
 			})
 		})
 		if err != nil {
@@ -130,6 +133,14 @@ func realtimeTicketAuth(d Deps, failures tenant.FailureLimiter) func(http.Handle
 				TenantID:     row.TenantID,
 				ProjectID:    row.ProjectID,
 				SessionEpoch: row.SessionEpoch,
+				// A ticket from a release that did not store the end.
+				ExpiresAt: time.Now().Add(accessTokenTTL),
+			}
+			if row.SessionExpiresAt.Valid {
+				claims.ExpiresAt = row.SessionExpiresAt.Time
+			}
+			if row.LoginID != nil {
+				claims.LoginID = *row.LoginID
 			}
 			ctx, refusal := playerauth.Admit(ctx, key.TenantID, claims, validator)
 			if refusal.Status != 0 {

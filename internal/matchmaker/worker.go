@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"runtime/debug"
 	"slices"
@@ -96,6 +97,10 @@ type WorkerConfig struct {
 	// MaxAttempts is how many allocate-failed releases a ticket survives
 	// before flipping to 'failed'. Defaults to 3.
 	MaxAttempts int
+	// FleetRetryAfter is how long the worker waits after a server start of a
+	// fleet failed, or found the fleet full, before it tries that fleet and
+	// region again. 0 means no wait.
+	FleetRetryAfter time.Duration
 	// SweepInterval is how often the cleanup goroutine sweeps stale
 	// claims. Defaults to 60s. Only consulted when the Queue implements
 	// Sweeper.
@@ -149,15 +154,18 @@ type Worker struct {
 	inflight map[Bucket]bool
 	// shares holds the tenants that use a consumer now. mu guards it too.
 	shares map[tenantPool]*tenantShare
+	// fleetWaits has the time of the next try for each fleet that could not
+	// start a server. mu guards it too.
+	fleetWaits map[fleetRegion]time.Time
 
 	// notifies counts the match events that are being sent.
 	notifies sync.WaitGroup
 }
 
 // NewWorker constructs a Worker. The queue is required; alloc may be nil
-// when no fleet backend is configured (fleet buckets then release + fail
-// through the attempt counter instead of allocating); notifier may be nil
-// to suppress WS pushes (useful in tests).
+// when no fleet backend is configured (fleet buckets then stay in the queue,
+// because another server can have one); notifier may be nil to suppress WS
+// pushes (useful in tests).
 func NewWorker(q Queue, alloc Allocator, hub Notifier, cfg WorkerConfig) *Worker {
 	if cfg.Interval <= 0 {
 		cfg.Interval = 5 * time.Second
@@ -184,7 +192,33 @@ func NewWorker(q Queue, alloc Allocator, hub Notifier, cfg WorkerConfig) *Worker
 		cfg.Logger = slog.Default()
 	}
 	return &Worker{queue: q, alloc: alloc, hub: hub, cfg: cfg, log: cfg.Logger,
-		inflight: make(map[Bucket]bool), shares: make(map[tenantPool]*tenantShare)}
+		inflight: make(map[Bucket]bool), shares: make(map[tenantPool]*tenantShare),
+		fleetWaits: make(map[fleetRegion]time.Time)}
+}
+
+// fleetRegion is what a backend selects a server by.
+type fleetRegion struct {
+	fleetID int64
+	region  string
+}
+
+// waitForFleet stops server starts for the fleet of b until FleetRetryAfter has
+// gone by.
+func (w *Worker) waitForFleet(b Bucket) {
+	if w.cfg.FleetRetryAfter <= 0 {
+		return
+	}
+	now := time.Now()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	maps.DeleteFunc(w.fleetWaits, func(_ fleetRegion, until time.Time) bool { return !now.Before(until) })
+	w.fleetWaits[fleetRegion{b.FleetID, b.Region}] = now.Add(w.cfg.FleetRetryAfter)
+}
+
+func (w *Worker) fleetMustWait(b Bucket) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return time.Now().Before(w.fleetWaits[fleetRegion{b.FleetID, b.Region}])
 }
 
 // tenantPool is one tenant in one of the two consumer pools.
@@ -220,13 +254,15 @@ func (e bucketEvents) queue(b Bucket) chan Bucket {
 const eventsBuffer = 1024
 const listenerReconnectMaxBackoff = 30 * time.Second
 
-// maxClaimBatch is how many new tickets one claim of a bucket reads for group
-// formation.
+// maxWaitingTickets is how many waiting tickets of a bucket the group formation
+// sees. Newer ones wait until the older ones match, leave or expire.
+const maxWaitingTickets = 1024
+
+// maxClaimBatch ends a claim: it takes the groups in order until it has this
+// many tickets. The time of a claim must be enough for all its groups.
 const maxClaimBatch = 128
 
-// maxClaimPasses is how many claims one event makes for a bucket. Each claim
-// after a full one reads maxClaimBatch tickets more than the last one left
-// over, so old tickets that fit no group do not hide the newer ones.
+// maxClaimPasses is how many claims one event makes for a bucket.
 const maxClaimPasses = 8
 
 // settleTimeout is the time to give tickets back. It also applies when the
@@ -236,6 +272,10 @@ const settleTimeout = 10 * time.Second
 // errNoRoom tells processBucket that a group went back to the queue because
 // the backend had no room. Another claim would only take the same group.
 var errNoRoom = errors.New("matchmaker: no room for the group")
+
+// errClaimSpent tells processClaim that a group went back to the queue because
+// its claim could end during one more server start. The next claim takes it.
+var errClaimSpent = errors.New("matchmaker: not enough of the claim is left")
 
 // Run drives the worker until ctx is cancelled. Returns only after every
 // internal goroutine (listener, sweeper, consumer pool) has exited so the
@@ -265,9 +305,10 @@ func (w *Worker) Run(ctx context.Context) {
 		}()
 	}
 
+	rested := bucketEvents{servers: make(chan Bucket), others: make(chan Bucket)}
 	for range w.cfg.WorkerCount {
-		wg.Go(func() { w.runConsumer(ctx, events.servers) })
-		wg.Go(func() { w.runConsumer(ctx, events.others) })
+		wg.Go(func() { w.runConsumer(ctx, events.servers, rested.servers) })
+		wg.Go(func() { w.runConsumer(ctx, events.others, rested.others) })
 	}
 
 	w.drain(ctx, events)
@@ -295,7 +336,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		return fmt.Errorf("list buckets: %w", err)
 	}
 	for _, b := range buckets {
-		if err := w.processBucket(ctx, b); err != nil && !errors.Is(err, context.Canceled) {
+		if err := w.processBucket(ctx, b, newGroupWork()); err != nil && !errors.Is(err, context.Canceled) {
 			w.log.Warn("matchmaker: bucket failed",
 				"tenant_id", b.TenantID, "project_id", b.ProjectID,
 				"region", b.Region, "game_mode", b.GameMode, "err", err)
@@ -382,33 +423,63 @@ func (w *Worker) runListener(ctx context.Context, l Listener, events bucketEvent
 
 // runConsumer pulls buckets from events and processes them sequentially.
 // One goroutine per pool slot; processBucket runs the full
-// claim → allocate → commit pipeline.
-func (w *Worker) runConsumer(ctx context.Context, events <-chan Bucket) {
+// claim → allocate → commit pipeline. rested has the buckets of the tenants
+// whose rest ended (see restAfter).
+func (w *Worker) runConsumer(ctx context.Context, events <-chan Bucket, rested chan Bucket) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case b := <-rested:
+			w.consume(ctx, b, rested)
 		case b := <-events:
-			w.consumeEvent(ctx, b)
+			if w.tryAcquire(b) {
+				w.consume(ctx, b, rested)
+			}
 		}
 	}
 }
 
-// consumeEvent serializes processBucket per bucket across the consumer pool.
+// restAfter is how long a tenant leaves its consumer free after a search for
+// groups. The time of a search grows with the square of the waiting tickets, and
+// a search starts with each new ticket. Without a rest, one tenant could keep
+// the processor and the database busy. A normal queue takes less than minSearch.
+func restAfter(search time.Duration) time.Duration {
+	const minSearch, factor = 20 * time.Millisecond, 4
+	if search < minSearch {
+		return 0
+	}
+	return factor * search
+}
+
+// consume serializes processBucket per bucket across the consumer pool: b is
+// marked in flight by tryAcquire or finish.
 // Two concurrent runs for one bucket would split its queued tickets across
 // disjoint claims (neither side able to form a min-size group), deferring a
 // formable match to the fallback tick; instead a duplicate event queues one
 // rerun behind the in-flight run so no wakeup is lost. A tenant keeps its
-// consumer while it has buckets that wait.
-func (w *Worker) consumeEvent(ctx context.Context, b Bucket) {
-	if !w.tryAcquire(b) {
-		return
-	}
+// consumer while it has buckets that wait. In a rest, b stays in flight and the
+// tenant keeps its share, but the consumer is free for the other tenants.
+func (w *Worker) consume(ctx context.Context, b Bucket, rested chan Bucket) {
 	for {
-		if err := w.processBucket(ctx, b); err != nil && !errors.Is(err, context.Canceled) {
+		work := newGroupWork()
+		if err := w.processBucket(ctx, b, work); err != nil && !errors.Is(err, context.Canceled) {
 			w.log.Warn("matchmaker: bucket failed",
 				"tenant_id", b.TenantID, "project_id", b.ProjectID,
 				"region", b.Region, "game_mode", b.GameMode, "err", err)
+		}
+		if rest := restAfter(work.searched); rest > 0 {
+			time.AfterFunc(rest, func() {
+				next, ok := w.finish(b)
+				if !ok {
+					return
+				}
+				select {
+				case rested <- next:
+				case <-ctx.Done():
+				}
+			})
+			return
 		}
 		next, ok := w.finish(b)
 		if !ok || ctx.Err() != nil {
@@ -551,35 +622,26 @@ func (w *Worker) observeMatched(group []*Ticket) {
 	}
 }
 
-func (w *Worker) processBucket(ctx context.Context, b Bucket) error {
-	left, work := 0, newGroupWork()
+func (w *Worker) processBucket(ctx context.Context, b Bucket, work *groupWork) error {
+	if startsServer(b) && (w.alloc == nil || w.fleetMustWait(b)) {
+		return nil
+	}
 	for range maxClaimPasses {
-		stillLeft, more, err := w.processClaim(ctx, b, left, work)
+		more, err := w.processClaim(ctx, b, work)
 		if err != nil || !more || ctx.Err() != nil {
 			return err
 		}
-		left = stillLeft
 	}
 	return nil
 }
 
-// processClaim claims the tickets of b that the last claim left over and up to
-// maxClaimBatch new ones, and matches them. It returns how many tickets fit no
-// group, and if there can be more tickets behind them.
-func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work *groupWork) (left int, more bool, err error) {
-	limit := lastLeft + maxClaimBatch
-	claim, err := w.queue.ClaimBucket(ctx, b, limit, w.cfg.ClaimTTL)
-	if err != nil {
-		return 0, false, fmt.Errorf("claim bucket: %w", err)
-	}
-	if claim == nil {
-		return 0, false, nil
-	}
-	// Tickets that fit no group this pass go straight back to waiting —
-	// group formation is retried on every tick/notify. Every grouped ticket
-	// is settled by commit or release below, so only pay for the un-claim
-	// round-trip when some claimed ticket was left over.
-	allGrouped := false
+// processClaim forms the groups of the waiting tickets of b, claims the first
+// of them, and matches them. It reports if there can be more groups. Tickets
+// that fit no group are only read: a claim costs two writes for each ticket, and
+// a pass starts with each new ticket.
+func (w *Worker) processClaim(ctx context.Context, b Bucket, work *groupWork) (more bool, err error) {
+	var claim *Claim
+	allSettled := false
 	defer func() {
 		// One bad bucket must not stop the server for all tenants. The claim
 		// then ends by time, which counts as an attempt for its tickets.
@@ -587,7 +649,7 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work 
 			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
 			return
 		}
-		if allGrouped {
+		if claim == nil || allSettled {
 			return
 		}
 		settleCtx, cancel := settleContext(ctx)
@@ -598,21 +660,46 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work 
 		}
 	}()
 
-	tenantCtx := db.WithTenant(ctx, b.TenantID)
-	tenantCtx = db.WithProject(tenantCtx, b.ProjectID)
-	groups := formGroups(claim.Tickets, time.Now().UTC(), groupConfig{
+	started := time.Now()
+	waiting, err := w.queue.ListWaiting(ctx, b, maxWaitingTickets)
+	if err != nil {
+		return false, fmt.Errorf("list waiting tickets: %w", err)
+	}
+	formed := formGroups(waiting, time.Now().UTC(), groupConfig{
 		relaxAfter:       w.cfg.RelaxAfter,
 		regionRelaxAfter: w.cfg.RegionRelaxAfter,
-		queries:          w.parseQueries(claim.Tickets),
+		queries:          w.parseQueries(waiting),
 		onQueryReject:    w.countQueryReject,
 		work:             work,
 		stopped:          ctx.Err,
 	})
+	work.searched += time.Since(started)
+	var wanted []int64
+	taken := 0
+	for ; taken < len(formed) && len(wanted) < maxClaimBatch; taken++ {
+		wanted = append(wanted, ticketIDs(formed[taken])...)
+	}
+	if taken == 0 {
+		return false, nil
+	}
+	claimEnds := time.Now().Add(w.cfg.ClaimTTL)
+	claim, err = w.queue.ClaimBucket(ctx, b, len(wanted), w.cfg.ClaimTTL, wanted...)
+	if err != nil {
+		return false, fmt.Errorf("claim bucket: %w", err)
+	}
+	if claim == nil {
+		return true, nil // Another worker took these groups.
+	}
+	// A player can leave, and another worker can take a ticket, after the read.
+	groups := wholeGroups(formed[:taken], claim)
+
+	tenantCtx := db.WithTenant(ctx, b.TenantID)
+	tenantCtx = db.WithProject(tenantCtx, b.ProjectID)
 	var firstErr error
-	noRoom := false
-	grouped := 0
-	for _, group := range groups {
-		grouped += len(group)
+	noRoom, spent := false, false
+	settled := 0
+	for i, group := range groups {
+		settled += len(group)
 		var gerr error
 		switch b.Mode {
 		case ModeMatchOnly:
@@ -620,6 +707,12 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work 
 		case ModeGameSession:
 			gerr = w.commitGameSession(ctx, tenantCtx, b, claim, group)
 		case ModeFleetAllocation, "":
+			if i > 0 && time.Until(claimEnds) < w.cfg.AllocateTimeout {
+				if gerr = w.returnTickets(ctx, claim, ticketIDs(group)); gerr == nil {
+					gerr = errClaimSpent
+				}
+				break
+			}
 			gerr = w.commitFleetAllocation(ctx, tenantCtx, b, claim, group)
 		default:
 			// Fail unknown-mode tickets through the attempt counter
@@ -630,16 +723,28 @@ func (w *Worker) processClaim(ctx context.Context, b Bucket, lastLeft int, work 
 			noRoom = true
 			continue
 		}
+		if errors.Is(gerr, errClaimSpent) {
+			spent = true
+			continue
+		}
 		if gerr != nil && firstErr == nil {
 			firstErr = gerr
 		}
 	}
-	allGrouped = grouped == len(claim.Tickets)
-	// A claim stops before an entry that does not fit, so one that is not
-	// quite full can also have tickets behind it. A claim with no new ticket
-	// reached the end.
-	more = len(claim.Tickets) > max(limit/2, lastLeft) && !noRoom
-	return len(claim.Tickets) - grouped, more, firstErr
+	allSettled = settled == len(claim.Tickets)
+	more = (spent || taken < len(formed) || len(groups) < taken) && !noRoom
+	return more, firstErr
+}
+
+// wholeGroups returns the groups whose tickets are all in the claim.
+func wholeGroups(groups [][]*Ticket, claim *Claim) [][]*Ticket {
+	claimed := make(map[int64]bool, len(claim.Tickets))
+	for _, t := range claim.Tickets {
+		claimed[t.ID] = true
+	}
+	return slices.DeleteFunc(groups, func(group []*Ticket) bool {
+		return slices.ContainsFunc(group, func(t *Ticket) bool { return !claimed[t.ID] })
+	})
 }
 
 // settleContext is for the writes that give tickets back. They must also run
@@ -892,8 +997,12 @@ func (w *Worker) recordAbortedStart(tenantCtx context.Context, claim *Claim, gro
 // commit; a failed allocate releases the group, and an unclaimable
 // allocation is returned to the fleet.
 func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket, claim *Claim, group []*Ticket) error {
-	if w.alloc == nil {
-		return w.releaseOnError(ctx, claim, group, errors.New("no fleet allocator configured"))
+	// An earlier group of this claim found no server.
+	if w.fleetMustWait(b) {
+		if err := w.returnTickets(ctx, claim, ticketIDs(group)); err != nil {
+			return fmt.Errorf("return tickets of a fleet that waits: %w", err)
+		}
+		return errNoRoom
 	}
 	if held, err := w.holdCappedPlayers(ctx, tenantCtx, claim, group); held || err != nil {
 		return err
@@ -914,8 +1023,18 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 		Region:    b.Region,
 		GameMode:  b.GameMode,
 		Capacity:  len(group),
-		Labels:    map[string]string{"ggscale.dev/resolution-id": match.ID},
+		Labels:    map[string]string{fleet.ResolutionLabel: match.ID},
 	})
+	if err != nil {
+		w.endResolution(tenantCtx, match)
+	}
+	if err != nil && ctx.Err() == nil {
+		w.waitForFleet(b)
+	}
+	// A project at its limit waits like a full fleet.
+	if errors.Is(err, fleet.ErrCapacity) || errors.Is(err, fleet.ErrLiveAllocationLimit) {
+		return w.returnOnCapacity(ctx, claim, group, err)
+	}
 	if err != nil {
 		return w.releaseOnError(ctx, claim, group, fmt.Errorf("allocate: %w", err))
 	}
@@ -943,11 +1062,21 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 		w.discardOrphanMatch(tenantCtx, alloc, match.ID, "short commit")
 		return w.returnAfterShortCommit(ctx, claim, group)
 	case err != nil:
-		w.discardOrphanMatch(tenantCtx, alloc, match.ID, "commit error")
-		// Release through the attempt counter instead of letting the group
-		// be un-claimed penalty-free; otherwise a recurring commit error
-		// re-allocates and re-fails forever, churning fleet servers.
-		return w.releaseOnError(ctx, claim, group, fmt.Errorf("commit tickets: %w", err))
+		matched, readErr := w.didCommit(tenantCtx, group, match)
+		if readErr != nil {
+			// The server of a real match must not stop. If nobody uses this one,
+			// the cleanup job stops it through its resolution row, and the claim
+			// of the tickets ends on its own.
+			return fmt.Errorf("commit tickets: %w (state not read: %w)", err, readErr)
+		}
+		if !matched {
+			w.discardOrphanMatch(tenantCtx, alloc, match.ID, "commit error")
+			// Release through the attempt counter instead of letting the group
+			// be un-claimed penalty-free; otherwise a recurring commit error
+			// re-allocates and re-fails forever, churning fleet servers.
+			return w.releaseOnError(ctx, claim, group, fmt.Errorf("commit tickets: %w", err))
+		}
+		w.log.Warn("matchmaker: the match committed, but the answer of the commit was an error", "match_id", match.ID, "err", err)
 	case committed == 0:
 		w.recordAbortedStart(tenantCtx, claim, group, match)
 		w.discardOrphanMatch(tenantCtx, alloc, match.ID, "claim drifted")
@@ -963,6 +1092,39 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 	// matchmaker GC releases it.
 	w.startNotify(ctx, tenantCtx, group, match)
 	return nil
+}
+
+// didCommit tells if the tickets belong to the match after a commit that gave
+// an error: the transaction can commit while its answer is lost. A commit takes
+// all tickets of the group or none, so one ticket is enough.
+func (w *Worker) didCommit(tenantCtx context.Context, group []*Ticket, match *Match) (bool, error) {
+	var matchID string
+	err := retryBriefly(tenantCtx, func(ctx context.Context) (err error) {
+		matchID, err = w.queue.MatchOf(ctx, group[0].ID)
+		return err
+	})
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return matchID == match.ID, err
+}
+
+// retryBriefly runs f again after an error, for about 12 seconds. It also runs
+// when the caller has stopped. ErrNotFound is an answer, not a fault.
+func retryBriefly(ctx context.Context, f func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	for wait := 100 * time.Millisecond; ; wait *= 3 {
+		err := f(ctx)
+		if err == nil || errors.Is(err, ErrNotFound) || wait > 10*time.Second {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+	}
 }
 
 // newMatch mints a match record for the bucket's tickets.
@@ -1062,7 +1224,13 @@ func (w *Worker) notifyAndClaim(ctx, tenantCtx context.Context, tickets []*Ticke
 	if w.notifyMatched(ctx, tickets, match) == 0 {
 		return
 	}
-	claimed, err := w.queue.ClaimMatch(tenantCtx, match.ID)
+	// The players have the address. Without the claim, the cleanup job stops the
+	// server while they play.
+	var claimed *Match
+	err := retryBriefly(tenantCtx, func(ctx context.Context) (err error) {
+		claimed, err = w.queue.ClaimMatch(ctx, match.ID)
+		return err
+	})
 	if err != nil {
 		w.log.Warn("matchmaker: record realtime claim failed", "match_id", match.ID, "err", err)
 		return
@@ -1118,7 +1286,9 @@ func (w *Worker) dropEvent(b Bucket, source string) {
 	if w.cfg.EventDropCounter != nil {
 		w.cfg.EventDropCounter.Inc()
 	}
-	w.log.Warn("matchmaker: bucket event dropped (consumer pool saturated)",
+	// Debug: a busy queue drops many events each second, and the metric counts
+	// them. The next drain handles the bucket.
+	w.log.Debug("matchmaker: bucket event dropped (consumer pool saturated)",
 		"source", source, "tenant_id", b.TenantID, "project_id", b.ProjectID,
 		"region", b.Region, "game_mode", b.GameMode)
 }
@@ -1137,11 +1307,31 @@ func (w *Worker) commitResult(ctx, tenantCtx context.Context, claim *Claim, grou
 	return w.queue.CommitTickets(ctx, claim, ticketIDs(group), m.ID, m.Address, m.Protocol)
 }
 
+// endResolution drops the resolution row after a start that made no server. The
+// cleanup job drops a row that stays because of an error here.
+func (w *Worker) endResolution(ctx context.Context, m *Match) {
+	q, ok := w.queue.(interface {
+		EndResolution(context.Context, *Match) error
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := q.EndResolution(ctx, m); err != nil {
+		w.log.Warn("matchmaker: resolution of a failed start not deleted", "match_id", m.ID, "err", err)
+	}
+}
+
 func (w *Worker) beginResolution(ctx context.Context, m *Match) error {
 	if q, ok := w.queue.(interface {
 		BeginResolution(context.Context, *Match) error
 	}); ok {
-		return q.BeginResolution(ctx, m)
+		// The commit deletes the row. A row that is left names a start whose
+		// server nobody uses, and the cleanup job stops it after this time.
+		start := *m
+		start.ExpiresAt = time.Now().UTC().Add(max(15*time.Minute, 3*w.cfg.ClaimTTL))
+		return q.BeginResolution(ctx, &start)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"sync"
@@ -104,6 +105,7 @@ func TestErrToStatusMapsSentinels(t *testing.T) {
 	}{
 		{"not_found_maps_back", fleet.ErrNotFound, fleet.ErrNotFound},
 		{"unsupported_maps_back", fleet.ErrUnsupported, fleet.ErrUnsupported},
+		{"no_free_server_maps_back", fmt.Errorf("limit of the account: %w", fleet.ErrCapacity), fleet.ErrCapacity},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

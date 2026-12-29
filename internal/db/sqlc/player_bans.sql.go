@@ -143,6 +143,20 @@ JOIN tenant_player_bans b
  AND b.tenant_id = u.tenant_id
 WHERE u.id = $1
   AND u.deleted_at IS NULL
+UNION ALL
+SELECT k.id
+FROM project_players u
+JOIN purged_player_identities k
+  ON k.tenant_id = u.tenant_id
+ AND k.project_id = u.project_id
+ AND k.identity_hash IN (
+     purged_identity_hash(u.project_id, 'id', u.external_id),
+     purged_identity_hash(u.project_id, 'email', CASE WHEN u.email_verified_at IS NOT NULL THEN lower(u.email::text) END))
+WHERE u.id = $1
+  AND u.deleted_at IS NULL
+  AND (k.player_account_id IS NULL OR EXISTS (
+      SELECT 1 FROM tenant_player_bans b
+      WHERE b.tenant_id = k.tenant_id AND b.player_account_id = k.player_account_id))
 LIMIT 1
 `
 
@@ -150,13 +164,157 @@ LIMIT 1
 // player account. It applies to a player with the link to that account, and
 // to a player whose proven email is the proven address of that account: a
 // code typed in a game never links a player to an account that exists, so
-// most players of a person have no link. Runs in a tenant Pool.Q
-// (project_players RLS-filtered). Returns pgx.ErrNoRows when not banned.
+// most players of a person have no link. It also applies to a player with the
+// ID or the address of a purged player that was banned or disabled. Runs in a
+// tenant Pool.Q (project_players RLS-filtered). Returns pgx.ErrNoRows when not
+// banned.
 func (q *Queries) IsPlayerBannedByTenant(ctx context.Context, playerID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, isPlayerBannedByTenant, playerID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const keepBlockedIdentities = `-- name: KeepBlockedIdentities :exec
+INSERT INTO purged_player_identities (tenant_id, project_id, player_id, player_account_id, identity_hash)
+SELECT p.tenant_id, p.project_id, p.id, blocked.account_id, i.identity_hash
+FROM project_players p
+CROSS JOIN LATERAL (
+    SELECT b.player_account_id AS account_id
+    FROM player_accounts a
+    JOIN tenant_player_bans b ON b.player_account_id = a.id AND b.tenant_id = p.tenant_id
+    WHERE a.id = p.player_account_id
+       OR (a.email = p.email AND a.email_verified_at IS NOT NULL AND p.email_verified_at IS NOT NULL)
+    UNION ALL
+    SELECT NULL::uuid
+    WHERE p.disabled_at <> p.delete_requested_at
+      AND NOT EXISTS (
+          SELECT 1 FROM audit_log l
+          WHERE l.tenant_id = p.tenant_id AND l.actor_user_id = p.id
+            AND l.action = 'auth.disable' AND l.occurred_at = p.disabled_at)
+) blocked
+CROSS JOIN LATERAL (
+    SELECT purged_identity_hash(p.project_id, 'id', p.external_id) AS identity_hash
+    WHERE (CASE WHEN p.identity_kind IS NULL OR (p.external_id LIKE 'steam:%' AND p.identity_kind <> 'steam')
+                THEN player_identity_kind_from_history(p.tenant_id, p.id, p.external_id)
+                ELSE p.identity_kind
+           END) <> 'generated'
+    UNION ALL
+    SELECT purged_identity_hash(p.project_id, 'email', lower(p.email::text))
+    WHERE p.email IS NOT NULL AND p.email_verified_at IS NOT NULL
+) i
+WHERE p.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND p.id = ANY($1::bigint[])
+  AND p.delete_requested_at IS NOT NULL
+ON CONFLICT DO NOTHING
+`
+
+// Keeps the hashes of the players that wait for deletion and are banned, or that
+// an admin disabled. The purge calls it, and so does each ban, each disable and
+// each delete request: during an update, a server of the previous release can do
+// the purge, and it keeps nothing. Migration 0090 has the same statement for the
+// players that are blocked and wait at that time. A player that disabled itself
+// has an audit row of the same transaction. A generated ID never comes back.
+func (q *Queries) KeepBlockedIdentities(ctx context.Context, ids []int64) error {
+	_, err := q.db.Exec(ctx, keepBlockedIdentities, ids)
+	return err
+}
+
+const liftPurgedPlayerBlock = `-- name: LiftPurgedPlayerBlock :execrows
+DELETE FROM purged_player_identities
+WHERE tenant_id = $1
+  AND project_id = $2
+  AND player_id = $3
+  AND player_account_id IS NULL
+`
+
+type LiftPurgedPlayerBlockParams struct {
+	TenantID  int64
+	ProjectID int64
+	PlayerID  int64
+}
+
+func (q *Queries) LiftPurgedPlayerBlock(ctx context.Context, arg LiftPurgedPlayerBlockParams) (int64, error) {
+	result, err := q.db.Exec(ctx, liftPurgedPlayerBlock, arg.TenantID, arg.ProjectID, arg.PlayerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const listBlockedPeople = `-- name: ListBlockedPeople :many
+SELECT kind, ref, email, reason, created_at::timestamptz AS created_at
+FROM (
+    SELECT 'account'::text AS kind, b.player_account_id::text AS ref, a.email::text AS email,
+           COALESCE(b.reason, '')::text AS reason, b.created_at
+    FROM tenant_player_bans b
+    JOIN player_accounts a ON a.id = b.player_account_id
+    WHERE b.tenant_id = $1
+    UNION ALL
+    SELECT 'player', k.player_id::text, '', '', min(k.created_at)
+    FROM purged_player_identities k
+    WHERE k.tenant_id = $1
+      AND k.project_id = $2
+      AND k.player_account_id IS NULL
+      -- Such a player is still in the list of players.
+      AND NOT EXISTS (SELECT 1 FROM project_players p WHERE p.id = k.player_id)
+    GROUP BY k.player_id
+) blocked
+WHERE $3::text IS NULL
+   OR strpos(lower(email), lower($3::text)) > 0
+   OR (kind = 'player' AND ref = $3::text)
+ORDER BY created_at DESC, ref
+LIMIT $5 OFFSET $4
+`
+
+type ListBlockedPeopleParams struct {
+	TenantID  int64
+	ProjectID int64
+	Search    *string
+	Off       int32
+	Lim       int32
+}
+
+type ListBlockedPeopleRow struct {
+	Kind      string
+	Ref       string
+	Email     string
+	Reason    string
+	CreatedAt pgtype.Timestamptz
+}
+
+// The bans of the tenant, and the purged players of the project that an admin
+// had disabled, the newest first. ref is the account ID or the player ID.
+func (q *Queries) ListBlockedPeople(ctx context.Context, arg ListBlockedPeopleParams) ([]ListBlockedPeopleRow, error) {
+	rows, err := q.db.Query(ctx, listBlockedPeople,
+		arg.TenantID,
+		arg.ProjectID,
+		arg.Search,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBlockedPeopleRow
+	for rows.Next() {
+		var i ListBlockedPeopleRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.Ref,
+			&i.Email,
+			&i.Reason,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockPlayerAccount = `-- name: LockPlayerAccount :exec

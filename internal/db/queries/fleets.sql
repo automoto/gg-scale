@@ -54,11 +54,13 @@ ORDER BY deleted_at DESC, id DESC;
 
 -- name: GetProjectFleet :one
 -- A live or deleted fleet of one project. A row of another project is not found.
+-- The lock makes a second change wait, so that it does not write back old fields.
 SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
-  AND id = sqlc.arg(id);
+  AND id = sqlc.arg(id)
+FOR UPDATE;
 
 -- name: UpdateProjectFleet :one
 UPDATE fleets

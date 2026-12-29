@@ -1,0 +1,1 @@
+DROP FUNCTION delete_ended_party_code_ip_attempts(timestamptz);

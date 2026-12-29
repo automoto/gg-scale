@@ -121,6 +121,7 @@ FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND id = $2
+FOR UPDATE
 `
 
 type GetProjectFleetParams struct {
@@ -129,6 +130,7 @@ type GetProjectFleetParams struct {
 }
 
 // A live or deleted fleet of one project. A row of another project is not found.
+// The lock makes a second change wait, so that it does not write back old fields.
 func (q *Queries) GetProjectFleet(ctx context.Context, arg GetProjectFleetParams) (Fleet, error) {
 	row := q.db.QueryRow(ctx, getProjectFleet, arg.ProjectID, arg.ID)
 	var i Fleet

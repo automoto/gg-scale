@@ -20,6 +20,12 @@ var (
 	ErrUnavailable = errors.New("twofactor: credential unavailable")
 )
 
+// The methods that Verify returns.
+const (
+	MethodTOTP       = "totp"
+	MethodBackupCode = "backup_code"
+)
+
 // Credential is the stored TOTP state the verify flow reads. It is ID-type
 // agnostic so one flow serves both the int64 control panel users and the UUID
 // player accounts.
@@ -38,8 +44,6 @@ type Store interface {
 	Credential(ctx context.Context) (cred Credential, found bool, err error)
 	// ReserveAttempt consumes one attempt, returning ErrLocked at the cap.
 	ReserveAttempt(ctx context.Context) error
-	// ResetAttempts clears the attempt counter and any lockout.
-	ResetAttempts(ctx context.Context) error
 	// ReleaseAttempt gives back the one attempt that this request reserved,
 	// and the lockout with it when that attempt reached the cap. The
 	// attempts of other requests stay counted.
@@ -48,22 +52,25 @@ type Store interface {
 	// the stored lockout ended at or before now. Requests that read the same
 	// ended lockout then share one attempt budget.
 	ClearEndedLock(ctx context.Context, now time.Time) error
-	// SetLastUsedStep advances the replay guard to step; rows==0 means the
-	// step was already consumed (a replay), which is the atomic, race-free
-	// arbiter of code reuse.
-	SetLastUsedStep(ctx context.Context, step int64) (rows int64, err error)
-	// ConsumeBackupCode spends a single backup code; consumed is false when
-	// the code is unknown or already spent.
-	ConsumeBackupCode(ctx context.Context, hash []byte) (consumed bool, err error)
+	// AcceptStep advances the replay guard to step, clears the attempt counter
+	// and any lockout, and does what the code is for (the session of a
+	// sign-in), in one transaction: a code is used up only when the person gets
+	// what it is for. accepted is false when the step was already consumed (a
+	// replay), which is the atomic, race-free arbiter of code reuse.
+	AcceptStep(ctx context.Context, step int64) (accepted bool, err error)
+	// AcceptBackupCode is AcceptStep for a single backup code. accepted is
+	// false when the code is unknown or already spent.
+	AcceptBackupCode(ctx context.Context, hash []byte) (accepted bool, err error)
 }
 
 // Verify runs the shared challenge flow: confirmed-credential and lockout
 // checks, attempt reservation, then either TOTP validation with atomic replay
 // arbitration or backup-code consumption. It returns the method used
-// ("totp" | "backup_code"). A nil cipher means the feature is off. A valid code
+// (MethodTOTP or MethodBackupCode). A nil cipher means the feature is off. A valid code
 // always releases its reserved attempt, so only wrong codes count toward the
 // lockout. An accepted code also clears the count; a valid code that was
-// already used releases only its own attempt.
+// already used, and a code that a fault left unused, release only their own
+// attempt.
 func Verify(ctx context.Context, cipher *Cipher, s Store, code string, now time.Time, allowBackup bool) (string, error) {
 	if cipher == nil {
 		return "", ErrBadCode
@@ -108,11 +115,11 @@ func verifyTOTP(ctx context.Context, cipher *Cipher, s Store, cred Credential, c
 	if !ok {
 		return "", ErrBadCode
 	}
-	rows, err := s.SetLastUsedStep(ctx, step)
+	accepted, err := s.AcceptStep(ctx, step)
 	if err != nil {
-		return "", err
+		return "", releaseAfterFault(ctx, s, err)
 	}
-	if rows == 0 {
+	if !accepted {
 		// The code was valid but its timestep is already consumed (a replay of
 		// an accepted code). Since it validated, release the reserved attempt
 		// so retries don't drive the credential into lockout, then reject reuse.
@@ -123,22 +130,26 @@ func verifyTOTP(ctx context.Context, cipher *Cipher, s Store, cred Credential, c
 		}
 		return "", ErrBadCode
 	}
-	if err := s.ResetAttempts(ctx); err != nil {
-		return "", err
-	}
-	return "totp", nil
+	return MethodTOTP, nil
 }
 
 func consumeBackup(ctx context.Context, s Store, code string) (string, error) {
-	consumed, err := s.ConsumeBackupCode(ctx, HashBackupCode(code))
+	accepted, err := s.AcceptBackupCode(ctx, HashBackupCode(code))
 	if err != nil {
-		return "", err
+		return "", releaseAfterFault(ctx, s, err)
 	}
-	if !consumed {
+	if !accepted {
 		return "", ErrBadCode
 	}
-	if err := s.ResetAttempts(ctx); err != nil {
-		return "", err
-	}
-	return "backup_code", nil
+	return MethodBackupCode, nil
+}
+
+// releaseAfterFault gives back the attempt of a code that a fault left unused:
+// the person can send a correct code again and again until the fault ends. The
+// caller learns nothing about a wrong backup code from a fault, so this gives no
+// free guess. It also runs when the caller has left.
+func releaseAfterFault(ctx context.Context, s Store, fault error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return errors.Join(fault, s.ReleaseAttempt(ctx))
 }

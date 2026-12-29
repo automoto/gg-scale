@@ -97,7 +97,7 @@ func TestAPIKeyType_spec_matches_router(t *testing.T) {
 	srv := httptest.NewServer(httpapi.NewRouter(httpapi.Deps{
 		Pool: pool, Lookup: tenant.NewSQLLookup(c.appPool), Limiter: ratelimit.NewCacheLimiter(c.cache),
 		Signer: signer, Cache: c.cache, RBAC: authorizer, Matchmaker: matchmaker.NewPGQueue(pool),
-		ServerList: serverlist.New(time.Minute), Hub: realtime.NewHub(),
+		ServerList: serverlist.New(pool, time.Minute, 1000), Hub: realtime.NewHub(),
 		RelayIssuer: relay.NewIssuer("shared-relay-secret", "relay.test", time.Minute),
 		// Each request comes from its own client IP (see statusFor), so the
 		// per-IP buckets for unknown keys and failed token logins never

@@ -34,6 +34,7 @@ type EpochValidator interface {
 type ctxKey struct{}
 type projectCtxKey struct{}
 type epochCtxKey struct{}
+type claimsCtxKey struct{}
 
 // WithID returns a derived context carrying playerID.
 func WithID(ctx context.Context, playerID int64) context.Context {
@@ -78,6 +79,13 @@ func WithSessionEpoch(ctx context.Context, epoch int64) context.Context {
 func SessionEpochFromContext(ctx context.Context) (int64, bool) {
 	v, ok := ctx.Value(epochCtxKey{}).(int64)
 	return v, ok
+}
+
+// ClaimsFromContext returns the verified claims of the session token that Admit
+// accepted. A live connection uses them to end with its session.
+func ClaimsFromContext(ctx context.Context) (auth.Claims, bool) {
+	c, ok := ctx.Value(claimsCtxKey{}).(auth.Claims)
+	return c, ok
 }
 
 // Refusal is why Admit refused a session. A zero Status means admitted.
@@ -140,6 +148,7 @@ func Admit(ctx context.Context, tenantID int64, claims auth.Claims, validator Ep
 	}
 	ctx = WithID(ctx, claims.PlayerID)
 	ctx = WithSessionEpoch(ctx, claims.SessionEpoch)
+	ctx = context.WithValue(ctx, claimsCtxKey{}, claims)
 	if claims.ProjectID != 0 {
 		ctx = WithProjectID(ctx, claims.ProjectID)
 	}

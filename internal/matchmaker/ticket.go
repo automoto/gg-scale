@@ -228,13 +228,18 @@ type Queue interface {
 	Cancel(ctx context.Context, id, playerID int64) error
 
 	ListReadyBuckets(ctx context.Context) ([]Bucket, error)
+	// ListWaiting returns up to max unclaimed queued tickets of the bucket,
+	// oldest first, with no lock and no write. The worker forms the groups
+	// from it, so tickets that fit no group cost no write.
+	ListWaiting(ctx context.Context, bucket Bucket, max int) ([]*Ticket, error)
 	// ClaimBucket stakes a claim on up to max unclaimed queued tickets in
 	// the bucket, oldest first. Returns nil when nothing was claimable
 	// (another worker won the race). Tickets stay 'queued'; only
-	// claim_id/claimed_at/lease columns are set. The worker forms groups
-	// from the claimed set and settles each subset via CommitTickets /
-	// ReleaseTickets, then returns the rest with ReturnUnmatched.
-	ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl time.Duration) (*Claim, error)
+	// claim_id/claimed_at/lease columns are set. With only, it claims just the
+	// entries of these tickets. The worker settles each group via
+	// CommitTickets / ReleaseTickets, then returns the rest with
+	// ReturnUnmatched.
+	ClaimBucket(ctx context.Context, bucket Bucket, max int, ttl time.Duration, only ...int64) (*Claim, error)
 	// CommitTickets flips the given still-queued claim tickets to
 	// 'matched' with the given match id, address, and protocol hint. It is
 	// all-or-none: it flips every requested ticket or none. A drifted claim
@@ -247,6 +252,9 @@ type Queue interface {
 	// matchProtocol are empty for non-fleet modes; matchProtocol may also
 	// be empty when the backend can't determine it.
 	CommitTickets(ctx context.Context, claim *Claim, ticketIDs []int64, matchID, matchAddress, matchProtocol string) (int64, error)
+	// MatchOf returns the match id of a ticket, "" when it has none. The
+	// worker uses it after a commit whose answer was an error.
+	MatchOf(ctx context.Context, ticketID int64) (string, error)
 	// ReleaseTickets is the worker-driven failure path for one group:
 	// bumps allocation_attempts, flips to 'failed' at the cap, and clears
 	// claim cols so a future claim can re-pick the tickets.

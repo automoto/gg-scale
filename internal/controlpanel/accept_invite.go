@@ -114,13 +114,18 @@ type acceptInviteResult struct {
 // writes the membership row (or promotes platform admin), and marks the
 // invite accepted in a single transaction.
 func (h *Handler) acceptInvite(ctx context.Context, in acceptInviteInput) (acceptInviteResult, error) {
-	if in.Code == "" {
-		return acceptInviteResult{}, errInviteNotFound
+	invite, err := h.lookupInvite(ctx, in.Code)
+	if err != nil {
+		return acceptInviteResult{}, err
+	}
+	txCtx := ctx
+	if invite.TenantID != nil {
+		txCtx = h.tenantWrites.Context(ctx, *invite.TenantID)
 	}
 	codeHash := verifycode.HashToken(in.Code)
 
 	var out acceptInviteResult
-	err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+	err = h.pool.BootstrapQ(txCtx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		row, qerr := q.GetControlPanelInvitationByCodeHash(ctx, codeHash)
 		if errors.Is(qerr, pgx.ErrNoRows) {
@@ -251,9 +256,9 @@ func promoteInvitedUser(ctx context.Context, q *sqlcgen.Queries, userID int64) e
 }
 
 // createInviteUser provisions a verified control_panel_user for a first-time
-// invitee, enforcing the password floor.
+// invitee, enforcing the password length.
 func (h *Handler) createInviteUser(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.GetControlPanelInvitationByCodeHashRow, in acceptInviteInput) (acceptInviteResult, error) {
-	if len(in.Password) < minControlPanelPassLen {
+	if !validControlPanelPassword(in.Password) {
 		return acceptInviteResult{}, errWeakPassword
 	}
 	pwHash, hashErr := bcrypt.GenerateFromPassword([]byte(in.Password), bcryptCost)

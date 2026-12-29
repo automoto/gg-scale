@@ -691,7 +691,7 @@ func (h *Handler) resolveSignupUser(ctx context.Context, tx pgx.Tx, email string
 	user, gerr := q.GetControlPanelUserAnyStatusByEmail(ctx, email)
 	switch {
 	case errors.Is(gerr, pgx.ErrNoRows):
-		if len(password) < minControlPanelPassLen {
+		if !validControlPanelPassword(password) {
 			return acceptInviteResult{}, errWeakPassword
 		}
 		pwHash, herr := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
@@ -768,7 +768,7 @@ func (h *Handler) tenantSignupAcceptHandler(w http.ResponseWriter, r *http.Reque
 		switch {
 		case errors.Is(err, errWeakPassword):
 			status = http.StatusUnprocessableEntity
-			view.FieldErrors = map[string]string{"password": "Password must be at least 12 characters."}
+			view.FieldErrors = map[string]string{"password": msgControlPanelPassword + "."}
 		case errors.Is(err, errInvalidCredentials):
 			status = http.StatusUnauthorized
 			view.FieldErrors = map[string]string{"password": "Incorrect password for that account."}

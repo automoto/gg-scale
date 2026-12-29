@@ -382,6 +382,22 @@ type GameServerAllocation struct {
 	FleetID     *int64
 }
 
+type GameServerHeartbeat struct {
+	TenantID       int64
+	ProjectID      int64
+	Fleet          string
+	AgonesName     string
+	Address        string
+	Region         string
+	Name           string
+	CurrentPlayers int32
+	MaxPlayers     int32
+	GameMode       string
+	Level          string
+	Version        string
+	LastSeenAt     pgtype.Timestamptz
+}
+
 type GameSession struct {
 	ID           string
 	JoinCode     string
@@ -726,11 +742,13 @@ type PlayerInvitation struct {
 }
 
 type Presence struct {
-	TenantID  int64
-	PlayerID  int64
-	Status    string
-	SessionID *string
-	UpdatedAt pgtype.Timestamptz
+	TenantID     int64
+	PlayerID     int64
+	Status       string
+	SessionID    *string
+	UpdatedAt    pgtype.Timestamptz
+	ConnectionID *string
+	OnlineUntil  pgtype.Timestamptz
 }
 
 type Project struct {
@@ -782,6 +800,16 @@ type ProjectPlayer struct {
 	IdentityKind                      *string
 }
 
+type PurgedPlayerIdentity struct {
+	ID              int64
+	TenantID        int64
+	ProjectID       int64
+	PlayerID        int64
+	PlayerAccountID pgtype.UUID
+	IdentityHash    []byte
+	CreatedAt       pgtype.Timestamptz
+}
+
 type RateLimitOverride struct {
 	ID        int64
 	TenantID  int64
@@ -814,14 +842,16 @@ type RealtimeConnectionGrant struct {
 }
 
 type RealtimeTicket struct {
-	ID           int64
-	TenantID     int64
-	TicketHash   []byte
-	ApiKeyHash   []byte
-	PlayerID     int64
-	ProjectID    int64
-	SessionEpoch int64
-	ExpiresAt    pgtype.Timestamptz
+	ID               int64
+	TenantID         int64
+	TicketHash       []byte
+	ApiKeyHash       []byte
+	PlayerID         int64
+	ProjectID        int64
+	SessionEpoch     int64
+	ExpiresAt        pgtype.Timestamptz
+	LoginID          *string
+	SessionExpiresAt pgtype.Timestamptz
 }
 
 type RelayNode struct {
@@ -928,6 +958,7 @@ type Session struct {
 	ProjectID         int64
 	RevokedReason     *string
 	SessionGeneration *int32
+	LoginID           *string
 }
 
 type SettingsRevision struct {
@@ -1036,6 +1067,8 @@ type TenantStorageUsage struct {
 	TotalBytes            int64
 	LastNotifiedThreshold int16
 	UpdatedAt             pgtype.Timestamptz
+	KeyBytes              int64
+	KeysCountedAt         pgtype.Timestamptz
 }
 
 type UsageSample struct {

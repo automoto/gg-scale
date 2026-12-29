@@ -74,8 +74,9 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
 -- name: SetPlayerDisabledInProject :execrows
 -- Project-level disable (NOT tenant-wide — a tenant-wide ban lives in
 -- tenant_player_bans). Bumps session_epoch so live JWTs are rejected at
--- server-verify immediately. A pending delete request owns the disabled
--- state: 0 rows on an existing player means "cancel the deletion first".
+-- server-verify immediately. A player with a pending delete request can be
+-- disabled, so that the purge keeps the person out, but not enabled: 0 rows on
+-- an existing player means "cancel the deletion first".
 UPDATE project_players
 SET disabled_at   = sqlc.arg(disabled_at),
     session_epoch = session_epoch + 1
@@ -83,7 +84,7 @@ WHERE id = sqlc.arg(id)
   AND project_id = sqlc.arg(project_id)
   AND tenant_id = sqlc.arg(tenant_id)
   AND deleted_at IS NULL
-  AND delete_requested_at IS NULL;
+  AND (delete_requested_at IS NULL OR sqlc.arg(disabled_at)::timestamptz IS NOT NULL);
 
 -- Caller must send the matching cacheinvalidation.Notify* in the same transaction.
 -- name: RequestPlayerDeleteInProject :one

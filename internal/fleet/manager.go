@@ -2,8 +2,11 @@ package fleet
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 	"time"
 
 	"github.com/automoto/gg-scale/internal/db"
@@ -17,7 +20,10 @@ import (
 type Store interface {
 	InsertPending(ctx context.Context, req AllocationRequest, backend string) (AllocationID, error)
 	MarkReady(ctx context.Context, id AllocationID, backendRef, address string) error
-	MarkFailed(ctx context.Context, id AllocationID) error
+	// MarkFailed ends the row. backendRef names a server that can still run;
+	// an empty one keeps the stored ref. With mayRun the row stays live, so
+	// that it counts for the limit and the cleanup job stops the server.
+	MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error
 	// MarkReady and Release must run the commit hook of ctx (see
 	// WithCommitHook) in the transaction of the row change.
 	Release(ctx context.Context, id AllocationID) error
@@ -25,6 +31,9 @@ type Store interface {
 	// with no backend ref, and reports whether it did. It runs the commit
 	// hook like Release.
 	ReleasePendingWithoutRef(ctx context.Context, id AllocationID) (bool, error)
+	// DeletePendingWithoutRef deletes the row of a start that made no server,
+	// only while it is pending with no backend ref. It runs no commit hook.
+	DeletePendingWithoutRef(ctx context.Context, id AllocationID) error
 	Get(ctx context.Context, id AllocationID) (*Allocation, error)
 
 	// List returns the most recent allocations for a project. include=true
@@ -71,8 +80,8 @@ type ManagerOptions struct {
 	// means no limit.
 	MaxCapacity int
 	// MaxLiveAllocations is the largest number of live allocations that a
-	// project may have when AllocateServer starts a new one. Zero means no
-	// limit.
+	// project may have when a new one starts, by hand or for a match. Zero
+	// means no limit.
 	MaxLiveAllocations int
 }
 
@@ -108,7 +117,18 @@ var ErrFleetRequired = errors.New("fleet: AllocationRequest.FleetID is required"
 // field doesn't match the configured manager backend.
 var ErrFleetBackendMismatch = errors.New("fleet: fleet backend does not match the configured backend")
 
-const allocationCleanupTimeout = 30 * time.Second
+// ErrStartedByOtherBackend is returned by Deallocate for a server that another
+// backend started. This one cannot stop it, so the row stays.
+var ErrStartedByOtherBackend = errors.New("fleet: another fleet backend started this server")
+
+const (
+	allocationCleanupTimeout = 30 * time.Second
+	// tryCleanupTimeout is shorter, because the caller waits for it.
+	tryCleanupTimeout = 10 * time.Second
+	// manualResolution starts the ResolutionLabel of a server that no match
+	// asked for.
+	manualResolution = "manual-"
+)
 
 // Allocate persists a pending row, asks the backend to bring up a server,
 // and persists the result. On terminal failure the row is marked failed and
@@ -136,6 +156,13 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 		return nil, fmt.Errorf("fleet: resolve fleet %d: %w", req.FleetID, err)
 	}
 
+	req.MaxLive = m.opts.MaxLiveAllocations
+	if req.Labels[ResolutionLabel] == "" {
+		labels := map[string]string{ResolutionLabel: manualResolution + rand.Text()}
+		maps.Copy(labels, req.Labels)
+		req.Labels = labels
+	}
+
 	id, err := m.store.InsertPending(ctx, req, m.backend.Name())
 	if err != nil {
 		return nil, fmt.Errorf("fleet: insert pending: %w", err)
@@ -146,12 +173,14 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 	m.appendEvent(ctx, id, StatusPending, "", "")
 
 	var lastErr error
+	var leftRef string
+	mayRun := false
 	for attempt := 0; attempt <= m.opts.Retries; attempt++ {
 		if attempt > 0 {
 			if d := m.opts.Clock(attempt); d > 0 {
 				select {
 				case <-ctx.Done():
-					_ = m.markFailed(ctx, id, ctx.Err())
+					_ = m.markFailed(ctx, id, "", false, ctx.Err())
 					return nil, ctx.Err()
 				case <-time.After(d):
 				}
@@ -173,17 +202,51 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 			m.appendEvent(ctx, id, StatusReady, alloc.Address, "")
 			return alloc, nil
 		}
+		// After an earlier try, the row stays: a lost start can still make a
+		// server, and the cleanup job stops only servers that have a row.
+		if attempt == 0 && errors.Is(err, ErrCapacity) {
+			return nil, errors.Join(err, m.deleteWithoutServer(ctx, id))
+		}
 		lastErr = err
+		if alloc != nil {
+			leftRef = alloc.BackendRef
+		}
+		// The try can have started a server and lost the answer. Without a
+		// cleanup, one more try could leave one more server.
+		if cleanupErr := m.cleanupTry(ctx, req); cleanupErr != nil {
+			lastErr = errors.Join(err, cleanupErr)
+			// Without a label search, the job could not end the row.
+			mayRun = leftRef != "" || !errors.Is(cleanupErr, ErrUnsupported)
+			break
+		}
+		leftRef = ""
 	}
 
-	if err := m.markFailed(ctx, id, lastErr); err != nil {
+	if err := m.markFailed(ctx, id, leftRef, mayRun, lastErr); err != nil {
 		return nil, errors.Join(lastErr, fmt.Errorf("fleet: mark failed: %w", err))
 	}
-	return nil, fmt.Errorf("fleet: allocate after %d attempts: %w", m.opts.Retries+1, lastErr)
+	return nil, fmt.Errorf("fleet: allocate: %w", lastErr)
+}
+
+// cleanupTry stops each server that carries the label of req. It also runs when
+// the caller has left.
+func (m *Manager) cleanupTry(ctx context.Context, req AllocationRequest) error {
+	cleaner, ok := m.backend.(ResolutionCleaner)
+	if !ok {
+		return ErrUnsupported
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tryCleanupTimeout)
+	defer cancel()
+	err := cleaner.CleanupResolution(ctx, req.ProjectID, req.Labels[ResolutionLabel], req.Config)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("fleet: clean up after a failed start: %w", err)
+	}
+	return nil
 }
 
 // backendAllocate starts a server and refuses an answer that players cannot
-// use. It stops the server of such an answer.
+// use. It stops the server of such an answer. If the stop fails too, it returns
+// the server with the error.
 func (m *Manager) backendAllocate(ctx context.Context, id AllocationID, req AllocationRequest) (*Allocation, error) {
 	alloc, err := m.backend.Allocate(ctx, req)
 	if err != nil {
@@ -192,7 +255,7 @@ func (m *Manager) backendAllocate(ctx context.Context, id AllocationID, req Allo
 	if alloc == nil {
 		return nil, errors.New("fleet: the backend returned no allocation")
 	}
-	if alloc.Address != "" && !alloc.Status.IsTerminal() {
+	if alloc.Address != "" && (alloc.Status == StatusReady || alloc.Status == StatusAllocated) {
 		return alloc, nil
 	}
 	err = fmt.Errorf("fleet: the backend returned no usable server (status %q, address %q)", alloc.Status, alloc.Address)
@@ -202,20 +265,32 @@ func (m *Manager) backendAllocate(ctx context.Context, id AllocationID, req Allo
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer cancel()
 	if stopErr := m.backend.Deallocate(stopCtx, id, alloc.BackendRef); stopErr != nil && !errors.Is(stopErr, ErrNotFound) {
-		err = errors.Join(err, fmt.Errorf("fleet: stop server %q: %w", alloc.BackendRef, stopErr))
+		return alloc, errors.Join(err, fmt.Errorf("fleet: stop server %q: %w", alloc.BackendRef, stopErr))
 	}
 	return nil, err
 }
 
 // markFailed also works when ctx has ended: the row must not stay pending
 // after the caller left.
-func (m *Manager) markFailed(ctx context.Context, id AllocationID, cause error) error {
+func (m *Manager) markFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer cancel()
-	if err := m.store.MarkFailed(ctx, id); err != nil {
+	if err := m.store.MarkFailed(ctx, id, backendRef, mayRun); err != nil {
 		return err
 	}
 	m.appendEvent(ctx, id, StatusFailed, "", cause.Error())
+	return nil
+}
+
+// deleteWithoutServer drops the pending row of a start that made no server.
+// A full fleet is tried again and again, so a row for each try would fill the
+// table.
+func (m *Manager) deleteWithoutServer(ctx context.Context, id AllocationID) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
+	defer cancel()
+	if err := m.store.DeletePendingWithoutRef(ctx, id); err != nil {
+		return fmt.Errorf("fleet: delete allocation %d: %w", id, err)
+	}
 	return nil
 }
 
@@ -225,13 +300,15 @@ func (m *Manager) cleanupAfterMarkReadyFailure(ctx context.Context, id Allocatio
 	cancel()
 
 	errMessage := fmt.Sprintf("mark ready failed: %v; backend_ref=%q", markReadyErr, alloc.BackendRef)
-	if deallocateErr != nil {
+	leftRef := ""
+	if deallocateErr != nil && !errors.Is(deallocateErr, ErrNotFound) {
+		leftRef = alloc.BackendRef
 		errMessage += fmt.Sprintf("; backend deallocate failed: %v", deallocateErr)
 	}
 
 	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer persistCancel()
-	if err := m.store.MarkFailed(persistCtx, id); err != nil {
+	if err := m.store.MarkFailed(persistCtx, id, leftRef, leftRef != ""); err != nil {
 		errMessage += fmt.Sprintf("; mark failed: %v", err)
 	}
 	m.appendEvent(persistCtx, id, StatusFailed, alloc.Address, errMessage)
@@ -257,45 +334,68 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 	if err != nil {
 		return err
 	}
-	if a.Status == StatusShutdown || (a.Status == StatusFailed && a.Metadata["ggscale.dev/resolution-id"] == "") {
+	label := a.Metadata[ResolutionLabel]
+	if a.Status == StatusShutdown || (a.Status == StatusFailed && label == "" && a.BackendRef == "") {
 		return nil
 	}
-	if a.Metadata["ggscale.dev/resolution-id"] != "" {
-		cleaner, ok := m.backend.(ResolutionCleaner)
-		cleanupErr := ErrUnsupported
-		if ok {
-			f, err := m.fleets.GetByID(ctx, a.FleetID)
-			switch {
-			case err == nil:
-				cfg, cfgErr := f.OpenedConfig(ctx)
-				if cfgErr != nil {
-					return cfgErr
-				}
-				cleanupErr = cleaner.CleanupResolution(ctx, a.ProjectID, a.Metadata["ggscale.dev/resolution-id"], cfg)
-			case errors.Is(err, ErrFleetNotFound) && a.BackendRef != "":
-				// A deleted template must not strand a known backend resource.
-				cleanupErr = ErrUnsupported
-			default:
-				return err
-			}
-		}
-		if cleanupErr == nil {
-			return m.release(ctx, id, a)
-		}
-		if !errors.Is(cleanupErr, ErrUnsupported) || a.BackendRef == "" {
-			return fmt.Errorf("allocation %d requires resolution cleanup: %w", id, cleanupErr)
-		}
-		// Older backends can still release resources with a persisted reference.
+	if a.Backend != m.backend.Name() {
+		return fmt.Errorf("%w: allocation %d is of %q, manager runs %q", ErrStartedByOtherBackend, id, a.Backend, m.backend.Name())
 	}
-	if err := m.stopServer(ctx, id, a.BackendRef); err != nil {
-		return err
+	// The saved reference first: the label search looks where the fleet template
+	// points now, and it can fail while the server of the reference still runs.
+	if a.BackendRef != "" {
+		if err := m.StopServer(ctx, id, a.BackendRef); err != nil {
+			return err
+		}
+	}
+	labelErr := ErrUnsupported
+	if label != "" {
+		labelErr = m.stopByLabel(ctx, a, label)
+	}
+	if labelErr != nil && !errors.Is(labelErr, ErrUnsupported) {
+		return fmt.Errorf("allocation %d requires resolution cleanup: %w", id, labelErr)
+	}
+	if labelErr != nil && a.BackendRef == "" && label != "" && !strings.HasPrefix(label, manualResolution) {
+		return fmt.Errorf("allocation %d requires resolution cleanup: %w", id, labelErr)
+	}
+	// With no label search, a plugin can still know the server by the
+	// allocation id alone.
+	if a.BackendRef == "" && labelErr != nil {
+		if err := m.StopServer(ctx, id, ""); err != nil {
+			return err
+		}
 	}
 	return m.release(ctx, id, a)
 }
 
-// stopServer stops the backend resource. A server that is already gone is the
-// same as one that was stopped.
-func (m *Manager) stopServer(ctx context.Context, id AllocationID, ref string) error {
+// stopByLabel stops each server that carries the label of the allocation. It
+// returns ErrUnsupported when there is no such search: the backend has none, or
+// the fleet template is gone and the row has a reference instead.
+func (m *Manager) stopByLabel(ctx context.Context, a *Allocation, label string) error {
+	cleaner, ok := m.backend.(ResolutionCleaner)
+	if !ok {
+		return ErrUnsupported
+	}
+	f, err := m.fleets.GetByID(ctx, a.FleetID)
+	if errors.Is(err, ErrFleetNotFound) && a.BackendRef != "" {
+		return ErrUnsupported
+	}
+	if err != nil {
+		return err
+	}
+	cfg, err := f.OpenedConfig(ctx)
+	if err != nil {
+		return err
+	}
+	if err := cleaner.CleanupResolution(ctx, a.ProjectID, label, cfg); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// StopServer stops the backend resource and changes no row. A server that is
+// already gone is the same as one that was stopped.
+func (m *Manager) StopServer(ctx context.Context, id AllocationID, ref string) error {
 	err := m.backend.Deallocate(ctx, id, ref)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("fleet: backend deallocate: %w", err)
@@ -323,7 +423,7 @@ func (m *Manager) release(ctx context.Context, id AllocationID, a *Allocation) e
 		if a.Status.IsTerminal() {
 			return nil
 		}
-		if err := m.stopServer(ctx, id, a.BackendRef); err != nil {
+		if err := m.StopServer(ctx, id, a.BackendRef); err != nil {
 			return err
 		}
 	}

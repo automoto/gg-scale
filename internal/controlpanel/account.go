@@ -27,9 +27,9 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	session, _ := sessionFromContext(r.Context())
 	current := r.Form.Get("current_password")
 	next := r.Form.Get("new_password")
-	if len(next) < minControlPanelPassLen {
+	if !validControlPanelPassword(next) {
 		h.renderAccount(w, r, session, http.StatusUnprocessableEntity, func(vm *AccountView) {
-			vm.FieldErrors = map[string]string{"new_password": "Password must be at least 12 characters"}
+			vm.FieldErrors = map[string]string{"new_password": msgControlPanelPassword}
 		})
 		return
 	}

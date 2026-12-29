@@ -306,6 +306,8 @@ func gameSessionCreate(d Deps) func(context.Context, *gameSessionCreateInput) (*
 				d.Metrics.QuotaRejection(qe.Axis)
 			}
 			return nil, huma.Error429TooManyRequests("session limit reached for this project")
+		case errors.Is(err, gamesession.ErrHostCapped):
+			return nil, huma.Error429TooManyRequests("session limit reached for this player: end an open session first")
 		case err != nil:
 			return nil, serverError(ctx, "game session create", err)
 		}
