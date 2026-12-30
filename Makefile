@@ -145,9 +145,10 @@ e2e-agones: ## Beta: Agones backend test against a live cluster
 	AGONES_E2E=1 go test -tags=agones_e2e -timeout=180s ./tests/integration/fleet/agones/...
 
 # Already included in `make test-integration`; exists so the plugin path can
-# be exercised in isolation while iterating on the supervisor.
+# be exercised in isolation while iterating on the supervisor. The tests
+# build the Agones plugin, which takes longer on a cold build cache.
 test-plugins: ## Plugin subprocess integration test in isolation
-	go test $(RACE_FLAGS) -tags=integration -timeout=60s ./tests/integration/fleet/plugin/...
+	go test $(RACE_FLAGS) -tags=integration -timeout=180s ./tests/integration/fleet/plugin/...
 
 lint: ## golangci-lint
 	golangci-lint run
