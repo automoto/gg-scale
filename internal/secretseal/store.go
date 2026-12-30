@@ -18,6 +18,21 @@ const KeyCheckSecretName = "server_enc_key_check" //nolint:gosec // row name in 
 // keyCheckValue is the known plain value of the key check row.
 var keyCheckValue = []byte("ggscale server_secrets key check")
 
+// ConversionMarkerName is the server_secrets row that a start writes after
+// it sealed each row. From then on a row with a plain value and no sealed
+// copy is refused: only a writer outside the server can make one.
+const ConversionMarkerName = "server_secrets_converted" //nolint:gosec // row name in server_secrets, not credential material
+
+// markerValue is the known plain value of the conversion marker.
+var markerValue = []byte("ggscale server_secrets converted")
+
+// ServerSecretAD is the associated data that binds a sealed server_secrets
+// value to its row name, so a sealed value copied into another row does not
+// open.
+func ServerSecretAD(name string) []byte {
+	return []byte("server_secrets:" + name)
+}
+
 // maxRowReads limits how many times one row is read again after another
 // writer changed it between the read and the write.
 const maxRowReads = 5
@@ -36,6 +51,9 @@ var (
 	// ErrNoValue means that the row exists but holds neither a value nor a
 	// sealed copy.
 	ErrNoValue = errors.New("the row exists but has no value")
+	// ErrPlainAfterConversion means that a row has a plain value and no sealed
+	// copy after the conversion marker was written.
+	ErrPlainAfterConversion = errors.New("an operator must remove or correct the row by hand: it has a plain value and no sealed copy after the conversion")
 )
 
 // Store reads and writes server_secrets rows. With a root key, each value is
@@ -47,6 +65,8 @@ var (
 type Store struct {
 	pool *db.Pool
 	root *Cipher
+	// converted is true when the conversion marker exists and opens.
+	converted bool
 }
 
 // RootKeyring builds the root key cipher from SERVER_ENC_KEY and the
@@ -85,7 +105,13 @@ func OpenStore(ctx context.Context, pool *db.Pool, root *Cipher) (*Store, error)
 	if err := s.checkRootKey(ctx); err != nil {
 		return nil, err
 	}
+	if err := s.readMarker(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.sealRows(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.writeMarker(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -108,7 +134,7 @@ func (s *Store) StorageNote() string {
 // row that is stored. INSERT ... ON CONFLICT DO NOTHING is the first write of
 // the start, and it changes nothing when the row exists.
 func (s *Store) checkRootKey(ctx context.Context) error {
-	sealed, err := s.root.Encrypt(keyCheckValue)
+	sealed, err := s.seal(KeyCheckSecretName, keyCheckValue)
 	if err != nil {
 		return fmt.Errorf("server secrets: seal the key check row: %w", err)
 	}
@@ -122,11 +148,63 @@ func (s *Store) checkRootKey(ctx context.Context) error {
 	if !found || row.ValueEnc == nil {
 		return fmt.Errorf("server secrets: row %s: %w", KeyCheckSecretName, ErrNoValue)
 	}
-	plain, err := s.root.Decrypt(row.ValueEnc)
+	plain, err := s.open(KeyCheckSecretName, row.ValueEnc)
 	if err != nil || !bytes.Equal(plain, keyCheckValue) {
 		return fmt.Errorf("server secrets: row %s: %w", KeyCheckSecretName, ErrWrongRootKey)
 	}
 	return nil
+}
+
+// readMarker sets converted when the conversion marker exists. A marker that
+// does not open stops the start.
+func (s *Store) readMarker(ctx context.Context) error {
+	row, found, err := s.pool.ServerSecretRow(ctx, ConversionMarkerName)
+	if err != nil {
+		return fmt.Errorf("server secrets: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	if err := s.checkMarker(row); err != nil {
+		return err
+	}
+	s.converted = true
+	return nil
+}
+
+// writeMarker writes the conversion marker after each row is sealed. A crash
+// before it leaves no marker, and the next start converts again.
+func (s *Store) writeMarker(ctx context.Context) error {
+	if s.converted {
+		return nil
+	}
+	sealed, err := s.seal(ConversionMarkerName, markerValue)
+	if err != nil {
+		return fmt.Errorf("server secrets: seal row %s: %w", ConversionMarkerName, err)
+	}
+	if err := s.pool.InsertSealedServerSecret(ctx, ConversionMarkerName, sealed); err != nil {
+		return fmt.Errorf("server secrets: %w", err)
+	}
+	return s.readMarker(ctx)
+}
+
+func (s *Store) checkMarker(row db.ServerSecretRow) error {
+	if row.ValueEnc == nil {
+		return fmt.Errorf("server secrets: row %s: %w", ConversionMarkerName, ErrNoValue)
+	}
+	plain, err := s.open(ConversionMarkerName, row.ValueEnc)
+	if err != nil || !bytes.Equal(plain, markerValue) {
+		return fmt.Errorf("server secrets: row %s: %w", ConversionMarkerName, ErrCannotOpen)
+	}
+	return nil
+}
+
+func (s *Store) seal(name string, plain []byte) ([]byte, error) {
+	return s.root.EncryptWithAD(plain, ServerSecretAD(name))
+}
+
+func (s *Store) open(name string, sealed []byte) ([]byte, error) {
+	return s.root.DecryptWithAD(sealed, ServerSecretAD(name))
 }
 
 func (s *Store) refuseSealedStore(ctx context.Context) error {
@@ -207,7 +285,7 @@ func (s *Store) insert(ctx context.Context, name string, fresh []byte) error {
 		}
 		return nil
 	}
-	sealed, err := s.root.Encrypt(fresh)
+	sealed, err := s.seal(name, fresh)
 	if err != nil {
 		return fmt.Errorf("server secrets: seal row %s: %w", name, err)
 	}
@@ -230,7 +308,10 @@ func (s *Store) settle(ctx context.Context, name string, row db.ServerSecretRow)
 	if len(row.Value) == 0 {
 		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrNoValue)
 	}
-	sealed, err := s.root.Encrypt(row.Value)
+	if s.converted {
+		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrPlainAfterConversion)
+	}
+	sealed, err := s.seal(name, row.Value)
 	if err != nil {
 		return nil, false, fmt.Errorf("server secrets: seal row %s: %w", name, err)
 	}
@@ -245,7 +326,7 @@ func (s *Store) settle(ctx context.Context, name string, row db.ServerSecretRow)
 // settleSealed opens the sealed copy. A plain value beside it (a start that
 // stopped between the seal and the clear) is cleared: the sealed copy wins.
 func (s *Store) settleSealed(ctx context.Context, name string, row db.ServerSecretRow) ([]byte, bool, error) {
-	plain, err := s.root.Decrypt(row.ValueEnc)
+	plain, err := s.open(name, row.ValueEnc)
 	if err != nil {
 		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrCannotOpen)
 	}

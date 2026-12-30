@@ -154,16 +154,19 @@ func keyring(t *testing.T, keys ...[]byte) *secretseal.Cipher {
 	return c
 }
 
-func seal(t *testing.T, key []byte, plain []byte) []byte {
+// seal seals plain as the store seals the row name: under key, with the row
+// name as associated data.
+func seal(t *testing.T, key []byte, name string, plain []byte) []byte {
 	t.Helper()
-	sealed, err := keyring(t, key).Encrypt(plain)
+	sealed, err := keyring(t, key).EncryptWithAD(plain, secretseal.ServerSecretAD(name))
 	require.NoError(t, err)
 	return sealed
 }
 
-func open(t *testing.T, key []byte, sealed []byte) []byte {
+// openRow opens the sealed copy of a row as the store does.
+func openRow(t *testing.T, key []byte, row secretRow) []byte {
 	t.Helper()
-	plain, err := keyring(t, key).Decrypt(sealed)
+	plain, err := keyring(t, key).DecryptWithAD(row.ValueEnc, secretseal.ServerSecretAD(row.Name))
 	require.NoError(t, err)
 	return plain
 }

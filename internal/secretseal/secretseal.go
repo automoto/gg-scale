@@ -63,17 +63,30 @@ func decodeHexKey(hexKey string) ([]byte, error) {
 // Encrypt seals plaintext as version || nonce || ciphertext, so the schema
 // stores a single opaque column.
 func (c *Cipher) Encrypt(plaintext []byte) ([]byte, error) {
+	return c.EncryptWithAD(plaintext, nil)
+}
+
+// EncryptWithAD seals plaintext like Encrypt and binds ad as AES-GCM
+// associated data: the value opens only with the same ad. The frame is the
+// same, and an empty ad gives the frame of Encrypt.
+func (c *Cipher) EncryptWithAD(plaintext, ad []byte) ([]byte, error) {
 	nonce := make([]byte, c.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
 	out := append([]byte{sealVersion}, nonce...)
-	return c.aead.Seal(out, nonce, plaintext, nil), nil
+	return c.aead.Seal(out, nonce, plaintext, ad), nil
 }
 
 // Decrypt opens data produced by Encrypt, trying the primary key first and
 // then each fallback key.
 func (c *Cipher) Decrypt(data []byte) ([]byte, error) {
+	return c.DecryptWithAD(data, nil)
+}
+
+// DecryptWithAD opens data produced by EncryptWithAD with the same ad, trying
+// the primary key first and then each fallback key.
+func (c *Cipher) DecryptWithAD(data, ad []byte) ([]byte, error) {
 	if len(data) < 1+c.aead.NonceSize() {
 		return nil, errors.New("secretseal: truncated")
 	}
@@ -82,12 +95,12 @@ func (c *Cipher) Decrypt(data []byte) ([]byte, error) {
 	}
 	nonce := data[1 : 1+c.aead.NonceSize()]
 	ciphertext := data[1+c.aead.NonceSize():]
-	plaintext, err := c.aead.Open(nil, nonce, ciphertext, nil)
+	plaintext, err := c.aead.Open(nil, nonce, ciphertext, ad)
 	if err == nil {
 		return plaintext, nil
 	}
 	for _, fallback := range c.fallbacks {
-		if plaintext, fbErr := fallback.Open(nil, nonce, ciphertext, nil); fbErr == nil {
+		if plaintext, fbErr := fallback.Open(nil, nonce, ciphertext, ad); fbErr == nil {
 			return plaintext, nil
 		}
 	}

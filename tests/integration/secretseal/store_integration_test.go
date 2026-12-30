@@ -28,7 +28,7 @@ func TestOpenStore_should_write_a_key_check_row_sealed_under_the_root_key(t *tes
 	// Assert
 	row, found := readRow(t, owner, secretseal.KeyCheckSecretName)
 	require.True(t, found)
-	_, err := keyring(t, rootKeyA).Decrypt(row.ValueEnc)
+	_, err := keyring(t, rootKeyA).DecryptWithAD(row.ValueEnc, secretseal.ServerSecretAD(row.Name))
 	assert.NoError(t, err)
 }
 
@@ -90,7 +90,7 @@ func TestOpenStore_should_seal_a_plain_row_and_clear_its_value_to_null(t *testin
 	require.NoError(t, owner.QueryRow(context.Background(),
 		`SELECT value IS NULL FROM server_secrets WHERE name = $1`, testSecretName).Scan(&valueIsNull))
 	row, _ := readRow(t, owner, testSecretName)
-	assert.Equal(t, []any{true, plainSecret}, []any{valueIsNull, open(t, rootKeyA, row.ValueEnc)})
+	assert.Equal(t, []any{true, plainSecret}, []any{valueIsNull, openRow(t, rootKeyA, row)})
 }
 
 func TestOpenStore_should_seal_a_plain_row_once_when_starts_run_at_the_same_time(t *testing.T) {
@@ -127,14 +127,14 @@ func TestOpenStore_should_seal_a_plain_row_once_when_starts_run_at_the_same_time
 		assert.Equal(t, plainSecret, got[i])
 	}
 	row, _ := readRow(t, owner, testSecretName)
-	assert.Equal(t, []any{[]byte(nil), plainSecret}, []any{row.Value, open(t, rootKeyA, row.ValueEnc)})
+	assert.Equal(t, []any{[]byte(nil), plainSecret}, []any{row.Value, openRow(t, rootKeyA, row)})
 }
 
 func TestOpenStore_should_clear_a_plain_value_that_has_a_sealed_copy(t *testing.T) {
 	// Arrange: the state after a start that stopped between the seal and the
 	// clear.
 	pool, owner := storeDB(t)
-	sealed := seal(t, rootKeyA, plainSecret)
+	sealed := seal(t, rootKeyA, testSecretName, plainSecret)
 	seedRow(t, owner, testSecretName, plainSecret, sealed)
 
 	// Act
@@ -149,7 +149,7 @@ func TestOpenStore_should_stop_when_no_key_opens_a_sealed_row(t *testing.T) {
 	// Arrange
 	pool, owner := storeDB(t)
 	openStore(t, pool, keyring(t, rootKeyA))
-	seedRow(t, owner, testSecretName, plainSecret, seal(t, rootKeyB, plainSecret))
+	seedRow(t, owner, testSecretName, plainSecret, seal(t, rootKeyB, testSecretName, plainSecret))
 	before := snapshot(t, owner)
 
 	// Act
@@ -249,7 +249,7 @@ func TestEnsure_should_store_a_new_secret_sealed_with_a_null_value(t *testing.T)
 	// Assert
 	require.NoError(t, err)
 	row, _ := readRow(t, owner, testSecretName)
-	assert.Equal(t, [][]byte{plainSecret, nil, plainSecret}, [][]byte{got, row.Value, open(t, rootKeyA, row.ValueEnc)})
+	assert.Equal(t, [][]byte{plainSecret, nil, plainSecret}, [][]byte{got, row.Value, openRow(t, rootKeyA, row)})
 }
 
 func TestEnsure_should_store_a_plain_secret_without_a_root_key(t *testing.T) {
@@ -269,7 +269,7 @@ func TestEnsure_should_return_an_error_and_generate_nothing_when_no_key_opens_th
 	// Arrange
 	pool, owner := storeDB(t)
 	s := openStore(t, pool, keyring(t, rootKeyA))
-	seedRow(t, owner, testSecretName, nil, seal(t, rootKeyB, plainSecret))
+	seedRow(t, owner, testSecretName, nil, seal(t, rootKeyB, testSecretName, plainSecret))
 	before := snapshot(t, owner)
 
 	// Act
@@ -338,7 +338,7 @@ func TestEnsure_should_end_with_one_secret_when_two_starts_run_at_the_same_time(
 	require.NoError(t, errs[0])
 	require.NoError(t, errs[1])
 	row, _ := readRow(t, owner, testSecretName)
-	assert.Equal(t, [][]byte{got[0], got[0]}, [][]byte{got[1], open(t, rootKeyA, row.ValueEnc)})
+	assert.Equal(t, [][]byte{got[0], got[0]}, [][]byte{got[1], openRow(t, rootKeyA, row)})
 }
 
 func TestServerSecretRows_should_not_let_the_server_role_delete_a_row(t *testing.T) {
@@ -362,7 +362,7 @@ func TestSealServerSecret_should_not_write_over_a_row_that_changed_after_the_rea
 	before := snapshot(t, owner)
 
 	// Act
-	changed, err := pool.SealServerSecret(context.Background(), testSecretName, plainSecret, seal(t, rootKeyA, plainSecret))
+	changed, err := pool.SealServerSecret(context.Background(), testSecretName, plainSecret, seal(t, rootKeyA, testSecretName, plainSecret))
 
 	// Assert
 	require.NoError(t, err)
@@ -372,11 +372,11 @@ func TestSealServerSecret_should_not_write_over_a_row_that_changed_after_the_rea
 func TestClearServerSecretValue_should_not_clear_a_row_whose_sealed_copy_changed(t *testing.T) {
 	// Arrange
 	pool, owner := storeDB(t)
-	seedRow(t, owner, testSecretName, plainSecret, seal(t, rootKeyA, plainSecret))
+	seedRow(t, owner, testSecretName, plainSecret, seal(t, rootKeyA, testSecretName, plainSecret))
 	before := snapshot(t, owner)
 
 	// Act
-	changed, err := pool.ClearServerSecretValue(context.Background(), testSecretName, seal(t, rootKeyA, plainSecret))
+	changed, err := pool.ClearServerSecretValue(context.Background(), testSecretName, seal(t, rootKeyA, testSecretName, plainSecret))
 
 	// Assert
 	require.NoError(t, err)

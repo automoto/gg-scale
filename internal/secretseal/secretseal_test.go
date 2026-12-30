@@ -85,3 +85,79 @@ func TestDecryptOrPlain(t *testing.T) {
 		})
 	}
 }
+
+func TestCipher_should_open_a_value_with_the_associated_data_it_was_sealed_with(t *testing.T) {
+	// Arrange
+	c, err := NewCipherKeyring(testKey(t))
+	require.NoError(t, err)
+	sealed, err := c.EncryptWithAD([]byte("value"), []byte("row a"))
+	require.NoError(t, err)
+
+	// Act
+	plain, err := c.DecryptWithAD(sealed, []byte("row a"))
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, "value", string(plain))
+}
+
+func TestCipher_should_refuse_a_value_with_other_associated_data(t *testing.T) {
+	// Arrange
+	c, err := NewCipherKeyring(testKey(t))
+	require.NoError(t, err)
+	sealed, err := c.EncryptWithAD([]byte("value"), []byte("row a"))
+	require.NoError(t, err)
+
+	// Act
+	_, err = c.DecryptWithAD(sealed, []byte("row b"))
+
+	// Assert
+	assert.Error(t, err)
+}
+
+func TestCipher_should_refuse_a_value_with_associated_data_in_the_plain_decrypt(t *testing.T) {
+	// Arrange
+	c, err := NewCipherKeyring(testKey(t))
+	require.NoError(t, err)
+	sealed, err := c.EncryptWithAD([]byte("value"), []byte("row a"))
+	require.NoError(t, err)
+
+	// Act
+	_, err = c.Decrypt(sealed)
+
+	// Assert
+	assert.Error(t, err)
+}
+
+func TestCipher_should_keep_the_frame_of_encrypt_when_associated_data_is_empty(t *testing.T) {
+	// Arrange
+	c, err := NewCipherKeyring(testKey(t))
+	require.NoError(t, err)
+	sealed, err := c.Encrypt([]byte("value"))
+	require.NoError(t, err)
+
+	// Act
+	plain, err := c.DecryptWithAD(sealed, nil)
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, "value", string(plain))
+}
+
+func TestCipher_should_open_associated_data_with_a_fallback_key(t *testing.T) {
+	// Arrange
+	oldKey := testKey(t)
+	old, err := NewCipherKeyring(oldKey)
+	require.NoError(t, err)
+	sealed, err := old.EncryptWithAD([]byte("value"), []byte("row a"))
+	require.NoError(t, err)
+	c, err := NewCipherKeyring(testKey(t), oldKey)
+	require.NoError(t, err)
+
+	// Act
+	plain, err := c.DecryptWithAD(sealed, []byte("row a"))
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, "value", string(plain))
+}

@@ -95,7 +95,7 @@ func TestLoaders_should_store_a_generated_secret_sealed_with_a_null_value(t *tes
 			// Assert
 			row, found := readRow(t, owner, l.row)
 			require.True(t, found)
-			assert.Equal(t, []any{[]byte(nil), true}, []any{row.Value, len(open(t, rootKeyA, row.ValueEnc)) > 0})
+			assert.Equal(t, []any{[]byte(nil), true}, []any{row.Value, len(openRow(t, rootKeyA, row)) > 0})
 		})
 	}
 }
@@ -106,7 +106,7 @@ func TestLoaders_should_refuse_a_row_that_no_root_key_opens(t *testing.T) {
 			// Arrange
 			pool, owner := storeDB(t)
 			s := openStore(t, pool, keyring(t, rootKeyA))
-			seedRow(t, owner, l.row, nil, seal(t, rootKeyB, plainSecret))
+			seedRow(t, owner, l.row, nil, seal(t, rootKeyB, l.row, plainSecret))
 			before := snapshot(t, owner)
 
 			// Act
@@ -137,7 +137,7 @@ func TestLoaders_should_keep_using_a_plain_key_after_it_is_sealed(t *testing.T) 
 			// Assert
 			require.NoError(t, err)
 			row, _ := readRow(t, owner, l.row)
-			assert.Equal(t, value, open(t, rootKeyA, row.ValueEnc))
+			assert.Equal(t, value, openRow(t, rootKeyA, row))
 		})
 	}
 }
@@ -155,7 +155,7 @@ func TestOpenStore_should_seal_a_row_that_no_loader_reads(t *testing.T) {
 	// Assert
 	require.NoError(t, err)
 	row, _ := readRow(t, owner, "jwt_signing_key")
-	assert.Equal(t, []any{[]byte(nil), plainSecret}, []any{row.Value, open(t, rootKeyA, row.ValueEnc)})
+	assert.Equal(t, []any{[]byte(nil), plainSecret}, []any{row.Value, openRow(t, rootKeyA, row)})
 }
 
 func TestLoadHandoffKey_should_refuse_a_stored_key_that_is_not_32_bytes(t *testing.T) {
@@ -168,5 +168,5 @@ func TestLoadHandoffKey_should_refuse_a_stored_key_that_is_not_32_bytes(t *testi
 	_, err := billing.LoadHandoffKey(context.Background(), s, "")
 
 	// Assert
-	assert.ErrorContains(t, err, "billing handoff key")
+	assert.ErrorContains(t, err, "billing handoff key: stored key has 16 bytes, want 32")
 }
