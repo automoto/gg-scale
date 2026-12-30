@@ -57,13 +57,13 @@ import (
 	"github.com/automoto/gg-scale/internal/relay"
 	"github.com/automoto/gg-scale/internal/relaymeter"
 	"github.com/automoto/gg-scale/internal/relaynode"
+	"github.com/automoto/gg-scale/internal/secretconvert"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/serverlist"
 	"github.com/automoto/gg-scale/internal/sso"
 	"github.com/automoto/gg-scale/internal/storagelimit"
 	"github.com/automoto/gg-scale/internal/tenant"
 	"github.com/automoto/gg-scale/internal/turnstile"
-	"github.com/automoto/gg-scale/internal/twofactor"
 	"github.com/automoto/gg-scale/internal/verifycode"
 )
 
@@ -362,15 +362,17 @@ func run() error {
 		observability.RegisterPoolStats(registry, "read", readPool.Stat)
 		slog.Info("read replica pool enabled", "max_conns", cfg.DBReadMaxConns)
 	}
-	// After migrations and pool setup: resolves TWO_FACTOR_ENC_KEY or the
-	// auto-generated database key, so 2FA works with zero configuration.
-	tfCipher, err := twofactor.Load(ctx, secrets, cfg.TwoFactorEncKey)
-	if err != nil {
-		return err
-	}
-	// Same zero-config pattern for the credential-sealing key (Steam and
-	// future provider keys are sealed at rest).
-	credCipher, err := secretseal.Load(ctx, secrets, cfg.CredentialEncKey)
+	// The ciphers of the row data (TOTP secrets, Steam keys, fleet config
+	// values). With no SERVER_ENC_KEY: TWO_FACTOR_ENC_KEY and
+	// CREDENTIAL_ENC_KEY, or keys generated into the database, so 2FA works
+	// with zero configuration. With SERVER_ENC_KEY: the data key, and each
+	// row in an older format is converted to it here, before the server
+	// takes requests. A row that no key opens stops the start.
+	tfCipher, credCipher, err := secretconvert.Load(ctx, appPool, secrets, secretconvert.Settings{
+		TwoFactorEncKey:  cfg.TwoFactorEncKey,
+		CredentialEncKey: cfg.CredentialEncKey,
+		BatchSize:        cfg.SecretConversionBatchSize,
+	}, logger)
 	if err != nil {
 		return err
 	}

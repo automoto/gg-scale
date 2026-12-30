@@ -1,0 +1,85 @@
+-- The conversion of sealed row data to the data key at startup. Each list
+-- query selects the next batch of rows that are not in the data format yet,
+-- in key order after the last key of the batch before (keyset pagination).
+-- The data format starts with the byte 2; a legacy frame starts with 1 and a
+-- plain Steam key with a hex character. Each write compares the bytes that
+-- were read, so a row that a request changed in between is not overwritten. The
+-- unnest calls in one select list give the rows of the three arrays in step.
+
+-- name: ListControlPanelTOTPToConvert :many
+SELECT control_panel_user_id, secret_enc
+FROM control_panel_user_totp
+WHERE control_panel_user_id > @after_id
+  AND substring(secret_enc FROM 1 FOR 1) <> '\x02'::bytea
+ORDER BY control_panel_user_id
+LIMIT @batch_size;
+
+-- name: GetControlPanelTOTPSecret :one
+SELECT secret_enc FROM control_panel_user_totp WHERE control_panel_user_id = $1;
+
+-- name: ConvertControlPanelTOTPSecrets :many
+UPDATE control_panel_user_totp AS t
+SET secret_enc = v.new_enc
+FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_encs::bytea[]) AS old_enc, unnest(@new_encs::bytea[]) AS new_enc) AS v
+WHERE t.control_panel_user_id = v.id AND t.secret_enc = v.old_enc
+RETURNING t.control_panel_user_id;
+
+-- name: ListPlayerAccountTOTPToConvert :many
+SELECT player_account_id, secret_enc
+FROM player_account_totp
+WHERE (sqlc.narg('after_id')::uuid IS NULL OR player_account_id > sqlc.narg('after_id')::uuid)
+  AND substring(secret_enc FROM 1 FOR 1) <> '\x02'::bytea
+ORDER BY player_account_id
+LIMIT @batch_size;
+
+-- name: GetPlayerAccountTOTPSecret :one
+SELECT secret_enc FROM player_account_totp WHERE player_account_id = $1;
+
+-- name: ConvertPlayerAccountTOTPSecrets :many
+UPDATE player_account_totp AS t
+SET secret_enc = v.new_enc
+FROM (SELECT unnest(@ids::uuid[]) AS id, unnest(@old_encs::bytea[]) AS old_enc, unnest(@new_encs::bytea[]) AS new_enc) AS v
+WHERE t.player_account_id = v.id AND t.secret_enc = v.old_enc
+RETURNING t.player_account_id;
+
+-- name: ListSecretConversionTenants :many
+SELECT id FROM tenants WHERE id > @after_id ORDER BY id LIMIT @batch_size;
+
+-- name: ListProjectSteamKeysToConvert :many
+SELECT id, steam_web_api_key
+FROM projects
+WHERE id > @after_id
+  AND length(steam_web_api_key) > 0
+  AND substring(steam_web_api_key FROM 1 FOR 1) <> '\x02'::bytea
+ORDER BY id
+LIMIT @batch_size;
+
+-- name: GetProjectSteamKey :one
+SELECT steam_web_api_key FROM projects WHERE id = $1;
+
+-- name: ConvertProjectSteamKeys :many
+UPDATE projects AS p
+SET steam_web_api_key = v.new_key
+FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_keys::bytea[]) AS old_key, unnest(@new_keys::bytea[]) AS new_key) AS v
+WHERE p.id = v.id AND p.steam_web_api_key = v.old_key
+RETURNING p.id;
+
+-- name: ListFleetConfigsToConvert :many
+SELECT id, project_id, backend, config
+FROM fleets
+WHERE id > @after_id
+  AND backend <> 'agones'
+  AND jsonb_typeof(config) = 'object'
+  AND EXISTS (SELECT 1 FROM jsonb_each_text(config) AS e WHERE e.value NOT LIKE 'ggseal2:%')
+ORDER BY id
+LIMIT @batch_size;
+
+-- name: GetFleetConfig :one
+SELECT project_id, backend, config FROM fleets WHERE id = $1;
+
+-- name: ConvertFleetConfigs :many
+UPDATE fleets AS f
+SET config = v.new_config
+FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_configs::jsonb[]) AS old_config, unnest(@new_configs::jsonb[]) AS new_config) AS v
+WHERE f.id = v.id AND f.config = v.old_config
+RETURNING f.id;
