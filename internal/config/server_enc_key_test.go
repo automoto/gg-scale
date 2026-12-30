@@ -139,3 +139,71 @@ func TestValidate_should_not_put_a_character_of_a_bad_server_enc_key_in_the_erro
 	// Assert
 	assert.EqualError(t, err, "SERVER_ENC_KEY: must be 64 hex characters (32 bytes)")
 }
+
+func TestValidate_should_refuse_a_server_enc_key_that_equals_another_key(t *testing.T) {
+	key := strings.Repeat("ab", 32)
+	cases := []struct {
+		name    string
+		arrange func(c *config.Config)
+		want    string
+	}{
+		{
+			name:    "previous_equals_server_enc_key",
+			arrange: func(c *config.Config) { c.ServerEncKey = key; c.ServerEncKeyPrevious = strings.ToUpper(key) },
+			want:    "SERVER_ENC_KEY_PREVIOUS must differ from SERVER_ENC_KEY",
+		},
+		{
+			name:    "server_enc_key_equals_two_factor_key",
+			arrange: func(c *config.Config) { c.ServerEncKey = key; c.TwoFactorEncKey = key },
+			want:    "SERVER_ENC_KEY must differ from TWO_FACTOR_ENC_KEY",
+		},
+		{
+			name:    "server_enc_key_equals_credential_key",
+			arrange: func(c *config.Config) { c.ServerEncKey = key; c.CredentialEncKey = key },
+			want:    "SERVER_ENC_KEY must differ from CREDENTIAL_ENC_KEY",
+		},
+		{
+			name: "previous_equals_two_factor_key",
+			arrange: func(c *config.Config) {
+				c.ServerEncKeyPrevious = key
+				c.TwoFactorEncKey = key
+			},
+			want: "SERVER_ENC_KEY_PREVIOUS must differ from TWO_FACTOR_ENC_KEY",
+		},
+		{
+			name: "previous_equals_credential_key",
+			arrange: func(c *config.Config) {
+				c.ServerEncKeyPrevious = key
+				c.CredentialEncKey = key
+			},
+			want: "SERVER_ENC_KEY_PREVIOUS must differ from CREDENTIAL_ENC_KEY",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			c := baseProd()
+			tc.arrange(c)
+
+			// Act
+			err := c.Validate()
+
+			// Assert
+			assert.EqualError(t, err, tc.want)
+		})
+	}
+}
+
+func TestValidate_should_accept_different_server_enc_and_legacy_keys(t *testing.T) {
+	// Arrange
+	c := baseProd()
+	c.ServerEncKeyPrevious = strings.Repeat("cd", 32)
+	c.TwoFactorEncKey = strings.Repeat("ef", 32)
+	c.CredentialEncKey = strings.Repeat("12", 32)
+
+	// Act
+	err := c.Validate()
+
+	// Assert
+	assert.NoError(t, err)
+}
