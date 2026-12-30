@@ -328,9 +328,10 @@ func run() error {
 
 	appPool := db.NewPoolWithTimeout(pool, cfg.DBStatementTimeout)
 	observability.RegisterPoolStats(registry, "primary", appPool.Stat)
-	// The first write of the start: the key check row of server_secrets, then
-	// the seal of each plain row. A host whose SERVER_ENC_KEY does not open
-	// the database stops here, before anything else writes.
+	// The first data write of the start, after the migrations: the key check
+	// row of server_secrets, then the seal of each plain row. A host whose
+	// SERVER_ENC_KEY does not open the database stops here, before it writes
+	// any other row.
 	secrets, err := openServerSecrets(ctx, appPool, cfg)
 	if err != nil {
 		return err
