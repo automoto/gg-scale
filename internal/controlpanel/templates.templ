@@ -339,10 +339,11 @@ templ SetupTokenPage(vm SetupTokenView) {
 		<h1>Set up GG Scale</h1>
 		<p class="subtitle">Step 1 of 2 — paste the bootstrap token to start setup.</p>
 		if vm.TokenFilePath != "" {
-			<p>The token was written to <code>{ vm.TokenFilePath }</code> on the server. Read it from there.</p>
+			<p>The server wrote the token to <code>{ vm.TokenFilePath }</code>. Read it from that file on the server.</p>
 		} else {
-			<p>The token was printed to the server&apos;s stderr (no <code>CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE</code> configured). Check your server logs.</p>
+			<p>The token is in the server logs (<code>CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log</code>). Find the line that starts with <code>GG Scale bootstrap token:</code>.</p>
 		}
+		<p>Each app host makes its own token at start. Do first-run setup with one app host, then add the others.</p>
 		@errorAlert(vm.Error)
 		<form method="post" action="/v1/control-panel/setup/token">
 			<label for="bootstrap_token">Bootstrap token</label>

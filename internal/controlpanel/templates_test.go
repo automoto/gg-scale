@@ -637,10 +637,36 @@ func TestInviteTeamPage_MarksSelectedRoleOnce(t *testing.T) {
 	assert.Contains(t, html, `<option value="tenant_member" selected>`)
 }
 
-func TestSetupTokenPage_NoFilePathShowsStderrInstruction(t *testing.T) {
+func TestSetupTokenPage_should_point_to_the_logs_when_output_is_log(t *testing.T) {
 	html := renderToString(t, SetupTokenPage(SetupTokenView{}))
-	assert.Contains(t, html, "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE")
-	assert.Contains(t, html, "stderr")
+
+	assert.Contains(t, html, "GG Scale bootstrap token:")
+}
+
+func TestSetupTokenPage_should_name_the_log_output_setting_when_output_is_log(t *testing.T) {
+	html := renderToString(t, SetupTokenPage(SetupTokenView{}))
+
+	assert.Contains(t, html, "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log")
+}
+
+func TestSetupTokenPage_should_name_the_file_when_output_is_file(t *testing.T) {
+	html := renderToString(t, SetupTokenPage(SetupTokenView{TokenFilePath: "/run/ggscale/bootstrap.token"}))
+
+	assert.Contains(t, html, "<code>/run/ggscale/bootstrap.token</code>")
+}
+
+func TestSetupTokenPage_should_not_point_to_the_logs_when_output_is_file(t *testing.T) {
+	html := renderToString(t, SetupTokenPage(SetupTokenView{TokenFilePath: "/run/ggscale/bootstrap.token"}))
+
+	assert.NotContains(t, html, "GG Scale bootstrap token:")
+}
+
+func TestSetupTokenPage_should_say_to_set_up_with_one_app_host(t *testing.T) {
+	for _, path := range []string{"", "/run/ggscale/bootstrap.token"} {
+		html := renderToString(t, SetupTokenPage(SetupTokenView{TokenFilePath: path}))
+
+		assert.Contains(t, html, "one app host")
+	}
 }
 
 func TestSetupAdminPage_DoesNotShowTokenFilePath(t *testing.T) {
