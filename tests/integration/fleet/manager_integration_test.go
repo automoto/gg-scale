@@ -57,14 +57,14 @@ func TestManager_resolves_fleet_then_allocates(t *testing.T) {
 	fleetStore := fleet.NewPostgresFleetStore(pool, nil)
 	allocStore := fleet.NewPostgresStore(pool)
 
-	mgr := fleet.NewManager(allocStore, fleetStore, fakeBackend{name: "agones"}, fleet.ManagerOptions{
+	mgr := fleet.NewManager(allocStore, fleetStore, fakeBackend{name: "plugin:agones"}, fleet.ManagerOptions{
 		Clock: func(int) time.Duration { return 0 },
 	})
 
 	tmpl, err := fleet.NewPostgresFleetStore(pool, nil).CreateFleet(ctx, tenantID, fleet.FleetCreate{
 		ProjectID: projectID,
 		Name:      "doomerang",
-		Backend:   "agones",
+		Backend:   "plugin:agones",
 		Config:    map[string]string{"fleet_name": "doomerang"},
 	}, actor)
 	require.NoError(t, err)
@@ -100,7 +100,7 @@ func TestManager_refuses_missing_fleet(t *testing.T) {
 	fleetStore := fleet.NewPostgresFleetStore(pool, nil)
 	allocStore := fleet.NewPostgresStore(pool)
 
-	mgr := fleet.NewManager(allocStore, fleetStore, fakeBackend{name: "agones"}, fleet.ManagerOptions{
+	mgr := fleet.NewManager(allocStore, fleetStore, fakeBackend{name: "plugin:agones"}, fleet.ManagerOptions{
 		Clock: func(int) time.Duration { return 0 },
 	})
 
@@ -137,12 +137,12 @@ func TestManager_Allocate_should_free_server_when_row_was_released_during_backen
 	pool, tenantID, projectID := startMigratedDB(t)
 	ctx := db.WithTenant(context.Background(), tenantID)
 	fleetStore := fleet.NewPostgresFleetStore(pool, nil)
-	backend := &gatedBackend{fakeBackend: fakeBackend{name: "agones"}, gate: make(chan struct{})}
+	backend := &gatedBackend{fakeBackend: fakeBackend{name: "plugin:agones"}, gate: make(chan struct{})}
 	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleetStore, backend, fleet.ManagerOptions{})
 	tmpl, err := fleet.NewPostgresFleetStore(pool, nil).CreateFleet(ctx, tenantID, fleet.FleetCreate{
 		ProjectID: projectID,
 		Name:      "doomerang",
-		Backend:   "agones",
+		Backend:   "plugin:agones",
 		Config:    map[string]string{"fleet_name": "doomerang"},
 	}, actor)
 	require.NoError(t, err)
@@ -178,11 +178,11 @@ func TestManager_Allocate_should_free_server_when_row_was_released_during_backen
 func TestManager_Allocate_should_refuse_a_deleted_fleet(t *testing.T) {
 	pool, tenantID, projectID := startMigratedDB(t)
 	ctx := db.WithTenant(context.Background(), tenantID)
-	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, nil), fakeBackend{name: "agones"}, fleet.ManagerOptions{
+	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, nil), fakeBackend{name: "plugin:agones"}, fleet.ManagerOptions{
 		Clock: func(int) time.Duration { return 0 },
 	})
 	tmpl, err := fleet.NewPostgresFleetStore(pool, nil).CreateFleet(ctx, tenantID, fleet.FleetCreate{
-		ProjectID: projectID, Name: "doomerang", Backend: "agones", Config: map[string]string{"fleet_name": "doomerang"},
+		ProjectID: projectID, Name: "doomerang", Backend: "plugin:agones", Config: map[string]string{"fleet_name": "doomerang"},
 	}, actor)
 	require.NoError(t, err)
 	require.NoError(t, fleet.NewPostgresFleetStore(pool, nil).DeleteFleet(ctx, tenantID, projectID, tmpl.ID, actor))
@@ -195,11 +195,11 @@ func TestManager_Allocate_should_refuse_a_deleted_fleet(t *testing.T) {
 func TestManager_should_roll_back_the_ready_change_when_the_commit_hook_fails(t *testing.T) {
 	pool, tenantID, projectID := startMigratedDB(t)
 	ctx := db.WithTenant(context.Background(), tenantID)
-	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, nil), fakeBackend{name: "agones"}, fleet.ManagerOptions{
+	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, nil), fakeBackend{name: "plugin:agones"}, fleet.ManagerOptions{
 		Clock: func(int) time.Duration { return 0 },
 	})
 	tmpl, err := fleet.NewPostgresFleetStore(pool, nil).CreateFleet(ctx, tenantID, fleet.FleetCreate{
-		ProjectID: projectID, Name: "hooked", Backend: "agones", Config: map[string]string{"fleet_name": "hooked"},
+		ProjectID: projectID, Name: "hooked", Backend: "plugin:agones", Config: map[string]string{"fleet_name": "hooked"},
 	}, actor)
 	require.NoError(t, err)
 	hooked := fleet.WithCommitHook(ctx, func(context.Context, pgx.Tx, fleet.AllocationID) error { return errors.New("audit failed") })
@@ -218,13 +218,13 @@ func TestPostgresStore_ReleasePendingWithoutRef(t *testing.T) {
 	ctx := db.WithTenant(context.Background(), tenantID)
 	store := fleet.NewPostgresStore(pool)
 	tmpl, err := fleet.NewPostgresFleetStore(pool, nil).CreateFleet(ctx, tenantID, fleet.FleetCreate{
-		ProjectID: projectID, Name: "release", Backend: "agones", Config: map[string]string{"fleet_name": "gs"},
+		ProjectID: projectID, Name: "release", Backend: "plugin:agones", Config: map[string]string{"fleet_name": "gs"},
 	}, actor)
 	require.NoError(t, err)
 	req := fleet.AllocationRequest{TenantID: tenantID, ProjectID: projectID, FleetID: tmpl.ID, Region: "local"}
-	pending, err := store.InsertPending(ctx, req, "agones")
+	pending, err := store.InsertPending(ctx, req, "plugin:agones")
 	require.NoError(t, err)
-	ready, err := store.InsertPending(ctx, req, "agones")
+	ready, err := store.InsertPending(ctx, req, "plugin:agones")
 	require.NoError(t, err)
 	require.NoError(t, store.MarkReady(ctx, ready, "ns/gs-1", "203.0.113.1:7777"))
 
@@ -250,9 +250,9 @@ func TestAllocateServer_should_leave_no_row_and_no_audit_line_when_the_fleet_is_
 	pool, tenantID, projectID := startMigratedDB(t)
 	ctx := db.WithTenant(context.Background(), tenantID)
 	fleets := fleet.NewPostgresFleetStore(pool, nil)
-	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleets, fullBackend{fakeBackend{name: "agones"}}, fleet.ManagerOptions{})
+	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleets, fullBackend{fakeBackend{name: "plugin:agones"}}, fleet.ManagerOptions{})
 	tmpl, err := fleets.CreateFleet(ctx, tenantID, fleet.FleetCreate{
-		ProjectID: projectID, Name: "full", Backend: "agones", Config: map[string]string{"fleet_name": "full"},
+		ProjectID: projectID, Name: "full", Backend: "plugin:agones", Config: map[string]string{"fleet_name": "full"},
 	}, actor)
 	require.NoError(t, err)
 
@@ -291,7 +291,7 @@ func startedServer(t *testing.T) (*fleet.Manager, *endingBackend, context.Contex
 	t.Helper()
 	pool, tenantID, projectID := startMigratedDB(t)
 	ctx := db.WithTenant(context.Background(), tenantID)
-	backend := &endingBackend{fakeBackend: fakeBackend{name: "agones"}}
+	backend := &endingBackend{fakeBackend: fakeBackend{name: "plugin:agones"}}
 	checked := db.WithTxCheck(ctx, func(context.Context, pgx.Tx) error {
 		if backend.ended.Load() {
 			return db.ErrAccessEnded
@@ -301,7 +301,7 @@ func startedServer(t *testing.T) (*fleet.Manager, *endingBackend, context.Contex
 	fleets := fleet.NewPostgresFleetStore(pool, nil)
 	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleets, backend, fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
 	tmpl, err := fleets.CreateFleet(ctx, tenantID, fleet.FleetCreate{
-		ProjectID: projectID, Name: "ending", Backend: "agones", Config: map[string]string{"fleet_name": "ending"},
+		ProjectID: projectID, Name: "ending", Backend: "plugin:agones", Config: map[string]string{"fleet_name": "ending"},
 	}, actor)
 	require.NoError(t, err)
 	alloc, err := fleet.AllocateServer(checked, mgr, tenantID, fleet.ServerAllocate{Fleet: tmpl, Region: "local", Capacity: 1}, actor)

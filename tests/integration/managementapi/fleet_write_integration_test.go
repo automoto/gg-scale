@@ -20,7 +20,7 @@ func TestFleetWrite_should_return_403_without_the_fleet_write_scope(t *testing.T
 	fid := f.fleet(f.projectA, "alpha")
 	tok := f.scopedToken(managementtoken.ScopeFleetRead)
 
-	create := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"agones","config":{"fleet_name":"gs"}}`)
+	create := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"plugin:agones","config":{"fleet_name":"gs"}}`)
 	update := f.do(tok, http.MethodPut, fleetsPath+"/"+id(fid), `{"name":"y"}`)
 	del := f.do(tok, http.MethodDelete, fleetsPath+"/"+id(fid), "")
 	restore := f.do(tok, http.MethodPost, fleetsPath+"/"+id(fid)+"/restore", "")
@@ -33,7 +33,7 @@ func TestFleetWrite_should_return_403_without_the_dedicated_servers_grant(t *tes
 	f.exec(`UPDATE feature_grants SET enabled = false`)
 	tok := f.scopedToken(managementtoken.ScopeFleetWrite)
 
-	got := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"agones","config":{"fleet_name":"gs"}}`)
+	got := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"plugin:agones","config":{"fleet_name":"gs"}}`)
 
 	assert.Equal(t, http.StatusForbidden, got.status, got.raw)
 }
@@ -42,7 +42,7 @@ func TestFleetWrite_should_create_update_and_audit_with_the_token(t *testing.T) 
 	f := newFleetFixture(t)
 	tok, tokenID := f.token(f.tenantA, f.projectA, f.ownerID, []string{managementtoken.ScopeFleetWrite}, time.Hour)
 
-	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"alpha","backend":"agones","config":{"fleet_name":"gs","selector.zone":"eu"}}`)
+	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"alpha","backend":"plugin:agones","config":{"fleet_name":"gs","selector.zone":"eu"}}`)
 	fleetID := int64(created.body["id"].(float64))
 	updated := f.do(tok, http.MethodPut, fleetsPath+"/"+id(fleetID), `{"name":"alpha2","config":{"fleet_name":"gs2"}}`)
 
@@ -77,7 +77,7 @@ func TestFleetWrite_should_return_422_for_a_bad_config_without_echoing_it(t *tes
 	f := newFleetFixture(t)
 	tok := f.scopedToken(managementtoken.ScopeFleetWrite)
 
-	missing := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"agones","config":{"namespace":"SECRETNS"}}`)
+	missing := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"plugin:agones","config":{"namespace":"SECRETNS"}}`)
 	backend := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"nope","config":{}}`)
 
 	assert.Equal(t, []any{422, 422, false}, []any{missing.status, backend.status, strings.Contains(missing.raw, "SECRETNS")}, missing.raw)
@@ -88,7 +88,7 @@ func TestFleetWrite_create_should_return_409_for_a_name_in_use(t *testing.T) {
 	f.fleet(f.projectA, "alpha")
 	tok := f.scopedToken(managementtoken.ScopeFleetWrite)
 
-	got := f.do(tok, http.MethodPost, fleetsPath, `{"name":"alpha","backend":"agones","config":{"fleet_name":"gs"}}`)
+	got := f.do(tok, http.MethodPost, fleetsPath, `{"name":"alpha","backend":"plugin:agones","config":{"fleet_name":"gs"}}`)
 
 	assert.Equal(t, http.StatusConflict, got.status, got.raw)
 }
@@ -96,7 +96,7 @@ func TestFleetWrite_create_should_return_409_for_a_name_in_use(t *testing.T) {
 func TestFleetWrite_should_delete_then_restore_the_same_fleet(t *testing.T) {
 	f := newFleetFixture(t)
 	tok, tokenID := f.token(f.tenantA, f.projectA, f.ownerID, []string{managementtoken.ScopeFleetWrite, managementtoken.ScopeFleetRead}, time.Hour)
-	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"alpha","backend":"agones","config":{"fleet_name":"gs"}}`)
+	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"alpha","backend":"plugin:agones","config":{"fleet_name":"gs"}}`)
 	fleetID := int64(created.body["id"].(float64))
 	path := fleetsPath + "/" + id(fleetID)
 
@@ -110,7 +110,7 @@ func TestFleetWrite_should_delete_then_restore_the_same_fleet(t *testing.T) {
 	service, delAudit := f.audit("fleet.template.delete", fleetID)
 	_, restoreAudit := f.audit("fleet.template.restore", fleetID)
 	assert.Equal(t,
-		[]any{200, 404, 404, 404, 200, 200, "alpha", "agones", "gs", 1, 1, "management_token:" + id(tokenID)},
+		[]any{200, 404, 404, 404, 200, 200, "alpha", "plugin:agones", "gs", 1, 1, "management_token:" + id(tokenID)},
 		[]any{del.status, whileDeleted.status, updateDeleted.status, deleteAgain.status, restored.status, again.status,
 			again.body["name"], again.body["backend"], again.body["config"].(map[string]any)["fleet_name"], delAudit, restoreAudit, service},
 		del.raw+restored.raw)
@@ -143,10 +143,10 @@ func TestFleetWrite_should_return_404_for_a_fleet_of_another_project_or_a_live_r
 
 func TestFleetWrite_should_return_403_without_the_backend_grant(t *testing.T) {
 	f := newFleetFixture(t)
-	f.exec(`UPDATE feature_grants SET enabled = false WHERE feature = 'fleet_agones_backend'`)
+	f.exec(`UPDATE feature_grants SET enabled = false WHERE feature = 'fleet_plugin_backend'`)
 	tok := f.scopedToken(managementtoken.ScopeFleetWrite)
 
-	got := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"agones","config":{"fleet_name":"gs"}}`)
+	got := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"plugin:agones","config":{"fleet_name":"gs"}}`)
 
 	assert.Equal(t, http.StatusForbidden, got.status, got.raw)
 }
@@ -158,7 +158,7 @@ func TestFleetWrite_should_return_422_for_a_long_name_or_backend(t *testing.T) {
 	long := strings.Repeat("n", 300)
 
 	got := []int{
-		f.do(tok, http.MethodPost, fleetsPath, `{"name":"`+long+`","backend":"agones","config":{"fleet_name":"gs"}}`).status,
+		f.do(tok, http.MethodPost, fleetsPath, `{"name":"`+long+`","backend":"plugin:agones","config":{"fleet_name":"gs"}}`).status,
 		f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"plugin`+long+`","config":{}}`).status,
 		f.do(tok, http.MethodPut, fleetsPath+"/"+id(fid), `{"name":"`+long+`"}`).status,
 	}
@@ -209,14 +209,14 @@ func TestFleetWrite_should_refuse_server_set_agones_keys_when_isolation_is_on(t 
 	sel := map[string]any{"fleet_name": "gs", "selector.ggscale.dev/project": "MARKSEL"}
 
 	httpOut := []response{
-		f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"agones","config":{"fleet_name":"gs","namespace":"MARKNS"}}`),
-		f.do(tok, http.MethodPost, fleetsPath, `{"name":"y","backend":"agones","config":{"fleet_name":"gs","selector.ggscale.dev/project":"MARKSEL"}}`),
+		f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"plugin:agones","config":{"fleet_name":"gs","namespace":"MARKNS"}}`),
+		f.do(tok, http.MethodPost, fleetsPath, `{"name":"y","backend":"plugin:agones","config":{"fleet_name":"gs","selector.ggscale.dev/project":"MARKSEL"}}`),
 		f.do(tok, http.MethodPut, path, `{"config":{"fleet_name":"gs","namespace":"MARKNS"}}`),
 		f.do(tok, http.MethodPut, path, `{"config":{"fleet_name":"gs","selector.ggscale.dev/project":"MARKSEL"}}`),
 	}
 	mcpOut := []map[string]any{
-		f.call(tok, "create_fleet", map[string]any{"name": "x", "backend": "agones", "config": ns}),
-		f.call(tok, "create_fleet", map[string]any{"name": "y", "backend": "agones", "config": sel}),
+		f.call(tok, "create_fleet", map[string]any{"name": "x", "backend": "plugin:agones", "config": ns}),
+		f.call(tok, "create_fleet", map[string]any{"name": "y", "backend": "plugin:agones", "config": sel}),
 		f.call(tok, "update_fleet", map[string]any{"fleet_id": fid, "config": ns}),
 		f.call(tok, "update_fleet", map[string]any{"fleet_id": fid, "config": sel}),
 	}
@@ -243,10 +243,10 @@ func TestFleetWrite_should_refuse_server_set_agones_keys_when_isolation_is_on(t 
 func TestFleetWrite_should_accept_other_agones_keys_and_a_rename_of_an_old_row_when_isolation_is_on(t *testing.T) {
 	f := newFleetFixtureWithStore(t, nil, fakeBackend{}, true)
 	old := f.scalar(`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
-		SELECT tenant_id, id, 'old', 'agones', '{"fleet_name":"gs","namespace":"legacy"}' FROM projects WHERE id = $1 RETURNING id`, f.projectA)
+		SELECT tenant_id, id, 'old', 'plugin:agones', '{"fleet_name":"gs","namespace":"legacy"}' FROM projects WHERE id = $1 RETURNING id`, f.projectA)
 	tok := f.scopedToken(managementtoken.ScopeFleetWrite)
 
-	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"agones","config":{"fleet_name":"gs","selector.zone":"eu"}}`)
+	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"plugin:agones","config":{"fleet_name":"gs","selector.zone":"eu"}}`)
 	renamed := f.do(tok, http.MethodPut, fleetsPath+"/"+id(old), `{"name":"old2"}`)
 	plugin := f.do(tok, http.MethodPost, fleetsPath, `{"name":"p","backend":"plugin:demo","config":{"namespace":"n"}}`)
 
@@ -257,7 +257,7 @@ func TestFleetWrite_should_accept_a_namespace_when_isolation_is_off(t *testing.T
 	f := newFleetFixture(t)
 	tok := f.scopedToken(managementtoken.ScopeFleetWrite)
 
-	got := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"agones","config":{"fleet_name":"gs","namespace":"n","selector.ggscale.dev/project":"1"}}`)
+	got := f.do(tok, http.MethodPost, fleetsPath, `{"name":"x","backend":"plugin:agones","config":{"fleet_name":"gs","namespace":"n","selector.ggscale.dev/project":"1"}}`)
 
 	assert.Equal(t, http.StatusOK, got.status, got.raw)
 }

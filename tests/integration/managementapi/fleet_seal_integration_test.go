@@ -45,7 +45,7 @@ func TestFleetWrite_should_not_open_a_sealed_value_put_in_an_agones_config(t *te
 	require.NoError(t, err)
 	frame := "ggseal1:" + base64.StdEncoding.EncodeToString(sealed)
 
-	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"a","backend":"agones","config":{"fleet_name":"`+frame+`"}}`)
+	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"a","backend":"plugin:agones","config":{"fleet_name":"`+frame+`"}}`)
 	read := f.do(tok, http.MethodGet, fleetsPath+"/"+id(int64(created.body["id"].(float64))), "")
 
 	assert.Equal(t, []any{200, frame, 200, frame, false, false},

@@ -56,15 +56,15 @@ func newFleetFixtureWithOptions(t *testing.T, cipher *secretseal.Cipher, backend
 		d.Fleet = fleet.NewManager(fleet.NewPostgresStore(pool), store, backend, opts)
 	})
 	f.exec(`INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES
-		($1, 'dedicated_servers', true), ($1, 'fleet_agones_backend', true), ($1, 'fleet_plugin_backend', true)`, f.tenantA)
+		($1, 'dedicated_servers', true), ($1, 'fleet_plugin_backend', true)`, f.tenantA)
 	return f
 }
 
 // fakeBackend starts and stops servers without a cluster. Its server has the
-// ref "gs-new". The backend name is agones.
+// ref "gs-new". The backend name is plugin:agones.
 type fakeBackend struct{}
 
-func (fakeBackend) Name() string { return "agones" }
+func (fakeBackend) Name() string { return "plugin:agones" }
 
 func (fakeBackend) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return &fleet.Allocation{BackendRef: "gs-new", Address: "198.51.100.1:7777", Status: fleet.StatusReady}, nil
@@ -85,13 +85,13 @@ func (fakeBackend) HealthCheck(context.Context) error { return nil }
 func (f *fixture) fleet(projectID int64, name string) int64 {
 	f.t.Helper()
 	return f.scalar(`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
-		SELECT tenant_id, id, $2, 'agones', '{"fleet_name":"gs"}' FROM projects WHERE id = $1 RETURNING id`, projectID, name)
+		SELECT tenant_id, id, $2, 'plugin:agones', '{"fleet_name":"gs"}' FROM projects WHERE id = $1 RETURNING id`, projectID, name)
 }
 
 func (f *fixture) allocation(projectID, fleetID int64, region, status string) int64 {
 	f.t.Helper()
 	return f.scalar(`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, backend_ref, region, address, status, metadata)
-		SELECT tenant_id, id, $2, 'agones', 'gs-1', $3, '203.0.113.5:7777', $4::allocation_status, '{"join_code":"SECRET"}'
+		SELECT tenant_id, id, $2, 'plugin:agones', 'gs-1', $3, '203.0.113.5:7777', $4::allocation_status, '{"join_code":"SECRET"}'
 		FROM projects WHERE id = $1 RETURNING id`, projectID, fleetID, region, status)
 }
 

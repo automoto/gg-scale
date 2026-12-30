@@ -174,9 +174,9 @@ func TestControlPanelFleet_list_then_allocate_then_appears_in_table(t *testing.T
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
 	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
@@ -225,8 +225,8 @@ func TestControlPanelFleet_allocate_should_refuse_a_capacity_above_the_limit_wit
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
-	backend := newStubBackend("agones")
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
 	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
@@ -257,8 +257,8 @@ func TestControlPanelFleet_allocate_should_cap_the_live_allocations_of_the_proje
 			ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 			seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 			seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-			seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
-			backend := newStubBackend("agones")
+			seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
+			backend := newStubBackend("plugin:agones")
 			srv, _ := newControlPanelFleetServerWithOptions(t, c, backend, nil, nil,
 				fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10, MaxLiveAllocations: 2})
 			cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
@@ -310,8 +310,8 @@ func TestControlPanelFleet_allocate_should_need_the_backend_grant(t *testing.T) 
 		wantStatus int
 		wantRows   int
 	}{
-		{"refused_without_backend_grant", "agones", []rbac.Feature{rbac.FeatureDedicatedServers}, http.StatusForbidden, 0},
-		{"works_with_backend_grant", "agones", []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetAgonesBackend}, http.StatusSeeOther, 1},
+		{"refused_without_backend_grant", "plugin:agones", []rbac.Feature{rbac.FeatureDedicatedServers}, http.StatusForbidden, 0},
+		{"works_with_backend_grant", "plugin:agones", []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetPluginBackend}, http.StatusSeeOther, 1},
 		// A stored backend that maps to no grant, run by a backend of the
 		// same name so the manager would accept it.
 		{"refused_for_a_backend_with_no_grant", "docker", allGrants, http.StatusForbidden, 0},
@@ -349,9 +349,9 @@ func TestControlPanelFleet_detail_shows_pending_and_ready_events(t *testing.T) {
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
 	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
@@ -388,9 +388,9 @@ func TestControlPanelFleet_deallocate_rejects_wrong_typed_id_then_succeeds(t *te
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
 	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
@@ -457,9 +457,9 @@ func TestControlPanelFleet_RLS_isolates_allocations_across_tenants(t *testing.T)
 	seedControlPanelMembership(t, c, aliceID, tenantA, "owner")
 	seedControlPanelMembership(t, c, bobID, tenantB, "owner")
 	seedFeatureGrant(t, c, tenantA, projectA, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantA, projectA, rbac.FeatureFleetAgonesBackend)
+	seedFeatureGrant(t, c, tenantA, projectA, rbac.FeatureFleetPluginBackend)
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 	fleetA := seedFleetTemplate(t, c, tenantA, projectA, backend.Name())
 
@@ -512,7 +512,7 @@ func TestControlPanelFleet_backends_page_surfaces_unreachable_backend(t *testing
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	backend.healthy.Store(false)
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 	cookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
@@ -536,7 +536,7 @@ func TestControlPanelMatchmaker_queue_lists_buckets_grouped_by_region(t *testing
 	var fleetID int64
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
-		 VALUES ($1, $2, 'mm-fleet', 'agones', '{}'::jsonb) RETURNING id`,
+		 VALUES ($1, $2, 'mm-fleet', 'plugin:agones', '{}'::jsonb) RETURNING id`,
 		tenantID, projectID).Scan(&fleetID))
 	// Seed 3 queued tickets across two (region, game_mode) buckets. One
 	// player per ticket: matchmaking_tickets_one_active_idx allows a player
@@ -557,7 +557,7 @@ func TestControlPanelMatchmaker_queue_lists_buckets_grouped_by_region(t *testing
 		require.NoError(t, err)
 	}
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 	cookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
 
@@ -585,7 +585,7 @@ func TestControlPanelFleet_view_pages_require_object_read_scope(t *testing.T) {
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 
 	base := fmt.Sprintf("%s/v1/control-panel/tenants/%d/projects/%d", srv.URL, tenantID, projectID)
@@ -624,19 +624,19 @@ func TestControlPanelPlugins_page_no_backend_shows_empty_state(t *testing.T) {
 	platformID := seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", true)
 	_ = platformID
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServer(t, c, backend, nil)
 	cookie, _ := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
 
 	body := getWithCookie(t, srv.URL+"/v1/control-panel/admin/plugins", cookie)
-	assert.Contains(t, body, "No plugin backend configured")
+	assert.Contains(t, body, "No fleet backend configured")
 }
 
 func TestControlPanelPlugins_page_renders_snapshot_when_provided(t *testing.T) {
 	c := startCluster(t)
 	_ = seedControlPanelUser(t, c, "admin@example.com", "correct-horse-battery-staple", true)
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	snapshot := func() *controlpanel.PluginSnapshot {
 		return &controlpanel.PluginSnapshot{
 			Name: "ovh", Version: "1.2.3", ProtocolVersion: 1,
@@ -686,10 +686,10 @@ func TestControlPanelFleet_delete_then_restore_lists_the_fleet_again_and_audits_
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
-	srv, _ := newControlPanelFleetServer(t, c, newStubBackend("agones"), nil)
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
+	srv, _ := newControlPanelFleetServer(t, c, newStubBackend("plugin:agones"), nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
-	name := seedFleetTemplate(t, c, tenantID, projectID, "agones")
+	name := seedFleetTemplate(t, c, tenantID, projectID, "plugin:agones")
 	var fleetID int64
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT id FROM fleets WHERE tenant_id = $1 AND name = $2`, tenantID, name).Scan(&fleetID))
@@ -721,19 +721,19 @@ func TestControlPanelFleet_should_refuse_server_set_agones_keys_when_isolation_i
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
-	srv, mgr := newControlPanelFleetServer(t, c, newStubBackend("agones"), nil)
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
+	srv, mgr := newControlPanelFleetServer(t, c, newStubBackend("plugin:agones"), nil)
 	mgr.FleetAdmin().AgonesProjectIsolation = true
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
-	name := seedFleetTemplate(t, c, tenantID, projectID, "agones")
+	name := seedFleetTemplate(t, c, tenantID, projectID, "plugin:agones")
 	var fleetID int64
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`SELECT id FROM fleets WHERE tenant_id = $1 AND name = $2`, tenantID, name).Scan(&fleetID))
 	base := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantID, 10) +
 		"/projects/" + strconv.FormatInt(projectID, 10) + "/fleets"
 	forms := map[string]url.Values{
-		"create namespace": {"name": {"new-ns"}, "backend": {"agones"}, "fleet_name": {"gs"}, "namespace": {"other-ns"}},
-		"create selector":  {"name": {"new-sel"}, "backend": {"agones"}, "fleet_name": {"gs"}, "selector_key[]": {"ggscale.dev/project"}, "selector_value[]": {"99"}},
+		"create namespace": {"name": {"new-ns"}, "backend": {"plugin:agones"}, "fleet_name": {"gs"}, "namespace": {"other-ns"}},
+		"create selector":  {"name": {"new-sel"}, "backend": {"plugin:agones"}, "fleet_name": {"gs"}, "selector_key[]": {"ggscale.dev/project"}, "selector_value[]": {"99"}},
 		"update namespace": {"name": {name}, "fleet_name": {"gs"}, "namespace": {"other-ns"}},
 		"update selector":  {"name": {name}, "fleet_name": {"gs"}, "selector_key[]": {"ggscale.dev/project"}, "selector_value[]": {"99"}},
 	}
@@ -776,8 +776,8 @@ func TestControlPanelFleet_deallocate_should_release_a_pending_row_with_no_backe
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
-	backend := newStubBackend("agones")
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
+	backend := newStubBackend("plugin:agones")
 	srv, _ := newControlPanelFleetServerWithOptions(t, c, backend, nil, nil,
 		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10, MaxLiveAllocations: 1})
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
@@ -817,12 +817,12 @@ func TestControlPanelFleet_post_handlers_should_refuse_a_tenant_admin_before_sho
 	for _, g := range []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetAgonesBackend, rbac.FeatureFleetPluginBackend} {
 		seedFeatureGrant(t, c, tenantID, projectID, g)
 	}
-	srv, _ := newControlPanelFleetServer(t, c, newStubBackend("agones"), nil)
+	srv, _ := newControlPanelFleetServer(t, c, newStubBackend("plugin:agones"), nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "admin@example.com", "correct-horse-battery-staple")
 	var agonesFleetID, pluginFleetID, allocID int64
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
-		 VALUES ($1, $2, 'agones-marker-fleet', 'agones', '{"fleet_name":"gs-marker"}') RETURNING id`,
+		 VALUES ($1, $2, 'agones-marker-fleet', 'plugin:agones', '{"fleet_name":"gs-marker"}') RETURNING id`,
 		tenantID, projectID).Scan(&agonesFleetID))
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
@@ -830,7 +830,7 @@ func TestControlPanelFleet_post_handlers_should_refuse_a_tenant_admin_before_sho
 		tenantID, projectID).Scan(&pluginFleetID))
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
 		`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, backend_ref, region, address, status)
-		 VALUES ($1, $2, $3, 'agones', 'ns-marker/gs-ref-marker', 'region-marker', '203.0.113.77:7777', 'ready') RETURNING id`,
+		 VALUES ($1, $2, $3, 'plugin:agones', 'ns-marker/gs-ref-marker', 'region-marker', '203.0.113.77:7777', 'ready') RETURNING id`,
 		tenantID, projectID, agonesFleetID).Scan(&allocID))
 	base := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantID, 10) +
 		"/projects/" + strconv.FormatInt(projectID, 10)
@@ -843,7 +843,7 @@ func TestControlPanelFleet_post_handlers_should_refuse_a_tenant_admin_before_sho
 		{"allocate_with_an_empty_fleet", "/allocations", url.Values{"fleet": {""}, "region": {"eu"}}},
 		{"deallocate_with_a_wrong_confirm_id", "/allocations/" + strconv.FormatInt(allocID, 10) + "/deallocate", url.Values{"confirm_id": {"0"}}},
 		{"fleet_update_with_a_field_error", "/fleets/" + strconv.FormatInt(pluginFleetID, 10), url.Values{"name": {""}, "config_key[]": {"api_token"}, "config_value[]": {""}}},
-		{"fleet_create_with_a_field_error", "/fleets", url.Values{"name": {""}, "backend": {"agones"}, "fleet_name": {"gs"}}},
+		{"fleet_create_with_a_field_error", "/fleets", url.Values{"name": {""}, "backend": {"plugin:agones"}, "fleet_name": {"gs"}}},
 		{"fleet_delete", "/fleets/" + strconv.FormatInt(agonesFleetID, 10) + "/delete", url.Values{}},
 	}
 	for _, tc := range cases {
@@ -894,13 +894,13 @@ func newAllocateErrorServer(t *testing.T, store func(*db.Pool) fleet.Store, flee
 	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
 	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
-	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetAgonesBackend)
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
 	pool := db.NewPool(c.appPool)
-	mgr := fleet.NewManager(store(pool), fleets(pool), newStubBackend("agones"),
+	mgr := fleet.NewManager(store(pool), fleets(pool), newStubBackend("plugin:agones"),
 		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10})
 	srv := newControlPanelFleetServerWithManager(t, c, mgr, nil, nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
-	name := seedFleetTemplate(t, c, tenantID, projectID, "agones")
+	name := seedFleetTemplate(t, c, tenantID, projectID, "plugin:agones")
 	return srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantID, 10) +
 		"/projects/" + strconv.FormatInt(projectID, 10) + "/allocations", cookie, csrf, name
 }
@@ -973,8 +973,8 @@ func TestControlPanelFleet_restore_should_refuse_without_the_right_fleet_or_gran
 		backend      string
 		wantStatus   int
 	}{
-		{"should_return_403_for_a_role_without_fleet_manage", "admin", false, "agones", http.StatusForbidden},
-		{"should_return_404_for_a_fleet_of_another_project", "owner", true, "agones", http.StatusNotFound},
+		{"should_return_403_for_a_role_without_fleet_manage", "admin", false, "plugin:agones", http.StatusForbidden},
+		{"should_return_404_for_a_fleet_of_another_project", "owner", true, "plugin:agones", http.StatusNotFound},
 		{"should_return_403_for_a_backend_with_no_grant", "owner", false, "docker", http.StatusForbidden},
 	}
 	for _, tc := range cases {
