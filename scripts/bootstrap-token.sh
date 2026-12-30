@@ -10,21 +10,25 @@ cd "$REPO_ROOT"
 TOKEN_FILE="./data/bootstrap.token"
 WAIT_SECONDS="${BOOTSTRAP_TOKEN_WAIT:-15}"
 
-# The output as compose sees it: the environment first, then the last line in .env.
+# The output as Compose sees it. A shell value wins, also when it is empty.
+# Otherwise the last line in .env counts, read as Compose reads it: an
+# optional "export", spaces around "=", quotes, and a comment after a space.
 token_output() {
-  if [ -n "${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-}" ]; then
+  if [ -n "${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT+set}" ]; then
     printf '%s' "$CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT"
     return
   fi
   if [ ! -f .env ]; then
     return
   fi
-  local value
-  value="$(grep -E '^[[:space:]]*CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=' .env | tail -n 1 | cut -d= -f2- || true)"
-  value="${value%\"}"
-  value="${value#\"}"
-  value="${value%\'}"
-  value="${value#\'}"
+  local line value
+  line="$(grep -E '^[[:space:]]*(export[[:space:]]+)?CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT[[:space:]]*=' .env | tail -n 1 || true)"
+  value="$(sed -E 's/^[^=]*=[[:space:]]*//' <<< "$line")"
+  case "$value" in
+    \"*) value="$(sed -E 's/^"([^"]*)".*/\1/' <<< "$value")" ;;
+    \'*) value="$(sed -E "s/^'([^']*)'.*/\\1/" <<< "$value")" ;;
+    *) value="$(sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' <<< "$value")" ;;
+  esac
   printf '%s' "$value"
 }
 

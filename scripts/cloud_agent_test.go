@@ -161,6 +161,50 @@ func TestBootstrapTokenScriptReportsLogOutputFromEnvFile(t *testing.T) {
 	assert.Contains(t, output, "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log")
 }
 
+// The script reads .env as Compose does (checked with docker compose config).
+func TestBootstrapTokenScriptReadsEnvFileLikeCompose(t *testing.T) {
+	tests := []struct {
+		name    string
+		line    string
+		wantLog bool
+	}{
+		{name: "comment after the value", line: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log # tokens in logs", wantLog: true},
+		{name: "export in front", line: "export CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log", wantLog: true},
+		{name: "double quotes", line: `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT="log"`, wantLog: true},
+		{name: "single quotes", line: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT='log'", wantLog: true},
+		{name: "double quotes and a comment", line: `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT="log" # c`, wantLog: true},
+		{name: "spaces around the equals sign", line: "  CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT = log  ", wantLog: true},
+		{name: "hash with no space before it is part of the value", line: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log#x", wantLog: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repoDir := setupBootstrapTokenRepo(t)
+			require.NoError(t, os.Mkdir(filepath.Join(repoDir, "data"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(repoDir, "data", "bootstrap.token"), []byte("secret\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".env"), []byte(tc.line+"\n"), 0o600))
+
+			output, _ := runBootstrapTokenScriptResult(t, repoDir, nil)
+
+			assert.Equal(t, tc.wantLog, strings.Contains(output, "docker compose logs ggscale-server"), output)
+		})
+	}
+}
+
+// Compose takes a shell value that is set but empty over .env.
+func TestBootstrapTokenScriptPrefersEmptyEnvironmentOverEnvFile(t *testing.T) {
+	repoDir := setupBootstrapTokenRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repoDir, "data"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "data", "bootstrap.token"), []byte("secret\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".env"),
+		[]byte("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log\n"), 0o600))
+
+	output := runBootstrapTokenScript(t, repoDir, map[string]string{
+		"CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT": "",
+	})
+
+	assert.Equal(t, "secret\n", output)
+}
+
 func TestBootstrapTokenScriptPrefersEnvironmentOverEnvFile(t *testing.T) {
 	repoDir := setupBootstrapTokenRepo(t)
 	require.NoError(t, os.Mkdir(filepath.Join(repoDir, "data"), 0o755))
