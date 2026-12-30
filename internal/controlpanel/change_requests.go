@@ -16,9 +16,11 @@ import (
 	"github.com/automoto/gg-scale/internal/cacheinvalidation"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/gamesession"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/quota"
+	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/tenant"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
@@ -394,7 +396,7 @@ func (h *Handler) changeRequestsPage(w http.ResponseWriter, r *http.Request) {
 	reqs := make([]PendingChangeRequestView, 0, len(rows))
 	for _, row := range rows {
 		v := pendingChangeRequestView(row)
-		v.Warning = agonesGrantWarning(v, h.cfg.ServerSettings.AgonesProjectIsolation)
+		v.Warning = agonesGrantWarning(v, h.cfg.ServerSettings.FleetBackend, h.cfg.ServerSettings.AgonesProjectIsolation)
 		reqs = append(reqs, v)
 	}
 	webutil.Render(r, w, ChangeRequestsPage(ChangeRequestsView{
@@ -406,16 +408,16 @@ func (h *Handler) changeRequestsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // agonesIsolationOffWarning is shown where a platform admin can give the
-// fleet_agones_backend grant, and on the Server settings page, while
-// AGONES_PROJECT_ISOLATION is off.
-const agonesIsolationOffWarning = "Agones project isolation is off. Every Game Project with the fleet_agones_backend grant can allocate and delete the GameServers of the other Game Projects on this Agones cluster. Give that grant to one Game Project only, or set AGONES_PROJECT_ISOLATION=true and label the GameServer template of each Agones Fleet with ggscale.dev/project=<project id>."
+// fleet_plugin_backend grant, and on the Server settings page, while the
+// Agones plugin runs with AGONES_PROJECT_ISOLATION off.
+const agonesIsolationOffWarning = "Agones project isolation is off. Every Game Project with the fleet_plugin_backend grant can allocate and delete the GameServers of the other Game Projects on this Agones cluster. Give that grant to one Game Project only, or set AGONES_PROJECT_ISOLATION=true and label the GameServer template of each Agones Fleet with ggscale.dev/project=<project id>."
 
 // agonesGrantWarning returns the warning for a request of the
-// fleet_agones_backend grant while Agones project isolation is off. The
-// submit form does not offer that grant, but approve applies an older
-// request that holds it.
-func agonesGrantWarning(v PendingChangeRequestView, isolation bool) string {
-	if isolation || v.Kind != changeKindFeature || v.Target != "fleet_agones_backend" {
+// fleet_plugin_backend grant while the Agones plugin (backend) runs with
+// project isolation off. The submit form does not offer that grant, but
+// approve applies an older request that holds it.
+func agonesGrantWarning(v PendingChangeRequestView, backend string, isolation bool) string {
+	if isolation || backend != fleet.AgonesBackend || v.Kind != changeKindFeature || v.Target != string(rbac.FeatureFleetPluginBackend) {
 		return ""
 	}
 	return agonesIsolationOffWarning
