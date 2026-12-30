@@ -2,7 +2,6 @@ package secretconvert
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -44,9 +43,10 @@ type table[K comparable] struct {
 	name string
 	// inTx runs fn in one short transaction with the scope that the table
 	// needs (no tenant, or the tenant of its rows for row level security).
-	inTx    func(ctx context.Context, fn func(*sqlcgen.Queries) error) error
-	list    func(ctx context.Context, q *sqlcgen.Queries, after K, n int32) ([]row[K], error)
-	get     func(ctx context.Context, q *sqlcgen.Queries, id K) (row[K], error)
+	inTx func(ctx context.Context, fn func(*sqlcgen.Queries) error) error
+	list func(ctx context.Context, q *sqlcgen.Queries, after K, n int32) ([]row[K], error)
+	// get reads the rows of ids again. A row that is gone is not returned.
+	get     func(ctx context.Context, q *sqlcgen.Queries, ids []K) ([]row[K], error)
 	write   func(ctx context.Context, q *sqlcgen.Queries, changes []change[K]) ([]K, error)
 	convert func(r row[K]) (converted []byte, changed bool, err error)
 	idText  func(K) string
@@ -60,11 +60,8 @@ func (t table[K]) run(ctx context.Context, first K, batchSize int, p *progress) 
 		if err != nil {
 			return err
 		}
-		for _, id := range lost {
-			if err := t.again(ctx, id); err != nil {
-				return err
-			}
-			p.add(ctx, t.name, 1)
+		if err := t.again(ctx, lost, p); err != nil {
+			return err
 		}
 		if len(rows) < batchSize {
 			return nil
@@ -82,30 +79,8 @@ func (t table[K]) batch(ctx context.Context, after K, batchSize int, p *progress
 		if rows, qerr = t.list(ctx, q, after, int32(batchSize)); qerr != nil { //nolint:gosec // the config caps the batch size at 10000
 			return fmt.Errorf("secret conversion: list %s: %w", t.name, qerr)
 		}
-		changes := make([]change[K], 0, len(rows))
-		for _, r := range rows {
-			converted, changed, cerr := t.convert(r)
-			if cerr != nil {
-				return t.cannotOpen(r.id)
-			}
-			if changed {
-				changes = append(changes, change[K]{id: r.id, old: r.stored, new: converted})
-			}
-		}
-		if len(changes) == 0 {
-			return nil
-		}
-		ids, qerr := t.write(ctx, q, changes)
-		if qerr != nil {
-			return fmt.Errorf("secret conversion: write %s: %w", t.name, qerr)
-		}
-		won = len(ids)
-		for _, c := range changes {
-			if !slices.Contains(ids, c.id) {
-				lost = append(lost, c.id)
-			}
-		}
-		return nil
+		won, lost, qerr = t.convertAndWrite(ctx, q, rows)
+		return qerr
 	})
 	if err != nil {
 		return nil, nil, err
@@ -114,43 +89,64 @@ func (t table[K]) batch(ctx context.Context, after K, batchSize int, p *progress
 	return rows, lost, nil
 }
 
-// again reads one row whose compare lost and converts the value that won.
-// A row that is gone, or that is in the data format now, is done.
-func (t table[K]) again(ctx context.Context, id K) error {
+// again reads the rows whose compare lost, all in one transaction, and
+// converts the values that won. A row that is gone, or that is in the data
+// format now, is done. It reads again at most maxRowReads times.
+func (t table[K]) again(ctx context.Context, ids []K, p *progress) error {
 	for range maxRowReads {
-		done := false
-		err := t.inTx(ctx, func(q *sqlcgen.Queries) error {
-			r, qerr := t.get(ctx, q, id)
-			if errors.Is(qerr, pgx.ErrNoRows) {
-				done = true
-				return nil
-			}
-			if qerr != nil {
-				return fmt.Errorf("secret conversion: read %s row %s: %w", t.name, t.idText(id), qerr)
-			}
-			converted, changed, cerr := t.convert(r)
-			if cerr != nil {
-				return t.cannotOpen(id)
-			}
-			if !changed {
-				done = true
-				return nil
-			}
-			ids, qerr := t.write(ctx, q, []change[K]{{id: id, old: r.stored, new: converted}})
-			if qerr != nil {
-				return fmt.Errorf("secret conversion: write %s row %s: %w", t.name, t.idText(id), qerr)
-			}
-			done = len(ids) == 1
+		if len(ids) == 0 {
 			return nil
+		}
+		var won int
+		var lost []K
+		err := t.inTx(ctx, func(q *sqlcgen.Queries) error {
+			rows, qerr := t.get(ctx, q, ids)
+			if qerr != nil {
+				return fmt.Errorf("secret conversion: read %s again: %w", t.name, qerr)
+			}
+			won, lost, qerr = t.convertAndWrite(ctx, q, rows)
+			return qerr
 		})
 		if err != nil {
 			return err
 		}
-		if done {
-			return nil
+		p.add(ctx, t.name, int64(won))
+		ids = lost
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return fmt.Errorf("secret conversion: table %s row %s: %w", t.name, t.idText(ids[0]), ErrRowKeepsChanging)
+}
+
+// convertAndWrite converts rows and writes each changed value with a compare
+// of the bytes that were read. It returns the count of rows written and the
+// ids whose compare lost. A value that no key opens is an error that names
+// the row.
+func (t table[K]) convertAndWrite(ctx context.Context, q *sqlcgen.Queries, rows []row[K]) (won int, lost []K, err error) {
+	changes := make([]change[K], 0, len(rows))
+	for _, r := range rows {
+		converted, changed, cerr := t.convert(r)
+		if cerr != nil {
+			return 0, nil, t.cannotOpen(r.id)
+		}
+		if changed {
+			changes = append(changes, change[K]{id: r.id, old: r.stored, new: converted})
 		}
 	}
-	return fmt.Errorf("secret conversion: table %s row %s: %w", t.name, t.idText(id), ErrRowKeepsChanging)
+	if len(changes) == 0 {
+		return 0, nil, nil
+	}
+	ids, err := t.write(ctx, q, changes)
+	if err != nil {
+		return 0, nil, fmt.Errorf("secret conversion: write %s: %w", t.name, err)
+	}
+	for _, c := range changes {
+		if !slices.Contains(ids, c.id) {
+			lost = append(lost, c.id)
+		}
+	}
+	return len(ids), lost, nil
 }
 
 func (t table[K]) cannotOpen(id K) error {
@@ -197,9 +193,13 @@ func convertControlPanelTOTP(ctx context.Context, pool *db.Pool, keys Keys, batc
 			}
 			return out, err
 		},
-		get: func(ctx context.Context, q *sqlcgen.Queries, id int64) (row[int64], error) {
-			stored, err := q.GetControlPanelTOTPSecret(ctx, id)
-			return row[int64]{id: id, stored: stored}, err
+		get: func(ctx context.Context, q *sqlcgen.Queries, ids []int64) ([]row[int64], error) {
+			rs, err := q.GetControlPanelTOTPSecrets(ctx, ids)
+			out := make([]row[int64], 0, len(rs))
+			for _, r := range rs {
+				out = append(out, row[int64]{id: r.ControlPanelUserID, stored: r.SecretEnc})
+			}
+			return out, err
 		},
 		write: func(ctx context.Context, q *sqlcgen.Queries, cs []change[int64]) ([]int64, error) {
 			ids, olds, news := split(cs)
@@ -225,9 +225,13 @@ func convertPlayerAccountTOTP(ctx context.Context, pool *db.Pool, keys Keys, bat
 			}
 			return out, err
 		},
-		get: func(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID) (row[pgtype.UUID], error) {
-			stored, err := q.GetPlayerAccountTOTPSecret(ctx, id)
-			return row[pgtype.UUID]{id: id, stored: stored}, err
+		get: func(ctx context.Context, q *sqlcgen.Queries, ids []pgtype.UUID) ([]row[pgtype.UUID], error) {
+			rs, err := q.GetPlayerAccountTOTPSecrets(ctx, ids)
+			out := make([]row[pgtype.UUID], 0, len(rs))
+			for _, r := range rs {
+				out = append(out, row[pgtype.UUID]{id: r.PlayerAccountID, stored: r.SecretEnc})
+			}
+			return out, err
 		},
 		write: func(ctx context.Context, q *sqlcgen.Queries, cs []change[pgtype.UUID]) ([]pgtype.UUID, error) {
 			ids, olds, news := split(cs)
@@ -243,9 +247,11 @@ func convertPlayerAccountTOTP(ctx context.Context, pool *db.Pool, keys Keys, bat
 	return t.run(ctx, pgtype.UUID{}, batchSize, p)
 }
 
-// convertTenantRows converts the projects and fleets of each tenant. Both
-// tables force row level security and the app role has no BYPASSRLS, so
-// each tenant has its own transactions, as the other jobs that cross tenants.
+// convertTenantRows converts the projects and fleets of each tenant that has
+// a value to convert. Both tables force row level security and the app role
+// has no BYPASSRLS, so each tenant has its own transactions. The function
+// secret_conversion_tenants lists only the tenants with work, so a start
+// with nothing left makes one query.
 func convertTenantRows(ctx context.Context, pool *db.Pool, keys Keys, batchSize int, p *progress) error {
 	var after int64
 	for {
@@ -286,9 +292,13 @@ func projectsTable(pool *db.Pool, keys Keys) table[int64] {
 			}
 			return out, err
 		},
-		get: func(ctx context.Context, q *sqlcgen.Queries, id int64) (row[int64], error) {
-			stored, err := q.GetProjectSteamKey(ctx, id)
-			return row[int64]{id: id, stored: stored}, err
+		get: func(ctx context.Context, q *sqlcgen.Queries, ids []int64) ([]row[int64], error) {
+			rs, err := q.GetProjectSteamKeys(ctx, ids)
+			out := make([]row[int64], 0, len(rs))
+			for _, r := range rs {
+				out = append(out, row[int64]{id: r.ID, stored: r.SteamWebAPIKey})
+			}
+			return out, err
 		},
 		write: func(ctx context.Context, q *sqlcgen.Queries, cs []change[int64]) ([]int64, error) {
 			ids, olds, news := split(cs)
@@ -316,9 +326,13 @@ func fleetsTable(pool *db.Pool, keys Keys) table[int64] {
 			}
 			return out, err
 		},
-		get: func(ctx context.Context, q *sqlcgen.Queries, id int64) (row[int64], error) {
-			r, err := q.GetFleetConfig(ctx, id)
-			return row[int64]{id: id, stored: r.Config, projectID: r.ProjectID, backend: r.Backend}, err
+		get: func(ctx context.Context, q *sqlcgen.Queries, ids []int64) ([]row[int64], error) {
+			rs, err := q.GetFleetConfigs(ctx, ids)
+			out := make([]row[int64], 0, len(rs))
+			for _, r := range rs {
+				out = append(out, row[int64]{id: r.ID, stored: r.Config, projectID: r.ProjectID, backend: r.Backend})
+			}
+			return out, err
 		},
 		write: func(ctx context.Context, q *sqlcgen.Queries, cs []change[int64]) ([]int64, error) {
 			ids, olds, news := split(cs)

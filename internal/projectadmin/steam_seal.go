@@ -23,9 +23,13 @@ func SealSteamKey(cipher *secretseal.Cipher, projectID int64, raw []byte) ([]byt
 	return cipher.SealRow(raw, SteamKeyAD(projectID))
 }
 
-// OpenSteamKey returns the Steam Web API key of a stored value. With the
-// data cipher a value that does not open is an error.
+// OpenSteamKey returns the Steam Web API key of a stored value. An empty
+// value is no key (Steam sign-in is not configured). With the data cipher a
+// value that does not open is an error.
 func OpenSteamKey(cipher *secretseal.Cipher, projectID int64, stored []byte) ([]byte, error) {
+	if len(stored) == 0 {
+		return nil, nil
+	}
 	return cipher.OpenCredential(stored, SteamKeyAD(projectID))
 }
 

@@ -147,54 +147,129 @@ func (q *Queries) ConvertProjectSteamKeys(ctx context.Context, arg ConvertProjec
 	return items, nil
 }
 
-const getControlPanelTOTPSecret = `-- name: GetControlPanelTOTPSecret :one
-SELECT secret_enc FROM control_panel_user_totp WHERE control_panel_user_id = $1
+const getControlPanelTOTPSecrets = `-- name: GetControlPanelTOTPSecrets :many
+SELECT control_panel_user_id, secret_enc FROM control_panel_user_totp
+WHERE control_panel_user_id = ANY($1::bigint[])
 `
 
-func (q *Queries) GetControlPanelTOTPSecret(ctx context.Context, controlPanelUserID int64) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getControlPanelTOTPSecret, controlPanelUserID)
-	var secret_enc []byte
-	err := row.Scan(&secret_enc)
-	return secret_enc, err
+type GetControlPanelTOTPSecretsRow struct {
+	ControlPanelUserID int64
+	SecretEnc          []byte
 }
 
-const getFleetConfig = `-- name: GetFleetConfig :one
-SELECT project_id, backend, config FROM fleets WHERE id = $1
+func (q *Queries) GetControlPanelTOTPSecrets(ctx context.Context, ids []int64) ([]GetControlPanelTOTPSecretsRow, error) {
+	rows, err := q.db.Query(ctx, getControlPanelTOTPSecrets, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetControlPanelTOTPSecretsRow
+	for rows.Next() {
+		var i GetControlPanelTOTPSecretsRow
+		if err := rows.Scan(&i.ControlPanelUserID, &i.SecretEnc); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getFleetConfigs = `-- name: GetFleetConfigs :many
+SELECT id, project_id, backend, config FROM fleets WHERE id = ANY($1::bigint[])
 `
 
-type GetFleetConfigRow struct {
+type GetFleetConfigsRow struct {
+	ID        int64
 	ProjectID int64
 	Backend   string
 	Config    []byte
 }
 
-func (q *Queries) GetFleetConfig(ctx context.Context, id int64) (GetFleetConfigRow, error) {
-	row := q.db.QueryRow(ctx, getFleetConfig, id)
-	var i GetFleetConfigRow
-	err := row.Scan(&i.ProjectID, &i.Backend, &i.Config)
-	return i, err
+func (q *Queries) GetFleetConfigs(ctx context.Context, ids []int64) ([]GetFleetConfigsRow, error) {
+	rows, err := q.db.Query(ctx, getFleetConfigs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetFleetConfigsRow
+	for rows.Next() {
+		var i GetFleetConfigsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Backend,
+			&i.Config,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const getPlayerAccountTOTPSecret = `-- name: GetPlayerAccountTOTPSecret :one
-SELECT secret_enc FROM player_account_totp WHERE player_account_id = $1
+const getPlayerAccountTOTPSecrets = `-- name: GetPlayerAccountTOTPSecrets :many
+SELECT player_account_id, secret_enc FROM player_account_totp
+WHERE player_account_id = ANY($1::uuid[])
 `
 
-func (q *Queries) GetPlayerAccountTOTPSecret(ctx context.Context, playerAccountID pgtype.UUID) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getPlayerAccountTOTPSecret, playerAccountID)
-	var secret_enc []byte
-	err := row.Scan(&secret_enc)
-	return secret_enc, err
+type GetPlayerAccountTOTPSecretsRow struct {
+	PlayerAccountID pgtype.UUID
+	SecretEnc       []byte
 }
 
-const getProjectSteamKey = `-- name: GetProjectSteamKey :one
-SELECT steam_web_api_key FROM projects WHERE id = $1
+func (q *Queries) GetPlayerAccountTOTPSecrets(ctx context.Context, ids []pgtype.UUID) ([]GetPlayerAccountTOTPSecretsRow, error) {
+	rows, err := q.db.Query(ctx, getPlayerAccountTOTPSecrets, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetPlayerAccountTOTPSecretsRow
+	for rows.Next() {
+		var i GetPlayerAccountTOTPSecretsRow
+		if err := rows.Scan(&i.PlayerAccountID, &i.SecretEnc); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getProjectSteamKeys = `-- name: GetProjectSteamKeys :many
+SELECT id, steam_web_api_key FROM projects WHERE id = ANY($1::bigint[])
 `
 
-func (q *Queries) GetProjectSteamKey(ctx context.Context, id int64) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getProjectSteamKey, id)
-	var steam_web_api_key []byte
-	err := row.Scan(&steam_web_api_key)
-	return steam_web_api_key, err
+type GetProjectSteamKeysRow struct {
+	ID             int64
+	SteamWebAPIKey []byte
+}
+
+func (q *Queries) GetProjectSteamKeys(ctx context.Context, ids []int64) ([]GetProjectSteamKeysRow, error) {
+	rows, err := q.db.Query(ctx, getProjectSteamKeys, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetProjectSteamKeysRow
+	for rows.Next() {
+		var i GetProjectSteamKeysRow
+		if err := rows.Scan(&i.ID, &i.SteamWebAPIKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listControlPanelTOTPToConvert = `-- name: ListControlPanelTOTPToConvert :many
@@ -372,7 +447,7 @@ func (q *Queries) ListProjectSteamKeysToConvert(ctx context.Context, arg ListPro
 }
 
 const listSecretConversionTenants = `-- name: ListSecretConversionTenants :many
-SELECT id FROM tenants WHERE id > $1 ORDER BY id LIMIT $2
+SELECT tenant_id::bigint FROM secret_conversion_tenants($1::bigint, $2::integer) AS tenant_id
 `
 
 type ListSecretConversionTenantsParams struct {
@@ -388,11 +463,11 @@ func (q *Queries) ListSecretConversionTenants(ctx context.Context, arg ListSecre
 	defer rows.Close()
 	var items []int64
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var tenant_id int64
+		if err := rows.Scan(&tenant_id); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, tenant_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -1,7 +1,5 @@
 //go:build integration
 
-// e2e:bucket b
-
 package secretconvert_test
 
 import (

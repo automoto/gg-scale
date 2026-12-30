@@ -1,12 +1,11 @@
 //go:build integration
 
-// e2e:bucket b
-
 package secretconvert_test
 
 import (
 	"context"
 	"encoding/base64"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -363,9 +362,23 @@ func TestLoad_should_end_correct_when_two_hosts_start_at_the_same_time(t *testin
 		}()
 	}
 
+	var mu sync.Mutex
+	rereads, lists := 0, 0
+	d.hook.set(func(_ context.Context, sql string) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case isStatement(sql, "GetControlPanelTOTPSecrets"):
+			rereads++
+		case isStatement(sql, "ListControlPanelTOTPToConvert"):
+			lists++
+		}
+	})
+
 	// Act
 	close(start)
 	a, b := <-results, <-results
+	d.hook.set(nil)
 
 	// Assert
 	require.NoError(t, a.err)
@@ -376,9 +389,11 @@ func TestLoad_should_end_correct_when_two_hosts_start_at_the_same_time(t *testin
 			opened++
 		}
 	}
+	// A batch whose compare lost is read again in one statement, not one
+	// statement for each row.
 	assert.Equal(t,
-		[]any{120, plainSteamKey, fleetToken},
-		[]any{opened, openSteam(t, b.cred, d, projectID), readFleetToken(t, a.cred, d, tenantID, fleetID)})
+		[]any{120, plainSteamKey, fleetToken, true},
+		[]any{opened, openSteam(t, b.cred, d, projectID), readFleetToken(t, a.cred, d, tenantID, fleetID), rereads <= lists})
 }
 
 func TestLoad_should_convert_a_few_thousand_rows_in_batches(t *testing.T) {
@@ -477,4 +492,33 @@ func TestLoad_should_not_make_a_legacy_key_row_with_a_root_key(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []bool{false, false, true},
 		[]bool{d.hasSecretRow(t, "two_factor_enc_key"), d.hasSecretRow(t, "credential_enc_key"), d.hasSecretRow(t, secretseal.DataKeySecretName)})
+}
+
+func TestLoad_should_not_open_a_tenant_transaction_when_nothing_is_left(t *testing.T) {
+	// Arrange
+	d := newTestDB(t)
+	for _, name := range []string{"a", "b", "c"} {
+		tenantID, projectID := d.seedTenant(t, name)
+		d.setSteamKey(t, projectID, []byte(plainSteamKey))
+		d.seedFleet(t, tenantID, projectID, "plugin:x", fleetToken)
+	}
+	_, _, err := d.load(t, d.app, secretconvert.Settings{})
+	require.NoError(t, err)
+	tenantLists, tableLists := 0, 0
+	d.hook.set(func(_ context.Context, sql string) {
+		switch {
+		case isStatement(sql, "ListSecretConversionTenants"):
+			tenantLists++
+		case isStatement(sql, "ListProjectSteamKeysToConvert"), isStatement(sql, "ListFleetConfigsToConvert"):
+			tableLists++
+		}
+	})
+
+	// Act
+	_, _, err = d.load(t, d.app, secretconvert.Settings{})
+
+	// Assert
+	require.NoError(t, err)
+	d.hook.set(nil)
+	assert.Equal(t, []int{1, 0}, []int{tenantLists, tableLists})
 }

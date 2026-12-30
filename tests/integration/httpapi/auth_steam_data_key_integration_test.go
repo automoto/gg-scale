@@ -47,15 +47,11 @@ func (v *keyRecordingValve) server(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func TestAuthSteam_should_send_the_key_converted_to_the_data_key(t *testing.T) {
-	// Arrange: a key sealed under CREDENTIAL_ENC_KEY, as the previous release
-	// stored it, then a keyed start.
-	c := startCluster(t)
-	_, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "st")
-	legacyKey := bytes.Repeat([]byte{0x31}, 32)
-	legacy, err := secretseal.NewCipherKeyring(legacyKey)
-	require.NoError(t, err)
-	seedSteamConfig(t, c, legacy, projectID, "480", steamTestKey)
+// keyedSteamServer runs a keyed start (root key, then the conversion with
+// legacyKey as CREDENTIAL_ENC_KEY) and returns the API server with the
+// credential cipher of that start.
+func keyedSteamServer(t *testing.T, c *cluster, legacyKey []byte) (*httptest.Server, *keyRecordingValve) {
+	t.Helper()
 	pool := db.NewPool(c.appPool)
 	root, err := secretseal.NewCipherKeyring(bytes.Repeat([]byte{0x11}, 32))
 	require.NoError(t, err)
@@ -82,6 +78,19 @@ func TestAuthSteam_should_send_the_key_converted_to_the_data_key(t *testing.T) {
 		SteamAuth:        &steamauth.Client{BaseURL: valveSrv.URL},
 	}))
 	t.Cleanup(srv.Close)
+	return srv, valve
+}
+
+func TestAuthSteam_should_send_the_key_converted_to_the_data_key(t *testing.T) {
+	// Arrange: a key sealed under CREDENTIAL_ENC_KEY, as the previous release
+	// stored it, then a keyed start.
+	c := startCluster(t)
+	_, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "st")
+	legacyKey := bytes.Repeat([]byte{0x31}, 32)
+	legacy, err := secretseal.NewCipherKeyring(legacyKey)
+	require.NoError(t, err)
+	seedSteamConfig(t, c, legacy, projectID, "480", steamTestKey)
+	srv, valve := keyedSteamServer(t, c, legacyKey)
 
 	// Act
 	resp, body := postSteamAuth(t, srv.URL, "st", steamTestTicket)
@@ -89,4 +98,17 @@ func TestAuthSteam_should_send_the_key_converted_to_the_data_key(t *testing.T) {
 	// Assert
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 	assert.Equal(t, []string{steamTestKey}, valve.keys)
+}
+
+func TestAuthSteam_should_answer_unconfigured_with_the_data_key(t *testing.T) {
+	// Arrange
+	c := startCluster(t)
+	seedTenantWithAPIKey(t, c.bootstrapPool, 0, "nk")
+	srv, valve := keyedSteamServer(t, c, bytes.Repeat([]byte{0x31}, 32))
+
+	// Act
+	resp, body := postSteamAuth(t, srv.URL, "nk", steamTestTicket)
+
+	// Assert
+	assert.Equal(t, []any{http.StatusBadRequest, 0}, []any{resp.StatusCode, len(valve.keys)}, string(body))
 }

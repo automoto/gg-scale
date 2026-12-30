@@ -14,8 +14,9 @@ WHERE control_panel_user_id > @after_id
 ORDER BY control_panel_user_id
 LIMIT @batch_size;
 
--- name: GetControlPanelTOTPSecret :one
-SELECT secret_enc FROM control_panel_user_totp WHERE control_panel_user_id = $1;
+-- name: GetControlPanelTOTPSecrets :many
+SELECT control_panel_user_id, secret_enc FROM control_panel_user_totp
+WHERE control_panel_user_id = ANY(@ids::bigint[]);
 
 -- name: ConvertControlPanelTOTPSecrets :many
 UPDATE control_panel_user_totp AS t
@@ -32,8 +33,9 @@ WHERE (sqlc.narg('after_id')::uuid IS NULL OR player_account_id > sqlc.narg('aft
 ORDER BY player_account_id
 LIMIT @batch_size;
 
--- name: GetPlayerAccountTOTPSecret :one
-SELECT secret_enc FROM player_account_totp WHERE player_account_id = $1;
+-- name: GetPlayerAccountTOTPSecrets :many
+SELECT player_account_id, secret_enc FROM player_account_totp
+WHERE player_account_id = ANY(@ids::uuid[]);
 
 -- name: ConvertPlayerAccountTOTPSecrets :many
 UPDATE player_account_totp AS t
@@ -43,7 +45,7 @@ WHERE t.player_account_id = v.id AND t.secret_enc = v.old_enc
 RETURNING t.player_account_id;
 
 -- name: ListSecretConversionTenants :many
-SELECT id FROM tenants WHERE id > @after_id ORDER BY id LIMIT @batch_size;
+SELECT tenant_id::bigint FROM secret_conversion_tenants(@after_id::bigint, @batch_size::integer) AS tenant_id;
 
 -- name: ListProjectSteamKeysToConvert :many
 SELECT id, steam_web_api_key
@@ -54,8 +56,8 @@ WHERE id > @after_id
 ORDER BY id
 LIMIT @batch_size;
 
--- name: GetProjectSteamKey :one
-SELECT steam_web_api_key FROM projects WHERE id = $1;
+-- name: GetProjectSteamKeys :many
+SELECT id, steam_web_api_key FROM projects WHERE id = ANY(@ids::bigint[]);
 
 -- name: ConvertProjectSteamKeys :many
 UPDATE projects AS p
@@ -74,8 +76,8 @@ WHERE id > @after_id
 ORDER BY id
 LIMIT @batch_size;
 
--- name: GetFleetConfig :one
-SELECT project_id, backend, config FROM fleets WHERE id = $1;
+-- name: GetFleetConfigs :many
+SELECT id, project_id, backend, config FROM fleets WHERE id = ANY(@ids::bigint[]);
 
 -- name: ConvertFleetConfigs :many
 UPDATE fleets AS f

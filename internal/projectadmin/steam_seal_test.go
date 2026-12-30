@@ -98,3 +98,16 @@ func TestOpenSteamKey_should_return_a_plain_key_with_no_cipher(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, plainSteamKey, string(got))
 }
+
+func TestOpenSteamKey_should_return_no_key_for_an_empty_value_with_the_data_cipher(t *testing.T) {
+	// Arrange
+	data, err := secretseal.NewDataCipher(bytes.Repeat([]byte{0x32}, 32))
+	require.NoError(t, err)
+
+	// Act
+	got, err := OpenSteamKey(data, 9, nil)
+
+	// Assert
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
