@@ -945,6 +945,7 @@ type ServerSecret struct {
 	Name      string
 	Value     []byte
 	CreatedAt pgtype.Timestamptz
+	ValueEnc  []byte
 }
 
 type Session struct {

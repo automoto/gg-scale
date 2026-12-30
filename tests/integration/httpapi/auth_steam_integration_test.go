@@ -69,7 +69,7 @@ func newServerWithSteamVerifier(t *testing.T, c *cluster, valveURL string) (*htt
 	authorizer, err := rbac.NewAuthorizer(pool)
 	require.NoError(t, err)
 	t.Cleanup(authorizer.Close)
-	cipher, err := secretseal.Load(context.Background(), pool, "")
+	cipher, err := secretseal.Load(context.Background(), plainStore(t, pool), "")
 	require.NoError(t, err)
 
 	h := httpapi.NewRouter(httpapi.Deps{
@@ -319,4 +319,13 @@ func TestAuthExternal_should_refuse_a_disabled_or_unlinked_player(t *testing.T) 
 			})
 		}
 	}
+}
+
+// plainStore opens the server_secrets store with no root key, as a start
+// outside production does.
+func plainStore(t *testing.T, pool *db.Pool) *secretseal.Store {
+	t.Helper()
+	s, err := secretseal.OpenStore(context.Background(), pool, nil)
+	require.NoError(t, err)
+	return s
 }

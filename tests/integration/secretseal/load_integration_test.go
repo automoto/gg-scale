@@ -55,7 +55,7 @@ func TestLoad_generates_and_persists_credential_key(t *testing.T) {
 	pool, raw := startSecretSealDB(t)
 	ctx := context.Background()
 
-	first, err := secretseal.Load(ctx, pool, "")
+	first, err := secretseal.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	require.NotNil(t, first)
 
@@ -68,7 +68,7 @@ func TestLoad_generates_and_persists_credential_key(t *testing.T) {
 	require.NoError(t, err)
 
 	// A second boot converges on the same key.
-	second, err := secretseal.Load(ctx, pool, "")
+	second, err := secretseal.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	plaintext, err := second.Decrypt(sealed)
 	require.NoError(t, err)

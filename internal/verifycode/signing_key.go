@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/secretseal"
 )
 
 const (
@@ -21,12 +21,12 @@ const (
 // key. An external key wins and leaves no database copy. Otherwise the first
 // process generates a versioned server_secrets row and concurrent processes
 // read back the same winning value.
-func LoadSigningKey(ctx context.Context, pool *db.Pool, envHex string) ([]byte, error) {
+func LoadSigningKey(ctx context.Context, secrets *secretseal.Store, envHex string) ([]byte, error) {
 	if envHex != "" {
 		return decodeSigningKey(envHex)
 	}
 
-	stored, err := pool.ServerSecret(ctx, signingKeySecretName)
+	stored, err := secrets.Get(ctx, signingKeySecretName)
 	if err != nil {
 		return nil, fmt.Errorf("email verify signing key: %w", err)
 	}
@@ -34,7 +34,7 @@ func LoadSigningKey(ctx context.Context, pool *db.Pool, envHex string) ([]byte, 
 		if len(stored) != SigningKeySize {
 			return nil, fmt.Errorf("email verify signing key: stored key has %d bytes, want %d", len(stored), SigningKeySize)
 		}
-		slog.Info("email verification: using the database-stored signing key; set EMAIL_VERIFY_SIGNING_KEY to keep it out of DB backups")
+		slog.Info("email verification: using the database-stored signing key", "storage", secrets.StorageNote())
 		return stored, nil
 	}
 
@@ -42,14 +42,14 @@ func LoadSigningKey(ctx context.Context, pool *db.Pool, envHex string) ([]byte, 
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("email verify signing key: generate: %w", err)
 	}
-	stored, err = pool.EnsureServerSecret(ctx, signingKeySecretName, fresh)
+	stored, err = secrets.Ensure(ctx, signingKeySecretName, fresh)
 	if err != nil {
 		return nil, fmt.Errorf("email verify signing key: %w", err)
 	}
 	if len(stored) != SigningKeySize {
 		return nil, fmt.Errorf("email verify signing key: stored key has %d bytes, want %d", len(stored), SigningKeySize)
 	}
-	slog.Info("email verification: generated a signing key into the database; set EMAIL_VERIFY_SIGNING_KEY to keep it out of DB backups")
+	slog.Info("email verification: generated a signing key into the database", "storage", secrets.StorageNote())
 	return stored, nil
 }
 

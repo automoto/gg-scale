@@ -17,6 +17,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/migrate"
+	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/signedcookie"
 	"github.com/automoto/gg-scale/internal/verifycode"
 )
@@ -67,9 +68,9 @@ func TestLoadSigningKeyGeneratesOnePersistentSharedKey(t *testing.T) {
 	pool, raw := startSigningKeyDB(t)
 	ctx := context.Background()
 
-	first, err := verifycode.LoadSigningKey(ctx, pool, "")
+	first, err := verifycode.LoadSigningKey(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
-	second, err := verifycode.LoadSigningKey(ctx, pool, "")
+	second, err := verifycode.LoadSigningKey(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	cookie := signedcookie.Sign(first, []byte("pending verification"))
 	_, ok := signedcookie.Open(second, cookie)
@@ -83,10 +84,10 @@ func TestLoadSigningKeyEnvironmentOverrideWins(t *testing.T) {
 	envHex := strings.Repeat("ab", 32)
 	want, err := hex.DecodeString(envHex)
 	require.NoError(t, err)
-	databaseKey, err := verifycode.LoadSigningKey(context.Background(), pool, "")
+	databaseKey, err := verifycode.LoadSigningKey(context.Background(), plainStore(t, pool), "")
 	require.NoError(t, err)
 
-	got, err := verifycode.LoadSigningKey(context.Background(), pool, envHex)
+	got, err := verifycode.LoadSigningKey(context.Background(), plainStore(t, pool), envHex)
 
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
@@ -94,7 +95,16 @@ func TestLoadSigningKeyEnvironmentOverrideWins(t *testing.T) {
 
 	_, err = raw.Exec(context.Background(), `DELETE FROM server_secrets WHERE name = 'email_verify_signing_key_v1'`)
 	require.NoError(t, err)
-	_, err = verifycode.LoadSigningKey(context.Background(), pool, envHex)
+	_, err = verifycode.LoadSigningKey(context.Background(), plainStore(t, pool), envHex)
 	require.NoError(t, err)
 	assert.Zero(t, storedSigningKeyCount(t, raw))
+}
+
+// plainStore opens the server_secrets store with no root key, as a start
+// outside production does.
+func plainStore(t *testing.T, pool *db.Pool) *secretseal.Store {
+	t.Helper()
+	s, err := secretseal.OpenStore(context.Background(), pool, nil)
+	require.NoError(t, err)
+	return s
 }

@@ -328,6 +328,13 @@ func run() error {
 
 	appPool := db.NewPoolWithTimeout(pool, cfg.DBStatementTimeout)
 	observability.RegisterPoolStats(registry, "primary", appPool.Stat)
+	// The first write of the start: the key check row of server_secrets, then
+	// the seal of each plain row. A host whose SERVER_ENC_KEY does not open
+	// the database stops here, before anything else writes.
+	secrets, err := openServerSecrets(ctx, appPool, cfg)
+	if err != nil {
+		return err
+	}
 	tenantCap := ratelimit.NewPostgresConnectionCap(appPool, cfg.AppRegion, registry, cfg.RealtimeCapTimeout)
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -356,24 +363,24 @@ func run() error {
 	}
 	// After migrations and pool setup: resolves TWO_FACTOR_ENC_KEY or the
 	// auto-generated database key, so 2FA works with zero configuration.
-	tfCipher, err := twofactor.Load(ctx, appPool, cfg.TwoFactorEncKey)
+	tfCipher, err := twofactor.Load(ctx, secrets, cfg.TwoFactorEncKey)
 	if err != nil {
 		return err
 	}
 	// Same zero-config pattern for the credential-sealing key (Steam and
 	// future provider keys are sealed at rest).
-	credCipher, err := secretseal.Load(ctx, appPool, cfg.CredentialEncKey)
+	credCipher, err := secretseal.Load(ctx, secrets, cfg.CredentialEncKey)
 	if err != nil {
 		return err
 	}
-	emailVerifySigningKey, err := verifycode.LoadSigningKey(ctx, appPool, cfg.EmailVerifySigningKey)
+	emailVerifySigningKey, err := verifycode.LoadSigningKey(ctx, secrets, cfg.EmailVerifySigningKey)
 	if err != nil {
 		return err
 	}
 	// Same zero-config pattern for the player-JWT key: JWT_SIGNING_KEY wins,
 	// otherwise the auto-generated database key keeps sessions valid across
 	// restarts and instances.
-	signer, err := auth.Load(ctx, appPool, cfg.JWTSigningKey)
+	signer, err := auth.Load(ctx, secrets, cfg.JWTSigningKey)
 	if err != nil {
 		return err
 	}
@@ -390,7 +397,7 @@ func run() error {
 	// ENTITLEMENT_API_TOKEN pins one.
 	var entitlementToken string
 	if cfg.EntitlementAPIEnabled {
-		entitlementToken, err = entitlement.LoadToken(ctx, appPool, cfg.EntitlementAPIToken)
+		entitlementToken, err = entitlement.LoadToken(ctx, secrets, cfg.EntitlementAPIToken)
 		if err != nil {
 			return err
 		}
@@ -399,7 +406,7 @@ func run() error {
 	// when the upgrade link-out is configured.
 	var billingHandoffKey []byte
 	if cfg.BillingUpgradeURL != "" {
-		billingHandoffKey, err = billing.LoadHandoffKey(ctx, appPool, cfg.BillingHandoffKey)
+		billingHandoffKey, err = billing.LoadHandoffKey(ctx, secrets, cfg.BillingHandoffKey)
 		if err != nil {
 			return err
 		}
@@ -1078,4 +1085,24 @@ func urlHostname(raw string) string {
 		return ""
 	}
 	return u.Hostname()
+}
+
+// openServerSecrets builds the root key from SERVER_ENC_KEY and opens the
+// server_secrets store. With no key (outside production only) the store
+// stays plain and the start writes nothing to it.
+func openServerSecrets(ctx context.Context, pool *db.Pool, cfg *config.Config) (*secretseal.Store, error) {
+	root, err := secretseal.RootKeyring(cfg.ServerEncKey, cfg.ServerEncKeyPrevious)
+	if err != nil {
+		return nil, err
+	}
+	secrets, err := secretseal.OpenStore(ctx, pool, root)
+	if err != nil {
+		return nil, err
+	}
+	if secrets.Sealed() {
+		slog.Info("server secrets: sealed under SERVER_ENC_KEY")
+	} else {
+		slog.Warn("server secrets: SERVER_ENC_KEY is not set; server_secrets rows stay plain in the database")
+	}
+	return secrets, nil
 }

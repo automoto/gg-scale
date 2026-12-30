@@ -9,17 +9,66 @@ import (
 	"context"
 )
 
-const getServerSecret = `-- name: GetServerSecret :one
-SELECT value
+const clearServerSecretValue = `-- name: ClearServerSecretValue :execrows
+UPDATE server_secrets
+SET value = NULL
+WHERE name = $1
+  AND value_enc = $2
+  AND value IS NOT NULL
+`
+
+type ClearServerSecretValueParams struct {
+	Name     string
+	ValueEnc []byte
+}
+
+// Clears a plain value that has a sealed copy. It changes the row only if the
+// sealed copy is still the copy that the caller read and opened.
+func (q *Queries) ClearServerSecretValue(ctx context.Context, arg ClearServerSecretValueParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearServerSecretValue, arg.Name, arg.ValueEnc)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const getServerSecretRow = `-- name: GetServerSecretRow :one
+SELECT value, value_enc
 FROM server_secrets
 WHERE name = $1
 `
 
-func (q *Queries) GetServerSecret(ctx context.Context, name string) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getServerSecret, name)
-	var value []byte
-	err := row.Scan(&value)
-	return value, err
+type GetServerSecretRowRow struct {
+	Value    []byte
+	ValueEnc []byte
+}
+
+func (q *Queries) GetServerSecretRow(ctx context.Context, name string) (GetServerSecretRowRow, error) {
+	row := q.db.QueryRow(ctx, getServerSecretRow, name)
+	var i GetServerSecretRowRow
+	err := row.Scan(&i.Value, &i.ValueEnc)
+	return i, err
+}
+
+const insertSealedServerSecret = `-- name: InsertSealedServerSecret :execrows
+INSERT INTO server_secrets (name, value_enc)
+VALUES ($1, $2)
+ON CONFLICT (name) DO NOTHING
+`
+
+type InsertSealedServerSecretParams struct {
+	Name     string
+	ValueEnc []byte
+}
+
+// The same race-safe insert for a value sealed under the root key. The plain
+// column stays NULL.
+func (q *Queries) InsertSealedServerSecret(ctx context.Context, arg InsertSealedServerSecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertSealedServerSecret, arg.Name, arg.ValueEnc)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertServerSecret = `-- name: InsertServerSecret :execrows
@@ -37,6 +86,59 @@ type InsertServerSecretParams struct {
 // instances all insert, one wins, and everyone reads the winner back.
 func (q *Queries) InsertServerSecret(ctx context.Context, arg InsertServerSecretParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertServerSecret, arg.Name, arg.Value)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const listServerSecretNamesWithContent = `-- name: ListServerSecretNamesWithContent :many
+SELECT name
+FROM server_secrets
+WHERE length(value) > 0 OR value_enc IS NOT NULL
+ORDER BY name
+`
+
+// Each row that holds a plain value or a sealed copy. A row with an empty or
+// NULL value and no sealed copy holds nothing to seal.
+func (q *Queries) ListServerSecretNamesWithContent(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listServerSecretNamesWithContent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sealServerSecret = `-- name: SealServerSecret :execrows
+UPDATE server_secrets
+SET value_enc = $1, value = NULL
+WHERE name = $2
+  AND value = $3
+  AND value_enc IS NULL
+`
+
+type SealServerSecretParams struct {
+	ValueEnc []byte
+	Name     string
+	Value    []byte
+}
+
+// Seals a plain value and clears it in one statement. It changes the row only
+// if the row is still the row that the caller read.
+func (q *Queries) SealServerSecret(ctx context.Context, arg SealServerSecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, sealServerSecret, arg.ValueEnc, arg.Name, arg.Value)
 	if err != nil {
 		return 0, err
 	}

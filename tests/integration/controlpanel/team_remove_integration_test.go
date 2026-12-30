@@ -59,7 +59,7 @@ func panelServerWithEpochCache(t *testing.T, p tokenPanel, epochs *playerauth.Ca
 	t.Cleanup(authz.Close)
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
-	credCipher, err := secretseal.Load(context.Background(), pool, "")
+	credCipher, err := secretseal.Load(context.Background(), plainStore(t, pool), "")
 	require.NoError(t, err)
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
@@ -167,4 +167,13 @@ func TestInviteAccept_should_not_demote_the_last_owner(t *testing.T) {
 	require.NoError(t, p.raw.QueryRow(context.Background(),
 		`SELECT role FROM control_panel_memberships WHERE id = $1`, owner.membershipID).Scan(&role))
 	assert.Equal(t, "owner", role)
+}
+
+// plainStore opens the server_secrets store with no root key, as a start
+// outside production does.
+func plainStore(t *testing.T, pool *db.Pool) *secretseal.Store {
+	t.Helper()
+	s, err := secretseal.OpenStore(context.Background(), pool, nil)
+	require.NoError(t, err)
+	return s
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/migrate"
+	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/twofactor"
 )
 
@@ -64,7 +65,7 @@ func TestLoad_generates_and_persists_key_when_nothing_configured(t *testing.T) {
 	pool, raw := startTwoFactorLoadDB(t)
 	ctx := context.Background()
 
-	first, err := twofactor.Load(ctx, pool, "")
+	first, err := twofactor.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	require.NotNil(t, first)
 	assert.Equal(t, int64(1), storedKeyCount(t, raw))
@@ -74,7 +75,7 @@ func TestLoad_generates_and_persists_key_when_nothing_configured(t *testing.T) {
 
 	// A second boot loads the same key: old ciphertext still opens, no
 	// second row appears.
-	second, err := twofactor.Load(ctx, pool, "")
+	second, err := twofactor.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	plaintext, err := second.Decrypt(sealed)
 	require.NoError(t, err)
@@ -86,7 +87,7 @@ func TestLoad_env_only_never_writes_a_database_key(t *testing.T) {
 	pool, raw := startTwoFactorLoadDB(t)
 	envHex := strings.Repeat("ab", 32)
 
-	c, err := twofactor.Load(context.Background(), pool, envHex)
+	c, err := twofactor.Load(context.Background(), plainStore(t, pool), envHex)
 
 	require.NoError(t, err)
 	require.NotNil(t, c)
@@ -102,12 +103,12 @@ func TestLoad_env_key_keeps_database_key_as_decrypt_fallback(t *testing.T) {
 	ctx := context.Background()
 	envHex := strings.Repeat("ab", 32)
 
-	dbOnly, err := twofactor.Load(ctx, pool, "")
+	dbOnly, err := twofactor.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	oldSealed, err := dbOnly.Encrypt([]byte("old-enrollment"))
 	require.NoError(t, err)
 
-	ring, err := twofactor.Load(ctx, pool, envHex)
+	ring, err := twofactor.Load(ctx, plainStore(t, pool), envHex)
 	require.NoError(t, err)
 
 	// Old enrollment still opens after the operator switches to the env key.
@@ -125,4 +126,13 @@ func TestLoad_env_key_keeps_database_key_as_decrypt_fallback(t *testing.T) {
 	assert.NoError(t, err)
 	_, err = dbOnly.Decrypt(newSealed)
 	assert.Error(t, err)
+}
+
+// plainStore opens the server_secrets store with no root key, as a start
+// outside production does.
+func plainStore(t *testing.T, pool *db.Pool) *secretseal.Store {
+	t.Helper()
+	s, err := secretseal.OpenStore(context.Background(), pool, nil)
+	require.NoError(t, err)
+	return s
 }

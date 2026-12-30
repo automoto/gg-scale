@@ -22,6 +22,7 @@ import (
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/migrate"
+	"github.com/automoto/gg-scale/internal/secretseal"
 )
 
 type recorderMailer struct {
@@ -222,15 +223,15 @@ func TestLoadToken_generates_once_and_env_wins(t *testing.T) {
 	appPool, _ := startEntitlementPostgres(t)
 	ctx := context.Background()
 
-	generated, err := LoadToken(ctx, appPool, "")
+	generated, err := LoadToken(ctx, plainStore(t, appPool), "")
 	require.NoError(t, err)
 	assert.Len(t, generated, 64, "32 random bytes, hex-encoded")
 
-	again, err := LoadToken(ctx, appPool, "")
+	again, err := LoadToken(ctx, plainStore(t, appPool), "")
 	require.NoError(t, err)
 	assert.Equal(t, generated, again, "second boot converges on the stored token")
 
-	pinned, err := LoadToken(ctx, appPool, strings.Repeat("b", 32))
+	pinned, err := LoadToken(ctx, plainStore(t, appPool), strings.Repeat("b", 32))
 	require.NoError(t, err)
 	assert.Equal(t, strings.Repeat("b", 32), pinned, "env token overrides the stored one")
 }
@@ -289,4 +290,13 @@ func TestEntitlementAPI_should_not_wait_for_a_foreign_key_share_lock(t *testing.
 	case <-time.After(2 * time.Second):
 		t.Fatal("apply waited for a foreign-key share lock")
 	}
+}
+
+// plainStore opens the server_secrets store with no root key, as a start
+// outside production does.
+func plainStore(t *testing.T, pool *db.Pool) *secretseal.Store {
+	t.Helper()
+	s, err := secretseal.OpenStore(context.Background(), pool, nil)
+	require.NoError(t, err)
+	return s
 }

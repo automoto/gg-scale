@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/secretseal"
 )
 
 // tokenSecretName is the server_secrets row holding the auto-generated
@@ -21,16 +21,16 @@ const tokenSecretName = "entitlement_api_token" //nolint:gosec // row name in se
 // persisted on first boot so the API works with zero configuration.
 // Generation is race-safe across instances (INSERT ... ON CONFLICT DO
 // NOTHING, then read back the winner). Same pattern as twofactor.Load.
-func LoadToken(ctx context.Context, pool *db.Pool, envToken string) (string, error) {
+func LoadToken(ctx context.Context, secrets *secretseal.Store, envToken string) (string, error) {
 	if envToken != "" {
 		return envToken, nil
 	}
-	stored, err := pool.ServerSecret(ctx, tokenSecretName)
+	stored, err := secrets.Get(ctx, tokenSecretName)
 	if err != nil {
 		return "", fmt.Errorf("entitlement token: %w", err)
 	}
 	if len(stored) > 0 {
-		slog.Info("entitlement api: using the database-stored token; set ENTITLEMENT_API_TOKEN to keep it out of DB backups")
+		slog.Info("entitlement api: using the database-stored token", "storage", secrets.StorageNote())
 		return string(stored), nil
 	}
 
@@ -38,7 +38,7 @@ func LoadToken(ctx context.Context, pool *db.Pool, envToken string) (string, err
 	if _, err := rand.Read(fresh); err != nil {
 		return "", fmt.Errorf("entitlement token: %w", err)
 	}
-	stored, err = pool.EnsureServerSecret(ctx, tokenSecretName, []byte(hex.EncodeToString(fresh)))
+	stored, err = secrets.Ensure(ctx, tokenSecretName, []byte(hex.EncodeToString(fresh)))
 	if err != nil {
 		return "", fmt.Errorf("entitlement token: %w", err)
 	}

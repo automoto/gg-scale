@@ -59,7 +59,7 @@ func newTokenPanelWithFleet(t *testing.T, enabled, fleetEnabled bool) tokenPanel
 	t.Cleanup(p.authz.Close)
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
-	credCipher, err := secretseal.Load(ctx, pool, "")
+	credCipher, err := secretseal.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 
 	root := chi.NewRouter()
@@ -395,7 +395,7 @@ func TestMatchmakerQueue_admin_can_open_queue_but_not_fleets(t *testing.T) {
 	t.Cleanup(authz.Close)
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
-	credCipher, err := secretseal.Load(ctx, pool, "")
+	credCipher, err := secretseal.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{

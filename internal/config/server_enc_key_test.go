@@ -127,3 +127,15 @@ func TestLoad_should_read_the_previous_server_enc_key(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, previous, cfg.ServerEncKeyPrevious)
 }
+
+func TestValidate_should_not_put_a_character_of_a_bad_server_enc_key_in_the_error(t *testing.T) {
+	// Arrange
+	c := baseProd()
+	c.ServerEncKey = strings.Repeat("zq", 32)
+
+	// Act
+	err := c.Validate()
+
+	// Assert
+	assert.EqualError(t, err, "SERVER_ENC_KEY: must be 64 hex characters (32 bytes)")
+}

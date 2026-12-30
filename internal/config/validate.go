@@ -682,12 +682,13 @@ func checkEmailVerifySigningKey(key string) error {
 // checkServerEncKeys accepts no root key, or a 32-byte hex root key with an
 // optional 32-byte hex previous key. A previous key alone is a mistake: it
 // opens rows but nothing seals.
+// The error never wraps the decode error, which names a character of the key.
 func checkServerEncKeys(key, previous string) error {
-	if err := checkExactHexKey("SERVER_ENC_KEY", key, 32); err != nil {
-		return err
+	if checkExactHexKey("SERVER_ENC_KEY", key, 32) != nil {
+		return fmt.Errorf("SERVER_ENC_KEY: must be 64 hex characters (32 bytes)")
 	}
-	if err := checkExactHexKey("SERVER_ENC_KEY_PREVIOUS", previous, 32); err != nil {
-		return err
+	if checkExactHexKey("SERVER_ENC_KEY_PREVIOUS", previous, 32) != nil {
+		return fmt.Errorf("SERVER_ENC_KEY_PREVIOUS: must be 64 hex characters (32 bytes)")
 	}
 	if key == "" && previous != "" {
 		return fmt.Errorf("SERVER_ENC_KEY_PREVIOUS is set but SERVER_ENC_KEY is not")

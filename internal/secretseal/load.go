@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log/slog"
-
-	"github.com/automoto/gg-scale/internal/db"
 )
 
 // keySecretName is the server_secrets row holding the auto-generated
@@ -19,7 +17,7 @@ const keySecretName = "credential_enc_key" //nolint:gosec // row name in server_
 // key, the database key is used — generated and persisted on first boot, so
 // sealing works with zero configuration. Generation is race-safe across
 // instances (INSERT ... ON CONFLICT DO NOTHING, then read back the winner).
-func Load(ctx context.Context, pool *db.Pool, envHexKey string) (*Cipher, error) {
+func Load(ctx context.Context, secrets *Store, envHexKey string) (*Cipher, error) {
 	var envKey []byte
 	if envHexKey != "" {
 		k, err := decodeHexKey(envHexKey)
@@ -28,7 +26,7 @@ func Load(ctx context.Context, pool *db.Pool, envHexKey string) (*Cipher, error)
 		}
 		envKey = k
 	}
-	dbKey, err := pool.ServerSecret(ctx, keySecretName)
+	dbKey, err := secrets.Get(ctx, keySecretName)
 	if err != nil {
 		return nil, fmt.Errorf("secretseal key: %w", err)
 	}
@@ -41,7 +39,7 @@ func Load(ctx context.Context, pool *db.Pool, envHexKey string) (*Cipher, error)
 		slog.Info("secretseal: CREDENTIAL_ENC_KEY active; database key kept for decrypting older values")
 		return NewCipherKeyring(envKey, dbKey)
 	case dbKey != nil:
-		slog.Info("secretseal: using the database-stored key; set CREDENTIAL_ENC_KEY to keep it out of DB backups")
+		slog.Info("secretseal: using the database-stored key", "storage", secrets.StorageNote())
 		return NewCipherKeyring(dbKey)
 	}
 
@@ -49,10 +47,10 @@ func Load(ctx context.Context, pool *db.Pool, envHexKey string) (*Cipher, error)
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("secretseal key: %w", err)
 	}
-	dbKey, err = pool.EnsureServerSecret(ctx, keySecretName, fresh)
+	dbKey, err = secrets.Ensure(ctx, keySecretName, fresh)
 	if err != nil {
 		return nil, fmt.Errorf("secretseal key: %w", err)
 	}
-	slog.Info("secretseal: generated a key into the database; set CREDENTIAL_ENC_KEY to keep it out of DB backups")
+	slog.Info("secretseal: generated a key into the database", "storage", secrets.StorageNote())
 	return NewCipherKeyring(dbKey)
 }
