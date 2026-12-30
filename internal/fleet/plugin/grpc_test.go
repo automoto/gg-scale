@@ -111,35 +111,61 @@ func TestErrToStatusMapsSentinels(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := errFromStatus(errToStatus(tc.err))
+			got := errFromStatus(context.Background(), errToStatus(tc.err))
 
 			assert.True(t, errors.Is(got, tc.want), "expected %v, got %v", tc.want, got)
 		})
 	}
 }
 
-func TestErrFromStatus_should_keep_the_context_errors(t *testing.T) {
+func TestErrFromStatus_should_return_the_context_error_when_the_caller_context_is_done(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
 	tests := []struct {
 		name string
+		ctx  context.Context
 		code codes.Code
 		want error
 	}{
-		{"should_map_canceled", codes.Canceled, context.Canceled},
-		{"should_map_deadline_exceeded", codes.DeadlineExceeded, context.DeadlineExceeded},
+		{"should_map_canceled", canceled, codes.Canceled, context.Canceled},
+		{"should_map_deadline_exceeded", expired, codes.DeadlineExceeded, context.DeadlineExceeded},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := errFromStatus(status.Error(tc.code, "call ended"))
+			got := errFromStatus(tc.ctx, status.Error(tc.code, "call ended"))
 
 			assert.ErrorIs(t, got, tc.want)
 		})
 	}
 }
 
-func TestErrFromStatus_should_keep_the_message_of_a_context_error(t *testing.T) {
-	got := errFromStatus(status.Error(codes.DeadlineExceeded, "plugin took too long"))
+func TestErrFromStatus_should_not_return_a_context_error_when_the_caller_context_is_live(t *testing.T) {
+	tests := []struct {
+		name string
+		code codes.Code
+		want error
+	}{
+		{"should_not_map_canceled", codes.Canceled, context.Canceled},
+		{"should_not_map_deadline_exceeded", codes.DeadlineExceeded, context.DeadlineExceeded},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := errFromStatus(context.Background(), status.Error(tc.code, "the plugin says so"))
 
-	assert.ErrorContains(t, got, "plugin took too long")
+			assert.False(t, errors.Is(got, tc.want), "got %v", got)
+		})
+	}
+}
+
+func TestErrFromStatus_should_keep_the_message_of_a_context_error(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	got := errFromStatus(ctx, status.Error(codes.Canceled, "plugin call stopped"))
+
+	assert.ErrorContains(t, got, "plugin call stopped")
 }
 
 func TestClient_should_return_a_deadline_error_when_the_call_times_out(t *testing.T) {
@@ -159,11 +185,11 @@ func TestClient_should_return_a_deadline_error_when_the_call_times_out(t *testin
 
 func TestErrToStatusNilStaysNil(t *testing.T) {
 	assert.NoError(t, errToStatus(nil))
-	assert.NoError(t, errFromStatus(nil))
+	assert.NoError(t, errFromStatus(context.Background(), nil))
 }
 
 func TestErrToStatusGenericPreservesMessage(t *testing.T) {
-	got := errFromStatus(errToStatus(errors.New("boom")))
+	got := errFromStatus(context.Background(), errToStatus(errors.New("boom")))
 
 	require.Error(t, got)
 	assert.Contains(t, got.Error(), "boom")

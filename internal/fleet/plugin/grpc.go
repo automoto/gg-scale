@@ -153,7 +153,10 @@ func errToStatus(err error) error {
 	}
 }
 
-func errFromStatus(err error) error {
+// errFromStatus maps a status back to a host error. Canceled and
+// DeadlineExceeded become the context error only when the caller's own ctx is
+// done: a plugin must not choose when the host sees a context error.
+func errFromStatus(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -170,10 +173,11 @@ func errFromStatus(err error) error {
 		return fleet.ErrUnsupported
 	case codes.ResourceExhausted:
 		return fmt.Errorf("%w: %s", fleet.ErrCapacity, s.Message())
-	case codes.Canceled:
-		return fmt.Errorf("%w: %s", context.Canceled, s.Message())
-	case codes.DeadlineExceeded:
-		return fmt.Errorf("%w: %s", context.DeadlineExceeded, s.Message())
+	case codes.Canceled, codes.DeadlineExceeded:
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("%w: %s", ctxErr, s.Message())
+		}
+		return errors.New(s.Message())
 	default:
 		return errors.New(s.Message())
 	}
@@ -291,7 +295,7 @@ func (c *grpcClient) Name() string {
 func (c *grpcClient) Allocate(ctx context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	resp, err := c.client.Allocate(ctx, &fleetpb.AllocateRequest{Request: reqToProto(req)})
 	if err != nil {
-		return nil, errFromStatus(err)
+		return nil, errFromStatus(ctx, err)
 	}
 	if resp.GetAllocation() == nil {
 		return nil, errors.New("fleet plugin: the answer has no allocation")
@@ -301,13 +305,13 @@ func (c *grpcClient) Allocate(ctx context.Context, req fleet.AllocationRequest) 
 
 func (c *grpcClient) Deallocate(ctx context.Context, id fleet.AllocationID, backendRef string) error {
 	_, err := c.client.Deallocate(ctx, &fleetpb.DeallocateRequest{AllocationId: int64(id), BackendRef: backendRef})
-	return errFromStatus(err)
+	return errFromStatus(ctx, err)
 }
 
 func (c *grpcClient) Status(ctx context.Context, id fleet.AllocationID, backendRef string) (fleet.Status, error) {
 	resp, err := c.client.Status(ctx, &fleetpb.StatusRequest{AllocationId: int64(id), BackendRef: backendRef})
 	if err != nil {
-		return fleet.StatusFailed, errFromStatus(err)
+		return fleet.StatusFailed, errFromStatus(ctx, err)
 	}
 	// An unknown state must not read as the end of the server: the cleanup job
 	// stops a server that has ended.
@@ -325,7 +329,7 @@ func (c *grpcClient) Watch(ctx context.Context, id fleet.AllocationID, backendRe
 	stream, err := c.client.Watch(streamCtx, &fleetpb.WatchRequest{AllocationId: int64(id), BackendRef: backendRef})
 	if err != nil {
 		cancel()
-		return nil, errFromStatus(err)
+		return nil, errFromStatus(ctx, err)
 	}
 	out := make(chan fleet.StatusUpdate, 1)
 	go func() {
@@ -355,13 +359,13 @@ func (c *grpcClient) Watch(ctx context.Context, id fleet.AllocationID, backendRe
 
 func (c *grpcClient) HealthCheck(ctx context.Context) error {
 	_, err := c.client.HealthCheck(ctx, &fleetpb.HealthCheckRequest{})
-	return errFromStatus(err)
+	return errFromStatus(ctx, err)
 }
 
 // Ping is the host's plugin-liveness probe; not part of fleet.Backend.
 func (c *grpcClient) Ping(ctx context.Context) error {
 	_, err := c.client.Ping(ctx, &fleetpb.PingRequest{})
-	return errFromStatus(err)
+	return errFromStatus(ctx, err)
 }
 
 func (s *grpcServer) CleanupResolution(ctx context.Context, req *fleetpb.CleanupResolutionRequest) (*fleetpb.CleanupResolutionResponse, error) {
@@ -377,7 +381,7 @@ func (s *grpcServer) CleanupResolution(ctx context.Context, req *fleetpb.Cleanup
 
 func (c *grpcClient) CleanupResolution(ctx context.Context, projectID int64, id string, config map[string]string) error {
 	_, err := c.client.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ResolutionId: id, Config: config, ProjectId: projectID})
-	return errFromStatus(err)
+	return errFromStatus(ctx, err)
 }
 
 func (s *grpcServer) ListServers(ctx context.Context, _ *fleetpb.ListServersRequest) (*fleetpb.ListServersResponse, error) {
@@ -401,7 +405,7 @@ func (s *grpcServer) ListServers(ctx context.Context, _ *fleetpb.ListServersRequ
 func (c *grpcClient) ListServers(ctx context.Context) ([]fleet.RunningServer, error) {
 	resp, err := c.client.ListServers(ctx, &fleetpb.ListServersRequest{})
 	if err != nil {
-		return nil, errFromStatus(err)
+		return nil, errFromStatus(ctx, err)
 	}
 	servers := make([]fleet.RunningServer, 0, len(resp.GetServers()))
 	for _, server := range resp.GetServers() {
