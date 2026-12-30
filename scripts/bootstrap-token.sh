@@ -13,6 +13,8 @@ WAIT_SECONDS="${BOOTSTRAP_TOKEN_WAIT:-15}"
 # The output as Compose sees it. A shell value wins, also when it is empty.
 # Otherwise the last line in .env counts, read as Compose reads it: an
 # optional "export", spaces around "=", quotes, and a comment after a space.
+# It reads only that plain KEY=value form: not the "KEY: value" form, not a
+# value filled from another variable, and not a file with a byte order mark.
 token_output() {
   if [ -n "${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT+set}" ]; then
     printf '%s' "$CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT"

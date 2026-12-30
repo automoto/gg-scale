@@ -86,10 +86,12 @@ services:
       # below. With no path, this entry repeats the output entry above, because
       # Docker refuses an empty entry. Compose reads the values here from the
       # .env of this directory, also through the include of compose/full.yml.
+      # Path set: CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE=<path>. No path: the output entry again.
       - "${CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE:+CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE=}${CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE:-CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-}}"
-    # The default token file path. Compose cannot compare values, so the output
-    # selects the file: only file.env has a default path. With an unknown
-    # output, Compose stops at once with "env file ... not found".
+    # The default token file path. The output is file (the default) or log.
+    # Compose cannot compare values, so the output selects the file: only
+    # file.env has a default path. With an unknown output, Compose stops at
+    # once with "env file ... not found".
     env_file: ./compose/bootstrap-token/${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-file}.env
     volumes:
       - ./data:/run/ggscale

@@ -242,6 +242,23 @@ func TestComposeTokenEnvFilesHaveNoInterpolation(t *testing.T) {
 	}
 }
 
+// With no default path, a compose user who sets nothing gets the token in the logs.
+func TestComposeFileOutputKeepsTheDefaultTokenFile(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "compose", "bootstrap-token", "file.env"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), "\nCONTROL_PANEL_BOOTSTRAP_TOKEN_FILE=/run/ggscale/bootstrap.token\n")
+}
+
+// Text check only. Without this entry, a path and the log output give the
+// server only the path, and it selects file with no message.
+func TestComposePassesTheTokenOutputToTheServer(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), "\n      - CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-}\n")
+}
+
 // Text check only: make test can run with no Docker, so it cannot call docker compose config.
 func TestComposeLetsASetTokenFileWinOverTheEnvFileDefault(t *testing.T) {
 	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
