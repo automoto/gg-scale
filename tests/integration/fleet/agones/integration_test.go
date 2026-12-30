@@ -81,7 +81,7 @@ func TestBackend_RealCluster_Allocate_to_Deallocate(t *testing.T) {
 		TenantID:  1,
 		ProjectID: 1,
 		FleetID:   1,
-		Backend:   "agones",
+		Backend:   fleet.AgonesBackend,
 		Config: map[string]string{
 			"selector.ggscale-suite": label,
 		},

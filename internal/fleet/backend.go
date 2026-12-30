@@ -1,5 +1,5 @@
 // Package fleet allocates and tracks game-server instances on behalf of the
-// matchmaker. Backend is the contract every implementation (agones, plugin)
+// matchmaker. Backend is the contract every implementation (a plugin)
 // implements; Manager owns persistence, retry, and the single point of entry
 // callers use.
 package fleet
@@ -108,7 +108,7 @@ type AllocationRequest struct {
 	Backend string
 	// Config is the per-backend recipe flattened to strings. Manager copies
 	// fleet.Config into this field; backends read keys they care about
-	// (agones: namespace/fleet_name/selector.*; plugin: whatever the plugin
+	// (plugin:agones: namespace/fleet_name/selector.*; another plugin: whatever the plugin
 	// defines).
 	Config   map[string]string
 	Region   string
@@ -155,7 +155,7 @@ type StatusUpdate struct {
 }
 
 // Backend allocates and tears down game-server slots. Each implementation
-// (agones, plugin) satisfies this contract and is otherwise opaque to the
+// (each plugin, and the Agones backend inside its plugin) satisfies this contract and is otherwise opaque to the
 // manager.
 //
 // Backends must be safe for concurrent use by the manager. Watch returns a

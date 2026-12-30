@@ -159,7 +159,6 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 	srv := httptest.NewTLSServer(cluster.handler())
 	t.Cleanup(srv.Close)
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-	t.Setenv("DATABASE_URL", "postgres://server-secret")
 
 	backend, err := fleetbuild.New(fleetbuild.Config{
 		Backend:                "plugin:agones",

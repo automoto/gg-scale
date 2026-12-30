@@ -2,6 +2,9 @@
 // Kubernetes cluster. Game servers are managed as Agones GameServer CRDs;
 // allocation goes through the GameServerAllocation CR (single-cluster
 // path — multi-cluster allocator-service support is a follow-on).
+//
+// Only the plugin binary ggscale-fleet-agones uses this package. The server
+// binary must not link it.
 package agones
 
 import (
@@ -139,8 +142,9 @@ func restConfigFromEnvVars(apiURL, saToken, caCertB64 string) (*rest.Config, err
 	}, nil
 }
 
-// Name is the identifier persisted on every allocation row.
-func (b *Backend) Name() string { return "agones" }
+// Name is the backend name of the Agones plugin. The server stores the name
+// of its plugin supervisor on each row, which is the same value.
+func (b *Backend) Name() string { return fleet.AgonesBackend }
 
 // Template carries the per-allocation knobs the agones backend reads off
 // AllocationRequest.Config: the Agones Fleet to allocate from, optional
