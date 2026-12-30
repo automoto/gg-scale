@@ -23,7 +23,7 @@ import (
 // Fleet by id; the matchmaker API and SDK identify a Fleet by its
 // project-scoped Name.
 //
-// Config is the per-backend payload, flattened to a string map. For agones
+// Config is the per-backend payload, flattened to a string map. For the Agones plugin
 // the keys are "namespace" (optional override), "fleet_name", and any
 // selector labels passed under "selector.<key>" entries. Plugin templates
 // are free-form and pass through verbatim to the plugin RPC.
@@ -220,10 +220,10 @@ func fleetRowToModel(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, erro
 const sealedValuePrefix = "ggseal1:"
 
 // ConfigIsSecret reports whether the config values of a backend are sealed
-// at rest and kept out of the dashboard. Only agones config is known and has
+// at rest and kept out of the dashboard. Only the Agones plugin config is known and has
 // no secret; a plugin config is free-form.
 func ConfigIsSecret(backend string) bool {
-	return backend != "agones"
+	return backend != AgonesBackend
 }
 
 // encodeFleetConfig returns the stored JSON of a config. With a cipher, each
@@ -254,7 +254,7 @@ func encodeFleetConfig(cipher *secretseal.Cipher, backend string, m map[string]s
 // without the prefix is plain (a row written before sealing, or with no
 // cipher). A sealed value that does not open is set to empty, so its sealed
 // text never reaches a caller, and ErrConfigNotOpened is returned. Only a
-// plugin config is opened: an agones config is returned by the API, so
+// plugin config is opened: an Agones plugin config is returned by the API, so
 // opening it would decrypt any frame that a caller puts in it.
 func openConfig(cipher *secretseal.Cipher, cfg map[string]string) error {
 	var err error

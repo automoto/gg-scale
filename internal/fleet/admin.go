@@ -58,12 +58,12 @@ func (e InvalidError) Error() string { return string(e) }
 const ErrConfigNotOpened = InvalidError("A saved plugin config value cannot be opened. Enter the plugin config again.")
 
 // ValidateConfig checks a fleet config. Its messages never carry a value.
-// An agones config needs fleet_name and may have namespace and selector.*
+// An Agones plugin config needs fleet_name and may have namespace and selector.*
 // keys: at most MaxConfigKeys selector keys, not counting the two fixed keys.
 // A plugin config is free-form, with at most MaxConfigKeys keys. A key
 // (without the selector prefix) or value is at most MaxConfigKeyOrVal bytes.
 func ValidateConfig(backend string, cfg map[string]string) error {
-	agones := backend == "agones"
+	agones := backend == AgonesBackend
 	keys := 0
 	for k, v := range cfg {
 		name, fixed := k, false
@@ -118,7 +118,7 @@ func AgonesServerSetKey(key string) bool {
 // checkServerSetKeys refuses the keys of AgonesServerSetKey in an agones
 // config when Agones project isolation is on.
 func (s *PostgresFleetStore) checkServerSetKeys(backend string, cfg map[string]string) error {
-	if !s.AgonesProjectIsolation || backend != "agones" {
+	if !s.AgonesProjectIsolation || backend != AgonesBackend {
 		return nil
 	}
 	for k := range cfg {
@@ -148,23 +148,28 @@ const AgonesBackend = "plugin:agones"
 // matches the plugin binary name ggscale-fleet-<name> in FLEET_PLUGIN_DIR.
 var PluginNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// validateBackend accepts agones, the bare name plugin (kept for older
-// fleets) and plugin:<name> with a name that PluginNamePattern allows.
+// validateBackend accepts the bare name plugin (kept for older fleets) and
+// plugin:<name> with a name that PluginNamePattern allows, for example
+// plugin:agones.
 func validateBackend(backend string) error {
-	if backend == "agones" || backend == "plugin" {
+	if backend == "plugin" {
 		return nil
 	}
 	if name, ok := strings.CutPrefix(backend, "plugin:"); ok && PluginNamePattern.MatchString(name) {
 		return nil
 	}
-	return InvalidError("Backend must be agones or plugin:<name> (name: lowercase letters, digits, _ and -, at most 64 characters).")
+	return InvalidError("Backend must be plugin:<name>, for example " + AgonesBackend + " (name: lowercase letters, digits, _ and -, at most 64 characters).")
 }
 
 // BackendMatches reports whether a fleet stored with backend stored can run on
 // a manager whose backend is named running. A stored bare "plugin" matches any
-// "plugin:<name>" manager.
+// "plugin:<name>" manager except the Agones plugin: an Agones fleet is always
+// stored as AgonesBackend, with a config of known keys.
 func BackendMatches(stored, running string) bool {
-	return stored == running || (stored == "plugin" && strings.HasPrefix(running, "plugin:"))
+	if stored == running {
+		return true
+	}
+	return stored == "plugin" && strings.HasPrefix(running, "plugin:") && running != AgonesBackend
 }
 
 func translateName(err error) error {

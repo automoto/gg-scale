@@ -100,8 +100,8 @@ type Manager struct {
 // NewManager wires a Manager around the provided allocation store, fleet
 // template store, and backend. The backend's Name() is matched against each
 // fleet's stored backend on Allocate; mismatches fail closed so an operator
-// running ggscale with FLEET_BACKEND=agones can't accidentally route
-// allocations through a plugin template.
+// running ggscale with FLEET_BACKEND=plugin:agones can't accidentally route
+// allocations through the template of another plugin.
 func NewManager(store Store, fleets FleetStore, backend Backend, opts ManagerOptions) *Manager {
 	cfg := opts
 	if cfg.Clock == nil {
@@ -141,7 +141,7 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 	if err != nil {
 		return nil, fmt.Errorf("fleet: resolve fleet %d: %w", req.FleetID, err)
 	}
-	// A fleet of another project never serves the request. The agones
+	// A fleet of another project never serves the request. The Agones plugin
 	// backend labels the allocation with req.ProjectID, so it must be the
 	// project of the fleet row.
 	if f.DeletedAt != nil || f.ProjectID != req.ProjectID {

@@ -722,11 +722,10 @@ func PlayerRole(role string) bool {
 	}
 }
 
-// BackendFeature maps fleet backend names to feature gates.
+// BackendFeature maps fleet backend names to feature gates. Each backend is a
+// plugin, also the Agones plugin (plugin:agones).
 func BackendFeature(backend string) (Feature, bool) {
 	switch {
-	case backend == "agones":
-		return FeatureFleetAgonesBackend, true
 	case backend == "plugin" || strings.HasPrefix(backend, "plugin:"):
 		return FeatureFleetPluginBackend, true
 	default:

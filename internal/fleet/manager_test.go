@@ -706,8 +706,9 @@ func TestManagerAllocate_plugin_backend_names(t *testing.T) {
 		{"should_allocate_when_stored_name_equals_running_name", "plugin:example", "plugin:example", false},
 		{"should_allocate_when_stored_bare_plugin_and_running_any_plugin", "plugin", "plugin:example", false},
 		{"should_refuse_when_stored_plugin_name_differs", "plugin:other", "plugin:example", true},
-		{"should_refuse_when_stored_bare_plugin_and_running_agones", "plugin", "agones", true},
-		{"should_refuse_when_stored_agones_and_running_plugin", "agones", "plugin:example", true},
+		{"should_refuse_when_stored_bare_plugin_and_running_agones", "plugin", fleet.AgonesBackend, true},
+		{"should_refuse_when_stored_agones_and_running_plugin", fleet.AgonesBackend, "plugin:example", true},
+		{"should_refuse_when_stored_old_agones_name_and_running_agones", "agones", fleet.AgonesBackend, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

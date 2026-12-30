@@ -42,7 +42,7 @@ func TestEncodeFleetConfig_should_keep_plugin_keys_plain(t *testing.T) {
 }
 
 func TestEncodeFleetConfig_should_keep_agones_values_plain(t *testing.T) {
-	raw, err := fleet.EncodeFleetConfigForTest(testCipher(t), "agones", map[string]string{"fleet_name": sealMarker})
+	raw, err := fleet.EncodeFleetConfigForTest(testCipher(t), fleet.AgonesBackend, map[string]string{"fleet_name": sealMarker})
 
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), sealMarker)
@@ -97,7 +97,7 @@ func TestFleetRowToModel_should_not_open_an_agones_value(t *testing.T) {
 	c := testCipher(t)
 	frame := sealedValue(t, c, sealMarker)
 
-	f, err := fleet.FleetRowToModelForTest(c, sqlcgen.Fleet{Backend: "agones", Config: configJSON(t, "fleet_name", frame)})
+	f, err := fleet.FleetRowToModelForTest(c, sqlcgen.Fleet{Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", frame)})
 
 	require.NoError(t, err)
 	assert.Equal(t, frame, f.Config["fleet_name"])
