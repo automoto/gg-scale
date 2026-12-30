@@ -1,6 +1,8 @@
 package build
 
 import (
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,4 +95,57 @@ func envNames(env []string, names ...string) []string {
 
 func TestAgonesBackend_should_match_the_config_value(t *testing.T) {
 	assert.Equal(t, config.AgonesFleetBackend, fleet.AgonesBackend)
+}
+
+// The Kubernetes client of the Agones plugin reads these host values.
+var agonesClientEnv = []string{
+	"KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "KUBECONFIG",
+	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+}
+
+func setAgonesClientEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range agonesClientEnv {
+		t.Setenv(name, "value-of-"+name)
+	}
+}
+
+func TestLaunchConfig_should_pass_the_kubernetes_client_values_to_the_agones_plugin(t *testing.T) {
+	setAgonesClientEnv(t)
+	env := launchConfig(agonesConfig(), "agones").CommandEnv()
+
+	for _, name := range agonesClientEnv {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, env, name+"=value-of-"+name)
+		})
+	}
+}
+
+func TestLaunchConfig_should_not_pass_the_kubernetes_client_values_to_another_plugin(t *testing.T) {
+	setAgonesClientEnv(t)
+
+	env := launchConfig(agonesConfig(), "example").CommandEnv()
+
+	assert.Empty(t, envNames(env, agonesClientEnv...))
+}
+
+func TestLaunchConfig_should_leave_out_the_kubernetes_client_values_that_are_not_set(t *testing.T) {
+	for _, name := range agonesClientEnv {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
+
+	env := launchConfig(agonesConfig(), "agones").CommandEnv()
+
+	assert.Empty(t, envNames(env, agonesClientEnv...))
+}
+
+func TestLaunchConfig_should_pass_the_proxy_values_as_secrets(t *testing.T) {
+	const proxy = "HTTPS_PROXY=http://alice:pw@proxy:3128"
+	t.Setenv("HTTPS_PROXY", "http://alice:pw@proxy:3128")
+
+	launch := launchConfig(agonesConfig(), "agones")
+
+	assert.Equal(t, []bool{true, false},
+		[]bool{slices.Contains(launch.SecretEnv, proxy), slices.Contains(launch.Env, proxy)})
 }

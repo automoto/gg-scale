@@ -9,6 +9,7 @@ package build
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -76,9 +77,30 @@ func launchConfig(c Config, name string) pluginbackend.LaunchConfig {
 			launch.Env = append(launch.Env, kv[0]+"="+kv[1])
 		}
 	}
+	launch.Env = append(launch.Env, hostEnv(kubernetesClientEnv)...)
 	// The scrub drops a name with TOKEN in it, so the token goes on purpose.
 	if c.K3sSAToken != "" {
 		launch.SecretEnv = []string{"K3S_SA_TOKEN=" + c.K3sSAToken}
 	}
+	// A proxy URL can hold a user and a password: it goes with the token.
+	launch.SecretEnv = append(launch.SecretEnv, hostEnv(proxyEnv)...)
 	return launch
+}
+
+// kubernetesClientEnv are the host values that the Kubernetes client reads
+// for the in-cluster config and the default kubeconfig.
+var kubernetesClientEnv = []string{"KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "KUBECONFIG"}
+
+// proxyEnv are the proxy values that the Go HTTP client reads.
+var proxyEnv = []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
+
+// hostEnv returns NAME=value for each name that the server environment sets.
+func hostEnv(names []string) []string {
+	var out []string
+	for _, name := range names {
+		if v, ok := os.LookupEnv(name); ok {
+			out = append(out, name+"="+v)
+		}
+	}
+	return out
 }

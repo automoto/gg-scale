@@ -2,6 +2,7 @@ package agones
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,6 +39,35 @@ func TestRestConfigFromEnvVars(t *testing.T) {
 			assert.Equal(t, tc.apiURL, cfg.Host)
 			assert.Equal(t, tc.saToken, cfg.BearerToken)
 			assert.Equal(t, []byte(caPEM), cfg.CAData)
+		})
+	}
+}
+
+// In a pod the service values are set: the error must say why the in-cluster
+// config failed, also when the kubeconfig fallback fails too.
+func TestLoadRESTConfig_should_name_the_in_cluster_error_when_both_ways_fail(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	t.Setenv("KUBECONFIG", "")
+	t.Setenv("HOME", t.TempDir())
+
+	_, err := loadRESTConfig("")
+
+	assert.ErrorContains(t, err, "serviceaccount")
+}
+
+func TestRestConfigFromEnvVars_should_not_show_the_user_info_of_the_url(t *testing.T) {
+	cases := []string{
+		"https://alice:s3cretpw@",
+		"https://alice:s3cretpw@%zz",
+		"alice:s3cretpw@k3s.example.com",
+	}
+	for _, apiURL := range cases {
+		t.Run(apiURL, func(t *testing.T) {
+			_, err := restConfigFromEnvVars(apiURL, "token", base64.StdEncoding.EncodeToString([]byte("ca")))
+
+			require.Error(t, err)
+			assert.Equal(t, []bool{false, false}, []bool{strings.Contains(err.Error(), "alice"), strings.Contains(err.Error(), "s3cretpw")})
 		})
 	}
 }
