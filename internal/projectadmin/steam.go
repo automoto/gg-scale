@@ -60,12 +60,9 @@ func SetSteamAuth(ctx context.Context, pool *db.Pool, cipher *secretseal.Cipher,
 		if err := validateSteamKey(rawKey); err != nil {
 			return err
 		}
-		key = []byte(rawKey)
-		if cipher != nil {
-			var err error
-			if key, err = cipher.Encrypt(key); err != nil {
-				return err
-			}
+		var err error
+		if key, err = SealSteamKey(cipher, projectID, []byte(rawKey)); err != nil {
+			return err
 		}
 	}
 	ctx = db.WithTenant(ctx, tenantID)

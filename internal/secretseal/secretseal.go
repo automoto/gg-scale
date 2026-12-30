@@ -14,15 +14,91 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 )
 
-const sealVersion byte = 1
+const (
+	// sealVersion is the frame of a legacy key (CREDENTIAL_ENC_KEY or the
+	// database key) and of the root key.
+	sealVersion byte = 1
+	// dataVersion is the frame of the data key. Each value is bound to its
+	// row by associated data.
+	dataVersion byte = 2
+)
 
 // Cipher seals credential values at rest. A nil *Cipher is valid for read
-// helpers (DecryptOrPlain) and means sealing is not configured.
+// helpers (OpenCredential) and means sealing is not configured.
 type Cipher struct {
 	aead      cipher.AEAD
 	fallbacks []cipher.AEAD
+	// version is the frame that the cipher writes and the only frame that it
+	// opens.
+	version byte
+}
+
+// NewDataCipher builds the cipher of the data key. It writes and opens only
+// frames of the data version, and SealRow and OpenRow bind the row.
+func NewDataCipher(dataKey []byte) (*Cipher, error) {
+	c, err := NewCipherKeyring(dataKey)
+	if err != nil {
+		return nil, err
+	}
+	c.version = dataVersion
+	return c, nil
+}
+
+// IsDataCipher reports whether c is the cipher of the data key.
+func (c *Cipher) IsDataCipher() bool {
+	return c != nil && c.version == dataVersion
+}
+
+// IsDataFrame reports whether data is a frame of the data key. A legacy frame
+// starts with another version byte, and a plain credential is text.
+func IsDataFrame(data []byte) bool {
+	return len(data) > 0 && data[0] == dataVersion
+}
+
+// IsLegacyFrame reports whether data has the shape of a frame of a legacy
+// key. It does not say that a key opens it.
+func IsLegacyFrame(data []byte) bool {
+	return len(data) > 0 && data[0] == sealVersion
+}
+
+// RowAD is the associated data that binds a sealed value to its column and
+// row: the purpose (table and column) and the row key. A NUL byte separates
+// the parts. No part holds a NUL byte (purposes are constants, row keys are
+// numbers, UUIDs and config key names), so two lists never give the same
+// bytes.
+func RowAD(purpose string, rowKey ...string) []byte {
+	return []byte(strings.Join(append([]string{purpose}, rowKey...), "\x00"))
+}
+
+// SealRow seals a row value. The data cipher binds ad. A legacy cipher writes
+// the legacy frame with no associated data, as before.
+func (c *Cipher) SealRow(plaintext, ad []byte) ([]byte, error) {
+	if c.IsDataCipher() {
+		return c.EncryptWithAD(plaintext, ad)
+	}
+	return c.Encrypt(plaintext)
+}
+
+// OpenRow opens a row value that SealRow sealed with the same cipher kind.
+func (c *Cipher) OpenRow(data, ad []byte) ([]byte, error) {
+	if c.IsDataCipher() {
+		return c.DecryptWithAD(data, ad)
+	}
+	return c.Decrypt(data)
+}
+
+// OpenCredential opens a stored credential. With the data cipher a value
+// that does not open is an error: no plain value is valid. With a legacy
+// cipher or none, a value that does not open is returned as plain text, as
+// before the data key.
+func (c *Cipher) OpenCredential(data, ad []byte) ([]byte, error) {
+	if !c.IsDataCipher() {
+		return c.decryptOrPlain(data), nil
+	}
+	return c.DecryptWithAD(data, ad)
 }
 
 // NewCipherKeyring builds a Cipher from raw 32-byte keys: the first is the
@@ -46,7 +122,7 @@ func NewCipherKeyring(keys ...[]byte) (*Cipher, error) {
 		}
 		aeads = append(aeads, aead)
 	}
-	return &Cipher{aead: aeads[0], fallbacks: aeads[1:]}, nil
+	return &Cipher{aead: aeads[0], fallbacks: aeads[1:], version: sealVersion}, nil
 }
 
 func decodeHexKey(hexKey string) ([]byte, error) {
@@ -74,7 +150,7 @@ func (c *Cipher) EncryptWithAD(plaintext, ad []byte) ([]byte, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	out := append([]byte{sealVersion}, nonce...)
+	out := append([]byte{c.version}, nonce...)
 	return c.aead.Seal(out, nonce, plaintext, ad), nil
 }
 
@@ -90,7 +166,7 @@ func (c *Cipher) DecryptWithAD(data, ad []byte) ([]byte, error) {
 	if len(data) < 1+c.aead.NonceSize() {
 		return nil, errors.New("secretseal: truncated")
 	}
-	if data[0] != sealVersion {
+	if data[0] != c.version {
 		return nil, fmt.Errorf("secretseal: unknown version %d", data[0])
 	}
 	nonce := data[1 : 1+c.aead.NonceSize()]
@@ -107,12 +183,13 @@ func (c *Cipher) DecryptWithAD(data, ad []byte) ([]byte, error) {
 	return nil, err
 }
 
-// DecryptOrPlain returns the decrypted value when data is a sealed frame and
-// the input unchanged otherwise. It keeps legacy plaintext rows (values set
-// before sealing existed, or seeded directly via SQL) working, and is safe on
-// a nil receiver. The GCM auth tag makes a false positive on plaintext
+// decryptOrPlain returns the decrypted value when data is a sealed frame and
+// the input unchanged otherwise. Only OpenCredential calls it, and never for
+// the data cipher, which has no plain fallback. It keeps legacy plaintext
+// rows (values set before sealing existed, or seeded directly via SQL)
+// working, and is safe on a nil receiver. The GCM auth tag makes a false positive on plaintext
 // practically impossible.
-func (c *Cipher) DecryptOrPlain(data []byte) []byte {
+func (c *Cipher) decryptOrPlain(data []byte) []byte {
 	if c == nil {
 		return data
 	}

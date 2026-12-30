@@ -30,7 +30,11 @@ const (
 // agnostic so one flow serves both the int64 control panel users and the UUID
 // player accounts.
 type Credential struct {
-	SecretEnc   []byte
+	SecretEnc []byte
+	// SecretAD names the row of the secret (ControlPanelSecretAD or
+	// PlayerAccountSecretAD). The cipher of the data key opens the secret
+	// only with it.
+	SecretAD    []byte
 	Confirmed   bool
 	Locked      bool
 	LockedUntil time.Time
@@ -106,7 +110,7 @@ func Verify(ctx context.Context, cipher *Cipher, s Store, code string, now time.
 }
 
 func verifyTOTP(ctx context.Context, cipher *Cipher, s Store, cred Credential, code string, now time.Time) (string, error) {
-	secret, err := cipher.Decrypt(cred.SecretEnc)
+	secret, err := cipher.DecryptFor(cred.SecretEnc, cred.SecretAD)
 	if err != nil {
 		slog.ErrorContext(ctx, "two-factor secret decrypt failed; key material changed?", "err", err)
 		return "", ErrUnavailable

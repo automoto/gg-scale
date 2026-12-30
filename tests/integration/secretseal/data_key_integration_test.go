@@ -1,0 +1,95 @@
+//go:build integration
+
+package secretseal_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automoto/gg-scale/internal/secretseal"
+)
+
+func TestLoadDataKey_should_generate_a_32_byte_key_when_the_row_is_missing(t *testing.T) {
+	// Arrange
+	pool, _ := storeDB(t)
+	s := openStore(t, pool, keyring(t, rootKeyA))
+
+	// Act
+	key, err := secretseal.LoadDataKey(context.Background(), s)
+
+	// Assert
+	require.NoError(t, err)
+	assert.Len(t, key, 32)
+}
+
+func TestLoadDataKey_should_seal_the_key_under_the_root_key(t *testing.T) {
+	// Arrange
+	pool, owner := storeDB(t)
+	s := openStore(t, pool, keyring(t, rootKeyA))
+
+	// Act
+	key, err := secretseal.LoadDataKey(context.Background(), s)
+	require.NoError(t, err)
+
+	// Assert
+	row, ok := readRow(t, owner, secretseal.DataKeySecretName)
+	require.True(t, ok)
+	assert.Equal(t, []any{[]byte(nil), key}, []any{row.Value, openRow(t, rootKeyA, row)})
+}
+
+func TestLoadDataKey_should_return_the_same_key_at_the_next_start(t *testing.T) {
+	// Arrange
+	pool, _ := storeDB(t)
+	first, err := secretseal.LoadDataKey(context.Background(), openStore(t, pool, keyring(t, rootKeyA)))
+	require.NoError(t, err)
+
+	// Act
+	second, err := secretseal.LoadDataKey(context.Background(), openStore(t, pool, keyring(t, rootKeyA)))
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+}
+
+func TestLoadDataKey_should_refuse_a_store_with_no_root_key(t *testing.T) {
+	// Arrange
+	pool, _ := storeDB(t)
+
+	// Act
+	_, err := secretseal.LoadDataKey(context.Background(), plainStore(t, pool))
+
+	// Assert
+	assert.Error(t, err)
+}
+
+func TestLoadDataKey_should_refuse_a_stored_key_that_is_not_32_bytes(t *testing.T) {
+	// Arrange
+	pool, owner := storeDB(t)
+	s := openStore(t, pool, keyring(t, rootKeyA))
+	seedRow(t, owner, secretseal.DataKeySecretName, nil, seal(t, rootKeyA, secretseal.DataKeySecretName, []byte("short")))
+
+	// Act
+	_, err := secretseal.LoadDataKey(context.Background(), s)
+
+	// Assert
+	assert.ErrorContains(t, err, "stored data key has 5 bytes, want 32")
+}
+
+func TestLoadDataKey_should_not_replace_a_key_that_does_not_open(t *testing.T) {
+	// Arrange
+	pool, owner := storeDB(t)
+	s := openStore(t, pool, keyring(t, rootKeyA))
+	sealed := seal(t, rootKeyB, secretseal.DataKeySecretName, rootKeyB)
+	seedRow(t, owner, secretseal.DataKeySecretName, nil, sealed)
+
+	// Act
+	_, err := secretseal.LoadDataKey(context.Background(), s)
+
+	// Assert
+	require.ErrorIs(t, err, secretseal.ErrCannotOpen)
+	row, _ := readRow(t, owner, secretseal.DataKeySecretName)
+	assert.Equal(t, sealed, row.ValueEnc)
+}

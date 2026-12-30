@@ -20,6 +20,27 @@ const keySecretName = "two_factor_enc_key" //nolint:gosec // row name in server_
 // so 2FA works with zero configuration. Generation is race-safe across
 // instances (INSERT ... ON CONFLICT DO NOTHING, then read back the winner).
 func Load(ctx context.Context, secrets *secretseal.Store, envHexKey string) (*Cipher, error) {
+	legacy, err := LoadLegacy(ctx, secrets, envHexKey)
+	if err != nil || legacy != nil {
+		return legacy, err
+	}
+	fresh := make([]byte, 32)
+	if _, err := rand.Read(fresh); err != nil {
+		return nil, fmt.Errorf("two-factor key: %w", err)
+	}
+	dbKey, err := secrets.Ensure(ctx, keySecretName, fresh)
+	if err != nil {
+		return nil, fmt.Errorf("two-factor key: %w", err)
+	}
+	slog.Info("two-factor: generated a key into the database", "storage", secrets.StorageNote())
+	return NewCipherKeyring(dbKey)
+}
+
+// LoadLegacy returns the keyring of the keys that Load uses, in the same
+// order (TWO_FACTOR_ENC_KEY first, then the database key), or nil when there
+// is neither. It never generates a key. With a root key the keyring only
+// opens secrets for the conversion to the data key.
+func LoadLegacy(ctx context.Context, secrets *secretseal.Store, envHexKey string) (*Cipher, error) {
 	var envKey []byte
 	if envHexKey != "" {
 		k, err := decodeHexKey(envHexKey)
@@ -44,15 +65,5 @@ func Load(ctx context.Context, secrets *secretseal.Store, envHexKey string) (*Ci
 		slog.Info("two-factor: using the database-stored key", "storage", secrets.StorageNote())
 		return NewCipherKeyring(dbKey)
 	}
-
-	fresh := make([]byte, 32)
-	if _, err := rand.Read(fresh); err != nil {
-		return nil, fmt.Errorf("two-factor key: %w", err)
-	}
-	dbKey, err = secrets.Ensure(ctx, keySecretName, fresh)
-	if err != nil {
-		return nil, fmt.Errorf("two-factor key: %w", err)
-	}
-	slog.Info("two-factor: generated a key into the database", "storage", secrets.StorageNote())
-	return NewCipherKeyring(dbKey)
+	return nil, nil
 }

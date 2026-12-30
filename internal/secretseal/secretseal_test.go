@@ -81,7 +81,7 @@ func TestDecryptOrPlain(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.cipher.DecryptOrPlain(tt.in))
+			assert.Equal(t, tt.want, tt.cipher.decryptOrPlain(tt.in))
 		})
 	}
 }
