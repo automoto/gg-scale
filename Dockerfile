@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
 # The Agones fleet backend is a plugin (FLEET_BACKEND=plugin:agones). The
 # server checks the sha256 in the manifest before it starts the plugin.
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
-    -ldflags="-s -w -X main.commit=${GIT_COMMIT:-${GIT_REV:-unknown}} -X main.release=${RELEASE}" \
+    -ldflags="-s -w" \
     -o /out/plugins/ggscale-fleet-agones \
     ./cmd/ggscale-fleet-agones
 RUN printf 'name = "agones"\nversion = "%s"\nprotocol_version = 1\nsha256 = "%s"\n' \

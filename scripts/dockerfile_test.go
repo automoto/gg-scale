@@ -68,3 +68,10 @@ func TestDockerfile_should_not_let_the_group_or_others_write_the_plugins(t *test
 		!strings.Contains(run, "777"),
 	})
 }
+
+// The plugin has no commit or release variable, so -X flags would do nothing.
+func TestDockerfile_should_not_set_variables_that_the_plugin_does_not_have(t *testing.T) {
+	run := dockerfileRun(t, "./cmd/ggscale-fleet-agones")
+
+	assert.NotContains(t, run, "-X main.")
+}
