@@ -183,6 +183,11 @@ func (s *Supervisor) pingLoop() {
 // handleExit restarts the plugin after dead stopped. It logs the last
 // stderr lines of dead, so the operator can see why it stopped.
 func (s *Supervisor) handleExit(dead *Plugin) {
+	// During a shutdown the plugin can stop first (a signal to the whole
+	// process group): that is no failure, and no new plugin must start.
+	if s.stopping() {
+		return
+	}
 	name := s.cfg.Launch.Name
 	// swap closes dead; Kill waits for its stderr reader, so the tail is
 	// complete after it.
@@ -217,6 +222,22 @@ func (s *Supervisor) handleExit(dead *Plugin) {
 		}
 		s.swap(p)
 		return
+	}
+}
+
+// stopping reports whether Close or a give-up has begun.
+func (s *Supervisor) stopping() bool {
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
+		return true
+	}
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
 	}
 }
 
