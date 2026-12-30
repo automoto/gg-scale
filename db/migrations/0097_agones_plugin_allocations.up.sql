@@ -1,3 +1,5 @@
+-- This migration must apply after every migration with a lower number.
+--
 -- Rename the allocations of the Agones backend to plugin:agones (see 0096).
 --
 -- game_server_allocations can be large (ended rows stay for
@@ -11,6 +13,10 @@
 -- The block is safe to run again after a stop in the middle, and does nothing
 -- when no row matches. The last UPDATE takes the rows that were written after
 -- the walk started.
+--
+-- After a failure in the middle, the version stays dirty at 97 and the
+-- batches that committed stay renamed. Run `ggscale-server migrate force 96`,
+-- then start the server again: the block runs again and finishes the work.
 --
 -- row_security = off in each batch: the rename must see the rows of every
 -- tenant. The migration role either may bypass RLS, or the migration fails

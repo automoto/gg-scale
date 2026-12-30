@@ -1,3 +1,5 @@
+-- This migration must apply after every migration with a lower number.
+--
 -- The Agones backend runs as the plugin ggscale-fleet-agones now, under the
 -- backend name plugin:agones and the fleet_plugin_backend grant.
 --
@@ -6,9 +8,10 @@
 -- 2. Give fleet_plugin_backend, at the same scope, to each tenant and project
 --    with an enabled fleet_agones_backend grant. The old rows stay, and the
 --    old name stays valid in the CHECK constraints, so the previous release
---    can still read them. A plugin grant that is off is turned on: on an
---    Agones server it gated nothing before. The reason marks the rows that
---    this migration wrote, so the down migration can remove them.
+--    can still read them. An existing plugin grant row is not changed: no
+--    code writes one that is off, so an off row is a deny by an operator.
+--    The reason marks the rows that this migration wrote, so the down
+--    migration removes only them.
 -- 3. Point pending requests for fleet_agones_backend at fleet_plugin_backend,
 --    so an approval gives the new grant. If the tenant already has a pending
 --    request for fleet_plugin_backend, the old one is denied instead (one
@@ -28,9 +31,7 @@ SELECT tenant_id, project_id, 'fleet_plugin_backend', true, approved_by_control_
        'copied from fleet_agones_backend'
 FROM feature_grants
 WHERE feature = 'fleet_agones_backend' AND enabled
-ON CONFLICT (tenant_id, COALESCE(project_id, 0), feature)
-DO UPDATE SET enabled = true, reason = EXCLUDED.reason, updated_at = now()
-WHERE NOT feature_grants.enabled;
+ON CONFLICT (tenant_id, COALESCE(project_id, 0), feature) DO NOTHING;
 
 UPDATE tenant_change_requests old
 SET status = 'denied', reviewed_at = now(),

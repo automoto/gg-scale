@@ -120,6 +120,25 @@ func grantState(t *testing.T, conn *sql.DB, tenantID int64, projectID *int64, fe
 	return out
 }
 
+func insertAdmin(t *testing.T, conn *sql.DB) int64 {
+	t.Helper()
+	var id int64
+	require.NoError(t, conn.QueryRow(
+		`INSERT INTO control_panel_users (email, email_verified_at) VALUES ('operator@example.com', now()) RETURNING id`).Scan(&id))
+	return id
+}
+
+// grantRow returns enabled, reason and approver of the tenant grant.
+func grantRow(t *testing.T, conn *sql.DB, tenantID int64, feature string) []any {
+	t.Helper()
+	var enabled bool
+	var reason string
+	var approver int64
+	require.NoError(t, conn.QueryRow(`SELECT enabled, reason, approved_by_control_panel_user_id FROM feature_grants
+		WHERE tenant_id = $1 AND project_id IS NULL AND feature = $2`, tenantID, feature).Scan(&enabled, &reason, &approver))
+	return []any{enabled, reason, approver}
+}
+
 func requestFeature(t *testing.T, conn *sql.DB, id int64) []string {
 	t.Helper()
 	var feature, status string
@@ -138,14 +157,17 @@ func TestAgonesPluginMigration_should_move_the_rows_to_the_plugin(t *testing.T) 
 	insertGrant(t, conn, bothID, nil, "fleet_plugin_backend", true)
 	pluginOffID, _ := insertTenant(t, conn, "plugin-off")
 	insertGrant(t, conn, pluginOffID, nil, "fleet_agones_backend", true)
-	insertGrant(t, conn, pluginOffID, nil, "fleet_plugin_backend", false)
+	adminID := insertAdmin(t, conn)
+	_, err := conn.Exec(`INSERT INTO feature_grants (tenant_id, feature, enabled, approved_by_control_panel_user_id, reason)
+		VALUES ($1, 'fleet_plugin_backend', false, $2, 'denied by the operator')`, pluginOffID, adminID)
+	require.NoError(t, err)
 	agonesOffID, _ := insertTenant(t, conn, "agones-off")
 	insertGrant(t, conn, agonesOffID, nil, "fleet_agones_backend", false)
 	pendingID := insertFeatureRequest(t, conn, r.tenantID, "fleet_agones_backend", "pending")
 	approvedID := insertFeatureRequest(t, conn, bothID, "fleet_agones_backend", "approved")
 	duplicateID := insertFeatureRequest(t, conn, pluginOffID, "fleet_agones_backend", "pending")
 	keptID := insertFeatureRequest(t, conn, pluginOffID, "fleet_plugin_backend", "pending")
-	_, err := conn.Exec(`SELECT setval('game_server_allocations_id_seq', 54321)`)
+	_, err = conn.Exec(`SELECT setval('game_server_allocations_id_seq', 54321)`)
 	require.NoError(t, err)
 	farAllocID := insertAllocation(t, conn, r, r.fleetID, "agones", "allocated", false)
 
@@ -183,8 +205,8 @@ func TestAgonesPluginMigration_should_move_the_rows_to_the_plugin(t *testing.T) 
 	t.Run("should_add_no_second_plugin_grant", func(t *testing.T) {
 		assert.Equal(t, []string{"enabled"}, grantState(t, conn, bothID, nil, "fleet_plugin_backend"))
 	})
-	t.Run("should_turn_on_a_plugin_grant_that_is_off", func(t *testing.T) {
-		assert.Equal(t, []string{"enabled"}, grantState(t, conn, pluginOffID, nil, "fleet_plugin_backend"))
+	t.Run("should_keep_a_plugin_grant_that_is_off_as_the_operator_set_it", func(t *testing.T) {
+		assert.Equal(t, []any{false, "denied by the operator", adminID}, grantRow(t, conn, pluginOffID, "fleet_plugin_backend"))
 	})
 	t.Run("should_give_no_plugin_grant_for_an_agones_grant_that_is_off", func(t *testing.T) {
 		assert.Equal(t, []string{"none"}, grantState(t, conn, agonesOffID, nil, "fleet_plugin_backend"))
@@ -260,6 +282,9 @@ func TestAgonesPluginMigration_down_should_restore_the_previous_rows(t *testing.
 	bothID, _ := insertTenant(t, conn, "both")
 	insertGrant(t, conn, bothID, nil, "fleet_agones_backend", true)
 	insertGrant(t, conn, bothID, nil, "fleet_plugin_backend", true)
+	offID, _ := insertTenant(t, conn, "plugin-off")
+	insertGrant(t, conn, offID, nil, "fleet_agones_backend", true)
+	insertGrant(t, conn, offID, nil, "fleet_plugin_backend", false)
 	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
 
 	// Act
@@ -284,6 +309,9 @@ func TestAgonesPluginMigration_down_should_restore_the_previous_rows(t *testing.
 	})
 	t.Run("should_keep_a_plugin_grant_that_the_migration_did_not_add", func(t *testing.T) {
 		assert.Equal(t, []string{"enabled"}, grantState(t, conn, bothID, nil, "fleet_plugin_backend"))
+	})
+	t.Run("should_keep_a_plugin_grant_that_is_off_and_existed_before", func(t *testing.T) {
+		assert.Equal(t, []string{"disabled"}, grantState(t, conn, offID, nil, "fleet_plugin_backend"))
 	})
 }
 
