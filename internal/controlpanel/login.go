@@ -226,8 +226,14 @@ func (h *Handler) createFirstAdmin(r *http.Request, in setupInput) (controlPanel
 
 	var created sqlcgen.CreateFirstControlPanelAdminRow
 	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		// Two setups at the same time (two hosts, or one token used two
+		// times) both see an empty table without this lock.
+		if lerr := q.LockFirstControlPanelAdmin(r.Context()); lerr != nil {
+			return fmt.Errorf("setup lock: %w", lerr)
+		}
 		var qerr error
-		created, qerr = sqlcgen.New(tx).CreateFirstControlPanelAdmin(r.Context(), sqlcgen.CreateFirstControlPanelAdminParams{
+		created, qerr = q.CreateFirstControlPanelAdmin(r.Context(), sqlcgen.CreateFirstControlPanelAdminParams{
 			Email:        in.Email,
 			PasswordHash: hash,
 		})
