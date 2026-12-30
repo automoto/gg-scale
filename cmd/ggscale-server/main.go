@@ -407,7 +407,11 @@ func run() error {
 
 	var controlPanelBootstrap *controlpanel.Bootstrap
 	if cfg.ControlPanelEnabled {
-		controlPanelBootstrap, err = controlpanel.LoadBootstrap(ctx, appPool, cfg.ControlPanelBootstrapTokenFile, logger)
+		tokenOutput, err := cfg.BootstrapTokenOutput()
+		if err != nil {
+			return err
+		}
+		controlPanelBootstrap, err = controlpanel.LoadBootstrap(ctx, appPool, tokenOutput, cfg.ControlPanelBootstrapTokenFile, logger, os.Stderr)
 		if err != nil {
 			return err
 		}

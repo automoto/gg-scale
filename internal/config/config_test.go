@@ -83,6 +83,9 @@ func TestLoad_overrides_defaults_when_vars_set(t *testing.T) {
 		{"CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE", "/tmp/ggscale-bootstrap-token", func(c *config.Config) string {
 			return c.ControlPanelBootstrapTokenFile
 		}},
+		{"CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT", "log", func(c *config.Config) string {
+			return c.ControlPanelBootstrapTokenOutput
+		}},
 		{"CONTROL_PANEL_COOKIE_SECURE", "true", func(c *config.Config) string {
 			return strconv.FormatBool(c.ControlPanelCookieSecure)
 		}},
@@ -755,7 +758,7 @@ func clearEnv(t *testing.T) {
 		"JWT_SIGNING_KEY", "JWT_SIGNING_KEY_FILE",
 		"EMAIL_VERIFY_SIGNING_KEY", "EMAIL_VERIFY_SIGNING_KEY_FILE",
 		"TWO_FACTOR_ENC_KEY", "TWO_FACTOR_ENC_KEY_FILE",
-		"CONTROL_PANEL_DISABLED", "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE", "CONTROL_PANEL_COOKIE_SECURE",
+		"CONTROL_PANEL_DISABLED", "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT", "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE", "CONTROL_PANEL_COOKIE_SECURE",
 		"RELAY_URLS", "RELAY_PROBE_TOKEN", "RELAY_PROBE_TOKEN_FILE", "PLATFORM_ADMIN_TOKEN", "PLATFORM_ADMIN_TOKEN_FILE",
 		"FEATURE_MANAGEMENT_API_ENABLED", "MANAGEMENT_TOKEN_MAX_EXPIRY_DAYS", "MANAGEMENT_MAX_PROJECT_TOKENS",
 		"ALLOW_INSECURE_DEV_BIND", "AGONES_PROJECT_ISOLATION",
