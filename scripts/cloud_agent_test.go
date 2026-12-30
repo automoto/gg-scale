@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -246,7 +247,12 @@ func runBootstrapTokenScriptResult(t *testing.T, repoDir string, extraEnv map[st
 	cmdArgs := append([]string{filepath.Join(repoDir, "scripts", "bootstrap-token.sh")}, args...)
 	cmd := exec.Command("/bin/bash", cmdArgs...)
 	cmd.Dir = repoDir
-	env := append(os.Environ(),
+	// The output of the caller's shell must not change the result: only
+	// extraEnv may set it.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=")
+	})
+	env = append(env,
 		"PATH="+repoDir+":"+os.Getenv("PATH"),
 		"SUDO_LOG="+filepath.Join(repoDir, "sudo.log"),
 	)
