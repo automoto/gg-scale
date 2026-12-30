@@ -13,7 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/automoto/gg-scale/internal/fleet"
@@ -87,7 +89,7 @@ func TestAllocRoundTripPreservesFields(t *testing.T) {
 	in := &fleet.Allocation{
 		ID: 42, TenantID: 1, ProjectID: 2,
 		Backend: "ovh", BackendRef: "instance-xyz",
-		Region: "eu-1", Address: "10.0.0.5:7777",
+		Region: "eu-1", Address: "10.0.0.5:7777", Protocol: "udp",
 		Status:   fleet.StatusReady,
 		Metadata: map[string]string{"flavor": "eco"},
 	}
@@ -114,6 +116,45 @@ func TestErrToStatusMapsSentinels(t *testing.T) {
 			assert.True(t, errors.Is(got, tc.want), "expected %v, got %v", tc.want, got)
 		})
 	}
+}
+
+func TestErrFromStatus_should_keep_the_context_errors(t *testing.T) {
+	tests := []struct {
+		name string
+		code codes.Code
+		want error
+	}{
+		{"should_map_canceled", codes.Canceled, context.Canceled},
+		{"should_map_deadline_exceeded", codes.DeadlineExceeded, context.DeadlineExceeded},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := errFromStatus(status.Error(tc.code, "call ended"))
+
+			assert.ErrorIs(t, got, tc.want)
+		})
+	}
+}
+
+func TestErrFromStatus_should_keep_the_message_of_a_context_error(t *testing.T) {
+	got := errFromStatus(status.Error(codes.DeadlineExceeded, "plugin took too long"))
+
+	assert.ErrorContains(t, got, "plugin took too long")
+}
+
+func TestClient_should_return_a_deadline_error_when_the_call_times_out(t *testing.T) {
+	impl := &fakeBackend{allocate: func(fleet.AllocationRequest) (*fleet.Allocation, error) {
+		time.Sleep(200 * time.Millisecond)
+		return &fleet.Allocation{}, nil
+	}}
+	c, cleanup := dialBufconn(t, impl)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err := c.Allocate(ctx, fleet.AllocationRequest{TenantID: 1})
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestErrToStatusNilStaysNil(t *testing.T) {

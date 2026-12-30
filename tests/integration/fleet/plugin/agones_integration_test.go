@@ -4,6 +4,7 @@ package plugin_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -190,6 +191,9 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 	t.Run("should_return_the_address_of_the_allocated_server", func(t *testing.T) {
 		assert.Equal(t, "10.0.0.1:7777", alloc.Address)
 	})
+	t.Run("should_return_the_protocol_of_the_allocated_server", func(t *testing.T) {
+		assert.Equal(t, "udp", alloc.Protocol)
+	})
 	t.Run("should_name_the_server_namespace_in_the_reference", func(t *testing.T) {
 		assert.Equal(t, "games/gs-1", alloc.BackendRef)
 	})
@@ -213,7 +217,9 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 		assert.Equal(t, fleet.StatusAllocated, status)
 	})
 	t.Run("should_stream_the_states_of_the_server", func(t *testing.T) {
-		ch, err := backend.Watch(ctx, alloc.ID, alloc.BackendRef)
+		watchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		ch, err := backend.Watch(watchCtx, alloc.ID, alloc.BackendRef)
 		require.NoError(t, err)
 
 		var got []fleet.Status

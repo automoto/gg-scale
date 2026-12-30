@@ -168,3 +168,21 @@ func TestSupervisor_CloseDuringRestartIsNoOrphan(t *testing.T) {
 		assert.Zero(t, sup.Pid())
 	}
 }
+
+// The example plugin sets no protocol: its allocation still works, with an
+// empty protocol, as with a plugin built before the protocol field.
+func TestExamplePlugin_should_allocate_with_an_empty_protocol(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+	sup, err := fleetplugin.NewSupervisor(fleetplugin.SupervisorConfig{
+		Launch: fleetplugin.LaunchConfig{Dir: buildExamplePlugin(t), Name: "example"},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sup.Close() })
+
+	a, err := sup.Allocate(t.Context(), fleet.AllocationRequest{TenantID: 1, Region: "eu"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"127.0.0.1:7777", ""}, []string{a.Address, a.Protocol})
+}

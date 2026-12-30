@@ -108,6 +108,7 @@ func allocToProto(a *fleet.Allocation) *fleetpb.Allocation {
 		BackendRef: a.BackendRef,
 		Region:     a.Region,
 		Address:    a.Address,
+		Protocol:   a.Protocol,
 		Status:     statusToProto(a.Status),
 		Metadata:   a.Metadata,
 	}
@@ -126,6 +127,7 @@ func allocFromProto(p *fleetpb.Allocation) *fleet.Allocation {
 		BackendRef: p.GetBackendRef(),
 		Region:     p.GetRegion(),
 		Address:    p.GetAddress(),
+		Protocol:   p.GetProtocol(),
 		Status:     statusFromProto(p.GetStatus()),
 		Metadata:   p.GetMetadata(),
 	}
@@ -168,6 +170,10 @@ func errFromStatus(err error) error {
 		return fleet.ErrUnsupported
 	case codes.ResourceExhausted:
 		return fmt.Errorf("%w: %s", fleet.ErrCapacity, s.Message())
+	case codes.Canceled:
+		return fmt.Errorf("%w: %s", context.Canceled, s.Message())
+	case codes.DeadlineExceeded:
+		return fmt.Errorf("%w: %s", context.DeadlineExceeded, s.Message())
 	default:
 		return errors.New(s.Message())
 	}
