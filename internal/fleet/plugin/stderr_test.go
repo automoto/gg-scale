@@ -34,3 +34,20 @@ func TestStderrTail_should_be_empty_on_a_nil_tail(t *testing.T) {
 
 	assert.Equal(t, []string{"", ""}, []string{tail.LastLine(), tail.Lines()})
 }
+
+func TestStderrTail_should_keep_the_last_bytes_of_one_long_write(t *testing.T) {
+	var tail stderrTail
+	long := strings.Repeat("a", 3*stderrTailSize) + strings.Repeat("z", stderrTailSize)
+
+	_, _ = tail.Write([]byte(long))
+
+	assert.Equal(t, strings.Repeat("z", stderrTailSize), string(tail.bytes()))
+}
+
+func TestStderrTail_should_not_keep_a_large_buffer_after_one_long_write(t *testing.T) {
+	var tail stderrTail
+
+	_, _ = tail.Write(make([]byte, 64*stderrTailSize))
+
+	assert.LessOrEqual(t, cap(tail.buf), 2*stderrTailSize)
+}

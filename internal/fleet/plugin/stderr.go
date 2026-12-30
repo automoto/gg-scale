@@ -11,7 +11,8 @@ import (
 const stderrTailSize = 4096
 
 // stderrTail keeps the last stderrTailSize bytes that a plugin wrote to its
-// stderr. go-plugin writes each stderr line to it.
+// stderr. go-plugin writes to it each line of the process stderr, and the
+// chunks of the gRPC stdio stream after Serve.
 type stderrTail struct {
 	mu  sync.Mutex
 	buf []byte
@@ -19,14 +20,21 @@ type stderrTail struct {
 }
 
 func (t *stderrTail) Write(p []byte) (int, error) {
+	n := len(p)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// Keep only the last bytes of a long write, so it is not copied whole.
+	if over := len(p) - stderrTailSize; over > 0 {
+		p = p[over:]
+		t.buf = t.buf[:0]
+		t.cut = true
+	}
 	t.buf = append(t.buf, p...)
 	if over := len(t.buf) - stderrTailSize; over > 0 {
 		t.buf = append(t.buf[:0], t.buf[over:]...)
 		t.cut = true
 	}
-	return len(p), nil
+	return n, nil
 }
 
 func (t *stderrTail) bytes() []byte {

@@ -189,8 +189,9 @@ func (s *Supervisor) handleExit(dead *Plugin) {
 		return
 	}
 	name := s.cfg.Launch.Name
-	// swap closes dead; Kill waits for its stderr reader, so the tail is
-	// complete after it.
+	// swap closes dead. Kill waits for the reader of the process stderr
+	// (start errors, panics); what went through the gRPC stdio stream after
+	// Serve can still miss its last bytes.
 	s.swap(nil)
 	stderr := dead.stderr.Lines()
 	s.cfg.Logger.Error("fleet plugin: plugin stopped", "plugin", name, "stderr", stderr)
