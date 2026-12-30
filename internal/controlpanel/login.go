@@ -250,6 +250,10 @@ func (h *Handler) createFirstAdmin(r *http.Request, in setupInput) (controlPanel
 		}
 		return nil
 	})
+	if errors.Is(err, errBootstrapUnavailable) {
+		// Another host or request made the first admin: stop the offer here too.
+		h.bootstrap.complete()
+	}
 	if err != nil {
 		return controlPanelUser{}, err
 	}

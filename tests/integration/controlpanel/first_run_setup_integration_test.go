@@ -140,6 +140,24 @@ func TestFirstRunSetup_should_make_one_platform_admin_when_two_hosts_set_up_at_o
 	assert.Equal(t, 1, countPlatformAdmins(t, raw))
 }
 
+func TestFirstRunSetup_should_stop_offering_setup_on_a_host_that_finds_an_admin(t *testing.T) {
+	pool, _ := startTwoFactorDB(t)
+	hostA := newSetupHost(t, pool, "token-of-host-a")
+	hostB := newSetupHost(t, pool, "token-of-host-b")
+	status, err := postSetup(hostA.URL, "token-of-host-a", "first-admin@example.com")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSeeOther, status)
+	status, err = postSetup(hostB.URL, "token-of-host-b", "second-admin@example.com")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusGone, status)
+
+	resp, err := http.Get(hostB.URL + pathControlPanel + "/setup")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	assert.Equal(t, http.StatusGone, resp.StatusCode)
+}
+
 func TestLoadBootstrap_should_print_the_token_when_no_user_exists(t *testing.T) {
 	pool, _ := startTwoFactorDB(t)
 	var stderr bytes.Buffer
