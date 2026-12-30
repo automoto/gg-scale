@@ -545,6 +545,9 @@ func cacheTimeError(envName string) error {
 // Validate: Validate is exercised by tests with sparse configs whose
 // zero-valued durations and counts would trip the positivity checks below.
 func (c *Config) checkFields() error {
+	if err := c.checkSecretConversionBatchSize(); err != nil {
+		return err
+	}
 	for _, d := range []struct {
 		name string
 		val  time.Duration
@@ -617,6 +620,7 @@ func (c *Config) checkFields() error {
 		{"SERVER_LIST_MAX_PER_TENANT", int64(c.ServerListMaxPerTenant)},
 		{"FLEET_ALLOCATION_MAX_CAPACITY", int64(c.FleetAllocationMaxCapacity)},
 		{"FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT", int64(c.FleetMaxLiveAllocationsPerProject)},
+		{"SECRET_CONVERSION_BATCH_SIZE", int64(c.SecretConversionBatchSize)},
 	} {
 		// The message has no value: the name tells the operator what to fix,
 		// and a value read from a field such as ...APIKeys is reported by
@@ -679,6 +683,18 @@ func checkTwoFactorKey(key string) error {
 
 func checkEmailVerifySigningKey(key string) error {
 	return checkExactHexKey("EMAIL_VERIFY_SIGNING_KEY", key, 32)
+}
+
+// maxSecretConversionBatchSize keeps each conversion transaction short.
+const maxSecretConversionBatchSize = 10000
+
+// checkSecretConversionBatchSize refuses a batch so large that one
+// transaction of the startup conversion holds many row locks.
+func (c *Config) checkSecretConversionBatchSize() error {
+	if c.SecretConversionBatchSize > maxSecretConversionBatchSize {
+		return fmt.Errorf("SECRET_CONVERSION_BATCH_SIZE: must be %d or less", maxSecretConversionBatchSize)
+	}
+	return nil
 }
 
 // checkServerEncKeys accepts no root key, or a 32-byte hex root key with an

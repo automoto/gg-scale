@@ -207,3 +207,53 @@ func TestValidate_should_accept_different_server_enc_and_legacy_keys(t *testing.
 	// Assert
 	assert.NoError(t, err)
 }
+
+func TestLoad_should_default_the_secret_conversion_batch_size(t *testing.T) {
+	// Arrange
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+
+	// Act
+	cfg, err := config.Load()
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, 500, cfg.SecretConversionBatchSize)
+}
+
+func TestLoad_should_read_the_secret_conversion_batch_size(t *testing.T) {
+	// Arrange
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("SECRET_CONVERSION_BATCH_SIZE", "7")
+
+	// Act
+	cfg, err := config.Load()
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, 7, cfg.SecretConversionBatchSize)
+}
+
+func TestLoad_should_refuse_a_secret_conversion_batch_size(t *testing.T) {
+	cases := []struct {
+		name, value, want string
+	}{
+		{"zero", "0", "SECRET_CONVERSION_BATCH_SIZE: must be a positive integer"},
+		{"above_the_limit", "10001", "SECRET_CONVERSION_BATCH_SIZE: must be 10000 or less"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// Arrange
+			devEnv(t)
+			t.Setenv("DATABASE_URL", "postgres://localhost/test")
+			t.Setenv("SECRET_CONVERSION_BATCH_SIZE", c.value)
+
+			// Act
+			_, err := config.Load()
+
+			// Assert
+			assert.ErrorContains(t, err, c.want)
+		})
+	}
+}

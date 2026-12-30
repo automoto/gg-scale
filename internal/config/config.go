@@ -371,6 +371,9 @@ type Config struct {
 	// ServerEncKeyPrevious is the root key before a rotation. It only opens
 	// sealed rows and never seals.
 	ServerEncKeyPrevious string `env:"SERVER_ENC_KEY_PREVIOUS" envFile:"true"`
+	// SecretConversionBatchSize is the number of rows that the startup
+	// conversion to the data key reads and writes in one transaction.
+	SecretConversionBatchSize int `env:"SECRET_CONVERSION_BATCH_SIZE" envDefault:"500"`
 	// MigrationsDir is the directory ggscale-server reads SQL migrations
 	// from on startup. Default `/migrations` matches the Dockerfile COPY.
 	// In local dev (compose, go run) override with the repo-relative path.
