@@ -86,10 +86,48 @@ func TestOpenStore_should_seal_a_plain_row_and_clear_its_value_to_null(t *testin
 	openStore(t, pool, keyring(t, rootKeyA))
 
 	// Assert
-	row, found := readRow(t, owner, testSecretName)
-	require.True(t, found)
-	assert.Nil(t, row.Value)
-	assert.Equal(t, plainSecret, open(t, rootKeyA, row.ValueEnc))
+	var valueIsNull bool
+	require.NoError(t, owner.QueryRow(context.Background(),
+		`SELECT value IS NULL FROM server_secrets WHERE name = $1`, testSecretName).Scan(&valueIsNull))
+	row, _ := readRow(t, owner, testSecretName)
+	assert.Equal(t, []any{true, plainSecret}, []any{valueIsNull, open(t, rootKeyA, row.ValueEnc)})
+}
+
+func TestOpenStore_should_seal_a_plain_row_once_when_starts_run_at_the_same_time(t *testing.T) {
+	// Arrange: the starts race on the same plain row. A start whose write
+	// changes no row reads the row again.
+	pool, owner := storeDB(t)
+	seedRow(t, owner, testSecretName, plainSecret, nil)
+	const starts = 8
+	got := make([][]byte, starts)
+	errs := make([]error, starts)
+	var start, done sync.WaitGroup
+	start.Add(1)
+
+	// Act
+	for i := range starts {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			s, err := secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			got[i], errs[i] = s.Get(context.Background(), testSecretName)
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	// Assert
+	for i := range starts {
+		require.NoError(t, errs[i])
+		assert.Equal(t, plainSecret, got[i])
+	}
+	row, _ := readRow(t, owner, testSecretName)
+	assert.Equal(t, []any{[]byte(nil), plainSecret}, []any{row.Value, open(t, rootKeyA, row.ValueEnc)})
 }
 
 func TestOpenStore_should_clear_a_plain_value_that_has_a_sealed_copy(t *testing.T) {
