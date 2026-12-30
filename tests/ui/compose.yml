@@ -11,6 +11,8 @@ services:
       FEATURE_MANAGEMENT_API_ENABLED: "true"
       RBAC_POLICY_RELOAD_INTERVAL: 1s
       # The distroless server user cannot write a host-owned bind mount.
+      # The output is set too, so a log output in .env does not stop the server.
+      CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT: file
       CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE: /tmp/ggscale-bootstrap.token
     volumes: !override []
     ports: !override
