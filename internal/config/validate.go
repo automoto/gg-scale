@@ -47,6 +47,7 @@ func nonEmpty(vals ...string) []string {
 func (c *Config) Validate() error {
 	checks := []func() error{
 		c.checkSecretLengths,
+		func() error { return checkServerEncKeys(c.ServerEncKey, c.ServerEncKeyPrevious) },
 		func() error { return validateLifecycle(c.LifecycleToken, c.LifecycleReadToken, c.DrainTimeout) },
 		c.checkFeatureSwitches,
 		c.checkRelay,
@@ -439,6 +440,9 @@ func (c *Config) checkProductionPosture() error {
 	if c.EmailVerifySigningKey == "" {
 		return fmt.Errorf("EMAIL_VERIFY_SIGNING_KEY must be set in production")
 	}
+	if c.ServerEncKey == "" {
+		return fmt.Errorf("SERVER_ENC_KEY must be set in production (or SERVER_ENC_KEY_FILE): it seals the server secrets")
+	}
 	if !c.MetricsAuthDisabled && c.MetricsAuthToken == "" {
 		return fmt.Errorf("METRICS_AUTH_TOKEN (or _FILE) must be set in production; set METRICS_AUTH_DISABLED=true to explicitly serve /metrics unauthenticated")
 	}
@@ -673,6 +677,22 @@ func checkTwoFactorKey(key string) error {
 
 func checkEmailVerifySigningKey(key string) error {
 	return checkExactHexKey("EMAIL_VERIFY_SIGNING_KEY", key, 32)
+}
+
+// checkServerEncKeys accepts no root key, or a 32-byte hex root key with an
+// optional 32-byte hex previous key. A previous key alone is a mistake: it
+// opens rows but nothing seals.
+func checkServerEncKeys(key, previous string) error {
+	if err := checkExactHexKey("SERVER_ENC_KEY", key, 32); err != nil {
+		return err
+	}
+	if err := checkExactHexKey("SERVER_ENC_KEY_PREVIOUS", previous, 32); err != nil {
+		return err
+	}
+	if key == "" && previous != "" {
+		return fmt.Errorf("SERVER_ENC_KEY_PREVIOUS is set but SERVER_ENC_KEY is not")
+	}
+	return nil
 }
 
 func checkExactHexKey(name, key string, wantBytes int) error {

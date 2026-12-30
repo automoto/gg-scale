@@ -363,6 +363,14 @@ type Config struct {
 	// falls back to treating stored values as opaque, so restore the prior
 	// key as a decrypt fallback before rotating.
 	CredentialEncKey string `env:"CREDENTIAL_ENC_KEY" envFile:"true"`
+	// ServerEncKey is the 32-byte hex root key that seals the server_secrets
+	// rows. Required in production. Outside production it is optional; with
+	// no key the rows stay plain (zero-config self-host). Keep it apart from
+	// database backups: a lost key loses the sealed secrets.
+	ServerEncKey string `env:"SERVER_ENC_KEY" envFile:"true"`
+	// ServerEncKeyPrevious is the root key before a rotation. It only opens
+	// sealed rows and never seals.
+	ServerEncKeyPrevious string `env:"SERVER_ENC_KEY_PREVIOUS" envFile:"true"`
 	// MigrationsDir is the directory ggscale-server reads SQL migrations
 	// from on startup. Default `/migrations` matches the Dockerfile COPY.
 	// In local dev (compose, go run) override with the repo-relative path.
