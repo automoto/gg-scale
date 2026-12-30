@@ -145,12 +145,10 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 	})
 	rpc, err := client.Client()
 	if err != nil {
-		// Kill waits for the stderr reader, so the tail is complete after it.
+		// Kill waits for the reader of the process stderr, so after it the
+		// tail has all that the plugin wrote before Serve: its start errors.
 		client.Kill()
-		if line := stderr.LastLine(); line != "" {
-			return nil, fmt.Errorf("fleet plugin %q stopped at start: %s (%w)", cfg.Name, line, err)
-		}
-		return nil, fmt.Errorf("fleet plugin %q: connect: %w", cfg.Name, err)
+		return nil, startFailure(cfg.Name, stderr.LastLine(), err)
 	}
 	raw, err := rpc.Dispense(PluginName)
 	if err != nil {
@@ -166,6 +164,28 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 }
 
 var _ io.Closer = (*Plugin)(nil)
+
+// startError is a plugin that stopped at start with a cause line on its
+// stderr. It prints only the cause: the go-plugin text ("not compiled for this
+// architecture") would point the operator the wrong way. Unwrap gives it.
+type startError struct {
+	name, cause string
+	err         error
+}
+
+func (e *startError) Error() string {
+	return fmt.Sprintf("fleet plugin %q stopped at start: %s", e.name, e.cause)
+}
+
+func (e *startError) Unwrap() error { return e.err }
+
+// startFailure returns the start error, with the cause line when there is one.
+func startFailure(name, cause string, err error) error {
+	if cause == "" {
+		return fmt.Errorf("fleet plugin %q: connect: %w", name, err)
+	}
+	return &startError{name: name, cause: cause, err: err}
+}
 
 func verifyPluginPath(binPath string) error {
 	dir := filepath.Dir(binPath)

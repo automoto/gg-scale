@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -110,4 +111,24 @@ func TestPluginCloseIsNilSafe(t *testing.T) {
 	var p *Plugin
 
 	assert.NoError(t, p.Close())
+}
+
+func TestStartError_should_print_only_the_cause(t *testing.T) {
+	err := startFailure("agones", "AGONES_PROJECT_ISOLATION must be set", errors.New("Unrecognized remote plugin message"))
+
+	assert.Equal(t, `fleet plugin "agones" stopped at start: AGONES_PROJECT_ISOLATION must be set`, err.Error())
+}
+
+func TestStartError_should_keep_the_connect_error_reachable(t *testing.T) {
+	connect := errors.New("Unrecognized remote plugin message")
+
+	err := startFailure("agones", "cause", connect)
+
+	assert.ErrorIs(t, err, connect)
+}
+
+func TestStartError_should_keep_the_connect_text_when_there_is_no_cause(t *testing.T) {
+	err := startFailure("agones", "", errors.New("Unrecognized remote plugin message"))
+
+	assert.Equal(t, `fleet plugin "agones": connect: Unrecognized remote plugin message`, err.Error())
 }

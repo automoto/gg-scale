@@ -318,7 +318,8 @@ func TestAgonesPlugin_start_errors_should_name_the_cause(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := startError(t, buildAgonesPlugin(t), tc.cfg)
 
-			assert.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "not compiled for this architecture")
 		})
 	}
 }
