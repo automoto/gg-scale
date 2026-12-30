@@ -140,3 +140,24 @@ func TestRowAD_should_keep_parts_apart(t *testing.T) {
 	// Assert
 	assert.NotEqual(t, a, b)
 }
+
+func TestDataCipher_should_refuse_a_seal_with_no_row(t *testing.T) {
+	// Act
+	_, err := dataCipher(t).Encrypt([]byte("value"))
+
+	// Assert
+	assert.ErrorIs(t, err, ErrNoRow)
+}
+
+func TestDataCipher_should_refuse_an_open_with_no_row(t *testing.T) {
+	// Arrange
+	c := dataCipher(t)
+	sealed, err := c.SealRow([]byte("value"), nil)
+	require.NoError(t, err)
+
+	// Act
+	_, err = c.Decrypt(sealed)
+
+	// Assert
+	assert.ErrorIs(t, err, ErrNoRow)
+}

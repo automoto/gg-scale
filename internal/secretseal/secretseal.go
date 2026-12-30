@@ -36,6 +36,11 @@ type Cipher struct {
 	version byte
 }
 
+// ErrNoRow means that Encrypt or Decrypt was called on the cipher of the
+// data key, which seals and opens a value only bound to its row (SealRow,
+// OpenRow).
+var ErrNoRow = errors.New("secretseal: the data key needs the row of the value")
+
 // NewDataCipher builds the cipher of the data key. It writes and opens only
 // frames of the data version, and SealRow and OpenRow bind the row.
 func NewDataCipher(dataKey []byte) (*Cipher, error) {
@@ -139,6 +144,9 @@ func decodeHexKey(hexKey string) ([]byte, error) {
 // Encrypt seals plaintext as version || nonce || ciphertext, so the schema
 // stores a single opaque column.
 func (c *Cipher) Encrypt(plaintext []byte) ([]byte, error) {
+	if c.IsDataCipher() {
+		return nil, ErrNoRow
+	}
 	return c.EncryptWithAD(plaintext, nil)
 }
 
@@ -157,6 +165,9 @@ func (c *Cipher) EncryptWithAD(plaintext, ad []byte) ([]byte, error) {
 // Decrypt opens data produced by Encrypt, trying the primary key first and
 // then each fallback key.
 func (c *Cipher) Decrypt(data []byte) ([]byte, error) {
+	if c.IsDataCipher() {
+		return nil, ErrNoRow
+	}
 	return c.DecryptWithAD(data, nil)
 }
 
