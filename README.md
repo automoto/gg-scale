@@ -54,7 +54,10 @@ The health check returns `"status": "ok"` with the server version and commit, an
 
 ## Control panel setup
 
-1. Read the one-time token with `make bootstrap-token`. The server logs show the token file path (`./data/bootstrap.token`) but never the token value.
+1. Read the one-time token with `make bootstrap-token`. The compose stack writes the token to `./data/bootstrap.token`. The server logs show the file path, not the token.
+   - `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT` selects where the token goes: `file` or `log`. With `log`, the server prints the token to its logs, and each person who can read the logs can create the first admin. Read it with `docker compose logs ggscale-server | grep 'GG Scale bootstrap token'`.
+   - Outside compose, the server writes the file only when `CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE` is set. With no file path, it prints the token to its logs.
+   - Each app host makes its own token. Do first-run setup with one app host, then add the others.
 2. Open `http://localhost:8080/v1/control-panel/setup`, create the first platform admin, and sign in.
 3. Create an Account Tenant, a Game Project, and a publishable API key. Your game client sends the publishable key on every call as `Authorization: Bearer <api_key>`. Create a secret key only for a game server or backend, and never ship it in a game.
 
@@ -67,7 +70,7 @@ Run `make help` for the full list.
 | Target | What it does |
 |---|---|
 | `make up` / `make down` / `make clean` | Basic dev stack (server, Postgres, SMTP). |
-| `make bootstrap-token` | Print the control panel bootstrap token from `./data/bootstrap.token`. |
+| `make bootstrap-token` | Print the control panel bootstrap token from `./data/bootstrap.token`. With the `log` output, it tells you to read the server logs. |
 | `make test` | Unit tests with `-race`. |
 | `make coverage` | Create `coverage/coverage.out` and `coverage/coverage.html`. |
 | `make test-integration` | Integration tests (Postgres via Testcontainers). |
