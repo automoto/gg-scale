@@ -82,10 +82,9 @@ services:
       # read it with make bootstrap-token. log: the token is in the server logs.
       CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT: ${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-}
     # Sets CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE. Compose cannot compare values, so
-    # the output selects the file: only file.env has a default path.
-    env_file:
-      - path: ./compose/bootstrap-token/${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-file}.env
-        required: false
+    # the output selects the file: only file.env has a default path. With an
+    # unknown output, Compose stops at once with "env file ... not found".
+    env_file: ./compose/bootstrap-token/${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-file}.env
     volumes:
       - ./data:/run/ggscale
     ports:

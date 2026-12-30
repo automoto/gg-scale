@@ -228,11 +228,12 @@ func TestComposeLogOutputHasNoDefaultTokenFile(t *testing.T) {
 	assert.NotContains(t, string(data), "/run/ggscale")
 }
 
+// Text check only: make test can run with no Docker, so it cannot call docker compose config.
 func TestComposeSelectsTokenFileSettingsByOutput(t *testing.T) {
 	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
 	require.NoError(t, err)
 
-	assert.Contains(t, string(data), "./compose/bootstrap-token/${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-file}.env")
+	assert.Contains(t, string(data), "env_file: ./compose/bootstrap-token/${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-file}.env\n")
 }
 
 func TestCloudAgentStartLeavesTokenOwnedByServer(t *testing.T) {
