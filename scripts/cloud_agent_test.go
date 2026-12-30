@@ -228,6 +228,37 @@ func TestComposeLogOutputHasNoDefaultTokenFile(t *testing.T) {
 	assert.NotContains(t, string(data), "/run/ggscale")
 }
 
+// Through the include of compose/full.yml, Compose fills a ${...} in an env
+// file from the shell only, not from the root .env, so a token file path set
+// in .env was lost there.
+func TestComposeTokenEnvFilesHaveNoInterpolation(t *testing.T) {
+	for _, name := range []string{"file.env", "log.env"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(repoPath(t, "compose", "bootstrap-token", name))
+			require.NoError(t, err)
+
+			assert.NotContains(t, string(data), "${")
+		})
+	}
+}
+
+// Text check only: make test can run with no Docker, so it cannot call docker compose config.
+func TestComposeLetsASetTokenFileWinOverTheEnvFileDefault(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), `- "${CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE:+CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE=}${CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE:-CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-}}"`)
+}
+
+// Text check only. The UI stack sets a token file path, so it must also set
+// the file output: a log output in .env then cannot stop its server.
+func TestUIComposeSetsTheFileOutputWithItsTokenFile(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "tests", "ui", "compose.yml"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT: file\n      CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE: /tmp/ggscale-bootstrap.token")
+}
+
 // Text check only: make test can run with no Docker, so it cannot call docker compose config.
 func TestComposeSelectsTokenFileSettingsByOutput(t *testing.T) {
 	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
