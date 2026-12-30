@@ -22,22 +22,22 @@ import (
 const allocationEventRing = 50
 
 // projectFleet is a fleet template as the dashboard shows it. config is
-// returned by get_fleet for the agones backend only.
+// returned by get_fleet for the Agones plugin (plugin:agones) only.
 type projectFleet struct {
 	ID        int64             `json:"id" example:"3"`
 	Name      string            `json:"name" example:"default"`
-	Backend   string            `json:"backend" example:"agones"`
-	Config    map[string]string `json:"config,omitempty" doc:"The settings of an agones fleet. Only in get_fleet. Left out for other backends, whose settings may hold secrets."`
+	Backend   string            `json:"backend" example:"plugin:agones"`
+	Config    map[string]string `json:"config,omitempty" doc:"The settings of a plugin:agones fleet. Only in get_fleet. Left out for other backends, whose settings may hold secrets."`
 	CreatedAt time.Time         `json:"created_at"`
 	UpdatedAt time.Time         `json:"updated_at"`
 }
 
-// newProjectFleet shows the config, when withConfig is set, of the agones
+// newProjectFleet shows the config, when withConfig is set, of the Agones plugin
 // backend only: its keys are known and not secret. A plugin config is
 // free-form and may hold a secret.
 func newProjectFleet(f *fleet.Fleet, withConfig bool) projectFleet {
 	out := projectFleet{ID: f.ID, Name: f.Name, Backend: f.Backend, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
-	if withConfig && f.Backend == "agones" {
+	if withConfig && f.Backend == fleet.AgonesBackend {
 		out.Config = f.Config
 	}
 	return out
@@ -147,7 +147,7 @@ func fleetWriteError(err error) error {
 func requireBackendFeature(ctx context.Context, d Deps, p managementtoken.Principal, backend string) error {
 	feature, ok := rbac.BackendFeature(backend)
 	if !ok {
-		return huma.Error422UnprocessableEntity("backend must be agones or plugin:<name>")
+		return huma.Error422UnprocessableEntity("backend must be plugin:<name>, for example plugin:agones")
 	}
 	on, err := d.RBAC.FeatureEnabled(ctx, p.TenantID, p.ProjectID, feature)
 	if err != nil {
@@ -174,8 +174,8 @@ func ownFleet(ctx context.Context, d Deps, p managementtoken.Principal, id int64
 
 type projectCreateFleetBody struct {
 	Name    string            `json:"name" example:"ranked"`
-	Backend string            `json:"backend" example:"agones" doc:"agones or plugin:<name>."`
-	Config  map[string]string `json:"config,omitempty" doc:"agones: fleet_name (required), namespace, and selector.<label> keys. A plugin backend takes its own keys."`
+	Backend string            `json:"backend" example:"plugin:agones" doc:"plugin:<name>, for example plugin:agones."`
+	Config  map[string]string `json:"config,omitempty" doc:"plugin:agones: fleet_name (required), namespace, and selector.<label> keys. Another plugin takes its own keys."`
 }
 
 type projectCreateFleetInput struct {
@@ -247,7 +247,7 @@ func restoreFleet(ctx context.Context, d Deps, p managementtoken.Principal, in *
 type projectAllocation struct {
 	ID         int64  `json:"id" example:"17"`
 	FleetID    int64  `json:"fleet_id" example:"3"`
-	Backend    string `json:"backend" example:"agones"`
+	Backend    string `json:"backend" example:"plugin:agones"`
 	BackendRef string `json:"backend_ref" doc:"The backend name of the server, for example the Agones GameServer name."`
 	Region     string `json:"region" example:"eu" doc:"Shown only when it is a short identifier; other text is replaced by a marker with its length."`
 	Address    string `json:"address" example:"203.0.113.5:7777"`
