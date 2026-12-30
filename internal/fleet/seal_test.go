@@ -93,14 +93,36 @@ func TestFleetRowToModel_reads_a_plugin_config(t *testing.T) {
 	}
 }
 
-func TestFleetRowToModel_should_not_open_an_agones_value(t *testing.T) {
+// An Agones config is never sealed by this release. A sealed value comes from
+// an edit on an older release: it is not opened (the API returns an Agones
+// config, so opening it would decrypt any frame that a caller puts in it),
+// and its sealed text must not reach the plugin either.
+func TestFleetRowToModel_should_blank_a_sealed_agones_value(t *testing.T) {
 	c := testCipher(t)
-	frame := sealedValue(t, c, sealMarker)
 
-	f, err := fleet.FleetRowToModelForTest(c, sqlcgen.Fleet{Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", frame)})
+	f, err := fleet.FleetRowToModelForTest(c, sqlcgen.Fleet{Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", sealedValue(t, c, sealMarker))})
 
 	require.NoError(t, err)
-	assert.Equal(t, frame, f.Config["fleet_name"])
+	assert.Empty(t, f.Config["fleet_name"])
+}
+
+func TestFleetRowToModel_should_keep_a_plain_agones_value(t *testing.T) {
+	f, err := fleet.FleetRowToModelForTest(testCipher(t), sqlcgen.Fleet{Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", "doomerang")})
+
+	require.NoError(t, err)
+	assert.Equal(t, "doomerang", f.Config["fleet_name"])
+}
+
+func TestManagerAllocate_should_refuse_an_agones_fleet_with_a_sealed_value(t *testing.T) {
+	c := testCipher(t)
+	backend := &recordingBackend{fakeBackend: &fakeBackend{name: fleet.AgonesBackend}}
+	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", sealedValue(t, c, sealMarker))}
+	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock})
+
+	_, err := mgr.Allocate(context.Background(), sampleReq())
+
+	assert.ErrorIs(t, err, fleet.ErrConfigNotOpened)
+	assert.Nil(t, backend.got)
 }
 
 func TestFleetRowToModel_should_not_return_a_plugin_value_that_does_not_open(t *testing.T) {

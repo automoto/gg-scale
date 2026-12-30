@@ -39,7 +39,8 @@ type Fleet struct {
 	DeletedAt *time.Time
 
 	// configErr is ErrConfigNotOpened when a sealed plugin config value did
-	// not open; Config then has an empty value for that key.
+	// not open, or when an Agones config has a sealed value (see blankSealed);
+	// Config then has an empty value for that key.
 	configErr error
 }
 
@@ -49,7 +50,7 @@ type Fleet struct {
 // not open.
 func (f *Fleet) OpenedConfig(ctx context.Context) (map[string]string, error) {
 	if f.configErr != nil {
-		slog.ErrorContext(ctx, "fleet: a sealed plugin config value does not open; check CREDENTIAL_ENC_KEY", "fleet_id", f.ID)
+		slog.ErrorContext(ctx, "fleet: a sealed config value does not open; check CREDENTIAL_ENC_KEY, or enter the fleet config again", "fleet_id", f.ID)
 		return nil, f.configErr
 	}
 	return f.Config, nil
@@ -211,8 +212,26 @@ func fleetRowToModel(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, erro
 	}
 	if ConfigIsSecret(row.Backend) {
 		f.configErr = openConfig(cipher, cfg)
+	} else {
+		f.configErr = blankSealed(cfg)
 	}
 	return f, nil
+}
+
+// blankSealed empties each sealed value of an Agones config in place and
+// returns ErrConfigNotOpened when it found one. This release never seals an
+// Agones config, but an older release seals it on an edit after the backend
+// rename. The value is not opened: the API returns an Agones config, so
+// opening it would decrypt any frame that a caller puts in it.
+func blankSealed(cfg map[string]string) error {
+	var err error
+	for k, v := range cfg {
+		if strings.HasPrefix(v, sealedValuePrefix) {
+			cfg[k] = ""
+			err = ErrConfigNotOpened
+		}
+	}
+	return err
 }
 
 // sealedValuePrefix marks a sealed config value. The secretseal frame is
