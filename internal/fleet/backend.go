@@ -108,8 +108,8 @@ type AllocationRequest struct {
 	Backend string
 	// Config is the per-backend recipe flattened to strings. Manager copies
 	// fleet.Config into this field; backends read keys they care about
-	// (plugin:agones: namespace/fleet_name/selector.*; another plugin: whatever the plugin
-	// defines).
+	// (plugin:agones: namespace/fleet_name/selector.*; another plugin:
+	// whatever the plugin defines).
 	Config   map[string]string
 	Region   string
 	GameMode string
@@ -155,8 +155,8 @@ type StatusUpdate struct {
 }
 
 // Backend allocates and tears down game-server slots. Each implementation
-// (each plugin, and the Agones backend inside its plugin) satisfies this contract and is otherwise opaque to the
-// manager.
+// (each plugin, and the Agones backend inside its plugin) satisfies this
+// contract and is otherwise opaque to the manager.
 //
 // Backends must be safe for concurrent use by the manager. Watch returns a
 // channel the backend closes when it has no further updates to send or when

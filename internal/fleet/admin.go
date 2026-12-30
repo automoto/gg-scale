@@ -58,8 +58,9 @@ func (e InvalidError) Error() string { return string(e) }
 const ErrConfigNotOpened = InvalidError("A saved plugin config value cannot be opened. Enter the plugin config again.")
 
 // ValidateConfig checks a fleet config. Its messages never carry a value.
-// An Agones plugin config needs fleet_name and may have namespace and selector.*
-// keys: at most MaxConfigKeys selector keys, not counting the two fixed keys.
+// An Agones plugin config needs fleet_name and may have namespace and
+// selector.* keys: at most MaxConfigKeys selector keys, not counting the two
+// fixed keys.
 // A plugin config is free-form, with at most MaxConfigKeys keys. A key
 // (without the selector prefix) or value is at most MaxConfigKeyOrVal bytes.
 func ValidateConfig(backend string, cfg map[string]string) error {

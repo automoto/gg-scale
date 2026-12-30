@@ -23,10 +23,10 @@ import (
 // Fleet by id; the matchmaker API and SDK identify a Fleet by its
 // project-scoped Name.
 //
-// Config is the per-backend payload, flattened to a string map. For the Agones plugin
-// the keys are "namespace" (optional override), "fleet_name", and any
-// selector labels passed under "selector.<key>" entries. Plugin templates
-// are free-form and pass through verbatim to the plugin RPC.
+// Config is the per-backend payload, flattened to a string map. For the
+// Agones plugin the keys are "namespace" (optional override), "fleet_name",
+// and any selector labels passed under "selector.<key>" entries. Plugin
+// templates are free-form and pass through verbatim to the plugin RPC.
 type Fleet struct {
 	ID        int64
 	TenantID  int64
@@ -220,8 +220,8 @@ func fleetRowToModel(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, erro
 const sealedValuePrefix = "ggseal1:"
 
 // ConfigIsSecret reports whether the config values of a backend are sealed
-// at rest and kept out of the dashboard. Only the Agones plugin config is known and has
-// no secret; a plugin config is free-form.
+// at rest and kept out of the dashboard. Only the Agones plugin config is
+// known and has no secret; another plugin config is free-form.
 func ConfigIsSecret(backend string) bool {
 	return backend != AgonesBackend
 }
