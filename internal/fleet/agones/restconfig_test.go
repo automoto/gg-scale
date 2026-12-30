@@ -61,6 +61,7 @@ func TestRestConfigFromEnvVars_should_not_show_the_user_info_of_the_url(t *testi
 		"https://alice:s3cretpw@",
 		"https://alice:s3cretpw@%zz",
 		"alice:s3cretpw@k3s.example.com",
+		"https://alice:s3cretpw@k3s.example.com:6443",
 	}
 	for _, apiURL := range cases {
 		t.Run(apiURL, func(t *testing.T) {

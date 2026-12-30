@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 
 	"github.com/automoto/gg-scale/internal/fleet/agones"
@@ -30,6 +31,9 @@ func loadSettings(getenv func(string) string) (settings, error) {
 	if err != nil {
 		return settings{}, fmt.Errorf("AGONES_PROJECT_ISOLATION must be true or false: %w", err)
 	}
+	if err := checkProxies(getenv); err != nil {
+		return settings{}, err
+	}
 	namespace := getenv("AGONES_NAMESPACE")
 	if namespace == "" {
 		namespace = "default"
@@ -42,6 +46,26 @@ func loadSettings(getenv func(string) string) (settings, error) {
 		K3sSAToken:       getenv("K3S_SA_TOKEN"),
 		K3sCACertB64:     getenv("K3S_CA_CERT_B64"),
 	}, nil
+}
+
+// checkProxies refuses a proxy value that the Go HTTP client cannot parse.
+// The client would put the whole value, with any password, in each request
+// error, so the error here names the variable only. The test is the one of
+// the client: the value, or the value after "http://", must parse.
+func checkProxies(getenv func(string) string) error {
+	for _, name := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+		v := getenv(name)
+		if v == "" || parses(v) || parses("http://"+v) {
+			continue
+		}
+		return fmt.Errorf("%s is not a valid proxy URL", name)
+	}
+	return nil
+}
+
+func parses(v string) bool {
+	_, err := url.Parse(v)
+	return err == nil
 }
 
 // newBackend connects with the k3s values when K3S_API_URL is set, and with

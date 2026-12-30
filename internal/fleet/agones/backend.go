@@ -123,6 +123,9 @@ func restConfigFromEnvVars(apiURL, saToken, caCertB64 string) (*rest.Config, err
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, errors.New("agones: K3S_API_URL is not a valid URL: it needs a scheme and a host, for example https://k3s.example.com:6443")
 	}
+	if u.User != nil {
+		return nil, errors.New("agones: K3S_API_URL must not hold a user or a password: put the token in K3S_SA_TOKEN")
+	}
 	if saToken == "" {
 		return nil, errors.New("agones: K3S_SA_TOKEN is required")
 	}

@@ -622,3 +622,13 @@ func TestValidate_should_tell_how_to_turn_fleets_off_for_the_old_agones_backend(
 
 	assert.ErrorContains(t, err, "or remove FLEET_BACKEND if you do not use fleets")
 }
+
+func TestValidate_should_refuse_a_k3s_url_with_user_info_without_showing_it(t *testing.T) {
+	c := baseProd()
+	c.K3sAPIURL, c.K3sSAToken, c.K3sCACertB64 = "https://alice:s3cretpw@k3s.example.com", "token", "Y2E="
+
+	err := c.Validate()
+
+	require.Error(t, err)
+	assert.Equal(t, []bool{false, false}, []bool{strings.Contains(err.Error(), "alice"), strings.Contains(err.Error(), "s3cretpw")})
+}

@@ -430,6 +430,9 @@ func (c *Config) checkAgonesAuth() error {
 		return fmt.Errorf("K3S_API_URL, K3S_SA_TOKEN, K3S_CA_CERT_B64 must all be set together (or all unset)")
 	case allK3s && c.AgonesKubeconfig != "":
 		return fmt.Errorf("AGONES_KUBECONFIG and K3S_* env vars are mutually exclusive; unset one")
+	case allK3s && urlHasUserInfo(c.K3sAPIURL):
+		// The value is not shown: it holds a user and maybe a password.
+		return fmt.Errorf("K3S_API_URL must not hold a user or a password: put the token in K3S_SA_TOKEN")
 	case c.IsProduction() && allK3s && !strings.HasPrefix(c.K3sAPIURL, "https://"):
 		// The value is not shown: a URL can hold a user and a password.
 		return fmt.Errorf("K3S_API_URL must use HTTPS in production")
@@ -660,4 +663,10 @@ func checkExactHexKey(name, key string, wantBytes int) error {
 		return fmt.Errorf("%s: need %d bytes of hex, got %d", name, wantBytes, len(raw))
 	}
 	return nil
+}
+
+// urlHasUserInfo reports whether raw is a URL with a user part.
+func urlHasUserInfo(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.User != nil
 }

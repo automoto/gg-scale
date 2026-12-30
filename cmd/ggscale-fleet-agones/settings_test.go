@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -80,4 +81,32 @@ func TestNewBackend_should_refuse_a_kubeconfig_file_that_does_not_exist(t *testi
 	_, err := newBackend(settings{Namespace: "games", Kubeconfig: t.TempDir() + "/missing"})
 
 	assert.ErrorContains(t, err, "kubeconfig")
+}
+
+func TestLoadSettings_should_refuse_a_proxy_that_is_not_a_url_without_showing_it(t *testing.T) {
+	for _, name := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadSettings(env(map[string]string{
+				"AGONES_PROJECT_ISOLATION": "true",
+				name:                       "http://alice:s3cretpw@proxy.example.com:3128/\x7f",
+			}))
+
+			require.Error(t, err)
+			assert.Equal(t, []bool{true, false, false}, []bool{
+				strings.Contains(err.Error(), name),
+				strings.Contains(err.Error(), "alice"),
+				strings.Contains(err.Error(), "s3cretpw"),
+			})
+		})
+	}
+}
+
+func TestLoadSettings_should_accept_a_proxy_with_a_user_and_a_password(t *testing.T) {
+	_, err := loadSettings(env(map[string]string{
+		"AGONES_PROJECT_ISOLATION": "true",
+		"HTTPS_PROXY":              "http://alice:s3cretpw@proxy.example.com:3128",
+		"http_proxy":               "proxy.example.com:3128",
+	}))
+
+	assert.NoError(t, err)
 }
