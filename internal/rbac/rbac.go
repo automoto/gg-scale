@@ -128,9 +128,13 @@ type Feature string
 const (
 	FeatureP2PRelay           Feature = "p2p_relay"
 	FeatureDedicatedServers   Feature = "dedicated_servers"
-	FeatureFleetAgonesBackend Feature = "fleet_agones_backend"
 	FeatureFleetPluginBackend Feature = "fleet_plugin_backend"
 	FeatureMatchmaker         Feature = "matchmaker"
+
+	// FeatureFleetAgonesBackend gates nothing now: the Agones backend is the
+	// plugin plugin:agones and needs FeatureFleetPluginBackend. Old rows keep
+	// the name, so it stays a valid stored value that the server can list.
+	FeatureFleetAgonesBackend Feature = "fleet_agones_backend"
 )
 
 // featureDefault is the answer when no feature_grants row exists. High-risk
