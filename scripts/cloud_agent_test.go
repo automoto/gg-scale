@@ -174,6 +174,22 @@ func TestBootstrapTokenScriptPrefersEnvironmentOverEnvFile(t *testing.T) {
 	assert.Equal(t, "secret\n", output)
 }
 
+// The server does not start with the log output and a file path, so only the
+// file output may get the default path in the compose stack.
+func TestComposeLogOutputHasNoDefaultTokenFile(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "compose", "bootstrap-token", "log.env"))
+	require.NoError(t, err)
+
+	assert.NotContains(t, string(data), "/run/ggscale")
+}
+
+func TestComposeSelectsTokenFileSettingsByOutput(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), "./compose/bootstrap-token/${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-file}.env")
+}
+
 func TestCloudAgentStartLeavesTokenOwnedByServer(t *testing.T) {
 	data, err := os.ReadFile(repoPath(t, ".cursor", "start.sh"))
 	require.NoError(t, err)
