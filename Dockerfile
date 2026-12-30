@@ -21,9 +21,24 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -o /out/ggscale-server \
     ./cmd/ggscale-server
 
+# The Agones fleet backend is a plugin (FLEET_BACKEND=plugin:agones). The
+# server checks the sha256 in the manifest before it starts the plugin.
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
+    -ldflags="-s -w -X main.commit=${GIT_COMMIT:-${GIT_REV:-unknown}} -X main.release=${RELEASE}" \
+    -o /out/plugins/ggscale-fleet-agones \
+    ./cmd/ggscale-fleet-agones
+RUN printf 'name = "agones"\nversion = "%s"\nprotocol_version = 1\nsha256 = "%s"\n' \
+        "${RELEASE}" "$(sha256sum /out/plugins/ggscale-fleet-agones | cut -d ' ' -f 1)" \
+        > /out/plugins/ggscale-fleet-agones.manifest.toml
+# The server refuses a plugin dir or binary that the group or others can write.
+RUN chmod 0755 /out/plugins /out/plugins/ggscale-fleet-agones \
+    && chmod 0644 /out/plugins/ggscale-fleet-agones.manifest.toml
+
 FROM gcr.io/distroless/static-debian12:nonroot
 
 COPY --from=builder /out/ggscale-server /ggscale-server
+# The default FLEET_PLUGIN_DIR. Owned by root, so the server cannot change it.
+COPY --from=builder /out/plugins/ /etc/ggscale/plugins/
 # Migrations are applied at startup; ggscale-server reads from
 # MIGRATIONS_DIR (default /migrations). Forward-only.
 COPY db/migrations /migrations
