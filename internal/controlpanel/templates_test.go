@@ -662,10 +662,19 @@ func TestSetupTokenPage_should_not_point_to_the_logs_when_output_is_file(t *test
 }
 
 func TestSetupTokenPage_should_say_to_set_up_with_one_app_host(t *testing.T) {
-	for _, path := range []string{"", "/run/ggscale/bootstrap.token"} {
-		html := renderToString(t, SetupTokenPage(SetupTokenView{TokenFilePath: path}))
+	tests := []struct {
+		name string
+		path string
+	}{
+		{name: "log output", path: ""},
+		{name: "file output", path: "/run/ggscale/bootstrap.token"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			html := renderToString(t, SetupTokenPage(SetupTokenView{TokenFilePath: tc.path}))
 
-		assert.Contains(t, html, "one app host")
+			assert.Contains(t, html, "one app host")
+		})
 	}
 }
 

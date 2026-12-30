@@ -174,12 +174,12 @@ func TestBootstrapTokenOutput_should_follow_the_value_and_the_file_path(t *testi
 		{name: "not set with a file path is file in production", env: "production", file: "/run/t", want: config.BootstrapTokenOutputFile},
 		{name: "file with a file path is file", env: "production", value: "file", file: "/run/t", want: config.BootstrapTokenOutputFile},
 		{name: "log with no file path is log", env: "production", value: "log", want: config.BootstrapTokenOutputLog},
-		{name: "file with no file path stops", env: "dev", value: "file", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
-		{name: "file with no file path stops in production", env: "production", value: "file", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
-		{name: "log with a file path stops", env: "dev", value: "log", file: "/run/t", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
-		{name: "log with a file path stops in production", env: "production", value: "log", file: "/run/t", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
-		{name: "an unknown value stops", env: "dev", value: "stderr", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT"},
-		{name: "an unknown value stops in production", env: "production", value: "File", file: "/run/t", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT"},
+		{name: "file with no file path stops", env: "dev", value: "file", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=file needs CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
+		{name: "file with no file path stops in production", env: "production", value: "file", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=file needs CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
+		{name: "log with a file path stops", env: "dev", value: "log", file: "/run/t", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log cannot have CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
+		{name: "log with a file path stops in production", env: "production", value: "log", file: "/run/t", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log cannot have CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
+		{name: "an unknown value stops", env: "dev", value: "stderr", wantErr: `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT "stderr": must be file or log`},
+		{name: "an unknown value stops in production", env: "production", value: "File", file: "/run/t", wantErr: `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT "File": must be file or log`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
