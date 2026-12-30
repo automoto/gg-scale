@@ -18,7 +18,12 @@ All make targets use plain `docker` / `docker compose`; any Docker engine works
 6. `make test-e2e` runs the exhaustive and live-stack suite.
 
 The fleet feature (beta) has its k3s + Agones dev stack in a separate repo;
-this repo's tooling covers GA features only.
+this repo's tooling covers GA features only. The Agones backend is the plugin
+binary `ggscale-fleet-agones` (`FLEET_BACKEND=plugin:agones`), built from
+`cmd/ggscale-fleet-agones`. `make build-agones-plugin` builds it into `bin/`.
+`make test-plugins` runs it and the example plugin under the server's plugin
+host, with a fake Kubernetes API. The server binary must not link the Agones
+client, and a test in `cmd/ggscale-server` checks that.
 
 The [docs](https://docs.ggscale.com/wiki/Home/) cover the architecture.
 

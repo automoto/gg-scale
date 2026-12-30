@@ -74,6 +74,20 @@ Run `make help` for the full list.
 | `make test-e2e` | End-to-end suite against the running `make up` stack. |
 | `make check` | Lint and unit tests, the same gate as CI. |
 
+## Dedicated servers with Agones
+
+The Agones backend runs as a plugin, a separate process named `ggscale-fleet-agones`. To use it, set `FEATURE_FLEET_ENABLED=true` and `FLEET_BACKEND=plugin:agones`.
+
+- The official server image already has the plugin, in the default `FLEET_PLUGIN_DIR` (`/etc/ggscale/plugins`). If you run the server without the image, build the plugin with `make build-agones-plugin` and set `FLEET_PLUGIN_DIR=bin`. The group and others must not be able to write to that directory or to the binary.
+- The old value `FLEET_BACKEND=agones` stops the server at start.
+- The plugin name `agones` is reserved. Only that plugin gets the `AGONES_*` and `K3S_*` settings.
+- A tenant needs the `fleet_plugin_backend` grant to use the cluster. Keep `AGONES_PROJECT_ISOLATION=true` when more than one Game Project shares it.
+- The plugin can use the in-cluster config and a proxy. The server passes `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, `KUBECONFIG` and the proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, also in lowercase) to this plugin and to no other.
+- The server puts the token from `K3S_SA_TOKEN` or `K3S_SA_TOKEN_FILE` in the environment of the plugin process.
+- Exec credential plugins in a kubeconfig are not supported. Use a ServiceAccount token, or a kubeconfig with a static token or a client certificate.
+
+`.env.example` lists all the cluster settings.
+
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). GG Scale is licensed under the [GNU GPL v3](LICENSE). See [NOTICE](NOTICE).
