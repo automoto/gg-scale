@@ -138,6 +138,42 @@ func TestBootstrapTokenScriptReportsMissingFile(t *testing.T) {
 	assert.Contains(t, output, "make up")
 }
 
+func TestBootstrapTokenScriptReportsLogOutputFromEnvironment(t *testing.T) {
+	repoDir := setupBootstrapTokenRepo(t)
+
+	output, err := runBootstrapTokenScriptResult(t, repoDir, map[string]string{
+		"CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT": "log",
+	})
+
+	require.Error(t, err)
+	assert.Contains(t, output, "docker compose logs ggscale-server")
+}
+
+func TestBootstrapTokenScriptReportsLogOutputFromEnvFile(t *testing.T) {
+	repoDir := setupBootstrapTokenRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".env"),
+		[]byte("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=file\nCONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=\"log\"\n"), 0o600))
+
+	output, err := runBootstrapTokenScriptResult(t, repoDir, nil)
+
+	require.Error(t, err)
+	assert.Contains(t, output, "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log")
+}
+
+func TestBootstrapTokenScriptPrefersEnvironmentOverEnvFile(t *testing.T) {
+	repoDir := setupBootstrapTokenRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repoDir, "data"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "data", "bootstrap.token"), []byte("secret\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".env"),
+		[]byte("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log\n"), 0o600))
+
+	output := runBootstrapTokenScript(t, repoDir, map[string]string{
+		"CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT": "file",
+	})
+
+	assert.Equal(t, "secret\n", output)
+}
+
 func TestCloudAgentStartLeavesTokenOwnedByServer(t *testing.T) {
 	data, err := os.ReadFile(repoPath(t, ".cursor", "start.sh"))
 	require.NoError(t, err)
