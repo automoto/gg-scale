@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/fleet"
 	fleetbuild "github.com/automoto/gg-scale/internal/fleet/build"
+	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
 )
 
 const fakeClusterToken = "fake-cluster-token"
@@ -281,4 +283,81 @@ func TestAgonesPlugin_should_not_start_without_project_isolation_in_its_settings
 		_ = cmd.Process.Kill()
 		t.Fatal("plugin did not stop without AGONES_PROJECT_ISOLATION")
 	}
+}
+
+const startToken = "start-token-marker"
+
+// startError starts the Agones plugin in dir through the server builder
+// with c and returns the start error.
+func startError(t *testing.T, dir string, c fleetbuild.Config) error {
+	t.Helper()
+	c.Backend = "plugin:agones"
+	c.PluginDir = dir
+	c.AgonesNS = "games"
+	c.AgonesProjectIsolation = true
+	backend, err := fleetbuild.New(c)
+	if err == nil {
+		t.Cleanup(func() { _ = backend.(interface{ Close() error }).Close() })
+	}
+	return err
+}
+
+func TestAgonesPlugin_start_errors_should_name_the_cause(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+	cases := []struct {
+		name string
+		cfg  fleetbuild.Config
+		want string
+	}{
+		{"should_name_a_bad_k3s_url", fleetbuild.Config{K3sAPIURL: "not a url", K3sSAToken: startToken, K3sCACertB64: "Y2E="}, "K3S_API_URL is not a valid URL"},
+		{"should_name_a_missing_kubeconfig", fleetbuild.Config{AgonesKubecfg: "/does/not/exist/kubeconfig"}, "/does/not/exist/kubeconfig"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := startError(t, buildAgonesPlugin(t), tc.cfg)
+
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestAgonesPlugin_start_error_should_name_a_missing_isolation_setting(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+
+	_, err := fleetplugin.Launch(fleetplugin.LaunchConfig{Dir: buildAgonesPlugin(t), Name: "agones"})
+
+	assert.ErrorContains(t, err, "AGONES_PROJECT_ISOLATION must be set")
+}
+
+func TestAgonesPlugin_start_error_should_not_show_a_secret(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+
+	err := startError(t, buildAgonesPlugin(t), fleetbuild.Config{K3sAPIURL: "https://alice:s3cretpw@", K3sSAToken: startToken, K3sCACertB64: "Y2E="})
+
+	require.Error(t, err)
+	assert.Equal(t, []bool{false, false, false},
+		[]bool{strings.Contains(err.Error(), "alice"), strings.Contains(err.Error(), "s3cretpw"), strings.Contains(err.Error(), startToken)})
+}
+
+// With only the two service values, the plugin tries the in-cluster config
+// and stops at the service account token file, which a test host has not.
+func TestAgonesPlugin_should_try_the_in_cluster_config_with_the_service_values(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+	dir := buildAgonesPlugin(t) // before HOME changes: the build needs the module cache
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	t.Setenv("KUBECONFIG", "")
+	t.Setenv("HOME", t.TempDir())
+
+	err := startError(t, dir, fleetbuild.Config{})
+
+	assert.ErrorContains(t, err, "serviceaccount")
 }

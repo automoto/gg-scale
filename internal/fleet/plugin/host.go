@@ -59,6 +59,7 @@ type Plugin struct {
 	fleet.Backend
 	client   *goplugin.Client
 	manifest *Manifest
+	stderr   *stderrTail // last stderr bytes, to show why the plugin stopped
 }
 
 // Manifest returns the parsed sidecar manifest, or nil if none was present.
@@ -129,6 +130,7 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 	// regex-validated plugin name; no untrusted input flows in.
 	cmd := exec.Command(binPath)
 	cmd.Env = cfg.CommandEnv()
+	stderr := &stderrTail{}
 	client := goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig:  Handshake,
 		Plugins:          Plugins(nil),
@@ -136,10 +138,18 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 		AllowedProtocols: []goplugin.Protocol{goplugin.ProtocolGRPC},
 		AutoMTLS:         true,
 		Logger:           hclog.NewNullLogger(),
+		// Stderr is the stderr of the process (start errors, panics);
+		// SyncStderr gets what the plugin writes to os.Stderr after Serve.
+		Stderr:     stderr,
+		SyncStderr: stderr,
 	})
 	rpc, err := client.Client()
 	if err != nil {
+		// Kill waits for the stderr reader, so the tail is complete after it.
 		client.Kill()
+		if line := stderr.LastLine(); line != "" {
+			return nil, fmt.Errorf("fleet plugin %q stopped at start: %s (%w)", cfg.Name, line, err)
+		}
 		return nil, fmt.Errorf("fleet plugin %q: connect: %w", cfg.Name, err)
 	}
 	raw, err := rpc.Dispense(PluginName)
@@ -152,7 +162,7 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 		client.Kill()
 		return nil, fmt.Errorf("fleet plugin %q: unexpected impl type %T", cfg.Name, raw)
 	}
-	return &Plugin{Backend: backend, client: client, manifest: manifest}, nil
+	return &Plugin{Backend: backend, client: client, manifest: manifest, stderr: stderr}, nil
 }
 
 var _ io.Closer = (*Plugin)(nil)

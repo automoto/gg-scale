@@ -603,3 +603,22 @@ func TestValidate_agones_project_isolation_warning(t *testing.T) {
 		})
 	}
 }
+
+func TestValidate_should_not_show_the_user_info_of_an_http_k3s_url(t *testing.T) {
+	c := baseProd()
+	c.K3sAPIURL, c.K3sSAToken, c.K3sCACertB64 = "http://alice:s3cretpw@k3s.example.com", "token", "Y2E="
+
+	err := c.Validate()
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "s3cretpw")
+}
+
+func TestValidate_should_tell_how_to_turn_fleets_off_for_the_old_agones_backend(t *testing.T) {
+	c := baseProd()
+	c.FleetBackend = "agones"
+
+	err := c.Validate()
+
+	assert.ErrorContains(t, err, "or remove FLEET_BACKEND if you do not use fleets")
+}

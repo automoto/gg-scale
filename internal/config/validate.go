@@ -139,7 +139,7 @@ func (c *Config) checkFeatureSwitches() error {
 		return fmt.Errorf("RELAY_SHARED_SECRET_NEXT set without RELAY_SHARED_SECRET; the active signing secret must be set")
 	}
 	if c.FleetBackend == "agones" {
-		return fmt.Errorf("FLEET_BACKEND=agones is no longer supported: set FLEET_BACKEND=%s and put the plugin binary ggscale-fleet-agones in FLEET_PLUGIN_DIR (%s). The official server image has it; `make build-agones-plugin` builds it", AgonesFleetBackend, c.FleetPluginDir)
+		return fmt.Errorf("FLEET_BACKEND=agones is no longer supported: set FLEET_BACKEND=%s and put the plugin binary ggscale-fleet-agones in FLEET_PLUGIN_DIR (%s), or remove FLEET_BACKEND if you do not use fleets. The official server image has the plugin; `make build-agones-plugin` builds it", AgonesFleetBackend, c.FleetPluginDir)
 	}
 	if !c.FeatureFleetEnabled && c.FleetBackend != "" {
 		return fmt.Errorf("FLEET_BACKEND=%q set while FEATURE_FLEET_ENABLED is false; enable the feature or unset FLEET_BACKEND", c.FleetBackend)
@@ -431,7 +431,8 @@ func (c *Config) checkAgonesAuth() error {
 	case allK3s && c.AgonesKubeconfig != "":
 		return fmt.Errorf("AGONES_KUBECONFIG and K3S_* env vars are mutually exclusive; unset one")
 	case c.IsProduction() && allK3s && !strings.HasPrefix(c.K3sAPIURL, "https://"):
-		return fmt.Errorf("K3S_API_URL must use HTTPS in production (got %q)", c.K3sAPIURL)
+		// The value is not shown: a URL can hold a user and a password.
+		return fmt.Errorf("K3S_API_URL must use HTTPS in production")
 	}
 	return nil
 }
