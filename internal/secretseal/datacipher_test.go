@@ -161,3 +161,42 @@ func TestDataCipher_should_refuse_an_open_with_no_row(t *testing.T) {
 	// Assert
 	assert.ErrorIs(t, err, ErrNoRow)
 }
+
+func TestCursorCipher_should_not_open_a_value_of_the_data_key(t *testing.T) {
+	// Arrange
+	c := dataCipher(t)
+	sealed, err := c.SealRow([]byte("value"), RowAD("cursor"))
+	require.NoError(t, err)
+
+	// Act
+	_, err = c.CursorCipher().OpenRow(sealed, RowAD("cursor"))
+
+	// Assert
+	assert.Error(t, err)
+}
+
+func TestCursorCipher_should_open_its_own_value(t *testing.T) {
+	// Arrange
+	cursor := dataCipher(t).CursorCipher()
+	sealed, err := cursor.SealRow([]byte("value"), RowAD("cursor"))
+	require.NoError(t, err)
+
+	// Act
+	plain, err := cursor.OpenRow(sealed, RowAD("cursor"))
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, "value", string(plain))
+}
+
+func TestCursorCipher_should_be_the_same_cipher_without_a_data_key(t *testing.T) {
+	// Arrange
+	legacy, err := NewCipherKeyring(testKey(t))
+	require.NoError(t, err)
+
+	// Act
+	got := legacy.CursorCipher()
+
+	// Assert
+	assert.Same(t, legacy, got)
+}

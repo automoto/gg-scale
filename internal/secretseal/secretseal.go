@@ -10,7 +10,9 @@ package secretseal
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -34,6 +36,8 @@ type Cipher struct {
 	// version is the frame that the cipher writes and the only frame that it
 	// opens.
 	version byte
+	// cursor is the cipher of page cursors, set on the data cipher only.
+	cursor *Cipher
 }
 
 // ErrNoRow means that Encrypt or Decrypt was called on the cipher of the
@@ -49,7 +53,27 @@ func NewDataCipher(dataKey []byte) (*Cipher, error) {
 		return nil, err
 	}
 	c.version = dataVersion
+	// Page cursors are sealed on each page of a list. A key of their own,
+	// derived with its own label, keeps that use out of the random-nonce
+	// budget of the data key, which guards the stored secrets.
+	cursorKey, err := hkdf.Key(sha256.New, dataKey, nil, "ggscale-page-cursor", dataKeySize)
+	if err != nil {
+		return nil, err
+	}
+	if c.cursor, err = NewCipherKeyring(cursorKey); err != nil {
+		return nil, err
+	}
+	c.cursor.version = dataVersion
 	return c, nil
+}
+
+// CursorCipher returns the cipher of page cursors: a key derived from the
+// data key for the data cipher, and c itself for a legacy cipher or none.
+func (c *Cipher) CursorCipher() *Cipher {
+	if c.IsDataCipher() && c.cursor != nil {
+		return c.cursor
+	}
+	return c
 }
 
 // IsDataCipher reports whether c is the cipher of the data key.

@@ -859,7 +859,7 @@ func encodeQueueCursor(cipher *secretseal.Cipher, c queueCursor) (string, error)
 	if err != nil {
 		return "", err
 	}
-	sealed, err := cipher.SealRow(raw, queueCursorAD)
+	sealed, err := cipher.CursorCipher().SealRow(raw, queueCursorAD)
 	if err != nil {
 		return "", err
 	}
@@ -874,7 +874,7 @@ func decodeQueueCursor(cipher *secretseal.Cipher, s string) (queueCursor, bool) 
 	if err != nil || cipher == nil || base64.RawURLEncoding.EncodeToString(sealed) != s {
 		return queueCursor{}, false
 	}
-	raw, err := cipher.OpenRow(sealed, queueCursorAD)
+	raw, err := cipher.CursorCipher().OpenRow(sealed, queueCursorAD)
 	if err != nil || json.Unmarshal(raw, &c) != nil {
 		return queueCursor{}, false
 	}
