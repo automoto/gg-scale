@@ -28,7 +28,18 @@ var validPluginName = fleet.PluginNamePattern
 type LaunchConfig struct {
 	Dir  string   // default /etc/ggscale/plugins
 	Name string   // suffix after ggscale-fleet-; matches FLEET_BACKEND=plugin:<name>
-	Env  []string // extra env appended to os.Environ() for the subprocess
+	Env  []string // extra env for the subprocess; a name that looks like a secret is dropped
+	// SecretEnv is passed to the subprocess as it is. The host puts only the
+	// values here that the plugin needs, for example its cluster token.
+	SecretEnv []string
+}
+
+// CommandEnv is the whole environment of the subprocess: the safe host
+// variables, Env without the names that look like secrets, and SecretEnv.
+// No other host variable (DB credentials, JWT keys, SMTP passwords, …)
+// reaches the plugin.
+func (c LaunchConfig) CommandEnv() []string {
+	return append(webutil.ScrubEnv(c.Env), c.SecretEnv...)
 }
 
 // BinaryPath is the absolute path the host expects for the named plugin.
@@ -117,10 +128,7 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 	// #nosec G204 -- bin is composed from cfg.Dir (operator config) and a
 	// regex-validated plugin name; no untrusted input flows in.
 	cmd := exec.Command(binPath)
-	// Strip host secrets (DB credentials, JWT keys, SMTP passwords, …)
-	// from the child env. The plugin only sees the safe-allowlist host
-	// vars plus whatever the operator explicitly supplied in cfg.Env.
-	cmd.Env = webutil.ScrubEnv(cfg.Env)
+	cmd.Env = cfg.CommandEnv()
 	client := goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig:  Handshake,
 		Plugins:          Plugins(nil),

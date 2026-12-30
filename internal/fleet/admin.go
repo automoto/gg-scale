@@ -139,6 +139,10 @@ func validateName(name string) error {
 	return nil
 }
 
+// AgonesBackend is the backend name of the Agones plugin
+// (ggscale-fleet-agones). Its config has known keys and no secret.
+const AgonesBackend = "plugin:agones"
+
 // PluginNamePattern is the set of plugin names: lowercase letters, digits,
 // "_" and "-", at most 64 characters, starting with a letter or digit. It
 // matches the plugin binary name ggscale-fleet-<name> in FLEET_PLUGIN_DIR.

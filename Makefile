@@ -2,7 +2,7 @@
 	test-integration test-integration-ci test-e2e test-e2e-a test-e2e-b test-e2e-ci \
 	test-plugins e2e e2e-agones \
 	lint check quint quint-docker sqlc-gen templ-generate openapi \
-	proto build-example-plugin seed \
+	proto build-example-plugin build-agones-plugin seed \
 	up down logs psql migrate migrate-new \
 	up-full down-full \
 	bootstrap-token \
@@ -200,6 +200,11 @@ proto: ## Regenerate fleet plugin gRPC stubs (needs protoc)
 # with FLEET_BACKEND=plugin:example to exercise the plugin path end-to-end.
 build-example-plugin: ## Build the reference fleet plugin
 	go build -o bin/ggscale-fleet-example ./examples/ggscale-fleet-example
+
+# Put the result in $$FLEET_PLUGIN_DIR as ggscale-fleet-agones and run core
+# with FLEET_BACKEND=plugin:agones.
+build-agones-plugin: ## Build the Agones fleet plugin
+	go build -o bin/ggscale-fleet-agones ./cmd/ggscale-fleet-agones
 
 seed: ## Seed dev data (destructive: -force)
 	go run ./scripts/ggscale-seed -force
