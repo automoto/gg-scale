@@ -50,7 +50,7 @@ type Fleet struct {
 // not open.
 func (f *Fleet) OpenedConfig(ctx context.Context) (map[string]string, error) {
 	if f.configErr != nil {
-		slog.ErrorContext(ctx, "fleet: a sealed plugin config value does not open; check CREDENTIAL_ENC_KEY", "fleet_id", f.ID)
+		slog.ErrorContext(ctx, "fleet: a sealed plugin config value does not open; check SERVER_ENC_KEY, or CREDENTIAL_ENC_KEY when SERVER_ENC_KEY is not set", "fleet_id", f.ID)
 		return nil, f.configErr
 	}
 	return f.Config, nil

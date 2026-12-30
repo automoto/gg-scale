@@ -52,15 +52,25 @@ func LoadLegacy(ctx context.Context, secrets *Store, envHexKey string) (*Cipher,
 		return nil, fmt.Errorf("secretseal key: %w", err)
 	}
 
+	if secrets.Sealed() && (envKey != nil || dbKey != nil) {
+		// With a root key the data key seals each value; these keys only
+		// open values for the conversion to it.
+		slog.Info("secretseal: legacy keys only open values for the conversion to the data key",
+			"env_key", envKey != nil, "database_key", dbKey != nil)
+	}
 	switch {
 	case envKey != nil && dbKey == nil:
 		// Operator opted for env-only key storage; never create a DB key.
 		return NewCipherKeyring(envKey)
 	case envKey != nil:
-		slog.Info("secretseal: CREDENTIAL_ENC_KEY active; database key kept for decrypting older values")
+		if !secrets.Sealed() {
+			slog.Info("secretseal: CREDENTIAL_ENC_KEY active; database key kept for decrypting older values")
+		}
 		return NewCipherKeyring(envKey, dbKey)
 	case dbKey != nil:
-		slog.Info("secretseal: using the database-stored key", "storage", secrets.StorageNote())
+		if !secrets.Sealed() {
+			slog.Info("secretseal: using the database-stored key", "storage", secrets.StorageNote())
+		}
 		return NewCipherKeyring(dbKey)
 	}
 	return nil, nil

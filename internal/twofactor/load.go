@@ -54,15 +54,25 @@ func LoadLegacy(ctx context.Context, secrets *secretseal.Store, envHexKey string
 		return nil, fmt.Errorf("two-factor key: %w", err)
 	}
 
+	if secrets.Sealed() && (envKey != nil || dbKey != nil) {
+		// With a root key the data key seals each secret; these keys only
+		// open secrets for the conversion to it.
+		slog.Info("two-factor: legacy keys only open secrets for the conversion to the data key",
+			"env_key", envKey != nil, "database_key", dbKey != nil)
+	}
 	switch {
 	case envKey != nil && dbKey == nil:
 		// Operator opted for env-only key storage; never create a DB key.
 		return NewCipherKeyring(envKey)
 	case envKey != nil:
-		slog.Info("two-factor: TWO_FACTOR_ENC_KEY active; database key kept for decrypting older enrollments")
+		if !secrets.Sealed() {
+			slog.Info("two-factor: TWO_FACTOR_ENC_KEY active; database key kept for decrypting older enrollments")
+		}
 		return NewCipherKeyring(envKey, dbKey)
 	case dbKey != nil:
-		slog.Info("two-factor: using the database-stored key", "storage", secrets.StorageNote())
+		if !secrets.Sealed() {
+			slog.Info("two-factor: using the database-stored key", "storage", secrets.StorageNote())
+		}
 		return NewCipherKeyring(dbKey)
 	}
 	return nil, nil
