@@ -138,11 +138,14 @@ func (c *Config) checkFeatureSwitches() error {
 	if c.RelaySharedSecretNext != "" && c.RelaySharedSecret == "" {
 		return fmt.Errorf("RELAY_SHARED_SECRET_NEXT set without RELAY_SHARED_SECRET; the active signing secret must be set")
 	}
+	if c.FleetBackend == "agones" {
+		return fmt.Errorf("FLEET_BACKEND=agones is no longer supported: set FLEET_BACKEND=%s and put the plugin binary ggscale-fleet-agones in FLEET_PLUGIN_DIR (%s). The official server image has it; `make build-agones-plugin` builds it", AgonesFleetBackend, c.FleetPluginDir)
+	}
 	if !c.FeatureFleetEnabled && c.FleetBackend != "" {
 		return fmt.Errorf("FLEET_BACKEND=%q set while FEATURE_FLEET_ENABLED is false; enable the feature or unset FLEET_BACKEND", c.FleetBackend)
 	}
-	if c.FeatureFleetEnabled && c.FleetBackend == "agones" && !c.AgonesProjectIsolationSet {
-		return fmt.Errorf("AGONES_PROJECT_ISOLATION must be set when FLEET_BACKEND=agones: true needs the ggscale.dev/project label on each Fleet, false keeps the old shared behavior (see .env.example)")
+	if c.FeatureFleetEnabled && c.FleetBackend == AgonesFleetBackend && !c.AgonesProjectIsolationSet {
+		return fmt.Errorf("AGONES_PROJECT_ISOLATION must be set when FLEET_BACKEND=%s: true needs the ggscale.dev/project label on each Fleet, false keeps the old shared behavior (see .env.example)", AgonesFleetBackend)
 	}
 	if !c.EntitlementAPIEnabled && c.EntitlementAPIToken != "" {
 		return fmt.Errorf("ENTITLEMENT_API_TOKEN set while ENTITLEMENT_API_ENABLED is false; enable the API or clear the token")
@@ -410,10 +413,14 @@ func (c *Config) checkProductionPosture() error {
 	return nil
 }
 
+// AgonesFleetBackend is the FLEET_BACKEND value of the Agones plugin. It
+// matches fleet.AgonesBackend.
+const AgonesFleetBackend = "plugin:agones"
+
 // checkAgonesAuth validates the Agones/k3s credential combination. The three
 // k3s vars are all-or-nothing and mutually exclusive with a kubeconfig.
 func (c *Config) checkAgonesAuth() error {
-	if c.FleetBackend != "agones" {
+	if c.FleetBackend != AgonesFleetBackend {
 		return nil
 	}
 	anyK3s := c.K3sAPIURL != "" || c.K3sSAToken != "" || c.K3sCACertB64 != ""
@@ -450,11 +457,11 @@ func (c *Config) warnSharedProbeToken() {
 
 // warnAgonesProjectIsolation flags an Agones fleet backend that runs
 // without project isolation. One server has one cluster, so a Game Project
-// with the agones grant can then allocate (and delete) the GameServers of
-// another Game Project.
+// with the plugin backend grant can then allocate (and delete) the
+// GameServers of another Game Project.
 func (c *Config) warnAgonesProjectIsolation() {
-	if c.FeatureFleetEnabled && c.FleetBackend == "agones" && !c.AgonesProjectIsolation {
-		slog.Warn("Agones project isolation is off; do not give fleet_agones_backend to more than one Game Project on one Agones cluster",
+	if c.FeatureFleetEnabled && c.FleetBackend == AgonesFleetBackend && !c.AgonesProjectIsolation {
+		slog.Warn("Agones project isolation is off; do not give fleet_plugin_backend to more than one Game Project on one Agones cluster",
 			"hint", "set AGONES_PROJECT_ISOLATION=true and label the GameServer template of each Agones Fleet with ggscale.dev/project=<project id>")
 	}
 }

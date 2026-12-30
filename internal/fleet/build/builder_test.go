@@ -6,6 +6,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automoto/gg-scale/internal/config"
+	"github.com/automoto/gg-scale/internal/fleet"
 )
 
 func agonesConfig() Config {
@@ -86,4 +89,8 @@ func envNames(env []string, names ...string) []string {
 		}
 	}
 	return out
+}
+
+func TestAgonesBackend_should_match_the_config_value(t *testing.T) {
+	assert.Equal(t, config.AgonesFleetBackend, fleet.AgonesBackend)
 }
