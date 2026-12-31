@@ -17,7 +17,21 @@ linters:
     - gosec
     - gocritic
     - revive
+    - forbidigo
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # The generated forms print every field, the opened secrets of a
+        # connection too. Only redact.go may call them, on a redacted copy.
+        # A call through an interface (fmt.Stringer, proto.Message) is not
+        # seen here; fmt and slog use the redacted forms first.
+        - pattern: ^fleetpb\.(Connection|AllocateRequest|DeallocateRequest|StatusRequest|WatchRequest|HealthCheckRequest|CleanupResolutionRequest|ListServersRequest|TestConnectionRequest)\.String$
+          pkg: ^github\.com/automoto/gg-scale/internal/fleet/plugin/proto$
+          msg: the generated String prints the secrets of a connection; use fmt or slog, which call the redacted forms in redact.go
+        - pattern: ^(prototext|protojson)\..*$
+          pkg: ^google\.golang\.org/protobuf/encoding/(prototext|protojson)$
+          msg: prototext and protojson print the secrets of a connection; only redact.go may call them
     revive:
       rules:
         - name: var-naming
@@ -36,6 +50,9 @@ linters:
         linters:
           - gosec
           - errcheck
+      - path: internal/fleet/plugin/proto/redact\.go
+        linters:
+          - forbidigo
 
 formatters:
   enable:
