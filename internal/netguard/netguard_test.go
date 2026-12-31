@@ -77,6 +77,10 @@ func TestPolicyCheck_with_no_allow_list(t *testing.T) {
 		{"192.88.99.1", false},
 		{"2001:db8::1", false},
 		{"100::1", false},
+		// IPv6 outside the global unicast range 2000::/3
+		{"fec0::1", false},
+		{"4000::1", false},
+		{"1::1", false},
 	}
 	p := netguard.Policy{}
 	for _, tt := range tests {

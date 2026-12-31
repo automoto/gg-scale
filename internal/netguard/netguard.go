@@ -36,6 +36,12 @@ var metadataAddrs = []netip.Addr{
 // broadcast is the IPv4 limited broadcast address.
 var broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 
+// globalIPv6 is the IPv6 global unicast range. IsGlobalUnicast passes every
+// other IPv6 address that is not loopback, link-local or multicast, for
+// example the old site-local fec0::/10, NAT64 64:ff9b::/96 and the
+// IPv4-compatible ::/96, so an IPv6 address outside it is refused.
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
+
 // reserved are ranges that IsGlobalUnicast passes but that are not public
 // destinations. IsPrivate and IsLoopback cover RFC 1918, ULA and loopback.
 var reserved = []netip.Prefix{
@@ -48,10 +54,6 @@ var reserved = []netip.Prefix{
 	netip.MustParsePrefix("198.51.100.0/24"), // documentation
 	netip.MustParsePrefix("203.0.113.0/24"),  // documentation
 	netip.MustParsePrefix("240.0.0.0/4"),     // reserved
-	netip.MustParsePrefix("::/96"),           // IPv4-compatible (deprecated)
-	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64: reaches an IPv4 address
-	netip.MustParsePrefix("64:ff9b:1::/48"),  // local NAT64
-	netip.MustParsePrefix("100::/64"),        // discard
 	netip.MustParsePrefix("2001::/32"),       // Teredo: reaches an IPv4 address
 	netip.MustParsePrefix("2001:2::/48"),     // benchmarking
 	netip.MustParsePrefix("2001:db8::/32"),   // documentation
@@ -109,6 +111,8 @@ func (p Policy) check(addr netip.Addr) error {
 		return fmt.Errorf("%w: a private address", ErrRefused)
 	case slices.ContainsFunc(reserved, func(n netip.Prefix) bool { return n.Contains(addr) }):
 		return fmt.Errorf("%w: a reserved address", ErrRefused)
+	case addr.Is6() && !globalIPv6.Contains(addr):
+		return fmt.Errorf("%w: not a global IPv6 address", ErrRefused)
 	case !addr.IsGlobalUnicast():
 		return fmt.Errorf("%w: not a unicast address", ErrRefused)
 	}
