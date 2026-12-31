@@ -45,6 +45,10 @@ type Cipher struct {
 // OpenRow).
 var ErrNoRow = errors.New("secretseal: the data key needs the row of the value")
 
+// ErrDataFrameWithoutDataKey means that a host with a legacy key or no key
+// read a value sealed under the data key. It is never a plain value.
+var ErrDataFrameWithoutDataKey = errors.New("secretseal: the value is sealed under the data key, and this host has no data key")
+
 // NewDataCipher builds the cipher of the data key. It writes and opens only
 // frames of the data version, and SealRow and OpenRow bind the row.
 func NewDataCipher(dataKey []byte) (*Cipher, error) {
