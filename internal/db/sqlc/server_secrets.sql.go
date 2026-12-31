@@ -149,20 +149,22 @@ const sealServerSecret = `-- name: SealServerSecret :execrows
 UPDATE server_secrets
 SET value_enc = $1, value = NULL
 WHERE name = $2
-  AND value = $3
+  AND sha256(value) = $3::bytea
   AND value_enc IS NULL
 `
 
 type SealServerSecretParams struct {
-	ValueEnc []byte
-	Name     string
-	Value    []byte
+	ValueEnc    []byte
+	Name        string
+	ValueSha256 []byte
 }
 
 // Seals a plain value and clears it in one statement. It changes the row only
-// if the row is still the row that the caller read.
+// if the row is still the row that the caller read. The compare uses a
+// SHA-256 of the plain value, so the plain value is never a parameter that a
+// Postgres log can write.
 func (q *Queries) SealServerSecret(ctx context.Context, arg SealServerSecretParams) (int64, error) {
-	result, err := q.db.Exec(ctx, sealServerSecret, arg.ValueEnc, arg.Name, arg.Value)
+	result, err := q.db.Exec(ctx, sealServerSecret, arg.ValueEnc, arg.Name, arg.ValueSha256)
 	if err != nil {
 		return 0, err
 	}

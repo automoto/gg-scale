@@ -72,7 +72,7 @@ func TestLegacyCipher_should_refuse_a_data_frame(t *testing.T) {
 	key := testKey(t)
 	c, err := NewDataCipher(key)
 	require.NoError(t, err)
-	sealed, err := c.EncryptWithAD([]byte("value"), nil)
+	sealed, err := c.SealRow([]byte("value"), RowAD("t.c", "1"))
 	require.NoError(t, err)
 	legacy, err := NewCipherKeyring(key)
 	require.NoError(t, err)
@@ -152,7 +152,7 @@ func TestDataCipher_should_refuse_a_seal_with_no_row(t *testing.T) {
 func TestDataCipher_should_refuse_an_open_with_no_row(t *testing.T) {
 	// Arrange
 	c := dataCipher(t)
-	sealed, err := c.EncryptWithAD([]byte("value"), nil)
+	sealed, err := c.SealRow([]byte("value"), RowAD("t.c", "1"))
 	require.NoError(t, err)
 
 	// Act
@@ -175,7 +175,7 @@ func TestDataCipher_should_refuse_a_row_seal_with_empty_associated_data(t *testi
 func TestDataCipher_should_refuse_a_row_open_with_empty_associated_data(t *testing.T) {
 	// Arrange
 	c := dataCipher(t)
-	sealed, err := c.EncryptWithAD([]byte("value"), nil)
+	sealed, err := c.SealRow([]byte("value"), RowAD("t.c", "1"))
 	require.NoError(t, err)
 
 	for _, ad := range [][]byte{nil, {}} {
@@ -212,6 +212,86 @@ func TestCursorCipher_should_open_its_own_value(t *testing.T) {
 	// Assert
 	require.NoError(t, err)
 	assert.Equal(t, "value", string(plain))
+}
+
+func TestDataCipher_should_refuse_a_seal_with_empty_associated_data(t *testing.T) {
+	for _, ad := range [][]byte{nil, {}} {
+		// Act
+		_, err := dataCipher(t).EncryptWithAD([]byte("value"), ad)
+
+		// Assert
+		assert.ErrorIs(t, err, ErrNoRow)
+	}
+}
+
+func TestDataCipher_should_refuse_an_open_with_empty_associated_data(t *testing.T) {
+	// Arrange
+	c := dataCipher(t)
+	sealed, err := c.SealRow([]byte("value"), RowAD("t.c", "1"))
+	require.NoError(t, err)
+
+	for _, ad := range [][]byte{nil, {}} {
+		// Act
+		_, err := c.DecryptWithAD(sealed, ad)
+
+		// Assert
+		assert.ErrorIs(t, err, ErrNoRow)
+	}
+}
+
+func TestDataCipher_should_refuse_a_credential_open_with_empty_associated_data(t *testing.T) {
+	// Arrange
+	c := dataCipher(t)
+	sealed, err := c.SealRow([]byte("value"), RowAD("t.c", "1"))
+	require.NoError(t, err)
+
+	for _, ad := range [][]byte{nil, {}} {
+		// Act
+		_, err := c.OpenCredential(sealed, ad)
+
+		// Assert
+		assert.ErrorIs(t, err, ErrNoRow)
+	}
+}
+
+func TestOpenCredential_should_refuse_a_data_frame_with_a_legacy_cipher(t *testing.T) {
+	// Arrange
+	frame, err := dataCipher(t).SealRow([]byte("0123456789abcdef0123456789abcdef"), RowAD("t.c", "1"))
+	require.NoError(t, err)
+	legacy, err := NewCipherKeyring(testKey(t))
+	require.NoError(t, err)
+
+	// Act
+	_, err = legacy.OpenCredential(frame, RowAD("t.c", "1"))
+
+	// Assert
+	assert.ErrorIs(t, err, ErrDataFrameWithoutDataKey)
+}
+
+func TestOpenCredential_should_refuse_a_data_frame_with_no_cipher(t *testing.T) {
+	// Arrange
+	frame, err := dataCipher(t).SealRow([]byte("0123456789abcdef0123456789abcdef"), RowAD("t.c", "1"))
+	require.NoError(t, err)
+	var c *Cipher
+
+	// Act
+	_, err = c.OpenCredential(frame, RowAD("t.c", "1"))
+
+	// Assert
+	assert.ErrorIs(t, err, ErrDataFrameWithoutDataKey)
+}
+
+func TestDecrypt_should_not_name_a_byte_of_a_value_of_another_version(t *testing.T) {
+	// Arrange
+	legacy, err := NewCipherKeyring(testKey(t))
+	require.NoError(t, err)
+	value := []byte("{this is a plain value of 32 b}")
+
+	// Act
+	_, err = legacy.Decrypt(value)
+
+	// Assert
+	assert.NotContains(t, err.Error(), "123")
 }
 
 func TestCursorCipher_should_be_the_same_cipher_without_a_data_key(t *testing.T) {

@@ -161,7 +161,9 @@ func (c *Cipher) Decrypt(data []byte) ([]byte, error) {
 		return nil, errors.New("two-factor secret: truncated")
 	}
 	if data[0] != secretVersion {
-		return nil, fmt.Errorf("two-factor secret: unknown version %d", data[0])
+		// The error names no byte of the value: a plain value starts with a
+		// byte of the secret.
+		return nil, errors.New("two-factor secret: the value is not a frame of this key")
 	}
 	nonce := data[1 : 1+c.aead.NonceSize()]
 	ciphertext := data[1+c.aead.NonceSize():]

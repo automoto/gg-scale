@@ -175,6 +175,8 @@ func TestOpenStore_should_use_the_value_that_won_when_the_row_changes_after_the_
 	ctx := context.Background()
 	tx, err := owner.Begin(ctx)
 	require.NoError(t, err)
+	// Runs before the pools close, so a failed wait does not hang the test.
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	_, err = tx.Exec(ctx, `UPDATE server_secrets SET value = $2 WHERE name = $1`, testSecretName, newer)
 	require.NoError(t, err)
 	type result struct {
@@ -210,6 +212,8 @@ func TestGet_should_use_the_sealed_copy_that_won_when_it_changes_before_the_clea
 	ctx := context.Background()
 	tx, err := owner.Begin(ctx)
 	require.NoError(t, err)
+	// Runs before the pools close, so a failed wait does not hang the test.
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	_, err = tx.Exec(ctx, `UPDATE server_secrets SET value_enc = $2 WHERE name = $1`,
 		testSecretName, seal(t, rootKeyA, testSecretName, newer))
 	require.NoError(t, err)

@@ -8,10 +8,11 @@
 // data format before the server takes requests.
 //
 // The conversion reads and writes in batches, each in its own transaction,
-// with keyset pagination. Each write compares the bytes that it read, so a
-// row that a request changed in between is read again, not overwritten. Two
-// hosts that convert at the same time both end correct with no lock. A row
-// that no key opens stops the start. A second run converts only what is left.
+// with keyset pagination. Each write compares a SHA-256 of the bytes that it
+// read, so a row that a request changed in between is read again, not
+// overwritten. Two hosts that convert at the same time both end correct with
+// no lock. A row that no key opens stops the start. A second run converts
+// only what is left.
 package secretconvert
 
 import (
@@ -97,9 +98,8 @@ type Result map[string]int64
 
 // Load returns the two-factor cipher and the credential cipher of the
 // server. With no root key it returns the legacy ciphers as before, and
-// converts nothing. With a root key it opens the data key (generated when
-// its row does not exist), converts the row data, and returns the ciphers of
-// the data key.
+// converts nothing. With a root key it opens the data key (secretseal.OpenStore
+// made it), converts the row data, and returns the ciphers of the data key.
 func Load(ctx context.Context, pool *db.Pool, secrets *secretseal.Store, s Settings, logger *slog.Logger) (*twofactor.Cipher, *secretseal.Cipher, error) {
 	if !secrets.Sealed() {
 		tf, err := twofactor.Load(ctx, secrets, s.TwoFactorEncKey)

@@ -27,11 +27,13 @@ ON CONFLICT (name) DO NOTHING;
 
 -- name: SealServerSecret :execrows
 -- Seals a plain value and clears it in one statement. It changes the row only
--- if the row is still the row that the caller read.
+-- if the row is still the row that the caller read. The compare uses a
+-- SHA-256 of the plain value, so the plain value is never a parameter that a
+-- Postgres log can write.
 UPDATE server_secrets
 SET value_enc = sqlc.arg(value_enc), value = NULL
 WHERE name = sqlc.arg(name)
-  AND value = sqlc.arg(value)
+  AND sha256(value) = sqlc.arg(value_sha256)::bytea
   AND value_enc IS NULL;
 
 -- name: ClearServerSecretValue :execrows

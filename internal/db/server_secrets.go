@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -78,12 +79,14 @@ func (p *Pool) InsertSealedServerSecret(ctx context.Context, name string, valueE
 
 // SealServerSecret writes valueEnc and clears the plain value in one
 // statement, if the row still holds value and has no sealed copy. changed is
-// false when another writer changed the row first.
+// false when another writer changed the row first. The statement compares a
+// SHA-256 of value, so the plain value is never a statement argument.
 func (p *Pool) SealServerSecret(ctx context.Context, name string, value, valueEnc []byte) (changed bool, err error) {
+	digest := sha256.Sum256(value)
 	var n int64
 	err = p.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		var qerr error
-		n, qerr = sqlcgen.New(tx).SealServerSecret(ctx, sqlcgen.SealServerSecretParams{Name: name, Value: value, ValueEnc: valueEnc})
+		n, qerr = sqlcgen.New(tx).SealServerSecret(ctx, sqlcgen.SealServerSecretParams{Name: name, ValueSha256: digest[:], ValueEnc: valueEnc})
 		return qerr
 	})
 	if err != nil {

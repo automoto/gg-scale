@@ -149,7 +149,6 @@ func TestLoad_should_report_the_class_of_a_fleet_value_that_is_not_a_string(t *t
 func TestOpenStore_should_stop_on_a_server_secrets_row_that_does_not_open_before_the_conversion(t *testing.T) {
 	// Arrange: a data key row that the root key does not open.
 	d := newTestDB(t)
-	d.openRootStore(t)
 	sealed, err := legacyCredential(t, otherKey).EncryptWithAD(otherKey, secretseal.ServerSecretAD(secretseal.DataKeySecretName))
 	require.NoError(t, err)
 	_, err = d.owner.Exec(context.Background(), `INSERT INTO server_secrets (name, value_enc) VALUES ($1, $2)`, secretseal.DataKeySecretName, sealed)
@@ -222,8 +221,8 @@ func TestLoad_should_stop_before_any_write_when_the_tenant_function_owner_cannot
 
 	// Assert
 	require.ErrorContains(t, err, "ALTER ROLE no_bypass_owner BYPASSRLS")
-	// OpenStore has sealed server_secrets by then, so the text must not say
-	// that nothing was written.
+	// OpenStore has sealed server_secrets and made the data key by then, so
+	// the text must not say that nothing was written.
 	require.ErrorContains(t, err, "no row data was written")
-	assert.Equal(t, []any{before, false}, []any{d.snapshot(t), d.hasSecretRow(t, secretseal.DataKeySecretName)})
+	assert.Equal(t, before, d.snapshot(t))
 }

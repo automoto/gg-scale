@@ -66,16 +66,33 @@ old release.
    SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = '<migration role>';
    ```
 
-6. Start the new release. The first host applies the migrations and converts
+6. As the migration role, list the rows of `server_secrets`:
+
+   ```sql
+   SELECT name, value IS NOT NULL AS plain FROM server_secrets ORDER BY name;
+   ```
+
+   The previous release (v0.12.0) writes only these rows:
+   `billing_handoff_key`, `credential_enc_key`,
+   `email_verify_signing_key_v1`, `entitlement_api_token`,
+   `jwt_signing_key`, and `two_factor_enc_key`. If this release already ran
+   with no key, `control_panel_csrf_key` can be there too. The server did not
+   write any other row with a plain value. Find out who wrote it, then delete
+   it as the migration role before the start (see "Rows that the server did
+   not write" below).
+7. Turn off the Postgres logs that hold statement arguments for the first
+   start (see "Postgres logs during the first start" below).
+8. Start the new release. The first host applies the migrations and converts
    the secrets before it serves requests. Then start the other hosts.
 
 A self-hoster with one host sets the key and restarts the server.
 
-The first start writes a key check row, encrypts each `server_secrets` row
-and clears its plain value, then encrypts the row data again under the data
-key. Each write compares the bytes that it read, so a value that a request
-wrote during the conversion is kept. The time of this step grows with the
-number of TOTP secrets, Steam keys, and fleet config values. It converts
+The first start writes a key check row, makes the data key, encrypts each
+`server_secrets` row and clears its plain value, then encrypts the row data
+again under the data key. Each write compares a SHA-256 of the bytes that it
+read, so a value that a request wrote during the conversion is kept. The time
+of this step grows with the number of TOTP secrets, Steam keys, and fleet
+config values. It converts
 `SECRET_CONVERSION_BATCH_SIZE` rows (default 500) in each transaction and logs
 its progress.
 
@@ -115,11 +132,69 @@ So the full stop is still necessary. Stop the old host as soon as you can.
 ### The legacy keys
 
 `TWO_FACTOR_ENC_KEY` and `CREDENTIAL_ENC_KEY` only decrypt now. The conversion
-needs them to open the rows that the old release wrote. Keep them set after
-the `table done` lines too. Do not remove them before a later release tells
-you to. They must stay set while a start reports rows that do not convert. A
-later release removes them, and it will refuse to start while a row in the old
-format exists.
+needs them to open the rows that the old release wrote. They must stay set
+while a start reports rows that do not convert.
+
+Remove the two settings when both of these are true:
+
+- The log of the last start has a `table done` line for each of the four
+  tables, and no report of rows that do not convert. A start with
+  `SECRET_CONVERSION_SKIP_UNREADABLE=true` that logs skipped rows does not
+  count.
+- No host of the previous release runs. Such a host still writes values in
+  the old format.
+
+Then remove `TWO_FACTOR_ENC_KEY` and `CREDENTIAL_ENC_KEY` from each host and
+restart. Do this soon. A value in the old format is not bound to its row.
+While the legacy keys are set, a person who can write to the database can
+copy such a value from an old backup into another row, for
+example the TOTP secret of one user into the row of another user. The next
+start then encrypts it under the data key for that row. Without the legacy
+keys, the next start cannot open that value. It stops and lists the row in the
+report of rows that do not convert. It never reads the value as plain text.
+
+If an old release kept the legacy keys as rows of `server_secrets`
+(`two_factor_enc_key`, `credential_enc_key`), these rows stay and are
+encrypted under the root key. The start still uses them to open values in the
+old format. For such a deployment, a value in the old format can still be
+moved to another row after you remove the two settings. This release has no
+step that removes these rows.
+
+### Rows that the server did not write
+
+The first start with a key encrypts each plain row of `server_secrets` and
+uses it. A row that the previous release did not write came from someone who
+could write to the database. If it stays, the start does this with it:
+
+- `data_enc_key` with a plain value: the start stops (see "A plain data key
+  row" below). This release never writes this row as plain text.
+- `server_enc_key_check` or `server_secrets_converted` with a plain value:
+  the start stops with `the row exists but has no value`.
+- `control_panel_csrf_key` with a plain value: the start takes it as the CSRF
+  key. This is correct when this release ran before with no key. If it did
+  not, delete the row. The server then makes a new key.
+- Any other name: the start encrypts the value and keeps it. No part of the
+  server reads it.
+
+Delete such a row as the migration role. The server role cannot delete rows
+of this table.
+
+```sql
+DELETE FROM server_secrets WHERE name = '<row>';
+```
+
+### Postgres logs during the first start
+
+Turn off the Postgres logs that write statement arguments for the first start
+with a key: set `log_parameter_max_length = 0` and
+`log_parameter_max_length_on_error = 0`, or set `log_statement` to `none` or
+`ddl`, and turn off `log_min_duration_statement` and `auto_explain`. Turn them
+on again after the start.
+
+The statements of the conversion send no plain value as an argument: they
+compare a SHA-256 of the value that they read. But they send the new values,
+and a log line of a failed statement can hold any argument. Postgres keeps its
+logs outside the database, and they are not encrypted.
 
 ## The migration role
 
@@ -158,6 +233,20 @@ secret conversion: the role <role> that owns secret_conversion_tenants (the role
 
 Here you do not need `migrate force`. Run the `ALTER ROLE` command and start
 again.
+
+### The rights of the server role on server_secrets
+
+The server role (`ggscale_app`) can read each row of `server_secrets` and
+insert a new row. It cannot delete a row. A row level security policy lets it
+change a row only to an encrypted copy with no plain value. So the server role
+cannot write a plain value of its choice (for example a new JWT signing key on
+a database with no root key), and it cannot clear both copies of a row. The
+table owner and the migration role are not under this policy.
+
+A role that is not the owner and has no `BYPASSRLS` reads no row of
+`server_secrets`. A backup or read-only role that must read this table needs
+`BYPASSRLS`, or run the backup as the owner. Without it, `pg_dump` stops with
+an error on this table.
 
 ## Rows that do not convert
 
@@ -234,20 +323,26 @@ The database can keep the cleared plain values in its files for some time:
 - The old row versions stay in the table file of `server_secrets` until a
   vacuum removes them. The table is small, so autovacuum can take a long time
   to run on it.
+- The conversion also leaves the old values in old row versions of
+  `projects` (plain or legacy Steam keys), `fleets` (plain or legacy fleet
+  config values), `control_panel_user_totp`, and `player_account_totp`
+  (legacy TOTP secrets).
 - The WAL files keep the old values until Postgres recycles them.
 
-After the first start of this release, run this as the owner of the table, or
-as a superuser:
+After the first start of this release, run this as the owner of the tables,
+or as a superuser:
 
 ```sql
-VACUUM server_secrets;
+VACUUM server_secrets, projects, fleets, control_panel_user_totp, player_account_totp;
 ```
 
 A test on Postgres 17 showed that the plain value was in the table file after
 the `UPDATE`, and that `VACUUM` removed it from the page. `VACUUM FULL
 server_secrets` also removes it: it writes the table to a new file and deletes
-the old file. `VACUUM FULL` locks the table, but the table is small. Then make a
-new base backup, so that your point-in-time recovery does not need the old WAL.
+the old file. `VACUUM FULL` locks the table, but `server_secrets` is small. On
+the other tables, plain `VACUUM` is enough and does not block requests. Then
+make a new base backup, so that your point-in-time recovery does not need the
+old WAL.
 
 ## Rotate the root key
 
@@ -333,18 +428,73 @@ as `SERVER_ENC_KEY_PREVIOUS` for a rotation.
 ### A plain row after the conversion
 
 After the first conversion, a `server_secrets` row with a plain value and no
-encrypted copy stops the start. Only a writer outside this release makes such
-a row: for example a manual insert, or a host of the previous release whose
-start ran at the same time as the migration. The error names the row and
-says that an operator must remove or correct it by hand. Find where it came
-from. If you do not trust the value, delete the row as the migration role (the
-server role cannot delete rows of this table). The next start makes a new
-value:
+encrypted copy stops the start. (A plain `data_enc_key` row stops each start
+with a root key, also the first one: see "A plain data key row" below.) Only
+a writer outside this release makes such a row: for example a manual insert,
+or a host of the previous release whose start ran at the same time as the
+migration. The error names the row and says that an operator must remove or
+correct it by hand. Find where it came from. If you do not trust the value,
+delete the row as the migration role (the server role cannot delete rows of
+this table). The next start makes a new value:
 
 ```sql
 DELETE FROM server_secrets WHERE name = '<row>' AND value_enc IS NULL;
 ```
 
-Never delete the `data_enc_key` row, because the row data would be lost. A new
-JWT signing key ends the sessions of all players. A new CSRF key makes open
-control panel forms fail one time.
+Never delete the `data_enc_key` row when it has an encrypted copy, because the
+row data would be lost. A new JWT signing key ends the sessions of all
+players. A new CSRF key makes open control panel forms fail one time.
+
+### A plain data key row
+
+The server makes the data key and encrypts it in the same statement, so a
+plain `data_enc_key` row always comes from outside the server. If the server
+used it, each TOTP secret, Steam key, and fleet config value would be
+encrypted under a key that the writer knows. The start stops before it
+encrypts any other row. In both cases below, find out who could write to the
+database, and change that password.
+
+Before the first conversion (no `server_secrets_converted` row), the error is:
+
+```text
+server secrets: row data_enc_key: the server never writes this row plain, so a writer outside the server chose this key: find out who wrote it, then delete the row as the migration role before the next start
+```
+
+No value is encrypted under a data key yet. Delete the row as the migration
+role. The next start makes a new data key:
+
+```sql
+DELETE FROM server_secrets WHERE name = 'data_enc_key' AND value_enc IS NULL;
+```
+
+After the conversion, the error is:
+
+```text
+server secrets: row data_enc_key: the server never writes this row plain, so a writer outside the server chose this key: find out who wrote it, then restore the row from a backup as the migration role: the conversion marker exists, and a new data key would leave each sealed value unreadable
+```
+
+Someone replaced the encrypted data key. Do not delete the row: the next start
+would then stop with the error of a missing data key row. Restore the row
+from a backup, as in "The data key row is missing" below.
+
+A row with a plain value and an encrypted copy does not stop the start: the
+encrypted copy wins, and the start clears the plain value.
+
+### The data key row is missing
+
+The start stops with this error:
+
+```text
+server secrets: row data_enc_key: restore the row from a backup: the conversion marker exists and the data key row does not, and a new data key would leave each sealed value unreadable
+```
+
+The first start makes the data key before it writes the conversion marker
+(`server_secrets_converted`). So a marker with no data key row means that the
+row was lost after the conversion, for example by a manual delete or a restore
+of part of the table. The server does not make a new data key here, because
+no TOTP secret, Steam key, or fleet config value would open with it.
+
+Restore the `data_enc_key` row from the most recent backup, as the migration
+role, with its `value_enc` as it is in the backup. The backup must be from
+after the first start with a key, and its root key must be one that
+`SERVER_ENC_KEY` or `SERVER_ENC_KEY_PREVIOUS` opens. Then start again.

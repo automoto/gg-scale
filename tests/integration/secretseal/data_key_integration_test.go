@@ -65,28 +65,41 @@ func TestLoadDataKey_should_refuse_a_store_with_no_root_key(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestLoadDataKey_should_refuse_a_stored_key_that_is_not_32_bytes(t *testing.T) {
+func TestOpenStore_should_refuse_a_stored_data_key_that_is_not_32_bytes(t *testing.T) {
 	// Arrange
 	pool, owner := storeDB(t)
-	s := openStore(t, pool, keyring(t, rootKeyA))
 	seedRow(t, owner, secretseal.DataKeySecretName, nil, seal(t, rootKeyA, secretseal.DataKeySecretName, []byte("short")))
 
 	// Act
-	_, err := secretseal.LoadDataKey(context.Background(), s)
+	_, err := secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
 
 	// Assert
 	assert.ErrorContains(t, err, "stored data key has 5 bytes, want 32")
 }
 
-func TestLoadDataKey_should_not_replace_a_key_that_does_not_open(t *testing.T) {
+func TestLoadDataKey_should_refuse_a_stored_key_that_is_not_32_bytes(t *testing.T) {
 	// Arrange
 	pool, owner := storeDB(t)
 	s := openStore(t, pool, keyring(t, rootKeyA))
+	_, err := owner.Exec(context.Background(), `UPDATE server_secrets SET value_enc = $2 WHERE name = $1`,
+		secretseal.DataKeySecretName, seal(t, rootKeyA, secretseal.DataKeySecretName, []byte("short")))
+	require.NoError(t, err)
+
+	// Act
+	_, err = secretseal.LoadDataKey(context.Background(), s)
+
+	// Assert
+	assert.ErrorContains(t, err, "stored data key has 5 bytes, want 32")
+}
+
+func TestOpenStore_should_not_replace_a_data_key_that_does_not_open(t *testing.T) {
+	// Arrange
+	pool, owner := storeDB(t)
 	sealed := seal(t, rootKeyB, secretseal.DataKeySecretName, rootKeyB)
 	seedRow(t, owner, secretseal.DataKeySecretName, nil, sealed)
 
 	// Act
-	_, err := secretseal.LoadDataKey(context.Background(), s)
+	_, err := secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
 
 	// Assert
 	require.ErrorIs(t, err, secretseal.ErrCannotOpen)
