@@ -93,3 +93,30 @@ func TestLoadDataKey_should_not_replace_a_key_that_does_not_open(t *testing.T) {
 	row, _ := readRow(t, owner, secretseal.DataKeySecretName)
 	assert.Equal(t, sealed, row.ValueEnc)
 }
+
+func TestLoadDataKey_should_give_two_hosts_that_start_together_the_same_key(t *testing.T) {
+	// Arrange: an empty database and two starts at the same time.
+	pool, _ := storeDB(t)
+	first := openStore(t, pool, keyring(t, rootKeyA))
+	second := openStore(t, pool, keyring(t, rootKeyA))
+	keys := make(chan []byte, 2)
+	errs := make(chan error, 2)
+	start := make(chan struct{})
+	for _, s := range []*secretseal.Store{first, second} {
+		go func() {
+			<-start
+			key, err := secretseal.LoadDataKey(context.Background(), s)
+			keys <- key
+			errs <- err
+		}()
+	}
+
+	// Act
+	close(start)
+	a, b := <-keys, <-keys
+
+	// Assert
+	require.NoError(t, <-errs)
+	require.NoError(t, <-errs)
+	assert.Equal(t, a, b)
+}

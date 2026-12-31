@@ -295,3 +295,17 @@ func TestOpenStore_should_stop_when_the_key_check_row_has_no_sealed_copy(t *test
 	// Assert
 	assert.ErrorIs(t, err, secretseal.ErrNoValue)
 }
+
+func TestOpenStore_should_stop_on_a_marker_with_no_sealed_value(t *testing.T) {
+	// Arrange
+	pool, owner := storeDB(t)
+	openStore(t, pool, keyring(t, rootKeyA))
+	_, err := owner.Exec(context.Background(), `UPDATE server_secrets SET value_enc = NULL WHERE name = $1`, secretseal.ConversionMarkerName)
+	require.NoError(t, err)
+
+	// Act
+	_, err = secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
+
+	// Assert
+	assert.ErrorIs(t, err, secretseal.ErrNoValue)
+}
