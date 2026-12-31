@@ -6,6 +6,11 @@
 // Check a URL when it is saved (CheckURL), and check each resolved address
 // when a connection opens (Policy.Control as net.Dialer.Control): a name can
 // resolve to another address at connect time.
+//
+// Control sees only the address that is dialed. Through an HTTP proxy that is
+// the proxy address, so the proxy can reach any host for the caller. Each
+// caller must set http.Transport.Proxy to nil (http.DefaultTransport reads
+// HTTPS_PROXY from the environment).
 package netguard
 
 import (
@@ -27,11 +32,14 @@ var ErrRefused = errors.New("netguard: address not allowed")
 // before the allow-list.
 var metadataAddrs = []netip.Addr{
 	netip.MustParseAddr("169.254.169.254"), // AWS, GCP, Azure, OpenStack and others
-	netip.MustParseAddr("fd00:ec2::254"),   // AWS IPv6
 	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
 	netip.MustParseAddr("192.0.0.192"),     // Oracle Cloud
 	netip.MustParseAddr("168.63.129.16"),   // Azure host agent and DNS
 }
+
+// awsIPv6Services is the AWS IPv6 range of the instance services: metadata
+// (fd00:ec2::254), DNS, time and others. All of it is refused.
+var awsIPv6Services = netip.MustParsePrefix("fd00:ec2::/32")
 
 // broadcast is the IPv4 limited broadcast address.
 var broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
@@ -64,7 +72,8 @@ var reserved = []netip.Prefix{
 // IsMetadata reports whether addr is a cloud metadata address, also in its
 // IPv4-mapped IPv6 form.
 func IsMetadata(addr netip.Addr) bool {
-	return slices.Contains(metadataAddrs, addr.Unmap())
+	addr = addr.Unmap()
+	return slices.Contains(metadataAddrs, addr) || awsIPv6Services.Contains(addr)
 }
 
 // Policy is the address rule of one kind of connection. Allowed are private
@@ -139,11 +148,14 @@ func alwaysRefused(addr netip.Addr) string {
 
 var (
 	nat64      = netip.MustParsePrefix("64:ff9b::/96")
+	localNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")
+	translated = netip.MustParsePrefix("::ffff:0:0:0/96")
 	sixToFour  = netip.MustParsePrefix("2002::/16")
 	compatible = netip.MustParsePrefix("::/96")
 )
 
-// embeddedIPv4 returns the IPv4 address that a NAT64, 6to4 or
+// embeddedIPv4 returns the IPv4 address that a NAT64 (also the local-use
+// 64:ff9b:1::/48, read at its /96 place), IPv4-translated, 6to4 or
 // IPv4-compatible IPv6 address carries. :: and ::1 are in the
 // IPv4-compatible range but carry no IPv4 address (0.0.0.0/8 is not one).
 func embeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
@@ -152,7 +164,7 @@ func embeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
 	}
 	b := addr.As16()
 	switch {
-	case nat64.Contains(addr), compatible.Contains(addr) && b[12] != 0:
+	case nat64.Contains(addr), localNAT64.Contains(addr), translated.Contains(addr), compatible.Contains(addr) && b[12] != 0:
 		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
 	case sixToFour.Contains(addr):
 		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true

@@ -148,6 +148,115 @@ func TestLoad_should_refuse_a_bad_allowed_cidr(t *testing.T) {
 	}
 }
 
+// The allow-list opens private networks only: a public range or the whole
+// address space would let a tenant reach any host from the server.
+func TestLoad_allowed_cidr_should_be_inside_a_private_range(t *testing.T) {
+	tests := []struct {
+		value string
+		ok    bool
+	}{
+		{"10.20.0.0/16", true},
+		{"10.0.0.0/8", true},
+		{"172.16.0.0/12", true},
+		{"172.20.1.0/24", true},
+		{"192.168.0.0/16", true},
+		{"100.64.0.0/10", true},
+		{"127.0.0.0/8", true},
+		{"fc00::/7", true},
+		{"fd00:1::/64", true},
+		{"::1/128", true},
+		{"0.0.0.0/0", false},
+		{"::/0", false},
+		{"8.8.8.0/24", false},
+		{"10.0.0.0/7", false},
+		{"172.16.0.0/11", false},
+		{"100.0.0.0/8", false},
+		{"2606:4700::/32", false},
+		{"fc00::/6", false},
+		{"::ffff:10.0.0.0/104", false},
+		{"169.254.0.0/16", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			// Arrange
+			fleetEnv(t)
+			t.Setenv("FLEET_CONNECTION_ALLOWED_CIDRS", "10.1.0.0/16,"+tt.value)
+
+			// Act
+			_, err := config.Load()
+
+			// Assert
+			if tt.ok {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, `FLEET_CONNECTION_ALLOWED_CIDRS "`+tt.value+`"`)
+		})
+	}
+}
+
+// Each limit has a plain upper value, so a typing error cannot open many
+// plugin calls, clients or tests at once, or keep a call open for hours.
+func TestLoad_should_refuse_a_fleet_connection_value_above_its_limit(t *testing.T) {
+	tests := []struct {
+		name, over, max, limit string
+	}{
+		{"FLEET_PLUGIN_CLIENT_CACHE_SIZE", "4097", "4096", "4096"},
+		{"FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT", "65", "64", "64"},
+		{"FLEET_CONNECTION_TESTS_PER_MINUTE", "61", "60", "60"},
+		{"FLEET_CONNECTION_CALL_TIMEOUT", "121s", "120s", "2m0s"},
+		{"FLEET_CONNECTION_TEST_TIMEOUT", "61s", "60s", "1m0s"},
+		{"FLEET_CONNECTION_PROBE_TIMEOUT", "31s", "30s", "30s"},
+		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", "25h", "24h", "24h0m0s"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fleetEnv(t)
+			t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "45s")
+			t.Setenv(tt.name, tt.over)
+
+			_, err := config.Load()
+
+			assert.ErrorContains(t, err, tt.name+` "`)
+			assert.ErrorContains(t, err, tt.limit+" or less")
+		})
+		t.Run(tt.name+"_at_the_limit", func(t *testing.T) {
+			fleetEnv(t)
+			t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "45s")
+			t.Setenv(tt.name, tt.max)
+
+			_, err := config.Load()
+
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// A probe that may run longer than the whole connection work of one run
+// cannot finish inside it.
+func TestLoad_should_refuse_a_probe_timeout_above_the_job_budget(t *testing.T) {
+	// Arrange
+	fleetEnv(t)
+	t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "10s")
+	t.Setenv("FLEET_CONNECTION_PROBE_TIMEOUT", "11s")
+
+	// Act
+	_, err := config.Load()
+
+	// Assert
+	assert.ErrorContains(t, err, "FLEET_CONNECTION_PROBE_TIMEOUT")
+}
+
+func TestLoad_should_accept_a_probe_timeout_equal_to_the_job_budget(t *testing.T) {
+	fleetEnv(t)
+	t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "10s")
+	t.Setenv("FLEET_CONNECTION_PROBE_TIMEOUT", "10s")
+
+	_, err := config.Load()
+
+	assert.NoError(t, err)
+}
+
 func TestLoad_should_refuse_a_bad_project_plugin_name(t *testing.T) {
 	for _, value := range []string{"Agones", "plugin:agones", "../agones", "-agones", "agones,agones"} {
 		t.Run(value, func(t *testing.T) {

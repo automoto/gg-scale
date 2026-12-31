@@ -100,6 +100,53 @@ func TestPolicyCheck_should_refuse_an_address_with_a_zone(t *testing.T) {
 	assert.ErrorIs(t, err, netguard.ErrRefused)
 }
 
+// A zone on a global address is refused for its zone. The test checks the
+// reason, because the address is also outside the global range check when
+// it carries a zone.
+func TestPolicyCheck_should_refuse_a_global_address_with_a_zone(t *testing.T) {
+	err := netguard.Policy{}.Check(netip.MustParseAddr("2606:4700::1%eth0"))
+
+	assert.ErrorContains(t, err, "zone")
+}
+
+// AWS keeps more than one service in fd00:ec2::/32 (metadata, DNS, time),
+// so all of it is refused, also inside an allowed network.
+func TestPolicyCheck_should_refuse_all_of_the_aws_ipv6_metadata_range(t *testing.T) {
+	for _, addr := range []string{"fd00:ec2::254", "fd00:ec2::253", "fd00:ec2::123", "fd00:ec2:ffff::1"} {
+		t.Run(addr, func(t *testing.T) {
+			err := netguard.Policy{Allowed: prefixes(t, "fd00::/8")}.Check(netip.MustParseAddr(addr))
+
+			assert.ErrorContains(t, err, "metadata")
+		})
+	}
+}
+
+// The local-use NAT64 range and the IPv4-translated range carry an IPv4
+// address in their last 32 bits, which is checked as for the other forms.
+func TestPolicyCheck_should_check_the_ipv4_address_of_the_other_translated_forms(t *testing.T) {
+	tests := []struct {
+		name    string
+		allowed string
+		addr    string
+		want    bool
+	}{
+		{"local_nat64_metadata", "64:ff9b:1::/48", "64:ff9b:1::a9fe:a9fe", false},
+		{"local_nat64_private", "64:ff9b:1::/48", "64:ff9b:1::a00:1", false},
+		{"local_nat64_loopback", "64:ff9b:1::/48", "64:ff9b:1::7f00:1", false},
+		{"local_nat64_public", "64:ff9b:1::/48", "64:ff9b:1::808:808", true},
+		{"translated_metadata", "::ffff:0:0:0/96", "::ffff:0:a9fe:a9fe", false},
+		{"translated_private", "::ffff:0:0:0/96", "::ffff:0:a00:1", false},
+		{"translated_public", "::ffff:0:0:0/96", "::ffff:0:808:808", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := netguard.Policy{Allowed: prefixes(t, tt.allowed)}.Check(netip.MustParseAddr(tt.addr))
+
+			assert.Equal(t, tt.want, err == nil, "err: %v", err)
+		})
+	}
+}
+
 func TestPolicyCheck_should_refuse_the_zero_address_value(t *testing.T) {
 	err := netguard.Policy{}.Check(netip.Addr{})
 

@@ -14,6 +14,40 @@ import (
 // default work of the job runs first.
 const maxFleetConnectionJobBudget = 45 * time.Second
 
+// privateUseRanges are the ranges that FLEET_CONNECTION_ALLOWED_CIDRS may
+// open. Each entry must be inside one of them, so the allow-list never
+// opens a public range or the whole address space.
+var privateUseRanges = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("::1/128"),
+}
+
+// insidePrivateUseRange reports whether all of p is inside one of
+// privateUseRanges.
+func insidePrivateUseRange(p netip.Prefix) bool {
+	return slices.ContainsFunc(privateUseRanges, func(r netip.Prefix) bool {
+		return p.Addr().Is4() == r.Addr().Is4() && p.Bits() >= r.Bits() && r.Contains(p.Addr())
+	})
+}
+
+// The upper limits of the fleet connection values. A typing error must not
+// open many plugin calls, clients or tests at once, or keep a call open for
+// hours.
+const (
+	maxFleetPluginClientCacheSize      = 4096
+	maxFleetConnectionMaxCallsInFlight = 64
+	maxFleetConnectionTestsPerMinute   = 60
+	maxFleetConnectionCallTimeout      = 2 * time.Minute
+	maxFleetConnectionTestTimeout      = time.Minute
+	maxFleetConnectionProbeTimeout     = 30 * time.Second
+	maxFleetPluginClientIdleTTL        = 24 * time.Hour
+)
+
 // fleetPluginName is the form of a plugin name in FLEET_PROJECT_PLUGINS, the
 // same as the plugin column of fleet_connections. The name is part of the
 // plugin binary path, so it has no path separator and no dot.
@@ -31,8 +65,12 @@ func (c *Config) checkFleetConnections() error {
 		}
 	}
 	for _, raw := range c.FleetConnectionAllowedCIDRs {
-		if _, err := netip.ParsePrefix(raw); err != nil {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
 			return fmt.Errorf("FLEET_CONNECTION_ALLOWED_CIDRS %q: not a CIDR such as 10.20.0.0/16", raw)
+		}
+		if !insidePrivateUseRange(p) {
+			return fmt.Errorf("FLEET_CONNECTION_ALLOWED_CIDRS %q: not inside a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8, fc00::/7, ::1/128)", raw)
 		}
 	}
 	if len(c.FleetProjectPlugins) == 0 {
@@ -52,6 +90,34 @@ func (c *Config) checkFleetConnections() error {
 func (c *Config) checkFleetConnectionFields() error {
 	if c.FleetConnectionJobBudget > maxFleetConnectionJobBudget {
 		return fmt.Errorf("FLEET_CONNECTION_JOB_BUDGET %q: must be %s or less, because the fleet cleanup job stops after one minute", c.FleetConnectionJobBudget, maxFleetConnectionJobBudget)
+	}
+	for _, n := range []struct {
+		name     string
+		val, max int
+	}{
+		{"FLEET_PLUGIN_CLIENT_CACHE_SIZE", c.FleetPluginClientCacheSize, maxFleetPluginClientCacheSize},
+		{"FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT", c.FleetConnectionMaxCallsInFlight, maxFleetConnectionMaxCallsInFlight},
+		{"FLEET_CONNECTION_TESTS_PER_MINUTE", c.FleetConnectionTestsPerMinute, maxFleetConnectionTestsPerMinute},
+	} {
+		if n.val > n.max {
+			return fmt.Errorf("%s %q: must be %d or less", n.name, fmt.Sprint(n.val), n.max)
+		}
+	}
+	for _, d := range []struct {
+		name     string
+		val, max time.Duration
+	}{
+		{"FLEET_CONNECTION_CALL_TIMEOUT", c.FleetConnectionCallTimeout, maxFleetConnectionCallTimeout},
+		{"FLEET_CONNECTION_TEST_TIMEOUT", c.FleetConnectionTestTimeout, maxFleetConnectionTestTimeout},
+		{"FLEET_CONNECTION_PROBE_TIMEOUT", c.FleetConnectionProbeTimeout, maxFleetConnectionProbeTimeout},
+		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL, maxFleetPluginClientIdleTTL},
+	} {
+		if d.val > d.max {
+			return fmt.Errorf("%s %q: must be %s or less", d.name, d.val, d.max)
+		}
+	}
+	if c.FleetConnectionProbeTimeout > c.FleetConnectionJobBudget {
+		return fmt.Errorf("FLEET_CONNECTION_PROBE_TIMEOUT %q: must not be above FLEET_CONNECTION_JOB_BUDGET (%s), because each probe runs inside the job budget", c.FleetConnectionProbeTimeout, c.FleetConnectionJobBudget)
 	}
 	return nil
 }
