@@ -334,9 +334,10 @@ func TestAllocate_on_a_connection_should_refuse_before_any_plugin_call(t *testin
 			_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
 
 			// Assert
-			assert.Equal(t, []any{true, 0, 0, 0},
-				[]any{errors.Is(err, tt.want), len(w.backend.recorded()), plainBackend.allocateCalls, int(w.store.countLive(2))},
-				"err: %v", err)
+			assert.ErrorIs(t, err, tt.want)
+			assert.Empty(t, w.backend.recorded(), "a call reached the connection backend")
+			assert.Zero(t, plainBackend.allocateCalls, "a call reached the platform default")
+			assert.Zero(t, w.store.countLive(2), "a row was written")
 		})
 	}
 }
@@ -488,7 +489,10 @@ func TestAllocate_should_keep_a_slow_connection_from_holding_the_others(t *testi
 	close(release)
 
 	// Assert
-	assert.Equal(t, []any{true, nil, nil, nil}, []any{errors.Is(busyErr, fleet.ErrConnectionBusy), otherErr, defaultErr, <-first})
+	assert.ErrorIs(t, busyErr, fleet.ErrConnectionBusy)
+	assert.NoError(t, otherErr, "a start on another connection")
+	assert.NoError(t, defaultErr, "a start on the platform default")
+	assert.NoError(t, <-first, "the first start")
 }
 
 func TestAllocate_should_end_a_connection_call_at_the_call_timeout(t *testing.T) {
@@ -570,7 +574,9 @@ func TestDeallocate_should_refuse_a_row_whose_connection_is_deleted(t *testing.T
 
 	stored, getErr := w.store.Get(t.Context(), id)
 	require.NoError(t, getErr)
-	assert.Equal(t, []any{true, 0, fleet.StatusReady}, []any{errors.Is(err, fleet.ErrConnectionGone), len(w.backend.recorded()), stored.Status})
+	assert.ErrorIs(t, err, fleet.ErrConnectionGone)
+	assert.Empty(t, w.backend.recorded(), "a stop call went out")
+	assert.Equal(t, fleet.StatusReady, stored.Status, "the row was released")
 }
 
 // A stop must work after a grant removal.
@@ -614,9 +620,11 @@ func TestAllocate_should_stop_after_an_answer_that_did_not_use_the_connection(t 
 	require.Len(t, w.store.markFailedIDs, 1)
 	row, getErr := w.store.Get(t.Context(), w.store.markFailedIDs[0])
 	require.NoError(t, getErr)
-	assert.Equal(t,
-		[]any{true, []connCall{{call: "allocate", connID: 7, version: 1, token: conMarker + "-7"}}, fleet.StatusFailed, "ns/elsewhere-1", true},
-		[]any{errors.Is(err, fleet.ErrConnectionPlugin), w.backend.recorded(), row.Status, row.BackendRef, w.store.markFailedMayRun})
+	assert.ErrorIs(t, err, fleet.ErrConnectionPlugin)
+	assert.Equal(t, []connCall{{call: "allocate", connID: 7, version: 1, token: conMarker + "-7"}}, w.backend.recorded(), "only one call, with no retry or cleanup")
+	assert.Equal(t, fleet.StatusFailed, row.Status)
+	assert.Equal(t, "ns/elsewhere-1", row.BackendRef, "the reference is kept for an operator")
+	assert.True(t, w.store.markFailedMayRun, "the row is kept unreleased")
 }
 
 func TestDeallocate_should_keep_the_row_when_the_plugin_did_not_use_the_connection(t *testing.T) {

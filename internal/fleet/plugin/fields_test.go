@@ -160,7 +160,9 @@ func TestGRPCClient_should_keep_the_text_of_a_refused_field_list_from_each_calle
 
 			// Assert
 			text := allocErr.Error() + fieldsErr.Error()
-			assert.Equal(t, []any{false, true, true}, []any{strings.Contains(text, fieldsMarker), errors.Is(allocErr, fleet.ErrPluginNotAllowed), errors.Is(fieldsErr, fleet.ErrPluginNotAllowed)}, text)
+			assert.NotContains(t, text, fieldsMarker, "the plugin text reached a caller")
+			assert.ErrorIs(t, allocErr, fleet.ErrPluginNotAllowed)
+			assert.ErrorIs(t, fieldsErr, fleet.ErrPluginNotAllowed)
 			assert.Less(t, logs.Len(), 1024, "the launch log keeps a short form")
 		})
 	}

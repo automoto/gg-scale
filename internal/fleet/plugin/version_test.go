@@ -267,7 +267,9 @@ func TestGRPCClient_should_refuse_a_connection_that_lacks_a_required_secret_befo
 
 				err := connectionCalls(conn)[call](c)
 
-				assert.Equal(t, []any{true, true, 0}, []any{errors.Is(err, ErrMissingSecret), errors.Is(err, fleet.ErrConnectionCredentials), fake.sent})
+				assert.ErrorIs(t, err, ErrMissingSecret)
+				assert.ErrorIs(t, err, fleet.ErrConnectionCredentials)
+				assert.Zero(t, fake.sent, "a request left the host")
 			})
 		}
 		t.Run(name+"/test", func(t *testing.T) {

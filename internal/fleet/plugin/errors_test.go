@@ -61,7 +61,7 @@ func (s *statusServer) Watch(req *fleetpb.WatchRequest, stream fleetpb.FleetBack
 // dialServer connects a version 2 host client to srv.
 func dialServer(t *testing.T, srv fleetpb.FleetBackendServer) *grpcClient {
 	t.Helper()
-	lis := bufconn.Listen(1024 * 1024)
+	lis := bufconn.Listen(1048576)
 	gs := grpc.NewServer()
 	fleetpb.RegisterFleetBackendServer(gs, srv)
 	go func() { _ = gs.Serve(lis) }()

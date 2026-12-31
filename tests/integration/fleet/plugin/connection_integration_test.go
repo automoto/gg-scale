@@ -86,9 +86,11 @@ func TestHost_should_not_send_a_connection_to_a_version_1_plugin(t *testing.T) {
 	_, connErr := sup.Allocate(context.Background(), testConnection("https://203.0.113.10"), fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
 
 	calls, raw := readCalls(t, callLog)
-	assert.Equal(t,
-		[]any{1, nil, true, []callLine{{Call: "allocate"}}, false},
-		[]any{sup.ProtocolVersion(), defaultErr, errors.Is(connErr, fleet.ErrPluginTooOld), calls, strings.Contains(raw, connectionMarker)})
+	assert.Equal(t, 1, sup.ProtocolVersion())
+	assert.NoError(t, defaultErr)
+	assert.ErrorIs(t, connErr, fleet.ErrPluginTooOld)
+	assert.Equal(t, []callLine{{Call: "allocate"}}, calls, "only the call without a connection reached the plugin")
+	assert.NotContains(t, raw, connectionMarker)
 }
 
 func TestHost_with_a_version_1_plugin_should_report_that_it_serves_no_connection(t *testing.T) {
@@ -106,9 +108,9 @@ func TestHost_should_send_the_connection_to_a_version_2_plugin(t *testing.T) {
 
 	require.NoError(t, err)
 	calls, raw := readCalls(t, callLog)
-	assert.Equal(t,
-		[]any{2, []callLine{{Call: "allocate", ConnectionID: 9, ConnectionVersion: 3}}, false},
-		[]any{sup.ProtocolVersion(), calls, strings.Contains(raw, connectionMarker)})
+	assert.Equal(t, 2, sup.ProtocolVersion())
+	assert.Equal(t, []callLine{{Call: "allocate", ConnectionID: 9, ConnectionVersion: 3}}, calls)
+	assert.NotContains(t, raw, connectionMarker, "the call log holds the secret")
 }
 
 // The token is a required secret of the example. A connection without it
@@ -121,7 +123,9 @@ func TestHost_should_not_send_a_connection_without_its_required_secret(t *testin
 	_, err := sup.Allocate(context.Background(), conn, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
 
 	calls, _ := readCalls(t, callLog)
-	assert.Equal(t, []any{true, true, 0}, []any{errors.Is(err, fleetplugin.ErrMissingSecret), errors.Is(err, fleet.ErrConnectionCredentials), len(calls)})
+	assert.ErrorIs(t, err, fleetplugin.ErrMissingSecret)
+	assert.ErrorIs(t, err, fleet.ErrConnectionCredentials)
+	assert.Empty(t, calls, "the connection reached the plugin")
 }
 
 func TestHost_should_read_the_field_list_of_the_plugin(t *testing.T) {
@@ -198,8 +202,9 @@ func TestHost_should_log_the_text_of_a_leaking_plugin_without_the_secret(t *test
 
 	attrs := logs.find(slog.LevelWarn, "fleet plugin: connection call failed")
 	require.NotNil(t, attrs)
-	assert.Equal(t, []any{"9", true, false},
-		[]any{attrs["connection_id"], strings.Contains(attrs["plugin_text"], "refused the token"), strings.Contains(attrs["plugin_text"], connectionMarker)})
+	assert.Equal(t, "9", attrs["connection_id"])
+	assert.Contains(t, attrs["plugin_text"], "refused the token")
+	assert.NotContains(t, attrs["plugin_text"], connectionMarker, "the log holds the secret")
 }
 
 // The example in its drop mode acts as a plugin built from a proto without

@@ -291,7 +291,7 @@ func (f *fakeBackend) HealthCheck(_ context.Context, _ *fleet.Connection) error 
 
 func dialBufconn(t *testing.T, impl fleet.Backend) (*grpcClient, func()) {
 	t.Helper()
-	lis := bufconn.Listen(1024 * 1024)
+	lis := bufconn.Listen(1048576)
 	srv := grpc.NewServer()
 	fleetpb.RegisterFleetBackendServer(srv, newGRPCServer(impl, ProtocolV2))
 	go func() { _ = srv.Serve(lis) }()
