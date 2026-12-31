@@ -199,6 +199,12 @@ only value of the fleet, the start does not list it. Then an allocation on
 that fleet, or a save that keeps the stored value, fails with "A saved plugin
 config value cannot be opened" until the tenant enters the config again.
 
+These two cases do not apply to an Agones fleet (backend `plugin:agones`). Its
+config stays plain, so the start never lists it. If one of its values starts
+with `ggseal1:` or `ggseal2:`, an allocation on that fleet, or a save that
+keeps the stored value, fails with the same message until the tenant enters
+the config again.
+
 If the rows cannot be opened, set `SECRET_CONVERSION_SKIP_UNREADABLE=true`. The
 start then leaves these rows as they are, logs a warning with the count and the
 IDs at each start, and serves requests. The feature of a skipped row fails
