@@ -56,8 +56,9 @@ var (
 	ErrPlainAfterConversion = errors.New("an operator must remove or correct the row by hand: it has a plain value and no sealed copy after the conversion")
 	// ErrPlainDataKey means that the data key row has a plain value and no
 	// sealed copy. The server never writes this row plain, so a writer
-	// outside the server chose the key.
-	ErrPlainDataKey = errors.New("the server never writes this row plain, so a writer outside the server chose this key: find out who wrote it, then delete the row as the migration role before the next start")
+	// outside the server chose the key. The error that wraps it gives the
+	// repair, which depends on the conversion marker.
+	ErrPlainDataKey = errors.New("the server never writes this row plain, so a writer outside the server chose this key")
 	// ErrDataKeyMissing means that the conversion marker exists and the data
 	// key row does not. A new data key would leave each value sealed under
 	// the lost one unreadable.
@@ -376,7 +377,7 @@ func (s *Store) settle(ctx context.Context, name string, row db.ServerSecretRow)
 	// Store.insert seals a new row in the same statement, so a plain data
 	// key row never comes from the server, before or after the marker.
 	if name == DataKeySecretName {
-		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrPlainDataKey)
+		return nil, false, fmt.Errorf("server secrets: row %s: %w: %s", name, ErrPlainDataKey, s.plainDataKeyRepair())
 	}
 	if s.converted {
 		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrPlainAfterConversion)
@@ -391,6 +392,16 @@ func (s *Store) settle(ctx context.Context, name string, row db.ServerSecretRow)
 	}
 	slog.Info("server secrets: sealed a plain value and cleared it", "row", name)
 	return row.Value, true, nil
+}
+
+// plainDataKeyRepair is the repair for a plain data key row. Before the
+// conversion no value is sealed under a data key yet, so the next start can
+// make a new one. After it, each sealed value needs the key that the row had.
+func (s *Store) plainDataKeyRepair() string {
+	if s.converted {
+		return "find out who wrote it, then restore the row from a backup as the migration role: the conversion marker exists, and a new data key would leave each sealed value unreadable"
+	}
+	return "find out who wrote it, then delete the row as the migration role before the next start"
 }
 
 // settleSealed opens the sealed copy. A plain value beside it (a start that
