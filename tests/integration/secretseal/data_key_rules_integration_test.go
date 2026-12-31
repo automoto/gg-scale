@@ -178,7 +178,10 @@ func TestOpenStore_should_keep_the_sealed_data_key_when_a_plain_value_is_written
 	pool, owner := storeDB(t)
 	first, err := secretseal.LoadDataKey(context.Background(), openStore(t, pool, keyring(t, rootKeyA)))
 	require.NoError(t, err)
-	execAsApp(t, pool, `UPDATE server_secrets SET value = $2 WHERE name = $1`, secretseal.DataKeySecretName, plantedKey)
+	// The owner writes it: row level security refuses this UPDATE for
+	// ggscale_app.
+	_, err = owner.Exec(context.Background(), `UPDATE server_secrets SET value = $2 WHERE name = $1`, secretseal.DataKeySecretName, plantedKey)
+	require.NoError(t, err)
 
 	// Act
 	second, err := secretseal.LoadDataKey(context.Background(), openStore(t, pool, keyring(t, rootKeyA)))
