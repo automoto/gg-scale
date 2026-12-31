@@ -57,7 +57,7 @@ func TestLoad_should_stop_after_converting_each_readable_row_when_rows_do_not_co
 	require.ErrorIs(t, err, secretconvert.ErrCannotConvert)
 	msg := err.Error()
 	assert.Equal(t,
-		[]any{true, true, true, true, true, true, true, true, false, false, true, true, 2},
+		[]any{true, true, true, true, true, true, true, true, false, false, true, true, 2, false},
 		[]any{
 			strings.Contains(msg, "control_panel_user_totp: 1 row (ids "+itoa(s.badTOTP)+";"),
 			strings.Contains(msg, "fleets: 1 row (ids "+itoa(s.badFleet)+";"),
@@ -72,6 +72,8 @@ func TestLoad_should_stop_after_converting_each_readable_row_when_rows_do_not_co
 			assert.ObjectsAreEqual(s.badTOTPBytes, d.controlPanelSecret(t, s.badTOTP)),
 			s.badFleetConfig == d.fleetConfig(t, s.badFleet),
 			len(logs.records(t, "ERROR")),
+			// The config key is tenant text: no cause names it.
+			strings.Contains(msg, "api_token") || strings.Contains(logs.text(), "api_token"),
 		})
 }
 
@@ -124,20 +126,22 @@ func TestLoad_should_refuse_a_skipped_row_at_request_time(t *testing.T) {
 		[]any{totpErr != nil, steamErr != nil, len(steamKey), f.Config["api_token"], errors.Is(fleetErr, fleet.ErrConfigNotOpened)})
 }
 
-func TestLoad_should_report_the_real_cause_of_a_fleet_value_that_is_not_a_string(t *testing.T) {
+func TestLoad_should_report_the_class_of_a_fleet_value_that_is_not_a_string(t *testing.T) {
 	// Arrange
 	d := newTestDB(t)
 	tenantID, projectID := d.seedTenant(t, "number")
 	var id int64
 	require.NoError(t, d.owner.QueryRow(context.Background(),
-		`INSERT INTO fleets (tenant_id, project_id, name, backend, config) VALUES ($1, $2, 'n', 'plugin:x', '{"api_token": 7}') RETURNING id`,
+		`INSERT INTO fleets (tenant_id, project_id, name, backend, config) VALUES ($1, $2, 'n', 'plugin:x', '{"tenant_typed_key": 7}') RETURNING id`,
 		tenantID, projectID).Scan(&id))
 
 	// Act
 	_, _, err := d.load(t, d.app, secretconvert.Settings{})
 
 	// Assert
-	assert.ErrorContains(t, err, "cannot unmarshal number")
+	require.Error(t, err)
+	assert.Equal(t, []bool{true, false},
+		[]bool{strings.Contains(err.Error(), "a value is not a string"), strings.Contains(err.Error(), "tenant_typed_key")})
 }
 
 // The skip setting is read by the conversion, and OpenStore opens each

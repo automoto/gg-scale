@@ -2,6 +2,7 @@ package fleet_test
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -149,13 +150,36 @@ func TestConvertConfig(t *testing.T) {
 	})
 }
 
-func TestConvertConfig_should_report_the_real_cause_of_a_value_that_is_not_a_string(t *testing.T) {
+// The config keys are typed by a tenant, so a cause names the class of the
+// fault and no key.
+func TestConvertConfig_should_report_a_value_that_is_not_a_string_by_its_class(t *testing.T) {
 	// Act
-	_, _, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), 5, "plugin:x", []byte(`{"api_token": 7}`))
+	_, _, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), 5, "plugin:x", []byte(`{"tenant_typed_key": 7}`))
 
 	// Assert
-	var typeErr *json.UnmarshalTypeError
-	assert.ErrorAs(t, err, &typeErr)
+	assert.EqualError(t, err, "fleet: decode config: a value is not a string")
+}
+
+func TestConvertConfig_should_report_a_config_that_is_not_an_object_by_its_class(t *testing.T) {
+	// Act
+	_, _, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), 5, "plugin:x", []byte(`["tenant_typed_text"]`))
+
+	// Assert
+	assert.EqualError(t, err, "fleet: decode config: not a JSON object")
+}
+
+func TestConvertConfig_should_not_name_the_config_key_of_a_value_that_does_not_open(t *testing.T) {
+	for _, value := range []string{
+		sealedValue(t, testCipher(t), sealMarker),
+		"ggseal1:" + base64.StdEncoding.EncodeToString([]byte("not a frame of any key")),
+	} {
+		// Act
+		_, _, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), 5, "plugin:x", configJSON(t, "tenant_typed_key", value))
+
+		// Assert
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "tenant_typed_key")
+	}
 }
 
 func TestConvertConfig_should_keep_the_cause_of_a_value_that_does_not_open(t *testing.T) {
