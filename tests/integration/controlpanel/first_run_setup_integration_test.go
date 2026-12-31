@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -135,15 +136,18 @@ func TestFirstRunSetup_should_stop_the_offer_on_another_host_once_an_admin_exist
 }
 
 // lockUsersTable holds an ACCESS EXCLUSIVE lock on control_panel_users until
-// the test ends, so that any query of that table waits.
-func lockUsersTable(t *testing.T, raw *pgxpool.Pool) {
+// the test ends or until the returned function runs, so that any query of
+// that table waits.
+func lockUsersTable(t *testing.T, raw *pgxpool.Pool) (release func()) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := raw.Begin(ctx)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	release = func() { _ = tx.Rollback(context.Background()) }
+	t.Cleanup(release)
 	_, err = tx.Exec(ctx, `LOCK TABLE control_panel_users IN ACCESS EXCLUSIVE MODE`)
 	require.NoError(t, err)
+	return release
 }
 
 func TestFirstRunSetup_should_make_no_query_on_a_host_with_no_offer(t *testing.T) {
@@ -166,11 +170,20 @@ func TestFirstRunSetup_should_make_no_query_on_a_host_with_no_offer(t *testing.T
 func TestFirstRunSetup_should_read_the_users_on_a_host_that_offers_setup(t *testing.T) {
 	pool, raw := startTwoFactorDB(t)
 	host := newSetupHost(t, pool, "token-of-host-b")
-	lockUsersTable(t, raw)
+	release := lockUsersTable(t, raw)
+	done := make(chan setupResult, 1)
+	go func() {
+		status, err := sendSetupRequest(30*time.Second, host.URL, "/setup", nil)
+		done <- setupResult{status: status, err: err}
+	}()
+	early := waitForLockWaiterOrDone(t, raw, done)
+	require.Nil(t, early, "the request ended without a wait for the users table")
 
-	_, err := sendSetupRequest(time.Second, host.URL, "/setup", nil)
+	release()
+	res := receiveWithin(t, done, "the end of the request after the lock release")
+	require.NoError(t, res.err)
 
-	assert.Error(t, err)
+	assert.Equal(t, http.StatusOK, res.status)
 }
 
 func TestFirstRunSetup_should_work_as_before_when_no_admin_exists(t *testing.T) {
@@ -318,7 +331,7 @@ func loadBootstrapAsync(ctx context.Context, pool *db.Pool, stderr io.Writer) <-
 // waitForLockWaiterOrDone waits until a backend of this test database waits
 // for a lock, or until done has a result. It returns that result, or nil
 // when a backend waits.
-func waitForLockWaiterOrDone(t *testing.T, raw *pgxpool.Pool, done <-chan loadResult) *loadResult {
+func waitForLockWaiterOrDone[T any](t *testing.T, raw *pgxpool.Pool, done <-chan T) *T {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -336,7 +349,7 @@ func waitForLockWaiterOrDone(t *testing.T, raw *pgxpool.Pool, done <-chan loadRe
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("LoadBootstrap neither ended nor waited for a lock")
+	t.Fatal("the call neither ended nor waited for a lock")
 	return nil
 }
 
@@ -388,21 +401,56 @@ func TestLoadBootstrap_should_release_the_lock_after_the_token_is_out(t *testing
 	assert.Equal(t, http.StatusSeeOther, status)
 }
 
-// blockingWriter never returns, like a stderr pipe that nobody reads.
-type blockingWriter struct{ release chan struct{} }
+// receiveWithin returns the next value of ch, or fails the test after 10
+// seconds, so that a hang fails this test and not the whole package run.
+func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not happen within 10 seconds", what)
+		var zero T
+		return zero
+	}
+}
+
+// blockingWriter does not return until release closes, like a stderr pipe
+// that nobody reads. It closes reached when the first Write starts.
+type blockingWriter struct {
+	reached chan struct{}
+	release chan struct{}
+	once    *sync.Once
+}
+
+func newBlockingWriter() blockingWriter {
+	return blockingWriter{reached: make(chan struct{}), release: make(chan struct{}), once: &sync.Once{}}
+}
 
 func (w blockingWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.reached) })
 	<-w.release
 	return len(p), nil
 }
 
 func TestLoadBootstrap_should_free_the_lock_when_the_token_write_blocks(t *testing.T) {
 	pool, raw := startTwoFactorDB(t)
-	stuck := blockingWriter{release: make(chan struct{})}
+	stuck := newBlockingWriter()
 	t.Cleanup(func() { close(stuck.release) })
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	res := <-loadBootstrapAsync(ctx, pool, stuck)
+	done := loadBootstrapAsync(ctx, pool, stuck)
+	select {
+	case <-stuck.reached:
+	case res := <-done:
+		t.Fatalf("LoadBootstrap ended before the token write: %v", res.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("LoadBootstrap did not reach the token write within 10 seconds")
+	}
+
+	// Act: the start time ends while the write blocks.
+	cancel()
+	res := receiveWithin(t, done, "the end of LoadBootstrap after the cancel")
 	require.Error(t, res.err)
 
 	// pgx closes the connection when the rollback fails on the ended ctx;
