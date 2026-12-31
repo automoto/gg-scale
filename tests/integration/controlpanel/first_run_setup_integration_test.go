@@ -405,9 +405,12 @@ func TestLoadBootstrap_should_free_the_lock_when_the_token_write_blocks(t *testi
 	res := <-loadBootstrapAsync(ctx, pool, stuck)
 	require.Error(t, res.err)
 
-	var got bool
-	require.NoError(t, raw.QueryRow(context.Background(),
-		`SELECT pg_try_advisory_xact_lock(hashtextextended('control_panel_first_admin', 0))`).Scan(&got))
-
-	assert.True(t, got)
+	// pgx closes the connection when the rollback fails on the ended ctx;
+	// Postgres frees the lock when it sees the close, a short time later.
+	assert.Eventually(t, func() bool {
+		var got bool
+		err := raw.QueryRow(context.Background(),
+			`SELECT pg_try_advisory_xact_lock(hashtextextended('control_panel_first_admin', 0))`).Scan(&got)
+		return err == nil && got
+	}, 10*time.Second, 20*time.Millisecond)
 }

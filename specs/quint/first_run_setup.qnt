@@ -24,7 +24,14 @@
 //
 // Not in the model: the grant of the platform admin role (the same
 // transaction), a failed insert, a failed or blocked token write (the
-// transaction then rolls back and the host does not start), a restart.
+// transaction then ends and the host does not start), a restart.
+//
+// servePage and checkToken read the users and serve in one step. The code
+// reads in one transaction and sends the page after its commit, so a page can
+// go out just after another host commits the first admin. The next request
+// to that host then gets 410, and the insert refuses a second admin.
+// startLocked is one step because the code holds the lock from the count to
+// the commit after the token write; noTokenAfterAdmin depends on that.
 module first_run_setup {
   // true: the setup transaction takes one advisory lock before the insert
   // (LockFirstControlPanelAdmin).

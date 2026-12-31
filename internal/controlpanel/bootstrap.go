@@ -117,7 +117,8 @@ func emitBootstrapToken(token, output, tokenFile string, logger *slog.Logger, w 
 // The count and the token write run in one transaction that holds the
 // first-admin lock of createFirstAdmin, so no host can commit the first admin
 // between them. ctx bounds the whole step: when it ends, also during a write
-// that blocks, LoadBootstrap returns an error and the rollback frees the lock.
+// that blocks, LoadBootstrap returns an error. The rollback on the ended ctx
+// fails, pgx closes the connection, and Postgres then frees the lock.
 func LoadBootstrap(ctx context.Context, pool *db.Pool, output, tokenFile string, logger *slog.Logger, stderr io.Writer) (*Bootstrap, error) {
 	if pool == nil {
 		return DisabledBootstrap(), nil

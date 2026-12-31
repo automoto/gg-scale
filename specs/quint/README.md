@@ -678,8 +678,9 @@ Two more faults were in the same flow, and both are fixed:
   user, the other host committed its admin, and the first host then wrote a
   token (`noTokenAfterAdmin`, TLC). Fix (`START_TAKES_LOCK`): the count and
   the token write run in one transaction that holds the same lock. The start
-  is bounded by `DB_STATEMENT_TIMEOUT`; when that time ends, also during a
-  write that blocks, the start fails and the rollback frees the lock.
+  is bounded by `DB_STATEMENT_TIMEOUT` (a positive value, checked at start);
+  when that time ends, also during a write that blocks, the start fails,
+  pgx closes the connection and Postgres frees the lock.
 
 `noHostOffersSetupAfterSetup` still fails in `first_run_setup_current`: the
 flag of the offer stays set in the memory of another host until its next
