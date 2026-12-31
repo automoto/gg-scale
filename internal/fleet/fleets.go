@@ -92,7 +92,8 @@ type PostgresFleetStore struct {
 	pool   *db.Pool
 	cipher *secretseal.Cipher
 	// AgonesProjectIsolation (AGONES_PROJECT_ISOLATION) makes CreateFleet
-	// and UpdateFleet refuse the agones config keys that the server sets.
+	// and UpdateFleet refuse the Agones plugin config keys that the server
+	// sets.
 	AgonesProjectIsolation bool
 }
 
@@ -357,8 +358,8 @@ func openSealed(cipher *secretseal.Cipher, encoded string, ad []byte) (string, e
 }
 
 // ConvertConfig returns a stored config in the format of the data key.
-// changed is false when it already is, and for an agones config, which stays
-// plain. A value sealed under a legacy key must open with legacy; a value
+// changed is false when it already is, and for an Agones plugin config, which
+// stays plain. A value sealed under a legacy key must open with legacy; a value
 // with no prefix is plain. A value that does not open is an error and is
 // never taken as plain.
 func ConvertConfig(legacy, data *secretseal.Cipher, projectID int64, backend string, raw []byte) (converted []byte, changed bool, err error) {

@@ -13,6 +13,8 @@ import (
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/fleet"
+	"github.com/automoto/gg-scale/internal/projectadmin"
+	"github.com/automoto/gg-scale/internal/secretconvert"
 )
 
 // conversionTenants is the list of tenants that secret_conversion_tenants
@@ -75,6 +77,35 @@ func TestConversionTenants_should_list_a_tenant_with_a_plugin_value_to_convert(t
 
 	// Assert
 	assert.Equal(t, []int64{tenantID}, got)
+}
+
+func TestPostgresFleetStore_should_store_an_agones_config_plain_with_the_data_key(t *testing.T) {
+	// Arrange
+	d := newTestDB(t)
+	tenantID, projectID := d.seedTenant(t, "agones-write")
+	_, cred, err := d.load(t, d.app, secretconvert.Settings{})
+	require.NoError(t, err)
+	store := fleet.NewPostgresFleetStore(d.app, cred)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	actor := projectadmin.Actor{TokenID: 1, TokenCreatorID: 1}
+	created, err := store.CreateFleet(ctx, tenantID, fleet.FleetCreate{
+		ProjectID: projectID, Name: "doomerang", Backend: fleet.AgonesBackend, Config: map[string]string{"fleet_name": "doomerang"},
+	}, actor)
+	require.NoError(t, err)
+	afterCreate := d.fleetConfig(t, created.ID)
+
+	// Act
+	_, err = store.UpdateFleet(ctx, tenantID, projectID, created.ID, nil, map[string]string{"fleet_name": "other"}, actor)
+	require.NoError(t, err)
+	afterEdit := d.fleetConfig(t, created.ID)
+	name := "renamed"
+	_, err = store.UpdateFleet(ctx, tenantID, projectID, created.ID, &name, nil, actor)
+	require.NoError(t, err)
+
+	// Assert
+	assert.Equal(t,
+		[]string{`{"fleet_name": "doomerang"}`, `{"fleet_name": "other"}`, `{"fleet_name": "other"}`},
+		[]string{afterCreate, afterEdit, d.fleetConfig(t, created.ID)})
 }
 
 func TestListFleetConfigsToConvert_should_read_only_the_plugin_fleets(t *testing.T) {
