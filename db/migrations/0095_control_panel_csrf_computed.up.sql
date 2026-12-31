@@ -14,6 +14,8 @@
 -- job deletes a session 24 hours after it ends. The file runs as one
 -- transaction, so the ACCESS EXCLUSIVE lock of the ALTER is held until the
 -- UPDATE commits. The release is a full stop (migration 0093 raised the
--- floor), so no request waits on it.
+-- floor), but a host of the previous release that still runs can send a
+-- control panel request in this time. That request waits on the lock for a
+-- short time, because the table is small.
 ALTER TABLE control_panel_sessions ALTER COLUMN csrf_secret SET DEFAULT public.gen_random_bytes(32);
 UPDATE control_panel_sessions SET csrf_secret = public.gen_random_bytes(32);
