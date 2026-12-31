@@ -162,6 +162,10 @@ type Config struct {
 	// (the default) turns the feature off. Needs FEATURE_FLEET_ENABLED and
 	// SERVER_ENC_KEY: the credentials are sealed under the data key.
 	FleetProjectPlugins []string `env:"FLEET_PROJECT_PLUGINS"`
+	// GRPCBinaryLogFilter is read only to refuse it: grpc-go writes each
+	// message of a gRPC channel to a file when it is set, so with project
+	// plugins it would write the credentials of each connection to disk.
+	GRPCBinaryLogFilter string `env:"GRPC_BINARY_LOG_FILTER"`
 	// FleetConnectionAllowedCIDRs are private networks that a project
 	// connection may reach. A connection reaches only public addresses
 	// without it; link-local and cloud metadata addresses are refused

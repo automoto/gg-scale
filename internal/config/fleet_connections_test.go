@@ -307,6 +307,31 @@ func TestConfig_should_accept_project_plugins_with_a_root_key_and_no_platform_de
 	assert.NoError(t, err)
 }
 
+// grpc-go writes each message of the plugin channel to a file when this
+// value is set, the credentials of a connection too.
+func TestConfig_should_refuse_project_plugins_with_the_grpc_binary_log_on(t *testing.T) {
+	// Arrange
+	fleetEnv(t)
+	t.Setenv("SERVER_ENC_KEY", testRootKey)
+	t.Setenv("FLEET_PROJECT_PLUGINS", "agones")
+	t.Setenv("GRPC_BINARY_LOG_FILTER", "*")
+
+	// Act
+	_, err := config.Load()
+
+	// Assert
+	assert.ErrorContains(t, err, "GRPC_BINARY_LOG_FILTER")
+}
+
+func TestConfig_should_accept_the_grpc_binary_log_without_project_plugins(t *testing.T) {
+	fleetEnv(t)
+	t.Setenv("GRPC_BINARY_LOG_FILTER", "*")
+
+	_, err := config.Load()
+
+	assert.NoError(t, err)
+}
+
 func TestConfig_should_refuse_project_plugins_while_fleets_are_off(t *testing.T) {
 	// Arrange
 	fleetEnv(t)

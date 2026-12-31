@@ -82,6 +82,9 @@ func (c *Config) checkFleetConnections() error {
 	if c.ServerEncKey == "" {
 		return fmt.Errorf("FLEET_PROJECT_PLUGINS needs SERVER_ENC_KEY (or SERVER_ENC_KEY_FILE): the credentials of a project connection are sealed under the data key")
 	}
+	if c.GRPCBinaryLogFilter != "" {
+		return fmt.Errorf("GRPC_BINARY_LOG_FILTER is set while FLEET_PROJECT_PLUGINS is set: grpc-go would write every message to the plugins, with the credentials of each project connection, to a file; unset GRPC_BINARY_LOG_FILTER")
+	}
 	return nil
 }
 
