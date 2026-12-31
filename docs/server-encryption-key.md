@@ -143,8 +143,9 @@ Remove the two settings when both of these are true:
   the old format.
 
 Then remove `TWO_FACTOR_ENC_KEY` and `CREDENTIAL_ENC_KEY` from each host and
-restart. Do this soon. A value in the old format is not bound to its row. While the legacy keys are set, a person who can write to the
-database can copy such a value from an old backup into another row, for
+restart. Do this soon. A value in the old format is not bound to its row.
+While the legacy keys are set, a person who can write to the database can
+copy such a value from an old backup into another row, for
 example the TOTP secret of one user into the row of another user. The next
 start then encrypts it under the data key for that row. Without the legacy
 keys, the next start cannot open that value. It stops and lists the row in the
