@@ -330,6 +330,9 @@ func TestPlugin_should_refuse_a_connection_that_lacks_a_required_secret(t *testi
 			_, err := s.TestConnection(ctx, &fleetpb.TestConnectionRequest{Connection: conn})
 			return err
 		},
+		"watch": func(s *grpcServer) error {
+			return s.Watch(&fleetpb.WatchRequest{Connection: conn}, nil)
+		},
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {

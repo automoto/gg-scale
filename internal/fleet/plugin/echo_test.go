@@ -3,6 +3,8 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -115,6 +117,43 @@ func otherThan(want error) error {
 		return fleet.ErrNotFound
 	}
 	return fleet.ErrConnectionPlugin
+}
+
+// A refusal or a failure of a Watch stream is a last update with a fixed
+// error, not a clean end of the stream.
+func TestGRPCClient_watch_should_deliver_a_failed_stream_as_a_last_update(t *testing.T) {
+	const marker = "WATCHMARKER-https://10.9.8.7"
+	lacking := markerConnection()
+	lacking.Secrets = fleet.Secrets{"token": versionMarker}
+	tests := map[string]struct {
+		conn   *fleet.Connection
+		watch  func() (<-chan fleet.StatusUpdate, error)
+		want   error
+		fields []fleet.ConnectionField
+	}{
+		"required secret missing": {conn: lacking, fields: requiredSecretFields(), want: fleet.ErrConnectionCredentials},
+		"plugin error": {
+			conn:   markerConnection(),
+			fields: []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}},
+			watch:  func() (<-chan fleet.StatusUpdate, error) { return nil, errors.New(marker) },
+			want:   fleet.ErrConnectionPlugin,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			impl := &connectionImpl{fields: tt.fields}
+			impl.watchFn = tt.watch
+			c, cleanup := dialBufconn(t, impl)
+			defer cleanup()
+
+			ch, err := c.Watch(context.Background(), tt.conn, 1, "ref")
+			require.NoError(t, err)
+			upd, open := <-ch
+
+			require.True(t, open, "the stream ended with no update")
+			assert.Equal(t, []any{true, false}, []any{errors.Is(upd.Err, tt.want), strings.Contains(fmt.Sprint(upd.Err), marker)})
+		})
+	}
 }
 
 func TestGRPCServer_should_name_the_connection_in_each_answer(t *testing.T) {

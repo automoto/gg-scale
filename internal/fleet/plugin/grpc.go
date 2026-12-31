@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"math"
@@ -531,7 +532,18 @@ func (c *grpcClient) Watch(ctx context.Context, conn *fleet.Connection, id fleet
 		defer close(out)
 		for {
 			msg, err := stream.Recv()
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			// A refusal or a failure is a last update, not a clean end.
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				select {
+				case <-ctx.Done():
+				case out <- fleet.StatusUpdate{Status: fleet.StatusFailed, Err: c.callErr(ctx, conn, err, false)}:
+				}
 				return
 			}
 			upd := fleet.StatusUpdate{
