@@ -189,6 +189,8 @@ func (c *Config) normalize() {
 	c.TrustedProxyCIDRs = normalizeCSV(c.TrustedProxyCIDRs)
 	c.RelayEmbeddedURLs = normalizeCSV(c.RelayEmbeddedURLs)
 	c.RelaySTUNURLs = normalizeCSV(c.RelaySTUNURLs)
+	c.FleetProjectPlugins = normalizeCSV(c.FleetProjectPlugins)
+	c.FleetConnectionAllowedCIDRs = normalizeCSV(c.FleetConnectionAllowedCIDRs)
 }
 
 func normalizeCSV(in []string) []string {

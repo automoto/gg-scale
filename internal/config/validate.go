@@ -63,6 +63,7 @@ func (c *Config) Validate() error {
 		c.checkProductionPostureHint,
 		c.checkDevBind,
 		c.checkAgonesAuth,
+		c.checkFleetConnections,
 	}
 	for _, check := range checks {
 		if err := check(); err != nil {
@@ -74,6 +75,7 @@ func (c *Config) Validate() error {
 	c.warnSharedProbeToken()
 	c.warnAgonesProjectIsolation()
 	c.warnTrustedProxy()
+	c.warnFleetConnectionCIDRs()
 	return nil
 }
 
@@ -559,10 +561,18 @@ func (c *Config) checkFields() error {
 	if err := c.checkSecretConversionBatchSize(); err != nil {
 		return err
 	}
+	if err := c.checkFleetConnectionFields(); err != nil {
+		return err
+	}
 	for _, d := range []struct {
 		name string
 		val  time.Duration
 	}{
+		{"FLEET_CONNECTION_CALL_TIMEOUT", c.FleetConnectionCallTimeout},
+		{"FLEET_CONNECTION_TEST_TIMEOUT", c.FleetConnectionTestTimeout},
+		{"FLEET_CONNECTION_PROBE_TIMEOUT", c.FleetConnectionProbeTimeout},
+		{"FLEET_CONNECTION_JOB_BUDGET", c.FleetConnectionJobBudget},
+		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL},
 		{"MATCHMAKER_INTERVAL", c.MatchmakerInterval},
 		{"MATCHMAKER_CLAIM_TTL", c.MatchmakerClaimTTL},
 		{"MATCHMAKER_SWEEP_INTERVAL", c.MatchmakerSweepInterval},
@@ -631,6 +641,13 @@ func (c *Config) checkFields() error {
 		{"SERVER_LIST_MAX_PER_TENANT", int64(c.ServerListMaxPerTenant)},
 		{"FLEET_ALLOCATION_MAX_CAPACITY", int64(c.FleetAllocationMaxCapacity)},
 		{"FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT", int64(c.FleetMaxLiveAllocationsPerProject)},
+		{"FLEET_MAX_CONNECTIONS_PER_PROJECT", int64(c.FleetMaxConnectionsPerProject)},
+		{"FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT", int64(c.FleetConnectionMaxCallsInFlight)},
+		{"FLEET_CONNECTION_TESTS_PER_MINUTE", int64(c.FleetConnectionTestsPerMinute)},
+		{"FLEET_CONNECTION_PROBE_CONCURRENCY", int64(c.FleetConnectionProbeConcurrency)},
+		{"FLEET_CONNECTION_PROBES_PER_RUN", int64(c.FleetConnectionProbesPerRun)},
+		{"FLEET_CONNECTION_STOPS_PER_RUN", int64(c.FleetConnectionStopsPerRun)},
+		{"FLEET_PLUGIN_CLIENT_CACHE_SIZE", int64(c.FleetPluginClientCacheSize)},
 		{"SECRET_CONVERSION_BATCH_SIZE", int64(c.SecretConversionBatchSize)},
 	} {
 		// The message has no value: the name tells the operator what to fix,
