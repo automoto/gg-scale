@@ -331,7 +331,9 @@ func TestUp_should_recover_as_the_text_says_when_the_migration_role_does_not_own
 	u, err := url.Parse(dsn)
 	require.NoError(t, err)
 	u.User = url.UserPassword("other_migrator", "pw")
-	limited, err := migrate.New(u.String(), migrationsDir(t))
+	// The files stop at 98: a later migration changes tables that this role
+	// does not own, which is not what this test is about.
+	limited, err := migrate.New(u.String(), migrationsUpTo(t, 98))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = limited.Close() })
 	upErr := limited.Up()
