@@ -106,6 +106,33 @@ func TestFleetRowToModel_should_blank_a_sealed_agones_value(t *testing.T) {
 	assert.Empty(t, f.Config["fleet_name"])
 }
 
+func TestFleetRowToModel_should_blank_an_agones_value_in_the_data_format(t *testing.T) {
+	// Arrange
+	data := testDataCipher(t)
+	sealed, err := fleet.EncodeFleetConfigForTest(data, 2, "plugin:x", map[string]string{"fleet_name": sealMarker})
+	require.NoError(t, err)
+
+	// Act
+	f, err := fleet.FleetRowToModelForTest(data, sqlcgen.Fleet{ProjectID: 2, Backend: fleet.AgonesBackend, Config: sealed})
+
+	// Assert
+	require.NoError(t, err)
+	assert.Empty(t, f.Config["fleet_name"])
+}
+
+func TestManagerAllocate_should_refuse_an_agones_fleet_with_a_value_in_the_data_format(t *testing.T) {
+	// Arrange
+	backend := &recordingBackend{fakeBackend: &fakeBackend{name: fleet.AgonesBackend}}
+	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", "ggseal2:typed")}
+	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: testDataCipher(t), row: row}, backend, fleet.ManagerOptions{Clock: zeroClock})
+
+	// Act
+	_, err := mgr.Allocate(context.Background(), sampleReq())
+
+	// Assert
+	assert.Equal(t, []any{true, true}, []any{errors.Is(err, fleet.ErrConfigNotOpened), backend.got == nil})
+}
+
 func TestFleetRowToModel_should_keep_a_plain_agones_value(t *testing.T) {
 	f, err := fleet.FleetRowToModelForTest(testCipher(t), sqlcgen.Fleet{Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", "doomerang")})
 

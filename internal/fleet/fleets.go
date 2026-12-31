@@ -219,15 +219,16 @@ func fleetRowToModel(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, erro
 	return f, nil
 }
 
-// blankSealed empties each sealed value of an Agones config in place and
-// returns ErrConfigNotOpened when it found one. This release never seals an
-// Agones config, but an older release seals it on an edit after the backend
-// rename. The value is not opened: the API returns an Agones config, so
-// opening it would decrypt any frame that a caller puts in it.
+// blankSealed empties each value of an Agones config that has a sealed
+// prefix, in place, and returns ErrConfigNotOpened when it found one. This
+// release never seals an Agones config, so such a value was written by an
+// older release or typed by a tenant. The value is not opened: the API
+// returns an Agones config, so opening it would decrypt any frame that a
+// caller puts in it.
 func blankSealed(cfg map[string]string) error {
 	var err error
 	for k, v := range cfg {
-		if strings.HasPrefix(v, sealedValuePrefix) {
+		if strings.HasPrefix(v, sealedValuePrefix) || strings.HasPrefix(v, dataValuePrefix) {
 			cfg[k] = ""
 			err = ErrConfigNotOpened
 		}
