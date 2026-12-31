@@ -308,17 +308,19 @@ func TestSweepFleet_should_stop_the_server_of_a_lost_start(t *testing.T) {
 	}
 }
 
-func TestAllocate_should_not_count_the_servers_of_another_backend(t *testing.T) {
+// The live limit counts every unreleased row of the project, also a row of a
+// backend name that this server does not run, until an operator releases it.
+func TestAllocate_should_count_the_unreleased_servers_of_another_backend(t *testing.T) {
 	w := newFleetWorld(t)
 	w.row(t, "old", "ready", time.Hour)
 	_, err := w.raw.Exec(t.Context(), `UPDATE game_server_allocations SET backend = 'plugin:other'`)
 	require.NoError(t, err)
 	m := fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{MaxLiveAllocations: 1})
-	require.NoError(t, jobs.SweepFleet(t.Context(), w.pool, m, 5*time.Minute)) // its server is gone from the cluster
+	require.NoError(t, jobs.SweepFleet(t.Context(), w.pool, m, 5*time.Minute)) // the sweep does not end a row of another backend
 
 	_, err = m.Allocate(db.WithTenant(t.Context(), w.tenant), fleet.AllocationRequest{TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet, Region: "eu"})
 
-	assert.ErrorIs(t, err, fleet.ErrCapacity, "the backend was asked")
+	assert.ErrorIs(t, err, fleet.ErrLiveAllocationLimit)
 }
 
 func TestClaimMatch_should_refuse_a_match_that_ended_after_the_transaction_began(t *testing.T) {
