@@ -159,11 +159,46 @@ func TestValidateRequiresEmailVerifySigningKeyInProd(t *testing.T) {
 	assert.ErrorContains(t, err, "EMAIL_VERIFY_SIGNING_KEY")
 }
 
-func TestValidateRequiresBootstrapTokenFileInProd(t *testing.T) {
-	c := baseProd()
-	c.ControlPanelBootstrapTokenFile = ""
-	err := c.Validate()
-	assert.ErrorContains(t, err, "CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE")
+func TestBootstrapTokenOutput_should_follow_the_value_and_the_file_path(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     string
+		value   string
+		file    string
+		want    string
+		wantErr string
+	}{
+		{name: "not set with a file path is file", env: "dev", file: "/run/t", want: config.BootstrapTokenOutputFile},
+		{name: "not set with no file path is log", env: "dev", want: config.BootstrapTokenOutputLog},
+		{name: "not set with no file path is log in production", env: "production", want: config.BootstrapTokenOutputLog},
+		{name: "not set with a file path is file in production", env: "production", file: "/run/t", want: config.BootstrapTokenOutputFile},
+		{name: "file with a file path is file", env: "production", value: "file", file: "/run/t", want: config.BootstrapTokenOutputFile},
+		{name: "log with no file path is log", env: "production", value: "log", want: config.BootstrapTokenOutputLog},
+		{name: "file with no file path stops", env: "dev", value: "file", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=file needs CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
+		{name: "file with no file path stops in production", env: "production", value: "file", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=file needs CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
+		{name: "log with a file path stops", env: "dev", value: "log", file: "/run/t", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log cannot have CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
+		{name: "log with a file path stops in production", env: "production", value: "log", file: "/run/t", wantErr: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log cannot have CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"},
+		{name: "an unknown value stops", env: "dev", value: "stderr", wantErr: `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT "stderr": must be file or log`},
+		{name: "an unknown value stops in production", env: "production", value: "File", file: "/run/t", wantErr: `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT "File": must be file or log`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := baseProd()
+			c.Env = tc.env
+			c.ControlPanelBootstrapTokenOutput = tc.value
+			c.ControlPanelBootstrapTokenFile = tc.file
+
+			err := c.Validate()
+			got, _ := c.BootstrapTokenOutput()
+
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestValidateRequiresMetricsTokenInProd(t *testing.T) {

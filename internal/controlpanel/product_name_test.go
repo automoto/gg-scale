@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/config"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 )
@@ -20,7 +21,7 @@ func TestEmitBootstrapToken_should_name_the_product_in_the_stderr_line(t *testin
 	var out bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
 
-	require.NoError(t, emitBootstrapToken("tok", "", logger, &out))
+	require.NoError(t, emitBootstrapToken("tok", config.BootstrapTokenOutputLog, "", logger, &out))
 
 	assert.Contains(t, out.String(), "GG Scale bootstrap token: tok")
 }

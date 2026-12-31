@@ -56,6 +56,7 @@ func (c *Config) Validate() error {
 		c.checkBilling,
 		c.checkSSO,
 		c.checkTurnstile,
+		c.checkBootstrapTokenOutput,
 		c.checkProductionPostureHint,
 		c.checkDevBind,
 		c.checkAgonesAuth,
@@ -323,6 +324,43 @@ func (c *Config) checkSSO() error {
 	return nil
 }
 
+// The outputs of the first-run control panel token.
+const (
+	BootstrapTokenOutputFile = "file"
+	BootstrapTokenOutputLog  = "log"
+)
+
+// BootstrapTokenOutput returns where the first-run token goes. With no
+// CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT, a token file path selects "file" and
+// no path selects "log", in all environments. An unknown value, "log" with a
+// path and "file" with no path are errors.
+func (c *Config) BootstrapTokenOutput() (string, error) {
+	hasFile := c.ControlPanelBootstrapTokenFile != ""
+	switch c.ControlPanelBootstrapTokenOutput {
+	case "":
+		if hasFile {
+			return BootstrapTokenOutputFile, nil
+		}
+		return BootstrapTokenOutputLog, nil
+	case BootstrapTokenOutputFile:
+		if !hasFile {
+			return "", fmt.Errorf("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=file needs CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE")
+		}
+		return BootstrapTokenOutputFile, nil
+	case BootstrapTokenOutputLog:
+		if hasFile {
+			return "", fmt.Errorf("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log cannot have CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE: unset the file path, or set the output to file")
+		}
+		return BootstrapTokenOutputLog, nil
+	}
+	return "", fmt.Errorf("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT %q: must be file or log", c.ControlPanelBootstrapTokenOutput)
+}
+
+func (c *Config) checkBootstrapTokenOutput() error {
+	_, err := c.BootstrapTokenOutput()
+	return err
+}
+
 // checkProductionPostureHint runs checkProductionPosture and, on failure,
 // says how to opt into the dev posture: ENV defaults to production, so a
 // first local run without ENV fails here.
@@ -394,9 +432,6 @@ func (c *Config) checkProductionPosture() error {
 	}
 	if !strings.HasPrefix(c.ControlPanelBaseURL, "https://") {
 		return fmt.Errorf("CONTROL_PANEL_BASE_URL must use HTTPS in production (got %q)", c.ControlPanelBaseURL)
-	}
-	if c.ControlPanelEnabled && c.ControlPanelBootstrapTokenFile == "" {
-		return fmt.Errorf("CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE must be set in production when control panel is enabled")
 	}
 	if c.JWTSigningKey == "" {
 		return fmt.Errorf("JWT_SIGNING_KEY must be set in production")

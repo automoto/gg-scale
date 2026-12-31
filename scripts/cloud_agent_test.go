@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,6 +139,151 @@ func TestBootstrapTokenScriptReportsMissingFile(t *testing.T) {
 	assert.Contains(t, output, "make up")
 }
 
+func TestBootstrapTokenScriptReportsLogOutputFromEnvironment(t *testing.T) {
+	repoDir := setupBootstrapTokenRepo(t)
+
+	output, err := runBootstrapTokenScriptResult(t, repoDir, map[string]string{
+		"CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT": "log",
+	})
+
+	require.Error(t, err)
+	assert.Contains(t, output, "docker compose logs ggscale-server")
+}
+
+func TestBootstrapTokenScriptReportsLogOutputFromEnvFile(t *testing.T) {
+	repoDir := setupBootstrapTokenRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".env"),
+		[]byte("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=file\nCONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=\"log\"\n"), 0o600))
+
+	output, err := runBootstrapTokenScriptResult(t, repoDir, nil)
+
+	require.Error(t, err)
+	assert.Contains(t, output, "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log")
+}
+
+// The script reads .env as Compose does (checked with docker compose config).
+func TestBootstrapTokenScriptReadsEnvFileLikeCompose(t *testing.T) {
+	tests := []struct {
+		name    string
+		line    string
+		wantLog bool
+	}{
+		{name: "comment after the value", line: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log # tokens in logs", wantLog: true},
+		{name: "export in front", line: "export CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log", wantLog: true},
+		{name: "double quotes", line: `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT="log"`, wantLog: true},
+		{name: "single quotes", line: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT='log'", wantLog: true},
+		{name: "double quotes and a comment", line: `CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT="log" # c`, wantLog: true},
+		{name: "spaces around the equals sign", line: "  CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT = log  ", wantLog: true},
+		{name: "hash with no space before it is part of the value", line: "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log#x", wantLog: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repoDir := setupBootstrapTokenRepo(t)
+			require.NoError(t, os.Mkdir(filepath.Join(repoDir, "data"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(repoDir, "data", "bootstrap.token"), []byte("secret\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".env"), []byte(tc.line+"\n"), 0o600))
+
+			output, _ := runBootstrapTokenScriptResult(t, repoDir, nil)
+
+			assert.Equal(t, tc.wantLog, strings.Contains(output, "docker compose logs ggscale-server"), output)
+		})
+	}
+}
+
+// Compose takes a shell value that is set but empty over .env.
+func TestBootstrapTokenScriptPrefersEmptyEnvironmentOverEnvFile(t *testing.T) {
+	repoDir := setupBootstrapTokenRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repoDir, "data"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "data", "bootstrap.token"), []byte("secret\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".env"),
+		[]byte("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log\n"), 0o600))
+
+	output := runBootstrapTokenScript(t, repoDir, map[string]string{
+		"CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT": "",
+	})
+
+	assert.Equal(t, "secret\n", output)
+}
+
+func TestBootstrapTokenScriptPrefersEnvironmentOverEnvFile(t *testing.T) {
+	repoDir := setupBootstrapTokenRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repoDir, "data"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "data", "bootstrap.token"), []byte("secret\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".env"),
+		[]byte("CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=log\n"), 0o600))
+
+	output := runBootstrapTokenScript(t, repoDir, map[string]string{
+		"CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT": "file",
+	})
+
+	assert.Equal(t, "secret\n", output)
+}
+
+// The server does not start with the log output and a file path, so only the
+// file output may get the default path in the compose stack.
+func TestComposeLogOutputHasNoDefaultTokenFile(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "compose", "bootstrap-token", "log.env"))
+	require.NoError(t, err)
+
+	assert.NotContains(t, string(data), "/run/ggscale")
+}
+
+// Through the include of compose/full.yml, Compose fills a ${...} in an env
+// file from the shell only, not from the root .env, so a token file path set
+// in .env was lost there.
+func TestComposeTokenEnvFilesHaveNoInterpolation(t *testing.T) {
+	for _, name := range []string{"file.env", "log.env"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(repoPath(t, "compose", "bootstrap-token", name))
+			require.NoError(t, err)
+
+			assert.NotContains(t, string(data), "${")
+		})
+	}
+}
+
+// With no default path, a compose user who sets nothing gets the token in the logs.
+func TestComposeFileOutputKeepsTheDefaultTokenFile(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "compose", "bootstrap-token", "file.env"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), "\nCONTROL_PANEL_BOOTSTRAP_TOKEN_FILE=/run/ggscale/bootstrap.token\n")
+}
+
+// Text check only. Without this entry, a path and the log output give the
+// server only the path, and it selects file with no message.
+func TestComposePassesTheTokenOutputToTheServer(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), "\n      - CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-}\n")
+}
+
+// Text check only: make test can run with no Docker, so it cannot call docker compose config.
+func TestComposeLetsASetTokenFileWinOverTheEnvFileDefault(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), `- "${CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE:+CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE=}${CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE:-CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-}}"`)
+}
+
+// Text check only. The UI stack sets a token file path, so it must also set
+// the file output: a log output in .env then cannot stop its server.
+func TestUIComposeSetsTheFileOutputWithItsTokenFile(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "tests", "ui", "compose.yml"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT: file\n      CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE: /tmp/ggscale-bootstrap.token")
+}
+
+// Text check only: make test can run with no Docker, so it cannot call docker compose config.
+func TestComposeSelectsTokenFileSettingsByOutput(t *testing.T) {
+	data, err := os.ReadFile(repoPath(t, "docker-compose.yml"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(data), "env_file: ./compose/bootstrap-token/${CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT:-file}.env\n")
+}
+
 func TestCloudAgentStartLeavesTokenOwnedByServer(t *testing.T) {
 	data, err := os.ReadFile(repoPath(t, ".cursor", "start.sh"))
 	require.NoError(t, err)
@@ -194,7 +340,12 @@ func runBootstrapTokenScriptResult(t *testing.T, repoDir string, extraEnv map[st
 	cmdArgs := append([]string{filepath.Join(repoDir, "scripts", "bootstrap-token.sh")}, args...)
 	cmd := exec.Command("/bin/bash", cmdArgs...)
 	cmd.Dir = repoDir
-	env := append(os.Environ(),
+	// The output of the caller's shell must not change the result: only
+	// extraEnv may set it.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=")
+	})
+	env = append(env,
 		"PATH="+repoDir+":"+os.Getenv("PATH"),
 		"SUDO_LOG="+filepath.Join(repoDir, "sudo.log"),
 	)
