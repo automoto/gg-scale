@@ -88,13 +88,13 @@ The old host also writes values in the old format: a new two-factor setup, a
 new Steam key, a new fleet config. The new hosts cannot use these values until
 the next start of a new host converts them.
 
-One action on the old host damages data. When a user renames or edits a plugin
-fleet on the old host, the old host encrypts the encrypted text again as if it
-were the value. The next start keeps that text, and the plugin gets it in place
-of the value. After the upgrade, enter the config of each plugin fleet that was
-changed on an old host again.
+When a user renames or edits a plugin fleet on the old host, the old host
+encrypts the encrypted text again as if it were the value. The next start of a
+new host finds the value inside and keeps it, so the config is repaired. Until
+that start, an allocation on that fleet fails on a new host, and on the old
+host the plugin gets the encrypted text in place of the value.
 
-Stop the old host as soon as you can.
+So the full stop is still necessary. Stop the old host as soon as you can.
 
 ### The legacy keys
 

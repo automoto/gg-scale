@@ -569,9 +569,12 @@ guard. Tests:
   `storeOpensWithOneKey` hold in that module, so no write is lost. The model
   does not have one more path of the old host: it reads a converted plugin
   fleet config value as plain text and seals that text again when a fleet is
-  renamed or edited, and the next conversion keeps the text and not the
-  value. `TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again`
-  replays it and is skipped as a known gap.
+  renamed or edited. `fleet.ConvertConfig` repairs it at the next start: it
+  keeps the inner value when it opens under the row data of that value (the
+  project and the config key), and seals any other text as text.
+  `TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again`
+  and `TestConvertConfig_should_repair_only_a_value_of_its_own_row_that_an_old_host_sealed_again`
+  replay it.
 - `oldBackupOpensNoCurrentSecret` fails when the legacy key was a row of
   `server_secrets`: a backup from before the conversion holds that key and
   the rows, and a TOTP secret changes only at a new setup. The operator guide

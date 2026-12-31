@@ -50,8 +50,10 @@
 // - a data row that no key opens: here each data row opens with the legacy
 //   key. Test: TestLoad_should_stop_after_converting_each_readable_row_when_rows_do_not_convert.
 // - a value that the old host reads from a converted fleet config and seals
-//   again: here the old host writes only values of its own. Test, skipped as a
-//   known gap: TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again.
+//   again: here the old host writes only values of its own. fleet.ConvertConfig
+//   keeps the inner value when it opens under the row data of that value.
+//   Tests: TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again,
+//   TestConvertConfig_should_repair_only_a_value_of_its_own_row_that_an_old_host_sealed_again.
 module secret_seal {
   // true: the legacy key is a plain row in server_secrets (zero-config).
   // false: the legacy key is in the environment of each host.
