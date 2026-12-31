@@ -107,9 +107,10 @@ func RootKeyring(keyHex, previousHex string) (*Cipher, error) {
 	return NewCipherKeyring(key, previous)
 }
 
-// OpenStore checks the root key against the database, then seals each plain
-// row. Call it before any other write of the start. With a nil root it only
-// reads: it refuses a database that holds a key check row.
+// OpenStore checks the root key against the database, opens or makes the
+// data key, then seals each plain row. Call it before any other write of the
+// start. With a nil root it only reads: it refuses a database that holds a
+// key check row.
 func OpenStore(ctx context.Context, pool *db.Pool, root *Cipher) (*Store, error) {
 	s := &Store{pool: pool, root: root}
 	if root == nil {
@@ -122,6 +123,9 @@ func OpenStore(ctx context.Context, pool *db.Pool, root *Cipher) (*Store, error)
 		return nil, err
 	}
 	if err := s.readMarker(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.ensureDataKey(ctx); err != nil {
 		return nil, err
 	}
 	if err := s.sealRows(ctx); err != nil {
@@ -368,6 +372,11 @@ func (s *Store) settle(ctx context.Context, name string, row db.ServerSecretRow)
 	}
 	if len(row.Value) == 0 {
 		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrNoValue)
+	}
+	// Store.insert seals a new row in the same statement, so a plain data
+	// key row never comes from the server, before or after the marker.
+	if name == DataKeySecretName {
+		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrPlainDataKey)
 	}
 	if s.converted {
 		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrPlainAfterConversion)

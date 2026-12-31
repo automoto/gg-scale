@@ -285,6 +285,38 @@ func appPoolWithHook(t *testing.T, hook pgx.QueryTracer) *db.Pool {
 	return db.NewPool(app)
 }
 
+// cancelHook cancels the start when it inserts the data key row: the start
+// stops at that point.
+type cancelHook struct {
+	cancel context.CancelFunc
+}
+
+func (h *cancelHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "InsertSealedServerSecret") && len(data.Args) > 0 && data.Args[0] == secretseal.DataKeySecretName {
+		h.cancel()
+	}
+	return ctx
+}
+
+func (h *cancelHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestOpenStore_should_write_no_marker_when_the_start_stops_at_the_data_key(t *testing.T) {
+	// Arrange
+	pool, owner := storeDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopping := appPoolWithHook(t, &cancelHook{cancel: cancel})
+
+	// Act
+	_, err := secretseal.OpenStore(ctx, stopping, keyring(t, rootKeyA))
+	require.Error(t, err)
+	_, marker := readRow(t, owner, secretseal.ConversionMarkerName)
+	_, err = secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
+
+	// Assert
+	assert.Equal(t, []any{false, nil}, []any{marker, err})
+}
+
 func TestOpenStore_should_give_two_hosts_that_start_together_one_data_key(t *testing.T) {
 	// Arrange: host a finds no data key row and stops before its insert.
 	// Host b then makes the row, and reads its key.

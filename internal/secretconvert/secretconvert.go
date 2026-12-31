@@ -97,9 +97,8 @@ type Result map[string]int64
 
 // Load returns the two-factor cipher and the credential cipher of the
 // server. With no root key it returns the legacy ciphers as before, and
-// converts nothing. With a root key it opens the data key (generated when
-// its row does not exist), converts the row data, and returns the ciphers of
-// the data key.
+// converts nothing. With a root key it opens the data key (secretseal.OpenStore
+// made it), converts the row data, and returns the ciphers of the data key.
 func Load(ctx context.Context, pool *db.Pool, secrets *secretseal.Store, s Settings, logger *slog.Logger) (*twofactor.Cipher, *secretseal.Cipher, error) {
 	if !secrets.Sealed() {
 		tf, err := twofactor.Load(ctx, secrets, s.TwoFactorEncKey)
