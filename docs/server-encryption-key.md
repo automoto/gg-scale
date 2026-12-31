@@ -506,6 +506,13 @@ row was lost after the conversion, for example by a manual delete or a restore
 of part of the table. The server does not make a new data key here, because
 no TOTP secret, Steam key, or fleet config value would open with it.
 
+Do not delete the conversion marker row (`server_secrets_converted`) to get
+past this error. Without the marker, the next start makes a new data key. The
+start does not convert values that are already in the data format, so each
+TOTP secret, Steam key, and fleet config value that was encrypted under the
+lost key stays unreadable. Delete a marker row only before the first start
+with a key, when "Rows that the server did not write" tells you to.
+
 Restore the row as in "Restore the data key row from a backup" below. In
 step 3, write the row with this statement:
 
