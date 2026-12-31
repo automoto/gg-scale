@@ -17,35 +17,29 @@ import (
 	"github.com/automoto/gg-scale/internal/controlpanel"
 )
 
-// servedTokenAndExpected logs in through the router that httpapi.NewRouter
-// builds, and returns the CSRF token of the served page and the token that
-// controlpanel.CSRFToken computes with key for the same session row.
-func servedTokenAndExpected(t *testing.T, key []byte) (served, expected string) {
-	t.Helper()
-	c := startCluster(t)
-	seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", true)
-	srv := newControlPanelIntegrationServer(t, c, controlpanel.DisabledBootstrap())
-	cookie, served := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
-	refreshHash := sha256.Sum256([]byte(cookie.Value))
-	var id int64
-	var createdAt time.Time
-	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
-		`SELECT id, created_at FROM control_panel_sessions WHERE refresh_hash = $1`, refreshHash[:]).Scan(&id, &createdAt))
-	return served, controlpanel.CSRFToken(key, id, createdAt, refreshHash[:])
-}
-
+// Two keys, so that a router that uses one fixed key fails for at least one
+// of them.
 func TestControlPanelCSRF_should_serve_the_token_of_the_key_in_the_router_deps(t *testing.T) {
-	// Act
-	served, expected := servedTokenAndExpected(t, []byte(testControlPanelCSRFKey))
+	for name, key := range map[string][]byte{
+		"test_key":  []byte(testControlPanelCSRFKey),
+		"other_key": bytes.Repeat([]byte{0x33}, controlpanel.CSRFKeySize),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			c := startCluster(t)
+			seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", true)
+			srv, _ := newControlPanelIntegrationServerWithCSRFKey(t, c, controlpanel.DisabledBootstrap(), key)
 
-	// Assert
-	assert.Equal(t, expected, served)
-}
+			// Act
+			cookie, served := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
 
-func TestControlPanelCSRF_should_not_serve_the_token_of_another_key(t *testing.T) {
-	// Act
-	served, other := servedTokenAndExpected(t, bytes.Repeat([]byte{0x33}, controlpanel.CSRFKeySize))
-
-	// Assert
-	assert.NotEqual(t, other, served)
+			// Assert
+			refreshHash := sha256.Sum256([]byte(cookie.Value))
+			var id int64
+			var createdAt time.Time
+			require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+				`SELECT id, created_at FROM control_panel_sessions WHERE refresh_hash = $1`, refreshHash[:]).Scan(&id, &createdAt))
+			assert.Equal(t, controlpanel.CSRFToken(key, id, createdAt, refreshHash[:]), served)
+		})
+	}
 }
