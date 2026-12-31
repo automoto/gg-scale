@@ -42,7 +42,7 @@ type exampleWorld struct {
 	callLog string
 }
 
-func startExampleWorld(t *testing.T) exampleWorld {
+func startExampleWorld(t *testing.T, env ...string) exampleWorld {
 	t.Helper()
 	d := startConnectionsDB(t)
 	authz, err := rbac.NewAuthorizerWithOptions(d.app, rbac.Options{FeatureGrantCacheTTL: time.Hour})
@@ -59,7 +59,7 @@ func startExampleWorld(t *testing.T) exampleWorld {
 	require.NoError(t, err, "build example plugin: %s", out)
 	callLog := filepath.Join(t.TempDir(), "calls.jsonl")
 	sup, err := fleetplugin.NewSupervisor(fleetplugin.SupervisorConfig{Launch: fleetplugin.LaunchConfig{
-		Dir: dir, Name: "example", Env: []string{"GGSCALE_EXAMPLE_CALL_LOG=" + callLog},
+		Dir: dir, Name: "example", Env: append([]string{"GGSCALE_EXAMPLE_CALL_LOG=" + callLog}, env...),
 		AllowedCIDRs: []string{"10.0.0.0/8"},
 	}})
 	require.NoError(t, err)
@@ -232,4 +232,27 @@ func TestManager_should_start_with_the_connection_of_the_second_read(t *testing.
 	}
 	require.NoError(t, json.Unmarshal([]byte(strings.SplitN(string(raw), "\n", 2)[0]), &line))
 	assert.Equal(t, before+1, line.Version)
+}
+
+// A plugin that drops the connection starts a server on its own default.
+// The row never becomes ready, keeps the reference and may run, and the
+// manager sends no other call: no retry, no cleanup, no stop.
+func TestManager_should_keep_a_start_that_did_not_use_the_connection_failed(t *testing.T) {
+	// Arrange
+	w := startExampleWorld(t, "GGSCALE_EXAMPLE_DROP_CONNECTION=1")
+	w.opts.Retries = 3
+	w.mgr = fleet.NewManager(w.store, fleet.NewPostgresFleetStore(w.app, nil), nil, w.opts)
+	_, fleetID := w.connection(t, w.tenantA, w.a1, "dropped")
+
+	// Act
+	_, err := w.allocate(t, w.tenantA, w.a1, fleetID)
+
+	// Assert
+	var status, ref string
+	var mayRun bool
+	require.NoError(t, w.owner.QueryRow(context.Background(),
+		`SELECT status, coalesce(backend_ref, ''), released_at IS NULL FROM game_server_allocations WHERE project_id = $1`, w.a1).Scan(&status, &ref, &mayRun))
+	assert.Equal(t,
+		[]any{true, []exampleCall{{"allocate", 0}}, "failed", true, true},
+		[]any{errors.Is(err, fleet.ErrConnectionPlugin), w.calls(t), status, ref != "", mayRun})
 }

@@ -74,6 +74,7 @@ type fakeStore struct {
 	markReadyErr       error
 	markReadyCancel    context.CancelFunc
 	markFailedIDs      []fleet.AllocationID
+	markFailedMayRun   bool
 	markFailedActive   bool
 	markFailedDeadline bool
 	// recheck is the second read of the connection in the insert.
@@ -137,10 +138,11 @@ func (s *fakeStore) MarkReady(_ context.Context, id fleet.AllocationID, ref, add
 	return nil
 }
 
-func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string, _ bool) error {
+func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string, mayRun bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.markFailedIDs = append(s.markFailedIDs, id)
+	s.markFailedMayRun = mayRun
 	s.markFailedActive = ctx.Err() == nil
 	_, s.markFailedDeadline = ctx.Deadline()
 	a, ok := s.allocations[id]

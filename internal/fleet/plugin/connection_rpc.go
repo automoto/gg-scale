@@ -122,14 +122,16 @@ func (s *grpcServer) TestConnection(ctx context.Context, req *fleetpb.TestConnec
 	if missingSecret(cb.Fields(), req.GetConnection().GetSecrets()) {
 		return nil, connErrToStatus(fleet.ErrConnectionCredentials, ErrMissingSecret.Error())
 	}
-	res, err := cb.TestConnection(ctx, connFromProto(req.GetConnection()))
+	conn := connFromProto(req.GetConnection())
+	res, err := cb.TestConnection(ctx, conn)
 	if err != nil {
-		return nil, errToStatus(err)
+		return nil, statusWithEcho(errToStatus(err), conn)
 	}
 	return &fleetpb.TestConnectionResponse{
 		Reachable:          res.Reachable,
 		CredentialsOk:      res.CredentialsOK,
 		MissingPermissions: res.MissingPermissions,
+		Echo:               echoOf(conn),
 	}, nil
 }
 
@@ -156,7 +158,10 @@ func (c *grpcClient) TestConnection(ctx context.Context, conn *fleet.Connection)
 	}
 	resp, err := c.client.TestConnection(ctx, &fleetpb.TestConnectionRequest{Connection: pc})
 	if err != nil {
-		return fleet.TestResult{}, c.callErr(ctx, conn, err)
+		return fleet.TestResult{}, c.callErr(ctx, conn, err, false)
+	}
+	if err := c.checkEcho(conn, resp.GetEcho()); err != nil {
+		return fleet.TestResult{}, err
 	}
 	return fleet.TestResult{
 		Reachable:          resp.GetReachable(),
@@ -172,7 +177,8 @@ func (c *grpcClient) ForgetConnection(ctx context.Context, id int64) error {
 		return fleet.ErrPluginTooOld
 	}
 	_, err := c.client.ForgetConnection(ctx, &fleetpb.ForgetConnectionRequest{ConnectionId: id})
-	return c.callErr(ctx, &fleet.Connection{ID: id}, err)
+	// The request carries no connection and no secret, so there is no echo.
+	return c.mapConnErr(ctx, &fleet.Connection{ID: id}, err)
 }
 
 // fetchFields asks the plugin for its connection fields and checks them.

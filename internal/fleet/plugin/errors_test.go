@@ -49,8 +49,13 @@ func (s *statusServer) ForgetConnection(context.Context, *fleetpb.ForgetConnecti
 	return nil, s.st.Err()
 }
 
-func (s *statusServer) Watch(_ *fleetpb.WatchRequest, stream fleetpb.FleetBackend_WatchServer) error {
-	return stream.Send(&fleetpb.StatusUpdate{Status: fleetpb.AllocationStatus_ALLOCATION_STATUS_FAILED, ErrorMessage: pluginText})
+// Watch sends one failed update that names the connection of the request.
+func (s *statusServer) Watch(req *fleetpb.WatchRequest, stream fleetpb.FleetBackend_WatchServer) error {
+	var echo *fleetpb.ConnectionEcho
+	if c := req.GetConnection(); c != nil {
+		echo = &fleetpb.ConnectionEcho{ConnectionId: c.GetId(), ConnectionVersion: c.GetVersion()}
+	}
+	return stream.Send(&fleetpb.StatusUpdate{Status: fleetpb.AllocationStatus_ALLOCATION_STATUS_FAILED, ErrorMessage: pluginText, Echo: echo})
 }
 
 // dialServer connects a version 2 host client to srv.
@@ -103,8 +108,8 @@ func TestGRPCClient_connection_call_should_map_each_code_to_a_fixed_error(t *tes
 		{"internal", codes.Internal, "", fleet.ErrConnectionPlugin},
 		{"unknown", codes.Unknown, "", fleet.ErrConnectionPlugin},
 		{"cancelled while the caller is live", codes.Canceled, "", fleet.ErrConnectionPlugin},
-		{"not found", codes.NotFound, "", fleet.ErrNotFound},
-		{"unimplemented", codes.Unimplemented, "", fleet.ErrUnsupported},
+		{"not found without an echo", codes.NotFound, "", fleet.ErrConnectionNotUsed},
+		{"unimplemented without an echo", codes.Unimplemented, "", fleet.ErrConnectionNotUsed},
 		{"resource exhausted", codes.ResourceExhausted, "", fleet.ErrCapacity},
 	}
 	for _, tc := range cases {

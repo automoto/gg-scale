@@ -202,6 +202,59 @@ func TestHost_should_log_the_text_of_a_leaking_plugin_without_the_secret(t *test
 		[]any{attrs["connection_id"], strings.Contains(attrs["plugin_text"], "refused the token"), strings.Contains(attrs["plugin_text"], connectionMarker)})
 }
 
+// The example in its drop mode acts as a plugin built from a proto without
+// the connection field: it serves each call from its own default and names
+// no connection in its answers. The host refuses each call kind.
+func TestHost_should_refuse_each_answer_of_a_plugin_that_drops_the_connection(t *testing.T) {
+	sup, callLog := exampleSupervisor(t, slog.New(slog.DiscardHandler), "GGSCALE_EXAMPLE_DROP_CONNECTION=1")
+	ctx := context.Background()
+	conn := testConnection("https://203.0.113.10")
+	calls := map[string]func() error{
+		"allocate": func() error {
+			_, err := sup.Allocate(ctx, conn, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+			return err
+		},
+		"deallocate": func() error { return sup.Deallocate(ctx, conn, 1, "ref") },
+		"status": func() error {
+			_, err := sup.Status(ctx, conn, 1, "ref")
+			return err
+		},
+		"watch": func() error {
+			ch, err := sup.Watch(ctx, conn, 1, "ref")
+			if err != nil {
+				return err
+			}
+			return (<-ch).Err
+		},
+		"health check": func() error { return sup.HealthCheck(ctx, conn) },
+		"cleanup":      func() error { return sup.CleanupResolution(ctx, conn, 2, "mm_1", nil) },
+		"test connection": func() error {
+			_, err := sup.TestConnection(ctx, conn)
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			err := call()
+
+			assert.ErrorIs(t, err, fleet.ErrConnectionPlugin)
+		})
+	}
+	logged, raw := readCalls(t, callLog)
+	for _, c := range logged {
+		assert.Zero(t, c.ConnectionID, "the plugin served %s from its default", c.Call)
+	}
+	assert.NotContains(t, raw, connectionMarker)
+}
+
+func TestHost_should_refuse_a_start_of_a_plugin_that_drops_the_connection(t *testing.T) {
+	sup, _ := exampleSupervisor(t, slog.New(slog.DiscardHandler), "GGSCALE_EXAMPLE_DROP_CONNECTION=1")
+
+	_, err := sup.Allocate(context.Background(), testConnection("https://203.0.113.10"), fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+
+	assert.ErrorIs(t, err, fleet.ErrConnectionNotUsed)
+}
+
 func errString(err error) string {
 	if err == nil {
 		return ""

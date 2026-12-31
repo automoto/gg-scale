@@ -290,9 +290,9 @@ func (s *grpcServer) Allocate(ctx context.Context, req *fleetpb.AllocateRequest)
 	}
 	a, err := s.impl.Allocate(ctx, conn, r)
 	if err != nil {
-		return nil, errToStatus(err)
+		return nil, statusWithEcho(errToStatus(err), conn)
 	}
-	return &fleetpb.AllocateResponse{Allocation: allocToProto(a)}, nil
+	return &fleetpb.AllocateResponse{Allocation: allocToProto(a), Echo: echoOf(conn)}, nil
 }
 
 func (s *grpcServer) Deallocate(ctx context.Context, req *fleetpb.DeallocateRequest) (*fleetpb.DeallocateResponse, error) {
@@ -301,9 +301,9 @@ func (s *grpcServer) Deallocate(ctx context.Context, req *fleetpb.DeallocateRequ
 		return nil, err
 	}
 	if err := s.impl.Deallocate(ctx, conn, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef()); err != nil {
-		return nil, errToStatus(err)
+		return nil, statusWithEcho(errToStatus(err), conn)
 	}
-	return &fleetpb.DeallocateResponse{}, nil
+	return &fleetpb.DeallocateResponse{Echo: echoOf(conn)}, nil
 }
 
 func (s *grpcServer) Status(ctx context.Context, req *fleetpb.StatusRequest) (*fleetpb.StatusResponse, error) {
@@ -313,9 +313,9 @@ func (s *grpcServer) Status(ctx context.Context, req *fleetpb.StatusRequest) (*f
 	}
 	st, err := s.impl.Status(ctx, conn, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef())
 	if err != nil {
-		return nil, errToStatus(err)
+		return nil, statusWithEcho(errToStatus(err), conn)
 	}
-	return &fleetpb.StatusResponse{Status: statusToProto(st)}, nil
+	return &fleetpb.StatusResponse{Status: statusToProto(st), Echo: echoOf(conn)}, nil
 }
 
 func (s *grpcServer) Watch(req *fleetpb.WatchRequest, stream fleetpb.FleetBackend_WatchServer) error {
@@ -325,7 +325,7 @@ func (s *grpcServer) Watch(req *fleetpb.WatchRequest, stream fleetpb.FleetBacken
 	}
 	ch, err := s.impl.Watch(stream.Context(), conn, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef())
 	if err != nil {
-		return errToStatus(err)
+		return statusWithEcho(errToStatus(err), conn)
 	}
 	for {
 		select {
@@ -338,6 +338,7 @@ func (s *grpcServer) Watch(req *fleetpb.WatchRequest, stream fleetpb.FleetBacken
 			msg := &fleetpb.StatusUpdate{
 				Status:  statusToProto(upd.Status),
 				Address: upd.Address,
+				Echo:    echoOf(conn),
 			}
 			if upd.Err != nil {
 				msg.ErrorMessage = upd.Err.Error()
@@ -355,9 +356,35 @@ func (s *grpcServer) HealthCheck(ctx context.Context, req *fleetpb.HealthCheckRe
 		return nil, err
 	}
 	if err := s.impl.HealthCheck(ctx, conn); err != nil {
-		return nil, errToStatus(err)
+		return nil, statusWithEcho(errToStatus(err), conn)
 	}
-	return &fleetpb.HealthCheckResponse{}, nil
+	return &fleetpb.HealthCheckResponse{Echo: echoOf(conn)}, nil
+}
+
+// echoOf is the echo of the connection that a call read and used, nil for
+// the platform default.
+func echoOf(conn *fleet.Connection) *fleetpb.ConnectionEcho {
+	if conn == nil {
+		return nil
+	}
+	return &fleetpb.ConnectionEcho{ConnectionId: conn.ID, ConnectionVersion: conn.Version}
+}
+
+// statusWithEcho adds the echo of conn to the status of a failed call with a
+// connection, so the host can trust a NotFound or Unimplemented answer.
+func statusWithEcho(err error, conn *fleet.Connection) error {
+	if err == nil || conn == nil {
+		return err
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return err
+	}
+	withEcho, detailErr := st.WithDetails(echoOf(conn))
+	if detailErr != nil {
+		return err
+	}
+	return withEcho.Err()
 }
 
 func (s *grpcServer) Ping(ctx context.Context, _ *fleetpb.PingRequest) (*fleetpb.PingResponse, error) {
@@ -436,7 +463,15 @@ func (c *grpcClient) Allocate(ctx context.Context, conn *fleet.Connection, req f
 	}
 	resp, err := c.client.Allocate(ctx, &fleetpb.AllocateRequest{Request: reqToProto(req), Connection: pc})
 	if err != nil {
-		return nil, c.callErr(ctx, conn, err)
+		return nil, c.callErr(ctx, conn, err, false)
+	}
+	// A start that did not use the connection can run on another cluster: the
+	// answer goes back with the error, so the caller keeps its reference.
+	if err := c.checkEcho(conn, resp.GetEcho()); err != nil {
+		if resp.GetAllocation() == nil {
+			return nil, err
+		}
+		return allocFromProto(resp.GetAllocation()), err
 	}
 	if resp.GetAllocation() == nil {
 		return nil, errors.New("fleet plugin: the answer has no allocation")
@@ -449,8 +484,11 @@ func (c *grpcClient) Deallocate(ctx context.Context, conn *fleet.Connection, id 
 	if err != nil {
 		return err
 	}
-	_, err = c.client.Deallocate(ctx, &fleetpb.DeallocateRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
-	return c.callErr(ctx, conn, err)
+	resp, err := c.client.Deallocate(ctx, &fleetpb.DeallocateRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
+	if err != nil {
+		return c.callErr(ctx, conn, err, true)
+	}
+	return c.checkEcho(conn, resp.GetEcho())
 }
 
 func (c *grpcClient) Status(ctx context.Context, conn *fleet.Connection, id fleet.AllocationID, backendRef string) (fleet.Status, error) {
@@ -460,7 +498,10 @@ func (c *grpcClient) Status(ctx context.Context, conn *fleet.Connection, id flee
 	}
 	resp, err := c.client.Status(ctx, &fleetpb.StatusRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
 	if err != nil {
-		return fleet.StatusFailed, c.callErr(ctx, conn, err)
+		return fleet.StatusFailed, c.callErr(ctx, conn, err, false)
+	}
+	if err := c.checkEcho(conn, resp.GetEcho()); err != nil {
+		return fleet.StatusFailed, err
 	}
 	// An unknown state must not read as the end of the server: the cleanup job
 	// stops a server that has ended.
@@ -482,7 +523,7 @@ func (c *grpcClient) Watch(ctx context.Context, conn *fleet.Connection, id fleet
 	stream, err := c.client.Watch(streamCtx, &fleetpb.WatchRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
 	if err != nil {
 		cancel()
-		return nil, c.callErr(ctx, conn, err)
+		return nil, c.callErr(ctx, conn, err, false)
 	}
 	out := make(chan fleet.StatusUpdate, 1)
 	go func() {
@@ -500,10 +541,18 @@ func (c *grpcClient) Watch(ctx context.Context, conn *fleet.Connection, id fleet
 			if m := msg.GetErrorMessage(); m != "" {
 				upd.Err = c.watchErr(conn, m)
 			}
+			// An update that does not name the connection ends the stream.
+			echoErr := c.checkEcho(conn, msg.GetEcho())
+			if echoErr != nil {
+				upd = fleet.StatusUpdate{Status: fleet.StatusFailed, Err: echoErr}
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case out <- upd:
+			}
+			if echoErr != nil {
+				return
 			}
 		}
 	}()
@@ -515,8 +564,11 @@ func (c *grpcClient) HealthCheck(ctx context.Context, conn *fleet.Connection) er
 	if err != nil {
 		return err
 	}
-	_, err = c.client.HealthCheck(ctx, &fleetpb.HealthCheckRequest{Connection: pc})
-	return c.callErr(ctx, conn, err)
+	resp, err := c.client.HealthCheck(ctx, &fleetpb.HealthCheckRequest{Connection: pc})
+	if err != nil {
+		return c.callErr(ctx, conn, err, false)
+	}
+	return c.checkEcho(conn, resp.GetEcho())
 }
 
 // Ping is the host's plugin-liveness probe; not part of fleet.Backend.
@@ -535,12 +587,12 @@ func (s *grpcServer) CleanupResolution(ctx context.Context, req *fleetpb.Cleanup
 	}
 	cleaner, ok := s.impl.(fleet.ResolutionCleaner)
 	if !ok {
-		return nil, errToStatus(fleet.ErrUnsupported)
+		return nil, statusWithEcho(errToStatus(fleet.ErrUnsupported), conn)
 	}
 	if err := cleaner.CleanupResolution(ctx, conn, req.GetProjectId(), req.GetResolutionId(), req.GetConfig()); err != nil {
-		return nil, errToStatus(err)
+		return nil, statusWithEcho(errToStatus(err), conn)
 	}
-	return &fleetpb.CleanupResolutionResponse{}, nil
+	return &fleetpb.CleanupResolutionResponse{Echo: echoOf(conn)}, nil
 }
 
 func (c *grpcClient) CleanupResolution(ctx context.Context, conn *fleet.Connection, projectID int64, id string, config map[string]string) error {
@@ -551,8 +603,11 @@ func (c *grpcClient) CleanupResolution(ctx context.Context, conn *fleet.Connecti
 	if err != nil {
 		return err
 	}
-	_, err = c.client.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ResolutionId: id, Config: config, ProjectId: projectID, Connection: pc})
-	return c.callErr(ctx, conn, err)
+	resp, err := c.client.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ResolutionId: id, Config: config, ProjectId: projectID, Connection: pc})
+	if err != nil {
+		return c.callErr(ctx, conn, err, true)
+	}
+	return c.checkEcho(conn, resp.GetEcho())
 }
 
 func (s *grpcServer) ListServers(ctx context.Context, req *fleetpb.ListServersRequest) (*fleetpb.ListServersResponse, error) {
@@ -562,13 +617,13 @@ func (s *grpcServer) ListServers(ctx context.Context, req *fleetpb.ListServersRe
 	}
 	lister, ok := s.impl.(fleet.ServerLister)
 	if !ok {
-		return nil, errToStatus(fleet.ErrUnsupported)
+		return nil, statusWithEcho(errToStatus(fleet.ErrUnsupported), conn)
 	}
 	servers, err := lister.ListServers(ctx, conn)
 	if err != nil {
-		return nil, errToStatus(err)
+		return nil, statusWithEcho(errToStatus(err), conn)
 	}
-	resp := &fleetpb.ListServersResponse{Servers: make([]*fleetpb.RunningServer, 0, len(servers))}
+	resp := &fleetpb.ListServersResponse{Servers: make([]*fleetpb.RunningServer, 0, len(servers)), Echo: echoOf(conn)}
 	for _, server := range servers {
 		resp.Servers = append(resp.Servers, &fleetpb.RunningServer{
 			BackendRef: server.BackendRef, Label: server.Label, Status: statusToProto(server.Status),
@@ -584,7 +639,10 @@ func (c *grpcClient) ListServers(ctx context.Context, conn *fleet.Connection) ([
 	}
 	resp, err := c.client.ListServers(ctx, &fleetpb.ListServersRequest{Connection: pc})
 	if err != nil {
-		return nil, c.callErr(ctx, conn, err)
+		return nil, c.callErr(ctx, conn, err, false)
+	}
+	if err := c.checkEcho(conn, resp.GetEcho()); err != nil {
+		return nil, err
 	}
 	servers := make([]fleet.RunningServer, 0, len(resp.GetServers()))
 	for _, server := range resp.GetServers() {

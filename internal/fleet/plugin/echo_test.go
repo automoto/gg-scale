@@ -1,0 +1,139 @@
+package plugin
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/automoto/gg-scale/internal/fleet"
+	fleetpb "github.com/automoto/gg-scale/internal/fleet/plugin/proto"
+)
+
+// The answers of countingClient name no connection, as the answers of a
+// plugin built from a proto without the connection field.
+func TestGRPCClient_should_refuse_an_answer_that_does_not_name_the_connection(t *testing.T) {
+	calls := connectionCalls(markerConnection())
+	delete(calls, "watch")
+	calls["test connection"] = func(c *grpcClient) error {
+		_, err := c.TestConnection(context.Background(), markerConnection())
+		return err
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			c := newGRPCClient(context.Background(), &countingClient{}, 2)
+
+			err := call(c)
+
+			assert.ErrorIs(t, err, fleet.ErrConnectionNotUsed)
+		})
+	}
+}
+
+// echoClient answers each call with a status, with or without the echo of
+// the marker connection.
+type echoClient struct {
+	countingClient
+	code codes.Code
+	echo *fleetpb.ConnectionEcho
+}
+
+func (c *echoClient) err() error {
+	st := status.New(c.code, "plugin text")
+	if c.echo == nil {
+		return st.Err()
+	}
+	withEcho, err := st.WithDetails(c.echo)
+	if err != nil {
+		panic(err)
+	}
+	return withEcho.Err()
+}
+
+func (c *echoClient) Deallocate(context.Context, *fleetpb.DeallocateRequest, ...grpc.CallOption) (*fleetpb.DeallocateResponse, error) {
+	return nil, c.err()
+}
+
+func (c *echoClient) Status(context.Context, *fleetpb.StatusRequest, ...grpc.CallOption) (*fleetpb.StatusResponse, error) {
+	return nil, c.err()
+}
+
+func (c *echoClient) CleanupResolution(context.Context, *fleetpb.CleanupResolutionRequest, ...grpc.CallOption) (*fleetpb.CleanupResolutionResponse, error) {
+	return nil, c.err()
+}
+
+// NotFound and Unimplemented make a caller skip a stop or end a row. On a
+// call with a connection they count only with the echo, and NotFound only on
+// a stop.
+func TestGRPCClient_should_accept_not_found_or_unimplemented_only_with_the_echo(t *testing.T) {
+	marker := &fleetpb.ConnectionEcho{ConnectionId: 9, ConnectionVersion: 3}
+	other := &fleetpb.ConnectionEcho{ConnectionId: 9, ConnectionVersion: 2}
+	ctx := context.Background()
+	deallocate := func(c *grpcClient) error { return c.Deallocate(ctx, markerConnection(), 1, "ref") }
+	cleanup := func(c *grpcClient) error { return c.CleanupResolution(ctx, markerConnection(), 2, "mm_1", nil) }
+	statusCall := func(c *grpcClient) error {
+		_, err := c.Status(ctx, markerConnection(), 1, "ref")
+		return err
+	}
+	tests := []struct {
+		name string
+		code codes.Code
+		echo *fleetpb.ConnectionEcho
+		call func(*grpcClient) error
+		want error
+	}{
+		{"deallocate not found with the echo", codes.NotFound, marker, deallocate, fleet.ErrNotFound},
+		{"deallocate not found without an echo", codes.NotFound, nil, deallocate, fleet.ErrConnectionNotUsed},
+		{"deallocate not found with another version", codes.NotFound, other, deallocate, fleet.ErrConnectionNotUsed},
+		{"cleanup not found with the echo", codes.NotFound, marker, cleanup, fleet.ErrNotFound},
+		{"cleanup unimplemented with the echo", codes.Unimplemented, marker, cleanup, fleet.ErrUnsupported},
+		{"cleanup unimplemented without an echo", codes.Unimplemented, nil, cleanup, fleet.ErrConnectionNotUsed},
+		{"status not found with the echo", codes.NotFound, marker, statusCall, fleet.ErrConnectionPlugin},
+		{"status unimplemented with the echo", codes.Unimplemented, marker, statusCall, fleet.ErrUnsupported},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newGRPCClient(ctx, &echoClient{code: tt.code, echo: tt.echo}, 2)
+
+			err := tt.call(c)
+
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, tt.want) && !errors.Is(err, otherThan(tt.want)), err.Error())
+		})
+	}
+}
+
+// otherThan is the error that a case must not also be: the plugin class is
+// not a not found.
+func otherThan(want error) error {
+	if errors.Is(want, fleet.ErrConnectionPlugin) {
+		return fleet.ErrNotFound
+	}
+	return fleet.ErrConnectionPlugin
+}
+
+func TestGRPCServer_should_name_the_connection_in_each_answer(t *testing.T) {
+	impl := &connectionImpl{fields: []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}}
+	impl.statusFn = func() (fleet.Status, error) { return fleet.StatusReady, nil }
+	c, cleanup := dialBufconn(t, impl)
+	defer cleanup()
+	calls := connectionCalls(markerConnection())
+	delete(calls, "watch")
+	calls["test connection"] = func(c *grpcClient) error {
+		_, err := c.TestConnection(context.Background(), markerConnection())
+		return err
+	}
+
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			err := call(c)
+
+			assert.False(t, errors.Is(err, fleet.ErrConnectionNotUsed), "err: %v", err)
+		})
+	}
+}

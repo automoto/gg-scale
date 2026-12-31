@@ -62,6 +62,18 @@ message Connection {
   repeated string allowed_cidrs = 7;
 }
 
+// ConnectionEcho names the connection that the plugin read and used for a
+// call: its id and version, both 0 for the platform default. The plugin server
+// sets it in each answer to a request with a connection, and as a detail of
+// a NotFound or Unimplemented status of such a request. The host refuses an
+// answer whose echo does not match the request. Limit: the echo catches a
+// plugin that never read the connection field (one built from a proto
+// without it), not a backend that reads the field and then ignores it.
+message ConnectionEcho {
+  int64 connection_id = 1;
+  int64 connection_version = 2;
+}
+
 // ErrorReason is a detail of a gRPC status from the plugin. It tells apart
 // the classes that share one code: "address" with PermissionDenied, and
 // "permissions" or "tls" with FailedPrecondition.
@@ -111,6 +123,7 @@ message TestConnectionResponse {
   bool reachable = 1;
   bool credentials_ok = 2;
   repeated string missing_permissions = 3;
+  ConnectionEcho echo = 4;
 }
 
 message ForgetConnectionRequest {
@@ -175,6 +188,7 @@ message AllocateRequest {
 }
 message AllocateResponse {
   Allocation allocation = 1;
+  ConnectionEcho echo = 2;
 }
 
 message DeallocateRequest {
@@ -182,7 +196,9 @@ message DeallocateRequest {
   string backend_ref = 2;
   Connection connection = 3;
 }
-message DeallocateResponse {}
+message DeallocateResponse {
+  ConnectionEcho echo = 1;
+}
 
 message StatusRequest {
   int64 allocation_id = 1;
@@ -191,6 +207,7 @@ message StatusRequest {
 }
 message StatusResponse {
   AllocationStatus status = 1;
+  ConnectionEcho echo = 2;
 }
 
 message WatchRequest {
@@ -206,12 +223,15 @@ message StatusUpdate {
   AllocationStatus status = 1;
   string address = 2;
   string error_message = 3;
+  ConnectionEcho echo = 4;
 }
 
 message HealthCheckRequest {
   Connection connection = 1;
 }
-message HealthCheckResponse {}
+message HealthCheckResponse {
+  ConnectionEcho echo = 1;
+}
 
 message PingRequest {}
 message PingResponse {}
@@ -223,13 +243,16 @@ message CleanupResolutionRequest {
  int64 project_id = 3;
  Connection connection = 4;
 }
-message CleanupResolutionResponse {}
+message CleanupResolutionResponse {
+  ConnectionEcho echo = 1;
+}
 
 message ListServersRequest {
   Connection connection = 1;
 }
 message ListServersResponse {
   repeated RunningServer servers = 1;
+  ConnectionEcho echo = 2;
 }
 
 // RunningServer mirrors fleet.RunningServer. label is the value of the label

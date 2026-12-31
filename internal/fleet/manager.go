@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"strings"
 	"time"
@@ -254,6 +255,13 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 			m.appendEvent(ctx, id, StatusReady, alloc.Address, "")
 			return alloc, nil
 		}
+		// The plugin did not use the connection, so the server can run on
+		// another cluster. No more try, no cleanup call and no stop on the
+		// platform default: the row stays failed with the reference for an
+		// operator.
+		if errors.Is(err, ErrConnectionNotUsed) {
+			return nil, m.endNotUsed(ctx, t, id, alloc, err)
+		}
 		// After an earlier try, the row stays: a lost start can still make a
 		// server, and the cleanup job stops only servers that have a row.
 		if attempt == 0 && errors.Is(err, ErrCapacity) {
@@ -278,6 +286,25 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 		return nil, errors.Join(t.safe(lastErr), fmt.Errorf("fleet: mark failed: %w", err))
 	}
 	return nil, fmt.Errorf("fleet: allocate: %w", t.safe(lastErr))
+}
+
+// endNotUsed marks the row of a start that the plugin did not run on the
+// connection: failed, may run, with the reference that the plugin gave.
+func (m *Manager) endNotUsed(ctx context.Context, t target, id AllocationID, alloc *Allocation, cause error) error {
+	ref, connID := "", int64(0)
+	if alloc != nil {
+		ref = alloc.BackendRef
+	}
+	if t.conn != nil {
+		connID = t.conn.ID
+	}
+	slog.Error("fleet: the plugin did not use the connection of a start; a server can run on another cluster",
+		"allocation_id", int64(id), "connection_id", connID, "backend_ref", ref)
+	err := fmt.Errorf("fleet: allocate: %w", t.safe(cause))
+	if markErr := m.markFailed(ctx, t, id, ref, true, cause); markErr != nil {
+		return errors.Join(err, fmt.Errorf("fleet: mark failed: %w", markErr))
+	}
+	return err
 }
 
 // openForStart checks the row of the second read again and opens its
@@ -317,6 +344,9 @@ func (m *Manager) backendAllocate(ctx context.Context, t target, id AllocationID
 		alloc, err = t.backend.Allocate(ctx, t.conn, req)
 		return err
 	})
+	if errors.Is(err, ErrConnectionNotUsed) {
+		return alloc, err // the reference of a server on an unknown cluster
+	}
 	if err != nil {
 		return nil, err
 	}

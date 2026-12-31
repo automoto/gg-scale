@@ -16,5 +16,9 @@ import (
 
 func main() {
 	backend := newNoopBackend(os.Getenv("GGSCALE_EXAMPLE_CALL_LOG"))
-	goplugin.Serve(fleetplugin.ServeConfig(backend, protocolVersions(os.Getenv)...))
+	cfg := fleetplugin.ServeConfig(backend, protocolVersions(os.Getenv)...)
+	if os.Getenv("GGSCALE_EXAMPLE_DROP_CONNECTION") == "1" {
+		cfg.GRPCServer = droppingServer
+	}
+	goplugin.Serve(cfg)
 }

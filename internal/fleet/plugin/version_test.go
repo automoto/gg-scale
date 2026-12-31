@@ -22,6 +22,9 @@ type countingClient struct {
 	fleetpb.FleetBackendClient
 	sent  int
 	conns []*fleetpb.Connection
+	// echo makes Allocate name the connection of the request, as a plugin
+	// that used it. Without it, no answer names a connection.
+	echo bool
 }
 
 func (c *countingClient) record(conn *fleetpb.Connection) {
@@ -31,7 +34,11 @@ func (c *countingClient) record(conn *fleetpb.Connection) {
 
 func (c *countingClient) Allocate(_ context.Context, r *fleetpb.AllocateRequest, _ ...grpc.CallOption) (*fleetpb.AllocateResponse, error) {
 	c.record(r.GetConnection())
-	return &fleetpb.AllocateResponse{Allocation: &fleetpb.Allocation{Status: fleetpb.AllocationStatus_ALLOCATION_STATUS_READY}}, nil
+	resp := &fleetpb.AllocateResponse{Allocation: &fleetpb.Allocation{Status: fleetpb.AllocationStatus_ALLOCATION_STATUS_READY}}
+	if c.echo && r.GetConnection() != nil {
+		resp.Echo = &fleetpb.ConnectionEcho{ConnectionId: r.GetConnection().GetId(), ConnectionVersion: r.GetConnection().GetVersion()}
+	}
+	return resp, nil
 }
 
 func (c *countingClient) Deallocate(_ context.Context, r *fleetpb.DeallocateRequest, _ ...grpc.CallOption) (*fleetpb.DeallocateResponse, error) {
@@ -278,7 +285,7 @@ func TestGRPCClient_should_refuse_a_connection_that_lacks_a_required_secret_befo
 }
 
 func TestGRPCClient_should_send_a_connection_without_an_optional_secret(t *testing.T) {
-	fake := &countingClient{}
+	fake := &countingClient{echo: true}
 	c := newGRPCClient(context.Background(), fake, 2)
 	c.fields = requiredSecretFields()
 	conn := markerConnection()

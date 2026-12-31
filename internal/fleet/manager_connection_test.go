@@ -596,6 +596,42 @@ func TestDeallocate_of_a_connection_row_should_refuse_when_its_plugin_does_not_r
 	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrStartedByOtherBackend), len(w.backend.recorded())})
 }
 
+// The plugin answered a start but did not use the connection: the server can
+// run on another cluster. The row never becomes ready, keeps the reference
+// for an operator, and no more call goes out for it.
+func TestAllocate_should_stop_after_an_answer_that_did_not_use_the_connection(t *testing.T) {
+	// Arrange
+	w := newConnWorld()
+	w.opts.Retries = 3
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return &fleet.Allocation{BackendRef: "ns/elsewhere-1", Address: "203.0.113.9:7777"}, fleet.ErrConnectionNotUsed
+	}
+
+	// Act
+	_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	// Assert
+	require.Len(t, w.store.markFailedIDs, 1)
+	row, getErr := w.store.Get(t.Context(), w.store.markFailedIDs[0])
+	require.NoError(t, getErr)
+	assert.Equal(t,
+		[]any{true, []connCall{{call: "allocate", connID: 7, version: 1, token: conMarker + "-7"}}, fleet.StatusFailed, "ns/elsewhere-1", true},
+		[]any{errors.Is(err, fleet.ErrConnectionPlugin), w.backend.recorded(), row.Status, row.BackendRef, w.store.markFailedMayRun})
+}
+
+func TestDeallocate_should_keep_the_row_when_the_plugin_did_not_use_the_connection(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.backend.stopErr = fleet.ErrConnectionNotUsed
+
+	err := mgr.Deallocate(t.Context(), id)
+
+	row, getErr := w.store.Get(t.Context(), id)
+	require.NoError(t, getErr)
+	assert.Equal(t, []any{true, fleet.StatusReady}, []any{errors.Is(err, fleet.ErrConnectionPlugin), row.Status})
+}
+
 func TestWatch_should_use_the_connection_of_the_row(t *testing.T) {
 	w := newConnWorld()
 	mgr := w.manager()

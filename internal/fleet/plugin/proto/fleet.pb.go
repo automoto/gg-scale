@@ -267,6 +267,65 @@ func (x *Connection) GetAllowedCidrs() []string {
 	return nil
 }
 
+// ConnectionEcho names the connection that the plugin read and used for a
+// call: its id and version, both 0 for the platform default. The plugin server
+// sets it in each answer to a request with a connection, and as a detail of
+// a NotFound or Unimplemented status of such a request. The host refuses an
+// answer whose echo does not match the request. Limit: the echo catches a
+// plugin that never read the connection field (one built from a proto
+// without it), not a backend that reads the field and then ignores it.
+type ConnectionEcho struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	ConnectionId      int64                  `protobuf:"varint,1,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
+	ConnectionVersion int64                  `protobuf:"varint,2,opt,name=connection_version,json=connectionVersion,proto3" json:"connection_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *ConnectionEcho) Reset() {
+	*x = ConnectionEcho{}
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConnectionEcho) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConnectionEcho) ProtoMessage() {}
+
+func (x *ConnectionEcho) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConnectionEcho.ProtoReflect.Descriptor instead.
+func (*ConnectionEcho) Descriptor() ([]byte, []int) {
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ConnectionEcho) GetConnectionId() int64 {
+	if x != nil {
+		return x.ConnectionId
+	}
+	return 0
+}
+
+func (x *ConnectionEcho) GetConnectionVersion() int64 {
+	if x != nil {
+		return x.ConnectionVersion
+	}
+	return 0
+}
+
 // ErrorReason is a detail of a gRPC status from the plugin. It tells apart
 // the classes that share one code: "address" with PermissionDenied, and
 // "permissions" or "tls" with FailedPrecondition.
@@ -279,7 +338,7 @@ type ErrorReason struct {
 
 func (x *ErrorReason) Reset() {
 	*x = ErrorReason{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[1]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -291,7 +350,7 @@ func (x *ErrorReason) String() string {
 func (*ErrorReason) ProtoMessage() {}
 
 func (x *ErrorReason) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[1]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -304,7 +363,7 @@ func (x *ErrorReason) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ErrorReason.ProtoReflect.Descriptor instead.
 func (*ErrorReason) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{1}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *ErrorReason) GetReason() string {
@@ -333,7 +392,7 @@ type ConnectionField struct {
 
 func (x *ConnectionField) Reset() {
 	*x = ConnectionField{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[2]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -345,7 +404,7 @@ func (x *ConnectionField) String() string {
 func (*ConnectionField) ProtoMessage() {}
 
 func (x *ConnectionField) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[2]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -358,7 +417,7 @@ func (x *ConnectionField) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectionField.ProtoReflect.Descriptor instead.
 func (*ConnectionField) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{2}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ConnectionField) GetKey() string {
@@ -425,7 +484,7 @@ type GetManifestRequest struct {
 
 func (x *GetManifestRequest) Reset() {
 	*x = GetManifestRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[3]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -437,7 +496,7 @@ func (x *GetManifestRequest) String() string {
 func (*GetManifestRequest) ProtoMessage() {}
 
 func (x *GetManifestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[3]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -450,7 +509,7 @@ func (x *GetManifestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetManifestRequest.ProtoReflect.Descriptor instead.
 func (*GetManifestRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{3}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{4}
 }
 
 type GetManifestResponse struct {
@@ -462,7 +521,7 @@ type GetManifestResponse struct {
 
 func (x *GetManifestResponse) Reset() {
 	*x = GetManifestResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[4]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -474,7 +533,7 @@ func (x *GetManifestResponse) String() string {
 func (*GetManifestResponse) ProtoMessage() {}
 
 func (x *GetManifestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[4]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -487,7 +546,7 @@ func (x *GetManifestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetManifestResponse.ProtoReflect.Descriptor instead.
 func (*GetManifestResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{4}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GetManifestResponse) GetFields() []*ConnectionField {
@@ -506,7 +565,7 @@ type TestConnectionRequest struct {
 
 func (x *TestConnectionRequest) Reset() {
 	*x = TestConnectionRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[5]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -518,7 +577,7 @@ func (x *TestConnectionRequest) String() string {
 func (*TestConnectionRequest) ProtoMessage() {}
 
 func (x *TestConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[5]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -531,7 +590,7 @@ func (x *TestConnectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestConnectionRequest.ProtoReflect.Descriptor instead.
 func (*TestConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{5}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *TestConnectionRequest) GetConnection() *Connection {
@@ -546,13 +605,14 @@ type TestConnectionResponse struct {
 	Reachable          bool                   `protobuf:"varint,1,opt,name=reachable,proto3" json:"reachable,omitempty"`
 	CredentialsOk      bool                   `protobuf:"varint,2,opt,name=credentials_ok,json=credentialsOk,proto3" json:"credentials_ok,omitempty"`
 	MissingPermissions []string               `protobuf:"bytes,3,rep,name=missing_permissions,json=missingPermissions,proto3" json:"missing_permissions,omitempty"`
+	Echo               *ConnectionEcho        `protobuf:"bytes,4,opt,name=echo,proto3" json:"echo,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *TestConnectionResponse) Reset() {
 	*x = TestConnectionResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[6]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -564,7 +624,7 @@ func (x *TestConnectionResponse) String() string {
 func (*TestConnectionResponse) ProtoMessage() {}
 
 func (x *TestConnectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[6]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -577,7 +637,7 @@ func (x *TestConnectionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestConnectionResponse.ProtoReflect.Descriptor instead.
 func (*TestConnectionResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{6}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *TestConnectionResponse) GetReachable() bool {
@@ -601,6 +661,13 @@ func (x *TestConnectionResponse) GetMissingPermissions() []string {
 	return nil
 }
 
+func (x *TestConnectionResponse) GetEcho() *ConnectionEcho {
+	if x != nil {
+		return x.Echo
+	}
+	return nil
+}
+
 type ForgetConnectionRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ConnectionId  int64                  `protobuf:"varint,1,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
@@ -610,7 +677,7 @@ type ForgetConnectionRequest struct {
 
 func (x *ForgetConnectionRequest) Reset() {
 	*x = ForgetConnectionRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[7]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -622,7 +689,7 @@ func (x *ForgetConnectionRequest) String() string {
 func (*ForgetConnectionRequest) ProtoMessage() {}
 
 func (x *ForgetConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[7]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -635,7 +702,7 @@ func (x *ForgetConnectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForgetConnectionRequest.ProtoReflect.Descriptor instead.
 func (*ForgetConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{7}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ForgetConnectionRequest) GetConnectionId() int64 {
@@ -653,7 +720,7 @@ type ForgetConnectionResponse struct {
 
 func (x *ForgetConnectionResponse) Reset() {
 	*x = ForgetConnectionResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[8]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -665,7 +732,7 @@ func (x *ForgetConnectionResponse) String() string {
 func (*ForgetConnectionResponse) ProtoMessage() {}
 
 func (x *ForgetConnectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[8]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -678,7 +745,7 @@ func (x *ForgetConnectionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForgetConnectionResponse.ProtoReflect.Descriptor instead.
 func (*ForgetConnectionResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{8}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{9}
 }
 
 // AllocationRequest mirrors fleet.AllocationRequest. fleet_id identifies the
@@ -701,7 +768,7 @@ type AllocationRequest struct {
 
 func (x *AllocationRequest) Reset() {
 	*x = AllocationRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[9]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -713,7 +780,7 @@ func (x *AllocationRequest) String() string {
 func (*AllocationRequest) ProtoMessage() {}
 
 func (x *AllocationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[9]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -726,7 +793,7 @@ func (x *AllocationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AllocationRequest.ProtoReflect.Descriptor instead.
 func (*AllocationRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{9}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *AllocationRequest) GetTenantId() int64 {
@@ -815,7 +882,7 @@ type Allocation struct {
 
 func (x *Allocation) Reset() {
 	*x = Allocation{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[10]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -827,7 +894,7 @@ func (x *Allocation) String() string {
 func (*Allocation) ProtoMessage() {}
 
 func (x *Allocation) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[10]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -840,7 +907,7 @@ func (x *Allocation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Allocation.ProtoReflect.Descriptor instead.
 func (*Allocation) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{10}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Allocation) GetId() int64 {
@@ -928,7 +995,7 @@ type NameRequest struct {
 
 func (x *NameRequest) Reset() {
 	*x = NameRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[11]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -940,7 +1007,7 @@ func (x *NameRequest) String() string {
 func (*NameRequest) ProtoMessage() {}
 
 func (x *NameRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[11]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -953,7 +1020,7 @@ func (x *NameRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NameRequest.ProtoReflect.Descriptor instead.
 func (*NameRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{11}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{12}
 }
 
 type NameResponse struct {
@@ -965,7 +1032,7 @@ type NameResponse struct {
 
 func (x *NameResponse) Reset() {
 	*x = NameResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[12]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -977,7 +1044,7 @@ func (x *NameResponse) String() string {
 func (*NameResponse) ProtoMessage() {}
 
 func (x *NameResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[12]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -990,7 +1057,7 @@ func (x *NameResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NameResponse.ProtoReflect.Descriptor instead.
 func (*NameResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{12}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *NameResponse) GetName() string {
@@ -1010,7 +1077,7 @@ type AllocateRequest struct {
 
 func (x *AllocateRequest) Reset() {
 	*x = AllocateRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[13]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1022,7 +1089,7 @@ func (x *AllocateRequest) String() string {
 func (*AllocateRequest) ProtoMessage() {}
 
 func (x *AllocateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[13]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1035,7 +1102,7 @@ func (x *AllocateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AllocateRequest.ProtoReflect.Descriptor instead.
 func (*AllocateRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{13}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *AllocateRequest) GetRequest() *AllocationRequest {
@@ -1055,13 +1122,14 @@ func (x *AllocateRequest) GetConnection() *Connection {
 type AllocateResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Allocation    *Allocation            `protobuf:"bytes,1,opt,name=allocation,proto3" json:"allocation,omitempty"`
+	Echo          *ConnectionEcho        `protobuf:"bytes,2,opt,name=echo,proto3" json:"echo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AllocateResponse) Reset() {
 	*x = AllocateResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[14]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1073,7 +1141,7 @@ func (x *AllocateResponse) String() string {
 func (*AllocateResponse) ProtoMessage() {}
 
 func (x *AllocateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[14]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1086,12 +1154,19 @@ func (x *AllocateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AllocateResponse.ProtoReflect.Descriptor instead.
 func (*AllocateResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{14}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *AllocateResponse) GetAllocation() *Allocation {
 	if x != nil {
 		return x.Allocation
+	}
+	return nil
+}
+
+func (x *AllocateResponse) GetEcho() *ConnectionEcho {
+	if x != nil {
+		return x.Echo
 	}
 	return nil
 }
@@ -1107,7 +1182,7 @@ type DeallocateRequest struct {
 
 func (x *DeallocateRequest) Reset() {
 	*x = DeallocateRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[15]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1119,7 +1194,7 @@ func (x *DeallocateRequest) String() string {
 func (*DeallocateRequest) ProtoMessage() {}
 
 func (x *DeallocateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[15]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1132,7 +1207,7 @@ func (x *DeallocateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeallocateRequest.ProtoReflect.Descriptor instead.
 func (*DeallocateRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{15}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *DeallocateRequest) GetAllocationId() int64 {
@@ -1158,13 +1233,14 @@ func (x *DeallocateRequest) GetConnection() *Connection {
 
 type DeallocateResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Echo          *ConnectionEcho        `protobuf:"bytes,1,opt,name=echo,proto3" json:"echo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DeallocateResponse) Reset() {
 	*x = DeallocateResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[16]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1176,7 +1252,7 @@ func (x *DeallocateResponse) String() string {
 func (*DeallocateResponse) ProtoMessage() {}
 
 func (x *DeallocateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[16]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1189,7 +1265,14 @@ func (x *DeallocateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeallocateResponse.ProtoReflect.Descriptor instead.
 func (*DeallocateResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{16}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *DeallocateResponse) GetEcho() *ConnectionEcho {
+	if x != nil {
+		return x.Echo
+	}
+	return nil
 }
 
 type StatusRequest struct {
@@ -1203,7 +1286,7 @@ type StatusRequest struct {
 
 func (x *StatusRequest) Reset() {
 	*x = StatusRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[17]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1215,7 +1298,7 @@ func (x *StatusRequest) String() string {
 func (*StatusRequest) ProtoMessage() {}
 
 func (x *StatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[17]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1228,7 +1311,7 @@ func (x *StatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusRequest.ProtoReflect.Descriptor instead.
 func (*StatusRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{17}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *StatusRequest) GetAllocationId() int64 {
@@ -1255,13 +1338,14 @@ func (x *StatusRequest) GetConnection() *Connection {
 type StatusResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Status        AllocationStatus       `protobuf:"varint,1,opt,name=status,proto3,enum=ggscale.fleet.v1.AllocationStatus" json:"status,omitempty"`
+	Echo          *ConnectionEcho        `protobuf:"bytes,2,opt,name=echo,proto3" json:"echo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
 	*x = StatusResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[18]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1273,7 +1357,7 @@ func (x *StatusResponse) String() string {
 func (*StatusResponse) ProtoMessage() {}
 
 func (x *StatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[18]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1286,7 +1370,7 @@ func (x *StatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusResponse.ProtoReflect.Descriptor instead.
 func (*StatusResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{18}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *StatusResponse) GetStatus() AllocationStatus {
@@ -1294,6 +1378,13 @@ func (x *StatusResponse) GetStatus() AllocationStatus {
 		return x.Status
 	}
 	return AllocationStatus_ALLOCATION_STATUS_UNSPECIFIED
+}
+
+func (x *StatusResponse) GetEcho() *ConnectionEcho {
+	if x != nil {
+		return x.Echo
+	}
+	return nil
 }
 
 type WatchRequest struct {
@@ -1307,7 +1398,7 @@ type WatchRequest struct {
 
 func (x *WatchRequest) Reset() {
 	*x = WatchRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[19]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1319,7 +1410,7 @@ func (x *WatchRequest) String() string {
 func (*WatchRequest) ProtoMessage() {}
 
 func (x *WatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[19]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1332,7 +1423,7 @@ func (x *WatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchRequest.ProtoReflect.Descriptor instead.
 func (*WatchRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{19}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *WatchRequest) GetAllocationId() int64 {
@@ -1364,13 +1455,14 @@ type StatusUpdate struct {
 	Status        AllocationStatus       `protobuf:"varint,1,opt,name=status,proto3,enum=ggscale.fleet.v1.AllocationStatus" json:"status,omitempty"`
 	Address       string                 `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	ErrorMessage  string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	Echo          *ConnectionEcho        `protobuf:"bytes,4,opt,name=echo,proto3" json:"echo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StatusUpdate) Reset() {
 	*x = StatusUpdate{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[20]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1382,7 +1474,7 @@ func (x *StatusUpdate) String() string {
 func (*StatusUpdate) ProtoMessage() {}
 
 func (x *StatusUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[20]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1395,7 +1487,7 @@ func (x *StatusUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusUpdate.ProtoReflect.Descriptor instead.
 func (*StatusUpdate) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{20}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *StatusUpdate) GetStatus() AllocationStatus {
@@ -1419,6 +1511,13 @@ func (x *StatusUpdate) GetErrorMessage() string {
 	return ""
 }
 
+func (x *StatusUpdate) GetEcho() *ConnectionEcho {
+	if x != nil {
+		return x.Echo
+	}
+	return nil
+}
+
 type HealthCheckRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Connection    *Connection            `protobuf:"bytes,1,opt,name=connection,proto3" json:"connection,omitempty"`
@@ -1428,7 +1527,7 @@ type HealthCheckRequest struct {
 
 func (x *HealthCheckRequest) Reset() {
 	*x = HealthCheckRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[21]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1440,7 +1539,7 @@ func (x *HealthCheckRequest) String() string {
 func (*HealthCheckRequest) ProtoMessage() {}
 
 func (x *HealthCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[21]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1453,7 +1552,7 @@ func (x *HealthCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthCheckRequest.ProtoReflect.Descriptor instead.
 func (*HealthCheckRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{21}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *HealthCheckRequest) GetConnection() *Connection {
@@ -1465,13 +1564,14 @@ func (x *HealthCheckRequest) GetConnection() *Connection {
 
 type HealthCheckResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Echo          *ConnectionEcho        `protobuf:"bytes,1,opt,name=echo,proto3" json:"echo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HealthCheckResponse) Reset() {
 	*x = HealthCheckResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[22]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1483,7 +1583,7 @@ func (x *HealthCheckResponse) String() string {
 func (*HealthCheckResponse) ProtoMessage() {}
 
 func (x *HealthCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[22]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1496,7 +1596,14 @@ func (x *HealthCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthCheckResponse.ProtoReflect.Descriptor instead.
 func (*HealthCheckResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{22}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *HealthCheckResponse) GetEcho() *ConnectionEcho {
+	if x != nil {
+		return x.Echo
+	}
+	return nil
 }
 
 type PingRequest struct {
@@ -1507,7 +1614,7 @@ type PingRequest struct {
 
 func (x *PingRequest) Reset() {
 	*x = PingRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[23]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1519,7 +1626,7 @@ func (x *PingRequest) String() string {
 func (*PingRequest) ProtoMessage() {}
 
 func (x *PingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[23]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1532,7 +1639,7 @@ func (x *PingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingRequest.ProtoReflect.Descriptor instead.
 func (*PingRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{23}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{24}
 }
 
 type PingResponse struct {
@@ -1543,7 +1650,7 @@ type PingResponse struct {
 
 func (x *PingResponse) Reset() {
 	*x = PingResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[24]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1555,7 +1662,7 @@ func (x *PingResponse) String() string {
 func (*PingResponse) ProtoMessage() {}
 
 func (x *PingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[24]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1568,7 +1675,7 @@ func (x *PingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingResponse.ProtoReflect.Descriptor instead.
 func (*PingResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{24}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{25}
 }
 
 type CleanupResolutionRequest struct {
@@ -1584,7 +1691,7 @@ type CleanupResolutionRequest struct {
 
 func (x *CleanupResolutionRequest) Reset() {
 	*x = CleanupResolutionRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[25]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1596,7 +1703,7 @@ func (x *CleanupResolutionRequest) String() string {
 func (*CleanupResolutionRequest) ProtoMessage() {}
 
 func (x *CleanupResolutionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[25]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1609,7 +1716,7 @@ func (x *CleanupResolutionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CleanupResolutionRequest.ProtoReflect.Descriptor instead.
 func (*CleanupResolutionRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{25}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CleanupResolutionRequest) GetResolutionId() string {
@@ -1642,13 +1749,14 @@ func (x *CleanupResolutionRequest) GetConnection() *Connection {
 
 type CleanupResolutionResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Echo          *ConnectionEcho        `protobuf:"bytes,1,opt,name=echo,proto3" json:"echo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CleanupResolutionResponse) Reset() {
 	*x = CleanupResolutionResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[26]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1660,7 +1768,7 @@ func (x *CleanupResolutionResponse) String() string {
 func (*CleanupResolutionResponse) ProtoMessage() {}
 
 func (x *CleanupResolutionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[26]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1673,7 +1781,14 @@ func (x *CleanupResolutionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CleanupResolutionResponse.ProtoReflect.Descriptor instead.
 func (*CleanupResolutionResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{26}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *CleanupResolutionResponse) GetEcho() *ConnectionEcho {
+	if x != nil {
+		return x.Echo
+	}
+	return nil
 }
 
 type ListServersRequest struct {
@@ -1685,7 +1800,7 @@ type ListServersRequest struct {
 
 func (x *ListServersRequest) Reset() {
 	*x = ListServersRequest{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[27]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1697,7 +1812,7 @@ func (x *ListServersRequest) String() string {
 func (*ListServersRequest) ProtoMessage() {}
 
 func (x *ListServersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[27]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1710,7 +1825,7 @@ func (x *ListServersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListServersRequest.ProtoReflect.Descriptor instead.
 func (*ListServersRequest) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{27}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ListServersRequest) GetConnection() *Connection {
@@ -1723,13 +1838,14 @@ func (x *ListServersRequest) GetConnection() *Connection {
 type ListServersResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Servers       []*RunningServer       `protobuf:"bytes,1,rep,name=servers,proto3" json:"servers,omitempty"`
+	Echo          *ConnectionEcho        `protobuf:"bytes,2,opt,name=echo,proto3" json:"echo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListServersResponse) Reset() {
 	*x = ListServersResponse{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[28]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1741,7 +1857,7 @@ func (x *ListServersResponse) String() string {
 func (*ListServersResponse) ProtoMessage() {}
 
 func (x *ListServersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[28]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1754,12 +1870,19 @@ func (x *ListServersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListServersResponse.ProtoReflect.Descriptor instead.
 func (*ListServersResponse) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{28}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ListServersResponse) GetServers() []*RunningServer {
 	if x != nil {
 		return x.Servers
+	}
+	return nil
+}
+
+func (x *ListServersResponse) GetEcho() *ConnectionEcho {
+	if x != nil {
+		return x.Echo
 	}
 	return nil
 }
@@ -1777,7 +1900,7 @@ type RunningServer struct {
 
 func (x *RunningServer) Reset() {
 	*x = RunningServer{}
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[29]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1789,7 +1912,7 @@ func (x *RunningServer) String() string {
 func (*RunningServer) ProtoMessage() {}
 
 func (x *RunningServer) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[29]
+	mi := &file_internal_fleet_plugin_proto_fleet_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1802,7 +1925,7 @@ func (x *RunningServer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunningServer.ProtoReflect.Descriptor instead.
 func (*RunningServer) Descriptor() ([]byte, []int) {
-	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{29}
+	return file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *RunningServer) GetBackendRef() string {
@@ -1846,7 +1969,10 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +
 	"\fSecretsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"%\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"d\n" +
+	"\x0eConnectionEcho\x12#\n" +
+	"\rconnection_id\x18\x01 \x01(\x03R\fconnectionId\x12-\n" +
+	"\x12connection_version\x18\x02 \x01(\x03R\x11connectionVersion\"%\n" +
 	"\vErrorReason\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x83\x02\n" +
 	"\x0fConnectionField\x12\x10\n" +
@@ -1865,11 +1991,12 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\x15TestConnectionRequest\x12<\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\v2\x1c.ggscale.fleet.v1.ConnectionR\n" +
-	"connection\"\x8e\x01\n" +
+	"connection\"\xc4\x01\n" +
 	"\x16TestConnectionResponse\x12\x1c\n" +
 	"\treachable\x18\x01 \x01(\bR\treachable\x12%\n" +
 	"\x0ecredentials_ok\x18\x02 \x01(\bR\rcredentialsOk\x12/\n" +
-	"\x13missing_permissions\x18\x03 \x03(\tR\x12missingPermissions\">\n" +
+	"\x13missing_permissions\x18\x03 \x03(\tR\x12missingPermissions\x124\n" +
+	"\x04echo\x18\x04 \x01(\v2 .ggscale.fleet.v1.ConnectionEchoR\x04echo\">\n" +
 	"\x17ForgetConnectionRequest\x12#\n" +
 	"\rconnection_id\x18\x01 \x01(\x03R\fconnectionId\"\x1a\n" +
 	"\x18ForgetConnectionResponse\"\xdd\x03\n" +
@@ -1916,44 +2043,49 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\arequest\x18\x01 \x01(\v2#.ggscale.fleet.v1.AllocationRequestR\arequest\x12<\n" +
 	"\n" +
 	"connection\x18\x02 \x01(\v2\x1c.ggscale.fleet.v1.ConnectionR\n" +
-	"connection\"P\n" +
+	"connection\"\x86\x01\n" +
 	"\x10AllocateResponse\x12<\n" +
 	"\n" +
 	"allocation\x18\x01 \x01(\v2\x1c.ggscale.fleet.v1.AllocationR\n" +
-	"allocation\"\x97\x01\n" +
+	"allocation\x124\n" +
+	"\x04echo\x18\x02 \x01(\v2 .ggscale.fleet.v1.ConnectionEchoR\x04echo\"\x97\x01\n" +
 	"\x11DeallocateRequest\x12#\n" +
 	"\rallocation_id\x18\x01 \x01(\x03R\fallocationId\x12\x1f\n" +
 	"\vbackend_ref\x18\x02 \x01(\tR\n" +
 	"backendRef\x12<\n" +
 	"\n" +
 	"connection\x18\x03 \x01(\v2\x1c.ggscale.fleet.v1.ConnectionR\n" +
-	"connection\"\x14\n" +
-	"\x12DeallocateResponse\"\x93\x01\n" +
+	"connection\"J\n" +
+	"\x12DeallocateResponse\x124\n" +
+	"\x04echo\x18\x01 \x01(\v2 .ggscale.fleet.v1.ConnectionEchoR\x04echo\"\x93\x01\n" +
 	"\rStatusRequest\x12#\n" +
 	"\rallocation_id\x18\x01 \x01(\x03R\fallocationId\x12\x1f\n" +
 	"\vbackend_ref\x18\x02 \x01(\tR\n" +
 	"backendRef\x12<\n" +
 	"\n" +
 	"connection\x18\x03 \x01(\v2\x1c.ggscale.fleet.v1.ConnectionR\n" +
-	"connection\"L\n" +
+	"connection\"\x82\x01\n" +
 	"\x0eStatusResponse\x12:\n" +
-	"\x06status\x18\x01 \x01(\x0e2\".ggscale.fleet.v1.AllocationStatusR\x06status\"\x92\x01\n" +
+	"\x06status\x18\x01 \x01(\x0e2\".ggscale.fleet.v1.AllocationStatusR\x06status\x124\n" +
+	"\x04echo\x18\x02 \x01(\v2 .ggscale.fleet.v1.ConnectionEchoR\x04echo\"\x92\x01\n" +
 	"\fWatchRequest\x12#\n" +
 	"\rallocation_id\x18\x01 \x01(\x03R\fallocationId\x12\x1f\n" +
 	"\vbackend_ref\x18\x02 \x01(\tR\n" +
 	"backendRef\x12<\n" +
 	"\n" +
 	"connection\x18\x03 \x01(\v2\x1c.ggscale.fleet.v1.ConnectionR\n" +
-	"connection\"\x89\x01\n" +
+	"connection\"\xbf\x01\n" +
 	"\fStatusUpdate\x12:\n" +
 	"\x06status\x18\x01 \x01(\x0e2\".ggscale.fleet.v1.AllocationStatusR\x06status\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12#\n" +
-	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\"R\n" +
+	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x124\n" +
+	"\x04echo\x18\x04 \x01(\v2 .ggscale.fleet.v1.ConnectionEchoR\x04echo\"R\n" +
 	"\x12HealthCheckRequest\x12<\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\v2\x1c.ggscale.fleet.v1.ConnectionR\n" +
-	"connection\"\x15\n" +
-	"\x13HealthCheckResponse\"\r\n" +
+	"connection\"K\n" +
+	"\x13HealthCheckResponse\x124\n" +
+	"\x04echo\x18\x01 \x01(\v2 .ggscale.fleet.v1.ConnectionEchoR\x04echo\"\r\n" +
 	"\vPingRequest\"\x0e\n" +
 	"\fPingResponse\"\xa7\x02\n" +
 	"\x18CleanupResolutionRequest\x12#\n" +
@@ -1966,14 +2098,16 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"connection\x1a9\n" +
 	"\vConfigEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x1b\n" +
-	"\x19CleanupResolutionResponse\"R\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"Q\n" +
+	"\x19CleanupResolutionResponse\x124\n" +
+	"\x04echo\x18\x01 \x01(\v2 .ggscale.fleet.v1.ConnectionEchoR\x04echo\"R\n" +
 	"\x12ListServersRequest\x12<\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\v2\x1c.ggscale.fleet.v1.ConnectionR\n" +
-	"connection\"P\n" +
+	"connection\"\x86\x01\n" +
 	"\x13ListServersResponse\x129\n" +
-	"\aservers\x18\x01 \x03(\v2\x1f.ggscale.fleet.v1.RunningServerR\aservers\"\x82\x01\n" +
+	"\aservers\x18\x01 \x03(\v2\x1f.ggscale.fleet.v1.RunningServerR\aservers\x124\n" +
+	"\x04echo\x18\x02 \x01(\v2 .ggscale.fleet.v1.ConnectionEchoR\x04echo\"\x82\x01\n" +
 	"\rRunningServer\x12\x1f\n" +
 	"\vbackend_ref\x18\x01 \x01(\tR\n" +
 	"backendRef\x12\x14\n" +
@@ -2024,100 +2158,109 @@ func file_internal_fleet_plugin_proto_fleet_proto_rawDescGZIP() []byte {
 }
 
 var file_internal_fleet_plugin_proto_fleet_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_internal_fleet_plugin_proto_fleet_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_internal_fleet_plugin_proto_fleet_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
 var file_internal_fleet_plugin_proto_fleet_proto_goTypes = []any{
 	(FieldType)(0),                    // 0: ggscale.fleet.v1.FieldType
 	(AllocationStatus)(0),             // 1: ggscale.fleet.v1.AllocationStatus
 	(*Connection)(nil),                // 2: ggscale.fleet.v1.Connection
-	(*ErrorReason)(nil),               // 3: ggscale.fleet.v1.ErrorReason
-	(*ConnectionField)(nil),           // 4: ggscale.fleet.v1.ConnectionField
-	(*GetManifestRequest)(nil),        // 5: ggscale.fleet.v1.GetManifestRequest
-	(*GetManifestResponse)(nil),       // 6: ggscale.fleet.v1.GetManifestResponse
-	(*TestConnectionRequest)(nil),     // 7: ggscale.fleet.v1.TestConnectionRequest
-	(*TestConnectionResponse)(nil),    // 8: ggscale.fleet.v1.TestConnectionResponse
-	(*ForgetConnectionRequest)(nil),   // 9: ggscale.fleet.v1.ForgetConnectionRequest
-	(*ForgetConnectionResponse)(nil),  // 10: ggscale.fleet.v1.ForgetConnectionResponse
-	(*AllocationRequest)(nil),         // 11: ggscale.fleet.v1.AllocationRequest
-	(*Allocation)(nil),                // 12: ggscale.fleet.v1.Allocation
-	(*NameRequest)(nil),               // 13: ggscale.fleet.v1.NameRequest
-	(*NameResponse)(nil),              // 14: ggscale.fleet.v1.NameResponse
-	(*AllocateRequest)(nil),           // 15: ggscale.fleet.v1.AllocateRequest
-	(*AllocateResponse)(nil),          // 16: ggscale.fleet.v1.AllocateResponse
-	(*DeallocateRequest)(nil),         // 17: ggscale.fleet.v1.DeallocateRequest
-	(*DeallocateResponse)(nil),        // 18: ggscale.fleet.v1.DeallocateResponse
-	(*StatusRequest)(nil),             // 19: ggscale.fleet.v1.StatusRequest
-	(*StatusResponse)(nil),            // 20: ggscale.fleet.v1.StatusResponse
-	(*WatchRequest)(nil),              // 21: ggscale.fleet.v1.WatchRequest
-	(*StatusUpdate)(nil),              // 22: ggscale.fleet.v1.StatusUpdate
-	(*HealthCheckRequest)(nil),        // 23: ggscale.fleet.v1.HealthCheckRequest
-	(*HealthCheckResponse)(nil),       // 24: ggscale.fleet.v1.HealthCheckResponse
-	(*PingRequest)(nil),               // 25: ggscale.fleet.v1.PingRequest
-	(*PingResponse)(nil),              // 26: ggscale.fleet.v1.PingResponse
-	(*CleanupResolutionRequest)(nil),  // 27: ggscale.fleet.v1.CleanupResolutionRequest
-	(*CleanupResolutionResponse)(nil), // 28: ggscale.fleet.v1.CleanupResolutionResponse
-	(*ListServersRequest)(nil),        // 29: ggscale.fleet.v1.ListServersRequest
-	(*ListServersResponse)(nil),       // 30: ggscale.fleet.v1.ListServersResponse
-	(*RunningServer)(nil),             // 31: ggscale.fleet.v1.RunningServer
-	nil,                               // 32: ggscale.fleet.v1.Connection.SettingsEntry
-	nil,                               // 33: ggscale.fleet.v1.Connection.SecretsEntry
-	nil,                               // 34: ggscale.fleet.v1.AllocationRequest.LabelsEntry
-	nil,                               // 35: ggscale.fleet.v1.AllocationRequest.ConfigEntry
-	nil,                               // 36: ggscale.fleet.v1.Allocation.MetadataEntry
-	nil,                               // 37: ggscale.fleet.v1.CleanupResolutionRequest.ConfigEntry
+	(*ConnectionEcho)(nil),            // 3: ggscale.fleet.v1.ConnectionEcho
+	(*ErrorReason)(nil),               // 4: ggscale.fleet.v1.ErrorReason
+	(*ConnectionField)(nil),           // 5: ggscale.fleet.v1.ConnectionField
+	(*GetManifestRequest)(nil),        // 6: ggscale.fleet.v1.GetManifestRequest
+	(*GetManifestResponse)(nil),       // 7: ggscale.fleet.v1.GetManifestResponse
+	(*TestConnectionRequest)(nil),     // 8: ggscale.fleet.v1.TestConnectionRequest
+	(*TestConnectionResponse)(nil),    // 9: ggscale.fleet.v1.TestConnectionResponse
+	(*ForgetConnectionRequest)(nil),   // 10: ggscale.fleet.v1.ForgetConnectionRequest
+	(*ForgetConnectionResponse)(nil),  // 11: ggscale.fleet.v1.ForgetConnectionResponse
+	(*AllocationRequest)(nil),         // 12: ggscale.fleet.v1.AllocationRequest
+	(*Allocation)(nil),                // 13: ggscale.fleet.v1.Allocation
+	(*NameRequest)(nil),               // 14: ggscale.fleet.v1.NameRequest
+	(*NameResponse)(nil),              // 15: ggscale.fleet.v1.NameResponse
+	(*AllocateRequest)(nil),           // 16: ggscale.fleet.v1.AllocateRequest
+	(*AllocateResponse)(nil),          // 17: ggscale.fleet.v1.AllocateResponse
+	(*DeallocateRequest)(nil),         // 18: ggscale.fleet.v1.DeallocateRequest
+	(*DeallocateResponse)(nil),        // 19: ggscale.fleet.v1.DeallocateResponse
+	(*StatusRequest)(nil),             // 20: ggscale.fleet.v1.StatusRequest
+	(*StatusResponse)(nil),            // 21: ggscale.fleet.v1.StatusResponse
+	(*WatchRequest)(nil),              // 22: ggscale.fleet.v1.WatchRequest
+	(*StatusUpdate)(nil),              // 23: ggscale.fleet.v1.StatusUpdate
+	(*HealthCheckRequest)(nil),        // 24: ggscale.fleet.v1.HealthCheckRequest
+	(*HealthCheckResponse)(nil),       // 25: ggscale.fleet.v1.HealthCheckResponse
+	(*PingRequest)(nil),               // 26: ggscale.fleet.v1.PingRequest
+	(*PingResponse)(nil),              // 27: ggscale.fleet.v1.PingResponse
+	(*CleanupResolutionRequest)(nil),  // 28: ggscale.fleet.v1.CleanupResolutionRequest
+	(*CleanupResolutionResponse)(nil), // 29: ggscale.fleet.v1.CleanupResolutionResponse
+	(*ListServersRequest)(nil),        // 30: ggscale.fleet.v1.ListServersRequest
+	(*ListServersResponse)(nil),       // 31: ggscale.fleet.v1.ListServersResponse
+	(*RunningServer)(nil),             // 32: ggscale.fleet.v1.RunningServer
+	nil,                               // 33: ggscale.fleet.v1.Connection.SettingsEntry
+	nil,                               // 34: ggscale.fleet.v1.Connection.SecretsEntry
+	nil,                               // 35: ggscale.fleet.v1.AllocationRequest.LabelsEntry
+	nil,                               // 36: ggscale.fleet.v1.AllocationRequest.ConfigEntry
+	nil,                               // 37: ggscale.fleet.v1.Allocation.MetadataEntry
+	nil,                               // 38: ggscale.fleet.v1.CleanupResolutionRequest.ConfigEntry
 }
 var file_internal_fleet_plugin_proto_fleet_proto_depIdxs = []int32{
-	32, // 0: ggscale.fleet.v1.Connection.settings:type_name -> ggscale.fleet.v1.Connection.SettingsEntry
-	33, // 1: ggscale.fleet.v1.Connection.secrets:type_name -> ggscale.fleet.v1.Connection.SecretsEntry
+	33, // 0: ggscale.fleet.v1.Connection.settings:type_name -> ggscale.fleet.v1.Connection.SettingsEntry
+	34, // 1: ggscale.fleet.v1.Connection.secrets:type_name -> ggscale.fleet.v1.Connection.SecretsEntry
 	0,  // 2: ggscale.fleet.v1.ConnectionField.type:type_name -> ggscale.fleet.v1.FieldType
-	4,  // 3: ggscale.fleet.v1.GetManifestResponse.fields:type_name -> ggscale.fleet.v1.ConnectionField
+	5,  // 3: ggscale.fleet.v1.GetManifestResponse.fields:type_name -> ggscale.fleet.v1.ConnectionField
 	2,  // 4: ggscale.fleet.v1.TestConnectionRequest.connection:type_name -> ggscale.fleet.v1.Connection
-	34, // 5: ggscale.fleet.v1.AllocationRequest.labels:type_name -> ggscale.fleet.v1.AllocationRequest.LabelsEntry
-	35, // 6: ggscale.fleet.v1.AllocationRequest.config:type_name -> ggscale.fleet.v1.AllocationRequest.ConfigEntry
-	1,  // 7: ggscale.fleet.v1.Allocation.status:type_name -> ggscale.fleet.v1.AllocationStatus
-	36, // 8: ggscale.fleet.v1.Allocation.metadata:type_name -> ggscale.fleet.v1.Allocation.MetadataEntry
-	11, // 9: ggscale.fleet.v1.AllocateRequest.request:type_name -> ggscale.fleet.v1.AllocationRequest
-	2,  // 10: ggscale.fleet.v1.AllocateRequest.connection:type_name -> ggscale.fleet.v1.Connection
-	12, // 11: ggscale.fleet.v1.AllocateResponse.allocation:type_name -> ggscale.fleet.v1.Allocation
-	2,  // 12: ggscale.fleet.v1.DeallocateRequest.connection:type_name -> ggscale.fleet.v1.Connection
-	2,  // 13: ggscale.fleet.v1.StatusRequest.connection:type_name -> ggscale.fleet.v1.Connection
-	1,  // 14: ggscale.fleet.v1.StatusResponse.status:type_name -> ggscale.fleet.v1.AllocationStatus
-	2,  // 15: ggscale.fleet.v1.WatchRequest.connection:type_name -> ggscale.fleet.v1.Connection
-	1,  // 16: ggscale.fleet.v1.StatusUpdate.status:type_name -> ggscale.fleet.v1.AllocationStatus
-	2,  // 17: ggscale.fleet.v1.HealthCheckRequest.connection:type_name -> ggscale.fleet.v1.Connection
-	37, // 18: ggscale.fleet.v1.CleanupResolutionRequest.config:type_name -> ggscale.fleet.v1.CleanupResolutionRequest.ConfigEntry
-	2,  // 19: ggscale.fleet.v1.CleanupResolutionRequest.connection:type_name -> ggscale.fleet.v1.Connection
-	2,  // 20: ggscale.fleet.v1.ListServersRequest.connection:type_name -> ggscale.fleet.v1.Connection
-	31, // 21: ggscale.fleet.v1.ListServersResponse.servers:type_name -> ggscale.fleet.v1.RunningServer
-	1,  // 22: ggscale.fleet.v1.RunningServer.status:type_name -> ggscale.fleet.v1.AllocationStatus
-	13, // 23: ggscale.fleet.v1.FleetBackend.Name:input_type -> ggscale.fleet.v1.NameRequest
-	15, // 24: ggscale.fleet.v1.FleetBackend.Allocate:input_type -> ggscale.fleet.v1.AllocateRequest
-	17, // 25: ggscale.fleet.v1.FleetBackend.Deallocate:input_type -> ggscale.fleet.v1.DeallocateRequest
-	19, // 26: ggscale.fleet.v1.FleetBackend.Status:input_type -> ggscale.fleet.v1.StatusRequest
-	21, // 27: ggscale.fleet.v1.FleetBackend.Watch:input_type -> ggscale.fleet.v1.WatchRequest
-	23, // 28: ggscale.fleet.v1.FleetBackend.HealthCheck:input_type -> ggscale.fleet.v1.HealthCheckRequest
-	25, // 29: ggscale.fleet.v1.FleetBackend.Ping:input_type -> ggscale.fleet.v1.PingRequest
-	27, // 30: ggscale.fleet.v1.FleetBackend.CleanupResolution:input_type -> ggscale.fleet.v1.CleanupResolutionRequest
-	29, // 31: ggscale.fleet.v1.FleetBackend.ListServers:input_type -> ggscale.fleet.v1.ListServersRequest
-	5,  // 32: ggscale.fleet.v1.FleetBackend.GetManifest:input_type -> ggscale.fleet.v1.GetManifestRequest
-	7,  // 33: ggscale.fleet.v1.FleetBackend.TestConnection:input_type -> ggscale.fleet.v1.TestConnectionRequest
-	9,  // 34: ggscale.fleet.v1.FleetBackend.ForgetConnection:input_type -> ggscale.fleet.v1.ForgetConnectionRequest
-	14, // 35: ggscale.fleet.v1.FleetBackend.Name:output_type -> ggscale.fleet.v1.NameResponse
-	16, // 36: ggscale.fleet.v1.FleetBackend.Allocate:output_type -> ggscale.fleet.v1.AllocateResponse
-	18, // 37: ggscale.fleet.v1.FleetBackend.Deallocate:output_type -> ggscale.fleet.v1.DeallocateResponse
-	20, // 38: ggscale.fleet.v1.FleetBackend.Status:output_type -> ggscale.fleet.v1.StatusResponse
-	22, // 39: ggscale.fleet.v1.FleetBackend.Watch:output_type -> ggscale.fleet.v1.StatusUpdate
-	24, // 40: ggscale.fleet.v1.FleetBackend.HealthCheck:output_type -> ggscale.fleet.v1.HealthCheckResponse
-	26, // 41: ggscale.fleet.v1.FleetBackend.Ping:output_type -> ggscale.fleet.v1.PingResponse
-	28, // 42: ggscale.fleet.v1.FleetBackend.CleanupResolution:output_type -> ggscale.fleet.v1.CleanupResolutionResponse
-	30, // 43: ggscale.fleet.v1.FleetBackend.ListServers:output_type -> ggscale.fleet.v1.ListServersResponse
-	6,  // 44: ggscale.fleet.v1.FleetBackend.GetManifest:output_type -> ggscale.fleet.v1.GetManifestResponse
-	8,  // 45: ggscale.fleet.v1.FleetBackend.TestConnection:output_type -> ggscale.fleet.v1.TestConnectionResponse
-	10, // 46: ggscale.fleet.v1.FleetBackend.ForgetConnection:output_type -> ggscale.fleet.v1.ForgetConnectionResponse
-	35, // [35:47] is the sub-list for method output_type
-	23, // [23:35] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	3,  // 5: ggscale.fleet.v1.TestConnectionResponse.echo:type_name -> ggscale.fleet.v1.ConnectionEcho
+	35, // 6: ggscale.fleet.v1.AllocationRequest.labels:type_name -> ggscale.fleet.v1.AllocationRequest.LabelsEntry
+	36, // 7: ggscale.fleet.v1.AllocationRequest.config:type_name -> ggscale.fleet.v1.AllocationRequest.ConfigEntry
+	1,  // 8: ggscale.fleet.v1.Allocation.status:type_name -> ggscale.fleet.v1.AllocationStatus
+	37, // 9: ggscale.fleet.v1.Allocation.metadata:type_name -> ggscale.fleet.v1.Allocation.MetadataEntry
+	12, // 10: ggscale.fleet.v1.AllocateRequest.request:type_name -> ggscale.fleet.v1.AllocationRequest
+	2,  // 11: ggscale.fleet.v1.AllocateRequest.connection:type_name -> ggscale.fleet.v1.Connection
+	13, // 12: ggscale.fleet.v1.AllocateResponse.allocation:type_name -> ggscale.fleet.v1.Allocation
+	3,  // 13: ggscale.fleet.v1.AllocateResponse.echo:type_name -> ggscale.fleet.v1.ConnectionEcho
+	2,  // 14: ggscale.fleet.v1.DeallocateRequest.connection:type_name -> ggscale.fleet.v1.Connection
+	3,  // 15: ggscale.fleet.v1.DeallocateResponse.echo:type_name -> ggscale.fleet.v1.ConnectionEcho
+	2,  // 16: ggscale.fleet.v1.StatusRequest.connection:type_name -> ggscale.fleet.v1.Connection
+	1,  // 17: ggscale.fleet.v1.StatusResponse.status:type_name -> ggscale.fleet.v1.AllocationStatus
+	3,  // 18: ggscale.fleet.v1.StatusResponse.echo:type_name -> ggscale.fleet.v1.ConnectionEcho
+	2,  // 19: ggscale.fleet.v1.WatchRequest.connection:type_name -> ggscale.fleet.v1.Connection
+	1,  // 20: ggscale.fleet.v1.StatusUpdate.status:type_name -> ggscale.fleet.v1.AllocationStatus
+	3,  // 21: ggscale.fleet.v1.StatusUpdate.echo:type_name -> ggscale.fleet.v1.ConnectionEcho
+	2,  // 22: ggscale.fleet.v1.HealthCheckRequest.connection:type_name -> ggscale.fleet.v1.Connection
+	3,  // 23: ggscale.fleet.v1.HealthCheckResponse.echo:type_name -> ggscale.fleet.v1.ConnectionEcho
+	38, // 24: ggscale.fleet.v1.CleanupResolutionRequest.config:type_name -> ggscale.fleet.v1.CleanupResolutionRequest.ConfigEntry
+	2,  // 25: ggscale.fleet.v1.CleanupResolutionRequest.connection:type_name -> ggscale.fleet.v1.Connection
+	3,  // 26: ggscale.fleet.v1.CleanupResolutionResponse.echo:type_name -> ggscale.fleet.v1.ConnectionEcho
+	2,  // 27: ggscale.fleet.v1.ListServersRequest.connection:type_name -> ggscale.fleet.v1.Connection
+	32, // 28: ggscale.fleet.v1.ListServersResponse.servers:type_name -> ggscale.fleet.v1.RunningServer
+	3,  // 29: ggscale.fleet.v1.ListServersResponse.echo:type_name -> ggscale.fleet.v1.ConnectionEcho
+	1,  // 30: ggscale.fleet.v1.RunningServer.status:type_name -> ggscale.fleet.v1.AllocationStatus
+	14, // 31: ggscale.fleet.v1.FleetBackend.Name:input_type -> ggscale.fleet.v1.NameRequest
+	16, // 32: ggscale.fleet.v1.FleetBackend.Allocate:input_type -> ggscale.fleet.v1.AllocateRequest
+	18, // 33: ggscale.fleet.v1.FleetBackend.Deallocate:input_type -> ggscale.fleet.v1.DeallocateRequest
+	20, // 34: ggscale.fleet.v1.FleetBackend.Status:input_type -> ggscale.fleet.v1.StatusRequest
+	22, // 35: ggscale.fleet.v1.FleetBackend.Watch:input_type -> ggscale.fleet.v1.WatchRequest
+	24, // 36: ggscale.fleet.v1.FleetBackend.HealthCheck:input_type -> ggscale.fleet.v1.HealthCheckRequest
+	26, // 37: ggscale.fleet.v1.FleetBackend.Ping:input_type -> ggscale.fleet.v1.PingRequest
+	28, // 38: ggscale.fleet.v1.FleetBackend.CleanupResolution:input_type -> ggscale.fleet.v1.CleanupResolutionRequest
+	30, // 39: ggscale.fleet.v1.FleetBackend.ListServers:input_type -> ggscale.fleet.v1.ListServersRequest
+	6,  // 40: ggscale.fleet.v1.FleetBackend.GetManifest:input_type -> ggscale.fleet.v1.GetManifestRequest
+	8,  // 41: ggscale.fleet.v1.FleetBackend.TestConnection:input_type -> ggscale.fleet.v1.TestConnectionRequest
+	10, // 42: ggscale.fleet.v1.FleetBackend.ForgetConnection:input_type -> ggscale.fleet.v1.ForgetConnectionRequest
+	15, // 43: ggscale.fleet.v1.FleetBackend.Name:output_type -> ggscale.fleet.v1.NameResponse
+	17, // 44: ggscale.fleet.v1.FleetBackend.Allocate:output_type -> ggscale.fleet.v1.AllocateResponse
+	19, // 45: ggscale.fleet.v1.FleetBackend.Deallocate:output_type -> ggscale.fleet.v1.DeallocateResponse
+	21, // 46: ggscale.fleet.v1.FleetBackend.Status:output_type -> ggscale.fleet.v1.StatusResponse
+	23, // 47: ggscale.fleet.v1.FleetBackend.Watch:output_type -> ggscale.fleet.v1.StatusUpdate
+	25, // 48: ggscale.fleet.v1.FleetBackend.HealthCheck:output_type -> ggscale.fleet.v1.HealthCheckResponse
+	27, // 49: ggscale.fleet.v1.FleetBackend.Ping:output_type -> ggscale.fleet.v1.PingResponse
+	29, // 50: ggscale.fleet.v1.FleetBackend.CleanupResolution:output_type -> ggscale.fleet.v1.CleanupResolutionResponse
+	31, // 51: ggscale.fleet.v1.FleetBackend.ListServers:output_type -> ggscale.fleet.v1.ListServersResponse
+	7,  // 52: ggscale.fleet.v1.FleetBackend.GetManifest:output_type -> ggscale.fleet.v1.GetManifestResponse
+	9,  // 53: ggscale.fleet.v1.FleetBackend.TestConnection:output_type -> ggscale.fleet.v1.TestConnectionResponse
+	11, // 54: ggscale.fleet.v1.FleetBackend.ForgetConnection:output_type -> ggscale.fleet.v1.ForgetConnectionResponse
+	43, // [43:55] is the sub-list for method output_type
+	31, // [31:43] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_internal_fleet_plugin_proto_fleet_proto_init() }
@@ -2131,7 +2274,7 @@ func file_internal_fleet_plugin_proto_fleet_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_fleet_plugin_proto_fleet_proto_rawDesc), len(file_internal_fleet_plugin_proto_fleet_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   36,
+			NumMessages:   37,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

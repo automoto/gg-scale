@@ -101,7 +101,31 @@ func connErrorFor(s *status.Status) error {
 // plugin chose never reaches the caller: the caller gets a fixed error, and
 // the text goes to the server log with the connection id, without the secret
 // values of the connection.
-func (c *grpcClient) callErr(ctx context.Context, conn *fleet.Connection, err error) error {
+//
+// NotFound and Unimplemented make a caller skip a stop or end a row, so on a
+// call with a connection they count only when the status names the
+// connection (a ConnectionEcho detail), and NotFound only on a stop
+// (notFoundOK). Else the answer is of the plugin class.
+func (c *grpcClient) callErr(ctx context.Context, conn *fleet.Connection, err error, notFoundOK bool) error {
+	if err == nil || conn == nil {
+		return c.mapConnErr(ctx, conn, err)
+	}
+	mapped := c.mapConnErr(ctx, conn, err)
+	if !errors.Is(mapped, fleet.ErrNotFound) && !errors.Is(mapped, fleet.ErrUnsupported) {
+		return mapped
+	}
+	s, _ := status.FromError(err)
+	if err := c.checkEcho(conn, echoOfStatus(s)); err != nil {
+		return err
+	}
+	if errors.Is(mapped, fleet.ErrNotFound) && !notFoundOK {
+		return fleet.ErrConnectionPlugin
+	}
+	return mapped
+}
+
+// mapConnErr maps the error of a call with no echo check.
+func (c *grpcClient) mapConnErr(ctx context.Context, conn *fleet.Connection, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -117,6 +141,30 @@ func (c *grpcClient) callErr(ctx context.Context, conn *fleet.Connection, err er
 	mapped := connErrorFor(s)
 	c.logPluginText(conn, s.Code().String(), s.Message())
 	return mapped
+}
+
+// checkEcho refuses an answer to a call with conn that does not name conn:
+// the plugin did not read the connection field and served the call from its
+// own cluster. It catches a plugin that never read the field, not a backend
+// that reads it and then ignores it.
+func (c *grpcClient) checkEcho(conn *fleet.Connection, e *fleetpb.ConnectionEcho) error {
+	if conn == nil || (e.GetConnectionId() == conn.ID && e.GetConnectionVersion() == conn.Version) {
+		return nil
+	}
+	c.logger.Warn("fleet plugin: the answer does not name the connection of the request",
+		"connection_id", conn.ID, "connection_version", conn.Version,
+		"answer_connection_id", e.GetConnectionId(), "answer_connection_version", e.GetConnectionVersion())
+	return fleet.ErrConnectionNotUsed
+}
+
+// echoOfStatus returns the ConnectionEcho detail of s, or nil.
+func echoOfStatus(s *status.Status) *fleetpb.ConnectionEcho {
+	for _, d := range s.Details() {
+		if e, ok := d.(*fleetpb.ConnectionEcho); ok {
+			return e
+		}
+	}
+	return nil
 }
 
 // logPluginText logs a text of the plugin for a connection call.

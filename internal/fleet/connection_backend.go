@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"fmt"
 )
 
 // FieldType is the kind of value of one connection field that a plugin asks
@@ -106,6 +107,13 @@ var (
 	ErrConnectionTimeout        = &ConnectionError{"timeout", "The backend did not answer in time."}
 	ErrConnectionPlugin         = &ConnectionError{"plugin", "The fleet plugin reported an error. The server log has the details."}
 )
+
+// ErrConnectionNotUsed is an answer of a plugin that does not name the
+// connection of the request: a plugin built without the connection field
+// serves the call from its own cluster. It is of the plugin class. For a
+// start, the server can run on another cluster: the host keeps the row
+// failed with its reference and sends no more call for it.
+var ErrConnectionNotUsed = fmt.Errorf("fleet: the plugin answer does not name the connection of the request: %w", ErrConnectionPlugin)
 
 // ConnectionErrorClass returns the health class of a connection error, or ""
 // for another error.
