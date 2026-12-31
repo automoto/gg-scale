@@ -110,6 +110,35 @@ func markerConnection() *fleet.Connection {
 	}
 }
 
+// The host sends no connection for a request of another tenant or project:
+// the secret of the connection must not leave the host.
+func TestGRPCClient_should_send_no_connection_of_another_project(t *testing.T) {
+	ctx := context.Background()
+	calls := map[string]func(*grpcClient) error{
+		"allocate for another project": func(c *grpcClient) error {
+			_, err := c.Allocate(ctx, markerConnection(), fleet.AllocationRequest{TenantID: 1, ProjectID: 99})
+			return err
+		},
+		"allocate for another tenant": func(c *grpcClient) error {
+			_, err := c.Allocate(ctx, markerConnection(), fleet.AllocationRequest{TenantID: 99, ProjectID: 2})
+			return err
+		},
+		"cleanup for another project": func(c *grpcClient) error {
+			return c.CleanupResolution(ctx, markerConnection(), 99, "mm_1", nil)
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			fake := &countingClient{}
+			c := newGRPCClient(ctx, fake, 2)
+
+			err := call(c)
+
+			assert.Equal(t, []any{true, 0}, []any{errors.Is(err, ErrConnectionOfOtherProject), fake.sent})
+		})
+	}
+}
+
 func TestGRPCClient_below_version_2_should_refuse_a_connection_before_any_request(t *testing.T) {
 	for _, version := range []int{0, 1} {
 		for name, call := range connectionCalls(markerConnection()) {

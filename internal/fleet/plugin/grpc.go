@@ -244,8 +244,14 @@ func newGRPCServer(impl fleet.Backend, version int) *grpcServer {
 	return &grpcServer{impl: impl, version: version}
 }
 
+// ErrConnectionOfOtherProject is a call whose connection is not of the tenant
+// and project of the request. The host refuses it before it sends anything,
+// so the secrets of the connection do not leave the host.
+var ErrConnectionOfOtherProject = errors.New("fleet plugin: the connection is not of the tenant and project of the request")
+
 // errOtherProject refuses a connection that is not of the tenant and project
-// of the request. The host checks this first; the plugin checks it again.
+// of the request. The host checks this first, in Allocate (tenant and
+// project) and CleanupResolution (project); the plugin checks it again.
 var errOtherProject = status.Error(codes.FailedPrecondition, "fleet plugin: the connection is not of the project of the request")
 
 // connection reads the connection of a request. It refuses a connection at
@@ -421,6 +427,9 @@ func (c *grpcClient) Name() string {
 }
 
 func (c *grpcClient) Allocate(ctx context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+	if conn != nil && (conn.TenantID != req.TenantID || conn.ProjectID != req.ProjectID) {
+		return nil, ErrConnectionOfOtherProject
+	}
 	pc, err := c.connection(conn)
 	if err != nil {
 		return nil, err
@@ -535,6 +544,9 @@ func (s *grpcServer) CleanupResolution(ctx context.Context, req *fleetpb.Cleanup
 }
 
 func (c *grpcClient) CleanupResolution(ctx context.Context, conn *fleet.Connection, projectID int64, id string, config map[string]string) error {
+	if conn != nil && conn.ProjectID != projectID {
+		return ErrConnectionOfOtherProject
+	}
 	pc, err := c.connection(conn)
 	if err != nil {
 		return err
