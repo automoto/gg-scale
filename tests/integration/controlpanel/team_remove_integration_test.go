@@ -65,6 +65,7 @@ func panelServerWithEpochCache(t *testing.T, p tokenPanel, epochs *playerauth.Ca
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Mailer: noopMailer, RBAC: authz, CredentialCipher: credCipher,
 		VerifySigningKey:  []byte(testEmailVerifySigningKey),
+		CSRFKey:           []byte(testCSRFKey),
 		SessionEpochCache: epochs,
 		Config:            controlpanel.Config{Mount: true},
 	}))
