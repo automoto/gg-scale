@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +35,10 @@ var (
 	// ErrPluginNotAllowed is a connection whose plugin is not in
 	// FLEET_PROJECT_PLUGINS, or not running, or not able to serve it.
 	ErrPluginNotAllowed = errors.New("fleet: the fleet backend is not available")
+	// ErrServerSetKeyOnConnection is a fleet on a connection whose config
+	// sets the namespace or a selector.ggscale.dev/ label: the plugin decides
+	// them from the connection, and a fleet config must not move a start.
+	ErrServerSetKeyOnConnection = errors.New("fleet: a fleet on a project connection must not set the namespace or a selector.ggscale.dev/ key")
 )
 
 // ConnectionRef names the connection that the first read of a start found:
@@ -105,7 +111,7 @@ func (t target) text(err error) string {
 var knownErrors = []error{
 	ErrCapacity, ErrNotFound, ErrUnsupported, ErrLiveAllocationLimit,
 	ErrConnectionBusy, ErrConnectionGone, ErrConnectionChanged, ErrFeatureRevoked,
-	ErrPluginNotAllowed, ErrPluginTooOld, ErrCredentialsNotOpened,
+	ErrPluginNotAllowed, ErrPluginTooOld, ErrCredentialsNotOpened, ErrServerSetKeyOnConnection,
 	context.DeadlineExceeded, context.Canceled,
 }
 
@@ -136,6 +142,8 @@ func ConnectionErrorText(err error) (text string, status int, ok bool) {
 		return "This fleet backend is not enabled for this Account Tenant.", http.StatusForbidden, true
 	case errors.Is(err, ErrNoPlatformDefault):
 		return "the fleet has no backend", http.StatusConflict, true
+	case errors.Is(err, ErrServerSetKeyOnConnection):
+		return "a fleet on a project connection must not set the namespace or a selector.ggscale.dev/ key", http.StatusConflict, true
 	case errors.Is(err, ErrPluginTooOld), errors.Is(err, ErrPluginNotAllowed), errors.Is(err, ErrCredentialsNotOpened):
 		return "the fleet backend is not available", http.StatusServiceUnavailable, true
 	case errors.As(err, &ce):
@@ -227,6 +235,8 @@ func checkConnection(c *Connection, tenantID int64, f *Fleet) error {
 		return ErrConnectionGone
 	case "plugin:"+c.Plugin != f.Backend:
 		return fmt.Errorf("%w: the connection of fleet %q is of another plugin", ErrFleetBackendMismatch, f.Name)
+	case slices.ContainsFunc(slices.Collect(maps.Keys(f.Config)), AgonesServerSetKey):
+		return ErrServerSetKeyOnConnection
 	}
 	return nil
 }

@@ -297,6 +297,12 @@ func TestAllocate_on_a_connection_should_refuse_before_any_plugin_call(t *testin
 		{"connection of another plugin", func(w *connWorld) {
 			w.conns.update(7, func(c *fleet.Connection) { c.Plugin = "other" })
 		}, fleet.ErrFleetBackendMismatch},
+		{"fleet config sets the namespace", func(w *connWorld) {
+			w.fleets.byID[connFleetID].Config["namespace"] = "kube-system"
+		}, fleet.ErrServerSetKeyOnConnection},
+		{"fleet config sets a server selector", func(w *connWorld) {
+			w.fleets.byID[connFleetID].Config["selector.ggscale.dev/project"] = "3"
+		}, fleet.ErrServerSetKeyOnConnection},
 		{"plugin too old", func(w *connWorld) { w.backend.fieldsErr = fleet.ErrPluginTooOld }, fleet.ErrPluginTooOld},
 		{"plugin with no field list", func(w *connWorld) { w.backend.fieldsErr = errors.New("no fields") }, fleet.ErrPluginNotAllowed},
 		{"backend that serves no connection", func(w *connWorld) {

@@ -53,6 +53,7 @@ func TestFleetWriteError_should_answer_each_connection_error_with_a_fixed_text(t
 		{fleet.ErrPluginNotAllowed, 503, "the fleet backend is not available"},
 		{fleet.ErrCredentialsNotOpened, 503, "the fleet backend is not available"},
 		{fleet.ErrConnectionUnreachable, 502, fleet.ErrConnectionUnreachable.Error()},
+		{fleet.ErrServerSetKeyOnConnection, 409, "a fleet on a project connection must not set the namespace or a selector.ggscale.dev/ key"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.err.Error(), func(t *testing.T) {
@@ -60,7 +61,9 @@ func TestFleetWriteError_should_answer_each_connection_error_with_a_fixed_text(t
 
 			var status huma.StatusError
 			require.ErrorAs(t, err, &status)
-			assert.Equal(t, []any{tt.status, false, true}, []any{status.GetStatus(), strings.Contains(err.Error(), "name-marker"), strings.Contains(err.Error(), tt.text)})
+			assert.Equal(t, tt.status, status.GetStatus())
+			assert.NotContains(t, err.Error(), "name-marker", "the text of the cause reached the caller")
+			assert.Contains(t, err.Error(), tt.text)
 		})
 	}
 }
