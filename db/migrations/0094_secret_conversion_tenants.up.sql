@@ -6,7 +6,7 @@
 -- nothing left to convert then makes one query, not one per tenant.
 CREATE FUNCTION public.secret_conversion_tenants(after_id bigint, max_rows integer) RETURNS SETOF bigint
     LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public'
+    SET search_path = pg_catalog, public, pg_temp
     AS $$
     SELECT t.tenant_id
     FROM (

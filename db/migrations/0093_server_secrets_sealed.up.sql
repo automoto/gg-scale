@@ -6,6 +6,22 @@
 -- This release does not keep the previous release working. The operator stops
 -- every old host before the first start, and a rollback needs a database
 -- restore (see the release notes).
+
+-- The startup conversion lists the projects and fleets of all tenants
+-- through a function that runs as the role of the migrations (the next
+-- migration). Both tables force row level security, so that role must be a
+-- superuser or have BYPASSRLS, or the function sees no row and the start
+-- leaves each Steam key and fleet config value unusable. Stop here, before
+-- any change, when it has neither.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) THEN
+        RAISE EXCEPTION 'the role % that runs the migrations is not a superuser and has no BYPASSRLS; nothing was changed. A superuser must run: ALTER ROLE % BYPASSRLS; then run "ggscale-server migrate force 92" and start again',
+            quote_ident(current_user), quote_ident(current_user);
+    END IF;
+END
+$$;
+
 ALTER TABLE server_secrets ADD COLUMN value_enc bytea;
 ALTER TABLE server_secrets ALTER COLUMN value DROP NOT NULL;
 
