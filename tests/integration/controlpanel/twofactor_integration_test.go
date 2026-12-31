@@ -6,7 +6,6 @@ package controlpanel_test
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -187,14 +186,18 @@ func resetTOTPStep(t *testing.T, raw *pgxpool.Pool, userID int64) {
 	require.NoError(t, err)
 }
 
+// latestCSRF computes the CSRF token of the newest live session of the user,
+// as a host with testCSRFKey does.
 func latestCSRF(t *testing.T, raw *pgxpool.Pool, userID int64) string {
 	t.Helper()
-	var secret []byte
+	var id int64
+	var createdAt time.Time
+	var refreshHash []byte
 	require.NoError(t, raw.QueryRow(context.Background(),
-		`SELECT csrf_secret FROM control_panel_sessions
+		`SELECT id, created_at, refresh_hash FROM control_panel_sessions
 		 WHERE control_panel_user_id = $1 AND revoked_at IS NULL
-		 ORDER BY id DESC LIMIT 1`, userID).Scan(&secret))
-	return base64.RawURLEncoding.EncodeToString(secret)
+		 ORDER BY id DESC LIMIT 1`, userID).Scan(&id, &createdAt, &refreshHash))
+	return controlpanel.CSRFToken([]byte(testCSRFKey), id, createdAt, refreshHash)
 }
 
 func createVerifiedUser(t *testing.T, raw *pgxpool.Pool, email string) int64 {
@@ -220,7 +223,7 @@ func TestControlPanelTwoFactor_fullFlow(t *testing.T) {
 	require.NoError(t, err)
 
 	root := chi.NewRouter()
-	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
+	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey)}))
 	srv := httptest.NewServer(root)
 	defer srv.Close()
 
@@ -384,7 +387,7 @@ func TestControlPanelTwoFactor_fullFlow(t *testing.T) {
 
 	t.Run("nil_cipher_fails_closed_for_enrolled_user", func(t *testing.T) {
 		bare := chi.NewRouter()
-		bare.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
+		bare.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey)}))
 		bareSrv := httptest.NewServer(bare)
 		defer bareSrv.Close()
 
@@ -440,7 +443,7 @@ func spentCodeChallenge(t *testing.T) (bob *http.Client, challengeURL, secret st
 	require.NoError(t, err)
 
 	root := chi.NewRouter()
-	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
+	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey)}))
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)
 
@@ -520,7 +523,7 @@ func TestControlPanelTwoFactor_secret_pages_should_send_no_store(t *testing.T) {
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
 	root := chi.NewRouter()
-	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
+	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey)}))
 	srv := httptest.NewServer(root)
 	defer srv.Close()
 	userID := createVerifiedUser(t, raw, "nostore@example.com")
@@ -705,9 +708,9 @@ func TestControlPanelTwoFactor_setup_needs_the_current_password(t *testing.T) {
 			Pool:             db.NewPool(s.raw),
 			Config:           controlpanel.Config{Mount: true},
 			TwoFactor:        cipher,
-			VerifySigningKey: []byte(testEmailVerifySigningKey),
-			Limiter:          ratelimit.NewCacheLimiter(memory.New()),
-			Registry:         prometheus.NewRegistry(),
+			VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
+			Limiter:  ratelimit.NewCacheLimiter(memory.New()),
+			Registry: prometheus.NewRegistry(),
 		}))
 		srv := httptest.NewServer(limited)
 		defer srv.Close()

@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log/slog"
-
-	"github.com/automoto/gg-scale/internal/db"
 )
 
 // keySecretName is the server_secrets row holding the auto-generated
@@ -19,7 +17,28 @@ const keySecretName = "credential_enc_key" //nolint:gosec // row name in server_
 // key, the database key is used — generated and persisted on first boot, so
 // sealing works with zero configuration. Generation is race-safe across
 // instances (INSERT ... ON CONFLICT DO NOTHING, then read back the winner).
-func Load(ctx context.Context, pool *db.Pool, envHexKey string) (*Cipher, error) {
+func Load(ctx context.Context, secrets *Store, envHexKey string) (*Cipher, error) {
+	legacy, err := LoadLegacy(ctx, secrets, envHexKey)
+	if err != nil || legacy != nil {
+		return legacy, err
+	}
+	fresh := make([]byte, 32)
+	if _, err := rand.Read(fresh); err != nil {
+		return nil, fmt.Errorf("secretseal key: %w", err)
+	}
+	dbKey, err := secrets.Ensure(ctx, keySecretName, fresh)
+	if err != nil {
+		return nil, fmt.Errorf("secretseal key: %w", err)
+	}
+	slog.Info("secretseal: generated a key into the database", "storage", secrets.StorageNote())
+	return NewCipherKeyring(dbKey)
+}
+
+// LoadLegacy returns the keyring of the keys that Load uses, in the same
+// order (CREDENTIAL_ENC_KEY first, then the database key), or nil when there
+// is neither. It never generates a key. With a root key the keyring only
+// opens values for the conversion to the data key.
+func LoadLegacy(ctx context.Context, secrets *Store, envHexKey string) (*Cipher, error) {
 	var envKey []byte
 	if envHexKey != "" {
 		k, err := decodeHexKey(envHexKey)
@@ -28,31 +47,31 @@ func Load(ctx context.Context, pool *db.Pool, envHexKey string) (*Cipher, error)
 		}
 		envKey = k
 	}
-	dbKey, err := pool.ServerSecret(ctx, keySecretName)
+	dbKey, err := secrets.Get(ctx, keySecretName)
 	if err != nil {
 		return nil, fmt.Errorf("secretseal key: %w", err)
 	}
 
+	if secrets.Sealed() && (envKey != nil || dbKey != nil) {
+		// With a root key the data key seals each value; these keys only
+		// open values for the conversion to it.
+		slog.Info("secretseal: legacy keys only open values for the conversion to the data key",
+			"env_key", envKey != nil, "database_key", dbKey != nil)
+	}
 	switch {
 	case envKey != nil && dbKey == nil:
 		// Operator opted for env-only key storage; never create a DB key.
 		return NewCipherKeyring(envKey)
 	case envKey != nil:
-		slog.Info("secretseal: CREDENTIAL_ENC_KEY active; database key kept for decrypting older values")
+		if !secrets.Sealed() {
+			slog.Info("secretseal: CREDENTIAL_ENC_KEY active; database key kept for decrypting older values")
+		}
 		return NewCipherKeyring(envKey, dbKey)
 	case dbKey != nil:
-		slog.Info("secretseal: using the database-stored key; set CREDENTIAL_ENC_KEY to keep it out of DB backups")
+		if !secrets.Sealed() {
+			slog.Info("secretseal: using the database-stored key", "storage", secrets.StorageNote())
+		}
 		return NewCipherKeyring(dbKey)
 	}
-
-	fresh := make([]byte, 32)
-	if _, err := rand.Read(fresh); err != nil {
-		return nil, fmt.Errorf("secretseal key: %w", err)
-	}
-	dbKey, err = pool.EnsureServerSecret(ctx, keySecretName, fresh)
-	if err != nil {
-		return nil, fmt.Errorf("secretseal key: %w", err)
-	}
-	slog.Info("secretseal: generated a key into the database; set CREDENTIAL_ENC_KEY to keep it out of DB backups")
-	return NewCipherKeyring(dbKey)
+	return nil, nil
 }

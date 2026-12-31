@@ -28,7 +28,7 @@ func verifyServer(t *testing.T) (string, *pgxpool.Pool) {
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
 	root := chi.NewRouter()
-	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
+	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey)}))
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)
 	return srv.URL, raw

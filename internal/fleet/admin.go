@@ -208,7 +208,7 @@ func (s *PostgresFleetStore) CreateFleet(ctx context.Context, tenantID int64, in
 	if err := s.checkServerSetKeys(in.Backend, in.Config); err != nil {
 		return nil, err
 	}
-	cfg, err := encodeFleetConfig(s.cipher, in.Backend, in.Config)
+	cfg, err := encodeFleetConfig(s.cipher, in.ProjectID, in.Backend, in.Config)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +283,7 @@ func (s *PostgresFleetStore) UpdateFleet(ctx context.Context, tenantID, projectI
 				return err
 			}
 		}
-		newCfg, qerr := encodeFleetConfig(s.cipher, cur.Backend, config)
+		newCfg, qerr := encodeFleetConfig(s.cipher, cur.ProjectID, cur.Backend, config)
 		if qerr != nil {
 			return qerr
 		}

@@ -29,6 +29,7 @@ func baseProd() *config.Config {
 		ControlPanelBaseURL:            "https://control-panel.example.com",
 		JWTSigningKey:                  "1234567890abcdef1234567890abcdef",
 		EmailVerifySigningKey:          "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+		ServerEncKey:                   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		MetricsAuthToken:               "1234567890abcdef1234567890abcdef",
 		FleetBackend:                   "plugin:agones",
 		FeatureFleetEnabled:            true,

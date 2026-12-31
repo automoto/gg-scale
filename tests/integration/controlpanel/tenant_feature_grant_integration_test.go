@@ -57,7 +57,7 @@ func newFeatureGrantServerWithAuthorizer(t *testing.T) (srv *httptest.Server, ra
 			Mount: true, RelayEnabled: true, FleetEnabled: true,
 		},
 		Mailer: noopMailer, RBAC: authorizer,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv = httptest.NewServer(root)
 	t.Cleanup(srv.Close)

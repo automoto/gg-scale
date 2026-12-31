@@ -31,8 +31,8 @@ func TestSweepSignInRecords(t *testing.T) {
 	exec(`INSERT INTO sessions (tenant_id, project_id, player_id, refresh_hash, expires_at, revoked_at, revoked_reason) VALUES
 		(9401, 9401, 9401, 'live', now() + interval '1 day', NULL, NULL),
 		(9402, 9402, 9402, 'used token that can come back', now() + interval '1 day', now() - interval '20 days', 'rotated')`)
-	exec(`INSERT INTO control_panel_sessions (control_panel_user_id, refresh_hash, csrf_secret, expires_at, ip) VALUES
-		(9401, 'ended', 'x', now() - interval '3 days', '192.0.2.1'), (9401, 'live', 'x', now() + interval '1 day', '192.0.2.1')`)
+	exec(`INSERT INTO control_panel_sessions (control_panel_user_id, refresh_hash, expires_at, ip) VALUES
+		(9401, 'ended', now() - interval '3 days', '192.0.2.1'), (9401, 'live', now() + interval '1 day', '192.0.2.1')`)
 	exec(`INSERT INTO player_account_sessions (player_account_id, refresh_hash, expires_at)
 		SELECT a.id, k.name::bytea, now() + k.life::interval FROM player_accounts a, (VALUES ('ended', '-3 days'), ('live', '1 day')) k(name, life)`)
 	exec(`INSERT INTO email_challenges (tenant_id, project_id, email, code_hash, salt, expires_at, last_sent_at, locked_until) VALUES

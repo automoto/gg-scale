@@ -87,14 +87,14 @@ func newLeaderboardServer(t *testing.T) (srv *httptest.Server, raw *pgxpool.Pool
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
 
-	credCipher, err := secretseal.Load(ctx, pool, "")
+	credCipher, err := secretseal.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, RBAC: authorizer,
 		CredentialCipher: credCipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv = httptest.NewServer(root)
 	t.Cleanup(srv.Close)

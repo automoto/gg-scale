@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/secretseal"
 )
 
 // keySecretName is the server_secrets row holding the auto-generated JWT
@@ -21,17 +21,17 @@ const keySecretName = "jwt_signing_key" //nolint:gosec // row name in server_sec
 // winner). Unlike the two-factor key there is no keyring: switching to an
 // env key invalidates in-flight access tokens, and clients recover through
 // the refresh flow within the token TTL.
-func Load(ctx context.Context, pool *db.Pool, envHex string) (*Signer, error) {
+func Load(ctx context.Context, secrets *secretseal.Store, envHex string) (*Signer, error) {
 	if envHex != "" {
 		return NewSignerFromHex(envHex)
 	}
 
-	dbKey, err := pool.ServerSecret(ctx, keySecretName)
+	dbKey, err := secrets.Get(ctx, keySecretName)
 	if err != nil {
 		return nil, fmt.Errorf("auth: signing key: %w", err)
 	}
 	if dbKey != nil {
-		slog.Info("auth: using the database-stored JWT signing key; set JWT_SIGNING_KEY to keep it out of DB backups")
+		slog.Info("auth: using the database-stored JWT signing key", "storage", secrets.StorageNote())
 		return NewSigner(dbKey)
 	}
 
@@ -39,10 +39,10 @@ func Load(ctx context.Context, pool *db.Pool, envHex string) (*Signer, error) {
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("auth: signing key: %w", err)
 	}
-	dbKey, err = pool.EnsureServerSecret(ctx, keySecretName, fresh)
+	dbKey, err = secrets.Ensure(ctx, keySecretName, fresh)
 	if err != nil {
 		return nil, fmt.Errorf("auth: signing key: %w", err)
 	}
-	slog.Info("auth: generated a JWT signing key into the database; set JWT_SIGNING_KEY to keep it out of DB backups")
+	slog.Info("auth: generated a JWT signing key into the database", "storage", secrets.StorageNote())
 	return NewSigner(dbKey)
 }

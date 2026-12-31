@@ -296,6 +296,7 @@ func (s controlPanelTOTPStore) Credential(ctx context.Context) (twofactor.Creden
 	}
 	return twofactor.Credential{
 		SecretEnc:   row.SecretEnc,
+		SecretAD:    twofactor.ControlPanelSecretAD(s.userID),
 		Confirmed:   row.ConfirmedAt.Valid,
 		Locked:      row.LockedUntil.Valid,
 		LockedUntil: row.LockedUntil.Time,
@@ -503,7 +504,7 @@ func (h *Handler) twoFactorSetup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "two-factor setup failed", http.StatusInternalServerError)
 		return
 	}
-	secretEnc, err := h.twoFactor.Encrypt([]byte(key.Secret()))
+	secretEnc, err := h.twoFactor.EncryptFor([]byte(key.Secret()), twofactor.ControlPanelSecretAD(session.User.ID))
 	if err != nil {
 		http.Error(w, "two-factor setup failed", http.StatusInternalServerError)
 		return
@@ -573,7 +574,7 @@ func (h *Handler) twoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 		alreadyOn()
 		return
 	}
-	secret, err := h.twoFactor.Decrypt(row.SecretEnc)
+	secret, err := h.twoFactor.DecryptFor(row.SecretEnc, twofactor.ControlPanelSecretAD(session.User.ID))
 	if err != nil {
 		http.Error(w, "two-factor confirm failed", http.StatusInternalServerError)
 		return
