@@ -6,34 +6,27 @@ import (
 	"net"
 	"net/netip"
 	"syscall"
+
+	"github.com/automoto/gg-scale/internal/netguard"
 )
 
 // errBlockedDestination marks a probe target the destination policy refuses.
 var errBlockedDestination = errors.New("relaynode: probe destination not allowed")
 
-// metadataAddrs are cloud instance-metadata endpoints outside the link-local
-// range, which the policy blocks as a whole.
-var metadataAddrs = []netip.Addr{
-	netip.MustParseAddr("fd00:ec2::254"),   // AWS IPv6
-	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
-	netip.MustParseAddr("192.0.0.192"),     // Oracle Cloud
-}
-
 // checkProbeTarget is the probe's destination policy. Relay nodes serve
-// /lifecycle on loopback or a private network, so those stay allowed.
-// Link-local (which holds the common 169.254.169.254 metadata address),
-// metadata, multicast and unspecified addresses never host a relay and are
-// refused, so a registered URL cannot point the API server at them.
+// /lifecycle on loopback or a private network, so those stay allowed, and
+// the policy is not netguard.Policy, which refuses them by default.
+// Link-local, cloud metadata (the list of netguard), multicast and
+// unspecified addresses never host a relay and are refused, so a registered
+// URL cannot point the API server at them.
 func checkProbeTarget(addr netip.Addr) error {
 	addr = addr.Unmap()
 	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() ||
 		addr.IsMulticast() || addr.IsUnspecified() {
 		return fmt.Errorf("%w: %s", errBlockedDestination, addr)
 	}
-	for _, m := range metadataAddrs {
-		if addr == m {
-			return fmt.Errorf("%w: %s is a cloud metadata address", errBlockedDestination, addr)
-		}
+	if netguard.IsMetadata(addr) {
+		return fmt.Errorf("%w: %s is a cloud metadata address", errBlockedDestination, addr)
 	}
 	return nil
 }

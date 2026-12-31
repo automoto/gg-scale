@@ -57,6 +57,7 @@ func TestSpecValidate_should_reject_bad_fields(t *testing.T) {
 		"link-local ipv6":         func(s *relaynode.Spec) { s.LifecycleURL = "http://[fe80::1]:9091/lifecycle" },
 		"aws ipv6 metadata":       func(s *relaynode.Spec) { s.LifecycleURL = "http://[fd00:ec2::254]/lifecycle" },
 		"ipv4-mapped metadata":    func(s *relaynode.Spec) { s.LifecycleURL = "http://[::ffff:169.254.169.254]/lifecycle" },
+		"azure host agent":        func(s *relaynode.Spec) { s.LifecycleURL = "http://168.63.129.16/lifecycle" },
 		"unspecified address":     func(s *relaynode.Spec) { s.LifecycleURL = "http://0.0.0.0:9091/lifecycle" },
 		"multicast address":       func(s *relaynode.Spec) { s.LifecycleURL = "http://224.0.0.1:9091/lifecycle" },
 	}

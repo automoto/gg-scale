@@ -1,0 +1,217 @@
+// Package netguard decides which addresses a connection to a backend that a
+// tenant names may reach. The default is public unicast addresses only. An
+// operator can allow private networks, but cloud metadata, link-local,
+// multicast, unspecified and broadcast addresses are refused always.
+//
+// Check a URL when it is saved (CheckURL), and check each resolved address
+// when a connection opens (Policy.Control as net.Dialer.Control): a name can
+// resolve to another address at connect time.
+package netguard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"slices"
+	"syscall"
+)
+
+// ErrRefused marks an address or URL that the policy does not allow.
+var ErrRefused = errors.New("netguard: address not allowed")
+
+// metadataAddrs are cloud instance metadata endpoints. Some are outside the
+// link-local range, so an allowed network can hold them; they are refused
+// before the allow-list.
+var metadataAddrs = []netip.Addr{
+	netip.MustParseAddr("169.254.169.254"), // AWS, GCP, Azure, OpenStack and others
+	netip.MustParseAddr("fd00:ec2::254"),   // AWS IPv6
+	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
+	netip.MustParseAddr("192.0.0.192"),     // Oracle Cloud
+	netip.MustParseAddr("168.63.129.16"),   // Azure host agent and DNS
+}
+
+// broadcast is the IPv4 limited broadcast address.
+var broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+// reserved are ranges that IsGlobalUnicast passes but that are not public
+// destinations. IsPrivate and IsLoopback cover RFC 1918, ULA and loopback.
+var reserved = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"),   // carrier-grade NAT
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // documentation
+	netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 relay anycast
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // documentation
+	netip.MustParsePrefix("203.0.113.0/24"),  // documentation
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved
+	netip.MustParsePrefix("::/96"),           // IPv4-compatible (deprecated)
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64: reaches an IPv4 address
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local NAT64
+	netip.MustParsePrefix("100::/64"),        // discard
+	netip.MustParsePrefix("2001::/32"),       // Teredo: reaches an IPv4 address
+	netip.MustParsePrefix("2001:2::/48"),     // benchmarking
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+	netip.MustParsePrefix("2002::/16"),       // 6to4: reaches an IPv4 address
+	netip.MustParsePrefix("3fff::/20"),       // documentation
+}
+
+// IsMetadata reports whether addr is a cloud metadata address, also in its
+// IPv4-mapped IPv6 form.
+func IsMetadata(addr netip.Addr) bool {
+	return slices.Contains(metadataAddrs, addr.Unmap())
+}
+
+// Policy is the address rule of one kind of connection. Allowed are private
+// networks that the operator opens (FLEET_CONNECTION_ALLOWED_CIDRS).
+type Policy struct {
+	Allowed []netip.Prefix
+}
+
+// Check returns an error that wraps ErrRefused when the policy does not
+// allow addr. The order: refuse an address with a zone; refuse metadata,
+// link-local, multicast, unspecified and broadcast addresses always; allow
+// an address in Allowed; refuse private, loopback and reserved addresses;
+// allow a global unicast address. An IPv6 address that carries an IPv4
+// address (NAT64, 6to4, IPv4-compatible) is allowed only when the IPv4
+// address is allowed too.
+func (p Policy) Check(addr netip.Addr) error {
+	if err := p.check(addr); err != nil {
+		return err
+	}
+	if v4, ok := embeddedIPv4(addr.Unmap()); ok {
+		return p.check(v4)
+	}
+	return nil
+}
+
+func (p Policy) check(addr netip.Addr) error {
+	if !addr.IsValid() {
+		return fmt.Errorf("%w: no address", ErrRefused)
+	}
+	if addr.Zone() != "" {
+		return fmt.Errorf("%w: an address with a zone", ErrRefused)
+	}
+	addr = addr.Unmap()
+	if reason := alwaysRefused(addr); reason != "" {
+		return fmt.Errorf("%w: %s", ErrRefused, reason)
+	}
+	if slices.ContainsFunc(p.Allowed, func(n netip.Prefix) bool { return n.Contains(addr) }) {
+		return nil
+	}
+	switch {
+	case addr.IsLoopback():
+		return fmt.Errorf("%w: a loopback address", ErrRefused)
+	case addr.IsPrivate():
+		return fmt.Errorf("%w: a private address", ErrRefused)
+	case slices.ContainsFunc(reserved, func(n netip.Prefix) bool { return n.Contains(addr) }):
+		return fmt.Errorf("%w: a reserved address", ErrRefused)
+	case !addr.IsGlobalUnicast():
+		return fmt.Errorf("%w: not a unicast address", ErrRefused)
+	}
+	return nil
+}
+
+// alwaysRefused names the class of an address that no allow-list opens, or
+// returns "".
+func alwaysRefused(addr netip.Addr) string {
+	switch {
+	case IsMetadata(addr):
+		return "a cloud metadata address"
+	case addr.IsLinkLocalUnicast():
+		return "a link-local address"
+	case addr.IsMulticast():
+		return "a multicast address"
+	case addr.IsUnspecified():
+		return "the unspecified address"
+	case addr == broadcast:
+		return "the broadcast address"
+	}
+	return ""
+}
+
+var (
+	nat64      = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour  = netip.MustParsePrefix("2002::/16")
+	compatible = netip.MustParsePrefix("::/96")
+)
+
+// embeddedIPv4 returns the IPv4 address that a NAT64, 6to4 or
+// IPv4-compatible IPv6 address carries. :: and ::1 are in the
+// IPv4-compatible range but carry no IPv4 address (0.0.0.0/8 is not one).
+func embeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
+	if !addr.Is6() {
+		return netip.Addr{}, false
+	}
+	b := addr.As16()
+	switch {
+	case nat64.Contains(addr), compatible.Contains(addr) && b[12] != 0:
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case sixToFour.Contains(addr):
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	}
+	return netip.Addr{}, false
+}
+
+// Control is a net.Dialer.Control function. It runs for each connection
+// after the name is resolved, so it checks the address that is dialed.
+func (p Policy) Control(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("%w: the dialed address is not an IP address", ErrRefused)
+	}
+	return p.Check(addr)
+}
+
+// Resolver resolves a name to its addresses. *net.Resolver is one.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+// CheckURL checks the URL of a backend when it is saved: https only, no user
+// part, a host. An IP address is checked; a name is resolved with r
+// (net.DefaultResolver when nil) and each of its addresses is checked. A
+// name with no address, or with one address that the policy refuses, is
+// refused. The error names the class of the address, not the address.
+func CheckURL(ctx context.Context, raw string, p Policy, r Resolver) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%w: not a URL", ErrRefused)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("%w: the URL must start with https://", ErrRefused)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%w: the URL must not have a user name or password", ErrRefused)
+	}
+	host := u.Hostname()
+	if u.Opaque != "" || host == "" {
+		return fmt.Errorf("%w: the URL has no host", ErrRefused)
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return p.Check(addr)
+	}
+	if r == nil {
+		r = net.DefaultResolver
+	}
+	addrs, err := r.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return fmt.Errorf("%w: the host name does not resolve", ErrRefused)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("%w: the host name has no address", ErrRefused)
+	}
+	for _, addr := range addrs {
+		if err := p.Check(addr); err != nil {
+			return fmt.Errorf("the host name resolves to an address that is not allowed: %w", err)
+		}
+	}
+	return nil
+}
