@@ -105,18 +105,25 @@ func RowAD(purpose string, rowKey ...string) []byte {
 // SealRow seals a row value. The data cipher binds ad. A legacy cipher writes
 // the legacy frame with no associated data, as before.
 func (c *Cipher) SealRow(plaintext, ad []byte) ([]byte, error) {
-	if c.IsDataCipher() {
-		return c.EncryptWithAD(plaintext, ad)
+	if !c.IsDataCipher() {
+		return c.Encrypt(plaintext)
 	}
-	return c.Encrypt(plaintext)
+	if len(ad) == 0 {
+		return nil, ErrNoRow
+	}
+	return c.EncryptWithAD(plaintext, ad)
 }
 
 // OpenRow opens a row value that SealRow sealed with the same cipher kind.
+// The data cipher refuses empty ad, as SealRow does.
 func (c *Cipher) OpenRow(data, ad []byte) ([]byte, error) {
-	if c.IsDataCipher() {
-		return c.DecryptWithAD(data, ad)
+	if !c.IsDataCipher() {
+		return c.Decrypt(data)
 	}
-	return c.Decrypt(data)
+	if len(ad) == 0 {
+		return nil, ErrNoRow
+	}
+	return c.DecryptWithAD(data, ad)
 }
 
 // OpenCredential opens a stored credential. With the data cipher a value
