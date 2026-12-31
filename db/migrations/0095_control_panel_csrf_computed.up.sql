@@ -4,8 +4,10 @@
 -- release drops the column.
 --
 -- DROP NOT NULL changes only the catalog (no table scan). The UPDATE touches
--- each live row of a small table: ended sessions are deleted by the sign-in
--- cleanup job, and a session lives at most 7 days. The release is a full stop
--- (migration 0093 raised the floor), so no request waits on these locks.
+-- each row of a small table: a session lives at most 7 days, and the hourly
+-- sign-in cleanup job deletes a session 24 hours after it ends. The file runs
+-- as one transaction, so the ACCESS EXCLUSIVE lock of the ALTER is held until
+-- the UPDATE commits. The release is a full stop (migration 0093 raised the
+-- floor), so no request waits on it.
 ALTER TABLE control_panel_sessions ALTER COLUMN csrf_secret DROP NOT NULL;
 UPDATE control_panel_sessions SET csrf_secret = NULL WHERE csrf_secret IS NOT NULL;

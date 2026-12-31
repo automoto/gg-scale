@@ -5,12 +5,15 @@ package secretconvert_test
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/secretconvert"
 	"github.com/automoto/gg-scale/internal/secretseal"
@@ -108,10 +111,17 @@ func TestLoad_should_refuse_a_skipped_row_at_request_time(t *testing.T) {
 	// Act
 	_, totpErr := tf.DecryptFor(d.controlPanelSecret(t, s.badTOTP), twofactor.ControlPanelSecretAD(s.badTOTP))
 	steamKey, steamErr := projectadmin.OpenSteamKey(cred, badProject, d.steamKey(t, badProject))
-	token := readFleetToken(t, cred, d, s.tenantID, s.badFleet)
+	ctx := db.WithTenant(context.Background(), s.tenantID)
+	f, err := fleet.NewPostgresFleetStore(d.app, cred).GetByID(ctx, s.badFleet)
+	require.NoError(t, err)
+	// An allocation and a plugin cleanup read the config through
+	// OpenedConfig, so the plugin is not called with an empty value.
+	_, fleetErr := f.OpenedConfig(ctx)
 
 	// Assert
-	assert.Equal(t, []any{true, true, 0, ""}, []any{totpErr != nil, steamErr != nil, len(steamKey), token})
+	assert.Equal(t,
+		[]any{true, true, 0, "", true},
+		[]any{totpErr != nil, steamErr != nil, len(steamKey), f.Config["api_token"], errors.Is(fleetErr, fleet.ErrConfigNotOpened)})
 }
 
 func TestLoad_should_report_the_real_cause_of_a_fleet_value_that_is_not_a_string(t *testing.T) {
@@ -130,7 +140,9 @@ func TestLoad_should_report_the_real_cause_of_a_fleet_value_that_is_not_a_string
 	assert.ErrorContains(t, err, "cannot unmarshal number")
 }
 
-func TestLoad_should_never_skip_a_server_secrets_row(t *testing.T) {
+// The skip setting is read by the conversion, and OpenStore opens each
+// server_secrets row before it, so no setting can skip such a row.
+func TestOpenStore_should_stop_on_a_server_secrets_row_that_does_not_open_before_the_conversion(t *testing.T) {
 	// Arrange: a data key row that the root key does not open.
 	d := newTestDB(t)
 	d.openRootStore(t)
