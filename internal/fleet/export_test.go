@@ -6,3 +6,9 @@ var (
 	EncodeFleetConfigForTest = encodeFleetConfig
 	FleetRowToModelForTest   = fleetRowToModel
 )
+
+var (
+	ConnectionADForTest    = connectionAD
+	SealCredentialsForTest = sealCredentials
+	OpenCredentialsForTest = openCredentials
+)
