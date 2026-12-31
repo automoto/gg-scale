@@ -247,6 +247,15 @@ func TestLoad_should_refuse_a_probe_timeout_above_the_job_budget(t *testing.T) {
 	assert.ErrorContains(t, err, "FLEET_CONNECTION_PROBE_TIMEOUT")
 }
 
+func TestLoad_job_budget_of_zero_should_be_refused_for_itself(t *testing.T) {
+	fleetEnv(t)
+	t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "0s")
+
+	_, err := config.Load()
+
+	assert.EqualError(t, err, `FLEET_CONNECTION_JOB_BUDGET "0s": must be a positive duration`)
+}
+
 func TestLoad_should_accept_a_probe_timeout_equal_to_the_job_budget(t *testing.T) {
 	fleetEnv(t)
 	t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "10s")

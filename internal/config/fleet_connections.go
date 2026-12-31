@@ -116,7 +116,8 @@ func (c *Config) checkFleetConnectionFields() error {
 			return fmt.Errorf("%s %q: must be %s or less", d.name, d.val, d.max)
 		}
 	}
-	if c.FleetConnectionProbeTimeout > c.FleetConnectionJobBudget {
+	// A budget that is not positive is refused for itself by checkFields.
+	if c.FleetConnectionJobBudget > 0 && c.FleetConnectionProbeTimeout > c.FleetConnectionJobBudget {
 		return fmt.Errorf("FLEET_CONNECTION_PROBE_TIMEOUT %q: must not be above FLEET_CONNECTION_JOB_BUDGET (%s), because each probe runs inside the job budget", c.FleetConnectionProbeTimeout, c.FleetConnectionJobBudget)
 	}
 	return nil
