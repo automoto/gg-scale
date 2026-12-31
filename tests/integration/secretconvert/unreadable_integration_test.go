@@ -218,5 +218,8 @@ func TestLoad_should_stop_before_any_write_when_the_tenant_function_owner_cannot
 
 	// Assert
 	require.ErrorContains(t, err, "ALTER ROLE no_bypass_owner BYPASSRLS")
+	// OpenStore has sealed server_secrets by then, so the text must not say
+	// that nothing was written.
+	require.ErrorContains(t, err, "no row data was written")
 	assert.Equal(t, []any{before, false}, []any{d.snapshot(t), d.hasSecretRow(t, secretseal.DataKeySecretName)})
 }

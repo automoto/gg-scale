@@ -347,7 +347,8 @@ func fleetsTable(pool *db.Pool, keys Keys) table[int64] {
 // function runs as that role, and projects and fleets force row level
 // security, so it would list no tenant: the start would end with each Steam
 // key and fleet config value unusable. It runs before the conversion writes
-// anything. pg_proc and pg_roles are readable by each role.
+// row data; OpenStore has sealed server_secrets already. pg_proc and pg_roles
+// are readable by each role.
 func checkTenantFunctionOwner(ctx context.Context, pool *db.Pool) error {
 	var owner string
 	var bypass bool
@@ -364,6 +365,6 @@ func checkTenantFunctionOwner(ctx context.Context, pool *db.Pool) error {
 	if bypass {
 		return nil
 	}
-	return fmt.Errorf("secret conversion: the role %s that owns secret_conversion_tenants (the role of the migrations) is not a superuser and has no BYPASSRLS, so row level security hides the projects and fleets that must be converted; nothing was written. A superuser must run: ALTER ROLE %s BYPASSRLS; then start again",
+	return fmt.Errorf("secret conversion: the role %s that owns secret_conversion_tenants (the role of the migrations) is not a superuser and has no BYPASSRLS, so row level security hides the projects and fleets that must be converted; no row data was written. A superuser must run: ALTER ROLE %s BYPASSRLS; then start again",
 		owner, owner)
 }
