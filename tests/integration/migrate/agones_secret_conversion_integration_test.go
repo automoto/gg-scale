@@ -1,0 +1,219 @@
+//go:build integration
+
+// e2e:bucket b
+
+package migrate_test
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/fleet"
+	"github.com/automoto/gg-scale/internal/secretconvert"
+	"github.com/automoto/gg-scale/internal/secretseal"
+)
+
+// appRolePool opens a pool that runs as ggscale_app, as the server does, so
+// row level security applies.
+func appRolePool(t *testing.T, dsn string) *db.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE ggscale_app")
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return db.NewPool(pool)
+}
+
+// configRecorder is a fleet backend that keeps the config of each
+// allocation.
+type configRecorder struct {
+	name string
+	got  []map[string]string
+}
+
+func (b *configRecorder) Name() string { return b.name }
+
+func (b *configRecorder) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+	b.got = append(b.got, req.Config)
+	return &fleet.Allocation{BackendRef: "ref-1", Address: "127.0.0.1:7777", Status: fleet.StatusReady}, nil
+}
+
+func (*configRecorder) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+
+func (*configRecorder) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+	return fleet.StatusAllocated, nil
+}
+
+func (*configRecorder) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+	return nil, fleet.ErrUnsupported
+}
+
+func (*configRecorder) HealthCheck(context.Context) error { return nil }
+
+// conversionRows are the fleets of a database of the release before secret
+// encryption, after all migrations and the start conversion.
+type conversionRows struct {
+	tenantID, projectID int64
+	plainID             int64
+	legacyTypedID       int64
+	dataTypedID         int64
+	pluginID            int64
+	before              map[int64]string
+	pool                *db.Pool
+	cred                *secretseal.Cipher
+	loadErr             error
+}
+
+const agonesPlainConfig = `{"namespace": "default", "fleet_name": "doomerang"}`
+
+func insertFleet(t *testing.T, conn *sql.DB, tenantID, projectID int64, backend, config string) int64 {
+	t.Helper()
+	var id int64
+	require.NoError(t, conn.QueryRow(`
+		INSERT INTO fleets (tenant_id, project_id, name, backend, config)
+		VALUES ($1, $2, 'f' || gen_random_uuid(), $3, $4::jsonb) RETURNING id`,
+		tenantID, projectID, backend, config).Scan(&id))
+	return id
+}
+
+func storedConfig(t *testing.T, conn *sql.DB, id int64) string {
+	t.Helper()
+	var s string
+	require.NoError(t, conn.QueryRow(`SELECT config::text FROM fleets WHERE id = $1`, id).Scan(&s))
+	return s
+}
+
+// startAfterSecretConversion follows the start order of the server: the
+// database is at the schema before secret encryption with Agones fleets of
+// that release, then all migrations run, then secretconvert.Load runs with a
+// root key and with the skip setting off.
+func startAfterSecretConversion(t *testing.T) (*sql.DB, conversionRows) {
+	t.Helper()
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0093")
+	conn := openDB(t, dsn)
+	var r conversionRows
+	r.tenantID, r.projectID = insertTenant(t, conn, "agones")
+	r.plainID = insertFleet(t, conn, r.tenantID, r.projectID, "agones", agonesPlainConfig)
+	r.legacyTypedID = insertFleet(t, conn, r.tenantID, r.projectID, "agones", `{"fleet_name": "ggseal1:x"}`)
+	r.dataTypedID = insertFleet(t, conn, r.tenantID, r.projectID, "agones", `{"fleet_name": "ggseal2:x"}`)
+	r.pluginID = insertFleet(t, conn, r.tenantID, r.projectID, "plugin:demo", `{"api_token": "tok-demo"}`)
+	r.before = map[int64]string{}
+	for _, id := range []int64{r.plainID, r.legacyTypedID, r.dataTypedID} {
+		r.before[id] = storedConfig(t, conn, id)
+	}
+
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+	r.pool = appRolePool(t, dsn)
+	root, err := secretseal.NewCipherKeyring(bytes.Repeat([]byte{0x11}, 32))
+	require.NoError(t, err)
+	store, err := secretseal.OpenStore(context.Background(), r.pool, root)
+	require.NoError(t, err)
+	_, r.cred, r.loadErr = secretconvert.Load(context.Background(), r.pool, store,
+		secretconvert.Settings{BatchSize: 50}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return conn, r
+}
+
+func (r conversionRows) allocate(t *testing.T, backend *configRecorder, fleetID int64) error {
+	t.Helper()
+	mgr := fleet.NewManager(fleet.NewPostgresStore(r.pool), fleet.NewPostgresFleetStore(r.pool, r.cred), backend,
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+	_, err := mgr.Allocate(db.WithTenant(context.Background(), r.tenantID), fleet.AllocationRequest{
+		TenantID: r.tenantID, ProjectID: r.projectID, FleetID: fleetID, Region: "local", Capacity: 1,
+	})
+	return err
+}
+
+func TestAgonesPluginMigration_should_keep_the_agones_config_plain_through_the_secret_conversion(t *testing.T) {
+	// Arrange and act
+	conn, r := startAfterSecretConversion(t)
+
+	// Assert
+	t.Run("should_start_with_no_rows_that_do_not_convert", func(t *testing.T) {
+		assert.NoError(t, r.loadErr)
+	})
+	t.Run("should_keep_each_agones_config_byte_for_byte", func(t *testing.T) {
+		assert.Equal(t, r.before, map[int64]string{
+			r.plainID:       storedConfig(t, conn, r.plainID),
+			r.legacyTypedID: storedConfig(t, conn, r.legacyTypedID),
+			r.dataTypedID:   storedConfig(t, conn, r.dataTypedID),
+		})
+	})
+	t.Run("should_give_the_plugin_the_plain_values", func(t *testing.T) {
+		backend := &configRecorder{name: fleet.AgonesBackend}
+		err := r.allocate(t, backend, r.plainID)
+		require.NoError(t, err)
+		var want map[string]string
+		require.NoError(t, json.Unmarshal([]byte(agonesPlainConfig), &want))
+		assert.Equal(t, []map[string]string{want}, backend.got)
+	})
+	t.Run("should_refuse_an_agones_value_that_looks_sealed_and_send_nothing", func(t *testing.T) {
+		backend := &configRecorder{name: fleet.AgonesBackend}
+		errs := []bool{
+			errors.Is(r.allocate(t, backend, r.legacyTypedID), fleet.ErrConfigNotOpened),
+			errors.Is(r.allocate(t, backend, r.dataTypedID), fleet.ErrConfigNotOpened),
+		}
+		assert.Equal(t, []any{[]bool{true, true}, 0}, []any{errs, len(backend.got)})
+	})
+	t.Run("should_seal_the_config_of_another_plugin", func(t *testing.T) {
+		stored := storedConfig(t, conn, r.pluginID)
+		backend := &configRecorder{name: "plugin:demo"}
+		require.NoError(t, r.allocate(t, backend, r.pluginID))
+		assert.Equal(t, []any{true, []map[string]string{{"api_token": "tok-demo"}}},
+			[]any{strings.Contains(stored, `"ggseal2:`), backend.got})
+	})
+}
+
+// functionState is the owner and the settings of secret_conversion_tenants
+// that do not come from its body.
+func functionState(t *testing.T, conn *sql.DB) []string {
+	t.Helper()
+	var owner, secdef, volatile, config, acl string
+	require.NoError(t, conn.QueryRow(`
+		SELECT proowner::regrole::text, prosecdef::text, provolatile::text,
+			coalesce(array_to_string(proconfig, ';'), ''), coalesce(array_to_string(proacl, ';'), '')
+		FROM pg_proc WHERE oid = 'public.secret_conversion_tenants(bigint, integer)'::regprocedure`).
+		Scan(&owner, &secdef, &volatile, &config, &acl))
+	return []string{owner, secdef, volatile, config, acl}
+}
+
+func TestSecretConversionTenantsMigration_should_keep_the_owner_and_the_settings(t *testing.T) {
+	// Arrange: another owner that bypasses row level security shows that the
+	// migration does not give the function to the role that runs it.
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0098")
+	conn := openDB(t, dsn)
+	_, err := conn.Exec(`
+		CREATE ROLE conversion_owner NOLOGIN BYPASSRLS;
+		ALTER FUNCTION public.secret_conversion_tenants(bigint, integer) OWNER TO conversion_owner`)
+	require.NoError(t, err)
+	before := functionState(t, conn)
+
+	// Act
+	execMigrationFile(t, conn, "0098_secret_conversion_tenants_agones_plugin.up.sql")
+	afterUp := functionState(t, conn)
+	execMigrationFile(t, conn, "0098_secret_conversion_tenants_agones_plugin.down.sql")
+	afterDown := functionState(t, conn)
+
+	// Assert
+	assert.Equal(t, [][]string{before, before}, [][]string{afterUp, afterDown})
+}
