@@ -822,8 +822,9 @@ compare changes no row, host b reads the key check row again, cannot open it,
 and stops before it writes another row. `everyHostCanStart` fails in
 `key_rotation_current_wrong_key` by design: host b must not start.
 
-Test: `TestOpenStore_should_stop_the_second_host_when_hosts_rotate_to_different_keys`.
-It fails when the compare is removed from the statement.
+Test: `TestOpenStore_should_stop_the_host_that_loses_when_hosts_rotate_to_different_keys`,
+a table of four orders. Its race cases fail when the compare is removed from
+the statement.
 
 ## Limits
 
