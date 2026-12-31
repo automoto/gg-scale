@@ -257,3 +257,30 @@ func TestLoad_should_refuse_a_secret_conversion_batch_size(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_should_not_skip_unreadable_rows_by_default(t *testing.T) {
+	// Arrange
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+
+	// Act
+	cfg, err := config.Load()
+
+	// Assert
+	require.NoError(t, err)
+	assert.False(t, cfg.SecretConversionSkipUnreadable)
+}
+
+func TestLoad_should_read_the_skip_of_unreadable_rows(t *testing.T) {
+	// Arrange
+	devEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("SECRET_CONVERSION_SKIP_UNREADABLE", "true")
+
+	// Act
+	cfg, err := config.Load()
+
+	// Assert
+	require.NoError(t, err)
+	assert.True(t, cfg.SecretConversionSkipUnreadable)
+}

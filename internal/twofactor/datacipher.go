@@ -72,7 +72,7 @@ func (c *Cipher) DecryptFor(data, ad []byte) ([]byte, error) {
 func ConvertSecret(legacy, data *Cipher, stored, ad []byte) (converted []byte, changed bool, err error) {
 	if secretseal.IsDataFrame(stored) {
 		if _, err := data.DecryptFor(stored, ad); err != nil {
-			return nil, false, errors.New("two-factor secret: the data key does not open it")
+			return nil, false, fmt.Errorf("two-factor secret: the data key does not open it: %w", err)
 		}
 		return stored, false, nil
 	}
@@ -84,7 +84,7 @@ func ConvertSecret(legacy, data *Cipher, stored, ad []byte) (converted []byte, c
 	}
 	plain, err := legacy.Decrypt(stored)
 	if err != nil {
-		return nil, false, errors.New("two-factor secret: no legacy key opens it")
+		return nil, false, fmt.Errorf("two-factor secret: no legacy key opens it: %w", err)
 	}
 	converted, err = data.EncryptFor(plain, ad)
 	if err != nil {

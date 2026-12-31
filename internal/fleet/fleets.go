@@ -306,32 +306,34 @@ func openValue(cipher *secretseal.Cipher, projectID int64, key, value string) (p
 		if !cipher.IsDataCipher() {
 			return "", false, true
 		}
-		plain, ok := openSealed(cipher, encoded, configAD(projectID, key))
-		return plain, ok, true
+		plain, err := openSealed(cipher, encoded, configAD(projectID, key))
+		return plain, err == nil, true
 	}
 	if cipher.IsDataCipher() {
 		return "", false, true
 	}
 	if encoded, found := strings.CutPrefix(value, sealedValuePrefix); found {
-		plain, ok := openSealed(cipher, encoded, nil)
-		return plain, ok, true
+		plain, err := openSealed(cipher, encoded, nil)
+		return plain, err == nil, true
 	}
 	return value, true, false
 }
 
-func openSealed(cipher *secretseal.Cipher, encoded string, ad []byte) (string, bool) {
+// openSealed opens the base64 frame of a sealed value. The error has no
+// part of the value.
+func openSealed(cipher *secretseal.Cipher, encoded string, ad []byte) (string, error) {
 	if cipher == nil {
-		return "", false
+		return "", errors.New("no key to open it")
 	}
 	frame, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	plain, err := cipher.OpenRow(frame, ad)
 	if err != nil {
-		return "", false
+		return "", err
 	}
-	return string(plain), true
+	return string(plain), nil
 }
 
 // ConvertConfig returns a stored config in the format of the data key.
@@ -368,16 +370,16 @@ func ConvertConfig(legacy, data *secretseal.Cipher, projectID int64, backend str
 
 func convertValue(legacy, data *secretseal.Cipher, projectID int64, key, value string) (string, bool, error) {
 	if encoded, found := strings.CutPrefix(value, dataValuePrefix); found {
-		if _, ok := openSealed(data, encoded, configAD(projectID, key)); !ok {
-			return "", false, errors.New("fleet config: the data key does not open a value")
+		if _, err := openSealed(data, encoded, configAD(projectID, key)); err != nil {
+			return "", false, fmt.Errorf("fleet config key %q: the data key does not open the value: %w", key, err)
 		}
 		return value, false, nil
 	}
 	plain := value
 	if encoded, found := strings.CutPrefix(value, sealedValuePrefix); found {
-		var ok bool
-		if plain, ok = openSealed(legacy, encoded, nil); !ok {
-			return "", false, errors.New("fleet config: no legacy key opens a value")
+		var err error
+		if plain, err = openSealed(legacy, encoded, nil); err != nil {
+			return "", false, fmt.Errorf("fleet config key %q: no legacy key opens the value: %w", key, err)
 		}
 	}
 	stored, err := sealValue(data, projectID, key, plain)
@@ -393,6 +395,12 @@ func decodeFleetConfig(b []byte) (map[string]string, error) {
 	}
 	var out map[string]string
 	if err := json.Unmarshal(b, &out); err != nil {
+		// A syntax error names a character of the input, which can be a
+		// part of a secret value: keep only its class.
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return nil, errors.New("fleet: decode config: not valid JSON")
+		}
 		return nil, fmt.Errorf("fleet: decode config: %w", err)
 	}
 	if out == nil {

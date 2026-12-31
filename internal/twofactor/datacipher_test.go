@@ -201,3 +201,19 @@ func TestVerify_should_refuse_a_secret_sealed_for_another_user(t *testing.T) {
 	// Assert
 	assert.ErrorIs(t, err, ErrUnavailable)
 }
+
+func TestConvertSecret_should_keep_the_cause_when_no_legacy_key_opens_it(t *testing.T) {
+	// Arrange
+	legacy, err := NewCipher(testHexKey)
+	require.NoError(t, err)
+	sealed, err := legacy.Encrypt([]byte("secret"))
+	require.NoError(t, err)
+	other, err := NewCipherKeyring(bytes.Repeat([]byte{0x55}, 32))
+	require.NoError(t, err)
+
+	// Act
+	_, _, err = ConvertSecret(other, newDataCipher(t), sealed, ControlPanelSecretAD(7))
+
+	// Assert
+	assert.ErrorContains(t, err, "message authentication failed")
+}

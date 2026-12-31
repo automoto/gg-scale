@@ -305,6 +305,12 @@ func (d *testDB) snapshot(t *testing.T) string {
 // conversion.
 func (d *testDB) load(t *testing.T, pool *db.Pool, s secretconvert.Settings) (*twofactor.Cipher, *secretseal.Cipher, error) {
 	t.Helper()
+	return d.loadLogged(t, pool, s, quietLogger())
+}
+
+// loadLogged is load with the logger of the conversion.
+func (d *testDB) loadLogged(t *testing.T, pool *db.Pool, s secretconvert.Settings, logger *slog.Logger) (*twofactor.Cipher, *secretseal.Cipher, error) {
+	t.Helper()
 	if s.BatchSize == 0 {
 		s.BatchSize = 50
 	}
@@ -312,7 +318,46 @@ func (d *testDB) load(t *testing.T, pool *db.Pool, s secretconvert.Settings) (*t
 	require.NoError(t, err)
 	store, err := secretseal.OpenStore(context.Background(), pool, root)
 	require.NoError(t, err)
-	return secretconvert.Load(context.Background(), pool, store, s, quietLogger())
+	return secretconvert.Load(context.Background(), pool, store, s, logger)
+}
+
+// logBuffer collects the JSON log records of a logger.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// records returns the records of one level, as maps.
+func (b *logBuffer) records(t *testing.T, level string) []map[string]any {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(b.buf.String()), "\n") {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &m))
+		if m["level"] == level {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (b *logBuffer) text() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func capturedLogger() (*slog.Logger, *logBuffer) {
+	b := &logBuffer{}
+	return slog.New(slog.NewJSONHandler(b, nil)), b
 }
 
 func hexKey(key []byte) string { return hex.EncodeToString(key) }

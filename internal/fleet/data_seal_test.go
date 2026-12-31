@@ -148,3 +148,36 @@ func TestConvertConfig(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+func TestConvertConfig_should_report_the_real_cause_of_a_value_that_is_not_a_string(t *testing.T) {
+	// Act
+	_, _, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), 5, "plugin:x", []byte(`{"api_token": 7}`))
+
+	// Assert
+	var typeErr *json.UnmarshalTypeError
+	assert.ErrorAs(t, err, &typeErr)
+}
+
+func TestConvertConfig_should_keep_the_cause_of_a_value_that_does_not_open(t *testing.T) {
+	// Act
+	_, _, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), 5, "plugin:x", configJSON(t, "api_token", sealedValue(t, testCipher(t), sealMarker)))
+
+	// Assert
+	assert.ErrorContains(t, err, "message authentication failed")
+}
+
+func TestConvertConfig_should_keep_an_agones_value_that_looks_sealed(t *testing.T) {
+	for _, value := range []string{"ggseal1:typed-by-a-tenant", "ggseal2:typed-by-a-tenant"} {
+		t.Run(value, func(t *testing.T) {
+			// Arrange
+			raw := configJSON(t, "fleet_name", value)
+
+			// Act
+			got, changed, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), 5, "agones", raw)
+
+			// Assert
+			require.NoError(t, err)
+			assert.Equal(t, []any{false, raw}, []any{changed, got})
+		})
+	}
+}

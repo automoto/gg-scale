@@ -374,6 +374,11 @@ type Config struct {
 	// SecretConversionBatchSize is the number of rows that the startup
 	// conversion to the data key reads and writes in one transaction.
 	SecretConversionBatchSize int `env:"SECRET_CONVERSION_BATCH_SIZE" envDefault:"500"`
+	// SecretConversionSkipUnreadable lets a start continue when rows of the
+	// row data do not convert (no key opens them). They stay as they are and
+	// unusable, and each start logs them. It never skips a server_secrets
+	// row.
+	SecretConversionSkipUnreadable bool `env:"SECRET_CONVERSION_SKIP_UNREADABLE" envDefault:"false"`
 	// MigrationsDir is the directory ggscale-server reads SQL migrations
 	// from on startup. Default `/migrations` matches the Dockerfile COPY.
 	// In local dev (compose, go run) override with the repo-relative path.

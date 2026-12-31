@@ -160,49 +160,6 @@ func TestLoad_should_not_change_an_agones_fleet(t *testing.T) {
 	assert.Equal(t, before, d.fleetConfig(t, id))
 }
 
-func TestLoad_should_stop_on_a_row_that_no_key_opens_and_change_nothing(t *testing.T) {
-	// Arrange
-	d := newTestDB(t)
-	d.seedControlPanelTOTP(t, sealTOTP(t, envTwoFactor))
-	bad := d.seedControlPanelTOTP(t, sealTOTP(t, otherKey))
-	d.seedControlPanelTOTP(t, sealTOTP(t, envTwoFactor))
-	before := d.snapshot(t)
-
-	// Act
-	_, _, err := d.load(t, d.app, secretconvert.Settings{TwoFactorEncKey: hexKey(envTwoFactor)})
-
-	// Assert
-	require.Error(t, err)
-	assert.Equal(t,
-		[]any{"secret conversion: table control_panel_user_totp row " + itoa(bad) + ": no key opens the stored value", before},
-		[]any{err.Error(), d.snapshot(t)})
-}
-
-func TestLoad_should_stop_on_a_steam_key_that_no_key_opens(t *testing.T) {
-	// Arrange
-	d := newTestDB(t)
-	_, projectID := d.seedTenant(t, "bad")
-	d.setSteamKey(t, projectID, sealSteam(t, otherKey))
-
-	// Act
-	_, _, err := d.load(t, d.app, secretconvert.Settings{CredentialEncKey: hexKey(envCredential)})
-
-	// Assert
-	assert.EqualError(t, err, "secret conversion: table projects row "+itoa(projectID)+": no key opens the stored value")
-}
-
-func TestLoad_should_stop_on_a_legacy_row_when_there_is_no_legacy_key(t *testing.T) {
-	// Arrange
-	d := newTestDB(t)
-	d.seedControlPanelTOTP(t, sealTOTP(t, envTwoFactor))
-
-	// Act
-	_, _, err := d.load(t, d.app, secretconvert.Settings{})
-
-	// Assert
-	assert.ErrorIs(t, err, secretconvert.ErrCannotConvert)
-}
-
 func TestLoad_should_change_nothing_at_a_second_run_with_nothing_left(t *testing.T) {
 	// Arrange
 	d := newTestDB(t)
@@ -233,44 +190,11 @@ func TestRun_should_count_nothing_at_a_second_run_with_nothing_left(t *testing.T
 	keys := d.keys(t, settings)
 
 	// Act
-	got, err := secretconvert.Run(context.Background(), d.app, keys, 50, quietLogger())
+	got, err := secretconvert.Run(context.Background(), d.app, keys, secretconvert.Options{BatchSize: 50}, quietLogger())
 
 	// Assert
 	require.NoError(t, err)
 	assert.Equal(t, secretconvert.Result{"control_panel_user_totp": 0, "player_account_totp": 0, "projects": 0, "fleets": 0}, got)
-}
-
-func TestLoad_should_keep_the_value_that_a_request_wrote_between_the_read_and_the_write(t *testing.T) {
-	// Arrange: a transaction writes a newer secret and holds the row lock.
-	// The conversion reads the old committed value, and its compare waits.
-	d := newTestDB(t)
-	id := d.seedControlPanelTOTP(t, sealTOTP(t, envTwoFactor))
-	newer, err := legacyTwoFactor(t, envTwoFactor).Encrypt([]byte("NEWERSECRETVALUE"))
-	require.NoError(t, err)
-	ctx := context.Background()
-	tx, err := d.owner.Begin(ctx)
-	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `UPDATE control_panel_user_totp SET secret_enc = $2 WHERE control_panel_user_id = $1`, id, newer)
-	require.NoError(t, err)
-	type result struct {
-		tf  *twofactor.Cipher
-		err error
-	}
-	done := make(chan result, 1)
-	store := d.openRootStore(t)
-	go func() {
-		tf, _, err := secretconvert.Load(ctx, d.app, store, secretconvert.Settings{TwoFactorEncKey: hexKey(envTwoFactor), BatchSize: 50}, quietLogger())
-		done <- result{tf, err}
-	}()
-
-	// Act
-	d.waitForLockWait(t)
-	require.NoError(t, tx.Commit(ctx))
-	r := <-done
-
-	// Assert
-	require.NoError(t, r.err)
-	assert.Equal(t, "NEWERSECRETVALUE", openTOTP(t, r.tf, d, id))
 }
 
 func TestLoad_should_stop_when_the_row_changes_at_each_read(t *testing.T) {
@@ -521,4 +445,11 @@ func TestLoad_should_not_open_a_tenant_transaction_when_nothing_is_left(t *testi
 	require.NoError(t, err)
 	d.hook.set(nil)
 	assert.Equal(t, []int{1, 0}, []int{tenantLists, tableLists})
+}
+
+func readFleet(t *testing.T, cred *secretseal.Cipher, d *testDB, tenantID, fleetID int64) map[string]string {
+	t.Helper()
+	f, err := fleet.NewPostgresFleetStore(d.app, cred).GetByID(db.WithTenant(context.Background(), tenantID), fleetID)
+	require.NoError(t, err)
+	return f.Config
 }

@@ -367,11 +367,13 @@ func run() error {
 	// CREDENTIAL_ENC_KEY, or keys generated into the database, so 2FA works
 	// with zero configuration. With SERVER_ENC_KEY: the data key, and each
 	// row in an older format is converted to it here, before the server
-	// takes requests. A row that no key opens stops the start.
+	// takes requests. Rows that do not convert stop the start, unless
+	// SECRET_CONVERSION_SKIP_UNREADABLE is set.
 	tfCipher, credCipher, err := secretconvert.Load(ctx, appPool, secrets, secretconvert.Settings{
 		TwoFactorEncKey:  cfg.TwoFactorEncKey,
 		CredentialEncKey: cfg.CredentialEncKey,
 		BatchSize:        cfg.SecretConversionBatchSize,
+		SkipUnreadable:   cfg.SecretConversionSkipUnreadable,
 	}, logger)
 	if err != nil {
 		return err

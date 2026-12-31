@@ -79,7 +79,7 @@ func (t table[K]) batch(ctx context.Context, after K, batchSize int, p *progress
 		if rows, qerr = t.list(ctx, q, after, int32(batchSize)); qerr != nil { //nolint:gosec // the config caps the batch size at 10000
 			return fmt.Errorf("secret conversion: list %s: %w", t.name, qerr)
 		}
-		won, lost, qerr = t.convertAndWrite(ctx, q, rows)
+		won, lost, qerr = t.convertAndWrite(ctx, q, rows, p)
 		return qerr
 	})
 	if err != nil {
@@ -104,7 +104,7 @@ func (t table[K]) again(ctx context.Context, ids []K, p *progress) error {
 			if qerr != nil {
 				return fmt.Errorf("secret conversion: read %s again: %w", t.name, qerr)
 			}
-			won, lost, qerr = t.convertAndWrite(ctx, q, rows)
+			won, lost, qerr = t.convertAndWrite(ctx, q, rows, p)
 			return qerr
 		})
 		if err != nil {
@@ -121,14 +121,15 @@ func (t table[K]) again(ctx context.Context, ids []K, p *progress) error {
 
 // convertAndWrite converts rows and writes each changed value with a compare
 // of the bytes that were read. It returns the count of rows written and the
-// ids whose compare lost. A value that no key opens is an error that names
-// the row.
-func (t table[K]) convertAndWrite(ctx context.Context, q *sqlcgen.Queries, rows []row[K]) (won int, lost []K, err error) {
+// ids whose compare lost. A value that does not convert is left as it is and
+// recorded in p.
+func (t table[K]) convertAndWrite(ctx context.Context, q *sqlcgen.Queries, rows []row[K], p *progress) (won int, lost []K, err error) {
 	changes := make([]change[K], 0, len(rows))
 	for _, r := range rows {
 		converted, changed, cerr := t.convert(r)
 		if cerr != nil {
-			return 0, nil, t.cannotOpen(r.id)
+			p.fail(t.name, t.idText(r.id), cerr)
+			continue
 		}
 		if changed {
 			changes = append(changes, change[K]{id: r.id, old: r.stored, new: converted})
@@ -147,10 +148,6 @@ func (t table[K]) convertAndWrite(ctx context.Context, q *sqlcgen.Queries, rows 
 		}
 	}
 	return len(ids), lost, nil
-}
-
-func (t table[K]) cannotOpen(id K) error {
-	return fmt.Errorf("secret conversion: table %s row %s: %w", t.name, t.idText(id), ErrCannotConvert)
 }
 
 func split[K comparable](changes []change[K]) (ids []K, olds, news [][]byte) {
@@ -343,4 +340,30 @@ func fleetsTable(pool *db.Pool, keys Keys) table[int64] {
 		},
 		idText: int64Text,
 	}
+}
+
+// checkTenantFunctionOwner stops the start when the role that owns
+// secret_conversion_tenants is not a superuser and has no BYPASSRLS. The
+// function runs as that role, and projects and fleets force row level
+// security, so it would list no tenant: the start would end with each Steam
+// key and fleet config value unusable. It runs before the conversion writes
+// anything. pg_proc and pg_roles are readable by each role.
+func checkTenantFunctionOwner(ctx context.Context, pool *db.Pool) error {
+	var owner string
+	var bypass bool
+	err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT pg_catalog.quote_ident(r.rolname), r.rolsuper OR r.rolbypassrls
+			FROM pg_catalog.pg_proc AS p
+			JOIN pg_catalog.pg_roles AS r ON r.oid = p.proowner
+			WHERE p.oid = 'public.secret_conversion_tenants(bigint, integer)'::pg_catalog.regprocedure`).Scan(&owner, &bypass)
+	})
+	if err != nil {
+		return fmt.Errorf("secret conversion: read the owner of secret_conversion_tenants: %w", err)
+	}
+	if bypass {
+		return nil
+	}
+	return fmt.Errorf("secret conversion: the role %s that owns secret_conversion_tenants (the role of the migrations) is not a superuser and has no BYPASSRLS, so row level security hides the projects and fleets that must be converted; nothing was written. A superuser must run: ALTER ROLE %s BYPASSRLS; then start again",
+		owner, owner)
 }
