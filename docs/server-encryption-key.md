@@ -17,8 +17,8 @@ The server has one root key: `SERVER_ENC_KEY`, or a file in
   `server_secrets`. It encrypts the row data: the TOTP secrets of control
   panel users and player accounts, the Steam Web API keys of projects, and the
   values of plugin fleet configs. The data key never changes. A rotation of the
-  root key does not change the data key or the row data (see
-  [What a rotation does not change](#what-a-rotation-does-not-change)).
+  root key does not change the data key or the row data (see "What a rotation
+  does not change" below).
 - The CSRF token of a control panel session is computed from the session row
   with a server key. No CSRF secret is used from the database.
 
@@ -58,9 +58,8 @@ old release.
 3. Keep `TWO_FACTOR_ENC_KEY` and `CREDENTIAL_ENC_KEY` set, if you set them
    before.
 4. Stop all hosts of the old release.
-5. Check the role of `DB_MIGRATE_URL` (see
-   [The migration role](#the-migration-role)). In this query, one of the two
-   values must be `t`:
+5. Check the role of `DB_MIGRATE_URL` (see "The migration role" below). In
+   this query, one of the two values must be `t`:
 
    ```sql
    SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = '<migration role>';
@@ -83,8 +82,8 @@ At the end of the conversion, the start logs `secret conversion: table done`
 one time for each table: `control_panel_user_totp`, `player_account_totp`,
 `projects`, and `fleets`. The field `table` names the table, and the field
 `converted` gives the number of rows that this start converted. If some rows
-do not convert, the report comes after these lines (see
-[Rows that do not convert](#rows-that-do-not-convert)).
+do not convert, the report comes after these lines (see "Rows that do not
+convert" below).
 
 ### An old host that still runs
 
