@@ -529,6 +529,17 @@ func TestBackend_should_refuse_a_project_connection_on_each_call(t *testing.T) {
 	assert.Equal(t, []int{0, 0}, []int{fake.createCalls, fake.deleteCalls})
 }
 
+// The manager and the cleanup job read ErrUnsupported as "the backend has no
+// such call" and go on; a refused connection must not read so.
+func TestBackend_project_connection_refusal_should_not_read_as_unsupported(t *testing.T) {
+	be, err := agonesbackend.New(agonesbackend.Config{API: &fakeAPI{}, Namespace: "ggscale"})
+	require.NoError(t, err)
+
+	err = be.CleanupResolution(t.Context(), &fleet.Connection{ID: 3, Version: 1, TenantID: 1, ProjectID: 2}, 2, "mm_1", nil)
+
+	assert.NotErrorIs(t, err, fleet.ErrUnsupported)
+}
+
 func TestBackend_Name_should_be_the_agones_plugin_name(t *testing.T) {
 	be, err := agonesbackend.New(agonesbackend.Config{API: &fakeAPI{}, Namespace: "ggscale"})
 	require.NoError(t, err)

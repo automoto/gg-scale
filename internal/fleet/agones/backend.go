@@ -152,8 +152,9 @@ func (b *Backend) Name() string { return fleet.AgonesBackend }
 
 // ErrNoProjectConnection is the answer to a call with a project connection.
 // The backend serves only its platform cluster, and a call for a project
-// connection must never reach that cluster.
-var ErrNoProjectConnection = fmt.Errorf("agones: this plugin does not serve a project connection yet: %w", fleet.ErrUnsupported)
+// connection must never reach that cluster. It does not wrap
+// fleet.ErrUnsupported: callers read that as "no such call" and go on.
+var ErrNoProjectConnection = errors.New("agones: this plugin does not serve a project connection yet")
 
 // platformOnly refuses a call with a project connection.
 func platformOnly(conn *fleet.Connection) error {
