@@ -158,6 +158,15 @@ func TestLaunchConfig_should_send_the_allow_list_to_a_project_plugin(t *testing.
 	assert.Equal(t, []string{"10.0.0.0/8"}, launch.AllowedCIDRs)
 }
 
+func TestLaunchConfig_should_pass_the_field_list_timeout_to_each_plugin(t *testing.T) {
+	c := projectConfig("plugin:agones")
+	c.ManifestTimeout = 3 * time.Second
+
+	launch := launchConfig(c, "agones")
+
+	assert.Equal(t, 3*time.Second, launch.ManifestTimeout)
+}
+
 func TestLaunchConfig_should_send_the_client_cache_values(t *testing.T) {
 	env := launchConfig(projectConfig("plugin:agones"), "agones").CommandEnv()
 

@@ -46,6 +46,7 @@ const (
 	maxFleetConnectionTestTimeout      = time.Minute
 	maxFleetConnectionProbeTimeout     = 30 * time.Second
 	maxFleetPluginClientIdleTTL        = 24 * time.Hour
+	maxFleetPluginManifestTimeout      = time.Minute
 )
 
 // fleetPluginName is the form of a plugin name in FLEET_PROJECT_PLUGINS, the
@@ -114,6 +115,7 @@ func (c *Config) checkFleetConnectionFields() error {
 		{"FLEET_CONNECTION_TEST_TIMEOUT", c.FleetConnectionTestTimeout, maxFleetConnectionTestTimeout},
 		{"FLEET_CONNECTION_PROBE_TIMEOUT", c.FleetConnectionProbeTimeout, maxFleetConnectionProbeTimeout},
 		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL, maxFleetPluginClientIdleTTL},
+		{"FLEET_PLUGIN_MANIFEST_TIMEOUT", c.FleetPluginManifestTimeout, maxFleetPluginManifestTimeout},
 	} {
 		if d.val > d.max {
 			return fmt.Errorf("%s %q: must be %s or less", d.name, d.val, d.max)
