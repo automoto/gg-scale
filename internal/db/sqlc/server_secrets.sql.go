@@ -121,6 +121,30 @@ func (q *Queries) ListServerSecretNamesWithContent(ctx context.Context) ([]strin
 	return items, nil
 }
 
+const resealServerSecret = `-- name: ResealServerSecret :execrows
+UPDATE server_secrets
+SET value_enc = $1, value = NULL
+WHERE name = $2
+  AND value_enc = $3
+`
+
+type ResealServerSecretParams struct {
+	NewValueEnc []byte
+	Name        string
+	OldValueEnc []byte
+}
+
+// Writes a value sealed again under the new root key, and clears a plain
+// value. It changes the row only if the sealed copy is still the copy that
+// the caller read and opened with the previous key.
+func (q *Queries) ResealServerSecret(ctx context.Context, arg ResealServerSecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resealServerSecret, arg.NewValueEnc, arg.Name, arg.OldValueEnc)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const sealServerSecret = `-- name: SealServerSecret :execrows
 UPDATE server_secrets
 SET value_enc = $1, value = NULL

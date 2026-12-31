@@ -62,11 +62,19 @@ var (
 //
 // No write uses a lock. Each write names the bytes that it read and reads the
 // row again when another writer changed it first.
+//
+// A row that opens only with SERVER_ENC_KEY_PREVIOUS is sealed again under
+// SERVER_ENC_KEY (a rotation). The key check row is the first such row, so a
+// host whose new key differs from the key that another host wrote stops
+// before it writes any other row.
 type Store struct {
 	pool *db.Pool
 	root *Cipher
 	// converted is true when the conversion marker exists and opens.
 	converted bool
+	// resealed counts the rows that this start sealed again under the new
+	// root key.
+	resealed int
 }
 
 // RootKeyring builds the root key cipher from SERVER_ENC_KEY and the
@@ -114,7 +122,19 @@ func OpenStore(ctx context.Context, pool *db.Pool, root *Cipher) (*Store, error)
 	if err := s.writeMarker(ctx); err != nil {
 		return nil, err
 	}
+	s.logRotation()
 	return s, nil
+}
+
+// logRotation logs the count of rows sealed again, and that the previous key
+// is no longer needed: each row now opens with the new key.
+func (s *Store) logRotation() {
+	if s.resealed > 0 {
+		slog.Info("server secrets: rows sealed again under SERVER_ENC_KEY", "count", s.resealed)
+	}
+	if len(s.root.fallbacks) > 0 {
+		slog.Info("server secrets: SERVER_ENC_KEY_PREVIOUS opens no row now; remove it at the next deploy")
+	}
 }
 
 // Sealed reports whether the store seals values under a root key.
@@ -132,7 +152,10 @@ func (s *Store) StorageNote() string {
 
 // checkRootKey writes the key check row if it does not exist, then opens the
 // row that is stored. INSERT ... ON CONFLICT DO NOTHING is the first write of
-// the start, and it changes nothing when the row exists.
+// the start, and it changes nothing when the row exists. A row that opens
+// only with the previous key is sealed again under the new key first. When
+// another host wrote the row first, the row is read again: a host that then
+// cannot open it stops before it writes any other row.
 func (s *Store) checkRootKey(ctx context.Context) error {
 	sealed, err := s.seal(KeyCheckSecretName, keyCheckValue)
 	if err != nil {
@@ -141,18 +164,46 @@ func (s *Store) checkRootKey(ctx context.Context) error {
 	if err := s.pool.InsertSealedServerSecret(ctx, KeyCheckSecretName, sealed); err != nil {
 		return fmt.Errorf("server secrets: %w", err)
 	}
-	row, found, err := s.pool.ServerSecretRow(ctx, KeyCheckSecretName)
+	for range maxRowReads {
+		row, found, err := s.pool.ServerSecretRow(ctx, KeyCheckSecretName)
+		if err != nil {
+			return fmt.Errorf("server secrets: %w", err)
+		}
+		if !found || row.ValueEnc == nil {
+			return fmt.Errorf("server secrets: row %s: %w", KeyCheckSecretName, ErrNoValue)
+		}
+		plain, primary, err := s.open(KeyCheckSecretName, row.ValueEnc)
+		if err != nil || !bytes.Equal(plain, keyCheckValue) {
+			return fmt.Errorf("server secrets: row %s: %w", KeyCheckSecretName, ErrWrongRootKey)
+		}
+		if primary {
+			return nil
+		}
+		changed, err := s.reseal(ctx, KeyCheckSecretName, row.ValueEnc, plain)
+		if err != nil {
+			return err
+		}
+		if changed {
+			return nil
+		}
+	}
+	return fmt.Errorf("server secrets: row %s changed during each of %d reads", KeyCheckSecretName, maxRowReads)
+}
+
+// reseal writes plain sealed under the new root key in place of oldEnc, the
+// copy that opened only with the previous key. changed is false when another
+// writer changed the row first; the caller reads it again.
+func (s *Store) reseal(ctx context.Context, name string, oldEnc, plain []byte) (bool, error) {
+	sealed, err := s.seal(name, plain)
 	if err != nil {
-		return fmt.Errorf("server secrets: %w", err)
+		return false, fmt.Errorf("server secrets: seal row %s: %w", name, err)
 	}
-	if !found || row.ValueEnc == nil {
-		return fmt.Errorf("server secrets: row %s: %w", KeyCheckSecretName, ErrNoValue)
+	changed, err := s.pool.ResealServerSecret(ctx, name, oldEnc, sealed)
+	if err != nil || !changed {
+		return false, err
 	}
-	plain, err := s.open(KeyCheckSecretName, row.ValueEnc)
-	if err != nil || !bytes.Equal(plain, keyCheckValue) {
-		return fmt.Errorf("server secrets: row %s: %w", KeyCheckSecretName, ErrWrongRootKey)
-	}
-	return nil
+	s.resealed++
+	return true, nil
 }
 
 // readMarker sets converted when the conversion marker exists. A marker that
@@ -192,7 +243,7 @@ func (s *Store) checkMarker(row db.ServerSecretRow) error {
 	if row.ValueEnc == nil {
 		return fmt.Errorf("server secrets: row %s: %w", ConversionMarkerName, ErrNoValue)
 	}
-	plain, err := s.open(ConversionMarkerName, row.ValueEnc)
+	plain, _, err := s.open(ConversionMarkerName, row.ValueEnc)
 	if err != nil || !bytes.Equal(plain, markerValue) {
 		return fmt.Errorf("server secrets: row %s: %w", ConversionMarkerName, ErrCannotOpen)
 	}
@@ -203,8 +254,10 @@ func (s *Store) seal(name string, plain []byte) ([]byte, error) {
 	return s.root.EncryptWithAD(plain, ServerSecretAD(name))
 }
 
-func (s *Store) open(name string, sealed []byte) ([]byte, error) {
-	return s.root.DecryptWithAD(sealed, ServerSecretAD(name))
+// open opens a sealed copy. primary is false when only the previous key
+// opens it.
+func (s *Store) open(name string, sealed []byte) (plain []byte, primary bool, err error) {
+	return s.root.decryptWithADFrom(sealed, ServerSecretAD(name))
 }
 
 func (s *Store) refuseSealedStore(ctx context.Context) error {
@@ -325,13 +378,19 @@ func (s *Store) settle(ctx context.Context, name string, row db.ServerSecretRow)
 
 // settleSealed opens the sealed copy. A plain value beside it (a start that
 // stopped between the seal and the clear) is cleared: the sealed copy wins.
+// A copy that opens only with the previous key is sealed again under the new
+// key, in the same statement that clears a plain value.
 func (s *Store) settleSealed(ctx context.Context, name string, row db.ServerSecretRow) ([]byte, bool, error) {
-	plain, err := s.open(name, row.ValueEnc)
+	plain, primary, err := s.open(name, row.ValueEnc)
 	if err != nil {
 		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrCannotOpen)
 	}
 	if len(plain) == 0 {
 		return nil, false, fmt.Errorf("server secrets: row %s: %w", name, ErrNoValue)
+	}
+	if !primary {
+		changed, err := s.reseal(ctx, name, row.ValueEnc, plain)
+		return plain, changed, err
 	}
 	if row.Value == nil {
 		return plain, true, nil

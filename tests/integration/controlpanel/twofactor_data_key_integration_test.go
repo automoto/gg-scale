@@ -32,7 +32,14 @@ import (
 // returns a control panel server with the two-factor cipher of that start.
 func keyedTwoFactor(t *testing.T, pool *db.Pool) *httptest.Server {
 	t.Helper()
-	root, err := secretseal.NewCipherKeyring(bytes.Repeat([]byte{0x11}, 32))
+	return keyedTwoFactorWith(t, pool, bytes.Repeat([]byte{0x11}, 32))
+}
+
+// keyedTwoFactorWith is keyedTwoFactor with SERVER_ENC_KEY and then
+// SERVER_ENC_KEY_PREVIOUS keys.
+func keyedTwoFactorWith(t *testing.T, pool *db.Pool, rootKeys ...[]byte) *httptest.Server {
+	t.Helper()
+	root, err := secretseal.NewCipherKeyring(rootKeys...)
 	require.NoError(t, err)
 	store, err := secretseal.OpenStore(context.Background(), pool, root)
 	require.NoError(t, err)
@@ -65,6 +72,35 @@ func TestControlPanelTwoFactor_should_sign_in_with_a_secret_converted_to_the_dat
 	srv := keyedTwoFactor(t, pool)
 	browser := newBrowser(t)
 	resp, _ := tfPostForm(t, browser, srv.URL+tfLoginPath, loginForm("legacy@example.com"))
+	require.Equal(t, tfChallenge, resp.Header.Get("Location"))
+
+	// Act
+	resp, _ = tfPostForm(t, browser, srv.URL+tfChallenge, url.Values{"code": {totpNow(t, key.Secret())}})
+
+	// Assert
+	assert.Equal(t, []any{http.StatusSeeOther, pathControlPanel}, []any{resp.StatusCode, resp.Header.Get("Location")})
+}
+
+func TestControlPanelTwoFactor_should_sign_in_after_the_conversion_and_a_root_key_rotation(t *testing.T) {
+	// Arrange: the conversion under one root key, then deploy 1 of a rotation
+	// (new key and previous key) and deploy 2 (new key only).
+	pool, raw := startTwoFactorDB(t)
+	userID := createVerifiedUser(t, raw, "rotated@example.com")
+	legacy, err := twofactor.NewCipher(testTwoFactorHexKey)
+	require.NoError(t, err)
+	key, err := twofactor.GenerateKey(twoFactorIssuer, "rotated@example.com")
+	require.NoError(t, err)
+	enc, err := legacy.Encrypt([]byte(key.Secret()))
+	require.NoError(t, err)
+	_, err = raw.Exec(context.Background(),
+		`INSERT INTO control_panel_user_totp (control_panel_user_id, secret_enc, confirmed_at) VALUES ($1, $2, now())`, userID, enc)
+	require.NoError(t, err)
+	oldRoot, newRoot := bytes.Repeat([]byte{0x11}, 32), bytes.Repeat([]byte{0x22}, 32)
+	keyedTwoFactorWith(t, pool, oldRoot)
+	keyedTwoFactorWith(t, pool, newRoot, oldRoot)
+	srv := keyedTwoFactorWith(t, pool, newRoot)
+	browser := newBrowser(t)
+	resp, _ := tfPostForm(t, browser, srv.URL+tfLoginPath, loginForm("rotated@example.com"))
 	require.Equal(t, tfChallenge, resp.Header.Get("Location"))
 
 	// Act

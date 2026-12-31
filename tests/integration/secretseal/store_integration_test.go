@@ -208,12 +208,11 @@ func TestOpenStore_should_change_nothing_on_a_second_start_with_the_same_key(t *
 	assert.Equal(t, before, snapshot(t, owner))
 }
 
-func TestOpenStore_should_open_rows_under_the_previous_key_without_sealing_them_again(t *testing.T) {
+func TestOpenStore_should_open_rows_under_the_previous_key_and_seal_them_again(t *testing.T) {
 	// Arrange
 	pool, owner := storeDB(t)
 	seedRow(t, owner, testSecretName, plainSecret, nil)
 	openStore(t, pool, keyring(t, rootKeyA))
-	before := snapshot(t, owner)
 
 	// Act
 	s := openStore(t, pool, keyring(t, rootKeyB, rootKeyA))
@@ -221,8 +220,9 @@ func TestOpenStore_should_open_rows_under_the_previous_key_without_sealing_them_
 
 	// Assert
 	require.NoError(t, err)
-	assert.Equal(t, plainSecret, got)
-	assert.Equal(t, before, snapshot(t, owner))
+	row, found := readRow(t, owner, testSecretName)
+	require.True(t, found)
+	assert.Equal(t, []any{plainSecret, plainSecret}, []any{got, openRow(t, rootKeyB, row)})
 }
 
 func TestGet_should_return_nil_when_the_row_does_not_exist(t *testing.T) {

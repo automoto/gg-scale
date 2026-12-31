@@ -42,3 +42,12 @@ SET value = NULL
 WHERE name = sqlc.arg(name)
   AND value_enc = sqlc.arg(value_enc)
   AND value IS NOT NULL;
+
+-- name: ResealServerSecret :execrows
+-- Writes a value sealed again under the new root key, and clears a plain
+-- value. It changes the row only if the sealed copy is still the copy that
+-- the caller read and opened with the previous key.
+UPDATE server_secrets
+SET value_enc = sqlc.arg(new_value_enc), value = NULL
+WHERE name = sqlc.arg(name)
+  AND value_enc = sqlc.arg(old_value_enc);

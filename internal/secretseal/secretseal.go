@@ -205,24 +205,31 @@ func (c *Cipher) Decrypt(data []byte) ([]byte, error) {
 // DecryptWithAD opens data produced by EncryptWithAD with the same ad, trying
 // the primary key first and then each fallback key.
 func (c *Cipher) DecryptWithAD(data, ad []byte) ([]byte, error) {
+	plaintext, _, err := c.decryptWithADFrom(data, ad)
+	return plaintext, err
+}
+
+// decryptWithADFrom is DecryptWithAD that also reports whether the primary
+// key opened data. false with no error means that only a fallback key did.
+func (c *Cipher) decryptWithADFrom(data, ad []byte) (plaintext []byte, primary bool, err error) {
 	if len(data) < 1+c.aead.NonceSize() {
-		return nil, errors.New("secretseal: truncated")
+		return nil, false, errors.New("secretseal: truncated")
 	}
 	if data[0] != c.version {
-		return nil, fmt.Errorf("secretseal: unknown version %d", data[0])
+		return nil, false, fmt.Errorf("secretseal: unknown version %d", data[0])
 	}
 	nonce := data[1 : 1+c.aead.NonceSize()]
 	ciphertext := data[1+c.aead.NonceSize():]
-	plaintext, err := c.aead.Open(nil, nonce, ciphertext, ad)
+	plaintext, err = c.aead.Open(nil, nonce, ciphertext, ad)
 	if err == nil {
-		return plaintext, nil
+		return plaintext, true, nil
 	}
 	for _, fallback := range c.fallbacks {
 		if plaintext, fbErr := fallback.Open(nil, nonce, ciphertext, ad); fbErr == nil {
-			return plaintext, nil
+			return plaintext, false, nil
 		}
 	}
-	return nil, err
+	return nil, false, err
 }
 
 // decryptOrPlain returns the decrypted value when data is a sealed frame and

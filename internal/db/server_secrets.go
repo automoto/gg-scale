@@ -92,6 +92,22 @@ func (p *Pool) SealServerSecret(ctx context.Context, name string, value, valueEn
 	return n == 1, nil
 }
 
+// ResealServerSecret replaces the sealed copy oldEnc with newEnc and clears
+// the plain value. changed is false when another writer changed the row
+// first.
+func (p *Pool) ResealServerSecret(ctx context.Context, name string, oldEnc, newEnc []byte) (changed bool, err error) {
+	var n int64
+	err = p.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		var qerr error
+		n, qerr = sqlcgen.New(tx).ResealServerSecret(ctx, sqlcgen.ResealServerSecretParams{Name: name, OldValueEnc: oldEnc, NewValueEnc: newEnc})
+		return qerr
+	})
+	if err != nil {
+		return false, fmt.Errorf("seal server secret %s again: %w", name, err)
+	}
+	return n == 1, nil
+}
+
 // ClearServerSecretValue clears the plain value of a row whose sealed copy is
 // still valueEnc. changed is false when another writer changed the row first.
 func (p *Pool) ClearServerSecretValue(ctx context.Context, name string, valueEnc []byte) (changed bool, err error) {
