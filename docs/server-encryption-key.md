@@ -16,9 +16,10 @@ The server has one root key: `SERVER_ENC_KEY`, or a file in
 - The data key is 32 random bytes that the server makes one time and keeps in
   `server_secrets`. It encrypts the row data: the TOTP secrets of control
   panel users and player accounts, the Steam Web API keys of projects, and the
-  values of plugin fleet configs. The data key never changes. A rotation of the
-  root key does not change the data key or the row data (see "What a rotation
-  does not change" below).
+  values of plugin fleet configs. The config of an Agones fleet (backend
+  `plugin:agones`) has cluster settings and no secrets, so it stays plain.
+  The data key never changes. A rotation of the root key does not change the
+  data key or the row data (see "What a rotation does not change" below).
 - The CSRF token of a control panel session is computed from the session row
   with a server key. No CSRF secret is used from the database.
 
