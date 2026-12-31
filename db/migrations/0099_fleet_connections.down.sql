@@ -1,16 +1,33 @@
 -- Remove the fleet connections. This down migration exists for development
 -- and for the migration tests. It is not a way back to an earlier release:
--- the connections, their sealed credentials and the link of each fleet and
--- allocation to them are lost. The release floor stays at 101 (this file
--- does not lower it), so after this file a release that bundles fewer than
--- 101 migrations still refuses to start.
+-- the connections and their sealed credentials are lost.
+--
+-- The release floor stays at 101 (this file does not lower it), but the
+-- floor is read only when the database version is above the newest
+-- migration of the release. After the down files and "migrate force 98", a
+-- release that stops at 98 starts. It ignores connection_id, so a fleet or a
+-- live server of a connection would become a platform default one. So this
+-- file refuses, and changes nothing, while any fleet names a connection or
+-- any allocation that is not released does.
 --
 -- The grants and requests of fleet_connections are deleted before the CHECK
 -- lists drop the name, as 0035 did for another feature.
 --
--- row_security = off: the deletes must see the rows of every tenant. The
--- migration role either may bypass RLS, or the migration fails loudly.
+-- row_security = off: the checks and the deletes must see the rows of every
+-- tenant. The migration role either may bypass RLS, or the migration fails
+-- loudly.
 SET LOCAL row_security = off;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM fleets WHERE connection_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'a fleet uses a fleet connection: move each such fleet to the platform default or delete it, then run this down file again';
+    END IF;
+    IF EXISTS (SELECT 1 FROM game_server_allocations WHERE connection_id IS NOT NULL AND released_at IS NULL) THEN
+        RAISE EXCEPTION 'a live allocation uses a fleet connection: deallocate each such server, then run this down file again';
+    END IF;
+END
+$$;
 
 DELETE FROM casbin_rule WHERE ptype = 'p' AND v2 = 'project:*:fleet_connection';
 
@@ -36,3 +53,5 @@ ALTER TABLE game_server_allocations DROP COLUMN connection_id;
 ALTER TABLE fleets DROP COLUMN connection_id;
 
 DROP TABLE fleet_connections;
+
+ALTER TABLE projects DROP CONSTRAINT projects_id_tenant_id_key;

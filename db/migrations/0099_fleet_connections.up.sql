@@ -17,10 +17,28 @@
 -- credentials, because each sealed value is bound to the id of its row; an
 -- insert with no id fails instead of storing values sealed for another id.
 --
--- The composite foreign keys refuse a fleet or an allocation of one project
--- that names a connection of another project. They are NO ACTION, so a
--- project or tenant delete that cascades to all three tables in one
--- statement is checked at the end of that statement.
+-- Lock timeout: this transaction takes ACCESS EXCLUSIVE locks on projects,
+-- fleets, game_server_allocations, feature_grants and tenant_change_requests.
+-- A long transaction on one of them would make the migration wait, and each
+-- reader of that table would wait behind the migration. So a lock wait stops
+-- after 10 seconds. When that happens the start fails with "canceling
+-- statement due to lock timeout", nothing of this file stays, and the version
+-- stays dirty at 99. The operator ends or waits out the long transaction,
+-- runs "ggscale-server migrate force 98", and starts again.
+--
+-- Foreign key checks skip row level security, so the keys carry the tenant:
+-- - fleet_connections (project_id, tenant_id) references projects (id,
+--   tenant_id), so a connection is on a project of its own tenant. This
+--   needs the unique key projects (id, tenant_id). Its index build holds the
+--   ACCESS EXCLUSIVE lock on projects until this transaction commits; on the
+--   small projects table that is milliseconds.
+-- - fleets and game_server_allocations (connection_id, project_id,
+--   tenant_id) reference fleet_connections (id, project_id, tenant_id). So a
+--   fleet or an allocation names only a connection of its own project and
+--   tenant, and a tenant gets the same error for a connection id of another
+--   tenant as for an id that does not exist.
+-- They are NO ACTION, so a project or tenant delete that cascades to all
+-- three tables in one statement is checked at the end of that statement.
 --
 -- game_server_allocations can be large, so its foreign key is NOT VALID: each
 -- existing row has NULL, which a foreign key never checks, and new rows are
@@ -38,10 +56,14 @@
 -- platform default cluster. So such a host must not start at any version
 -- from this one on. The two index files that follow change no behavior.
 
+SET LOCAL lock_timeout = '10s';
+
+ALTER TABLE projects ADD CONSTRAINT projects_id_tenant_id_key UNIQUE (id, tenant_id);
+
 CREATE TABLE fleet_connections (
     id bigint NOT NULL,
     tenant_id bigint NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    project_id bigint NOT NULL,
     name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 64),
     plugin text NOT NULL CHECK (plugin ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
     settings jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(settings) = 'object'),
@@ -54,7 +76,9 @@ CREATE TABLE fleet_connections (
     updated_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz,
     PRIMARY KEY (id),
-    UNIQUE (id, project_id)
+    UNIQUE (id, project_id, tenant_id),
+    CONSTRAINT fleet_connections_project_fkey
+        FOREIGN KEY (project_id, tenant_id) REFERENCES projects (id, tenant_id) ON DELETE CASCADE
 );
 
 CREATE SEQUENCE fleet_connections_id_seq OWNED BY fleet_connections.id;
@@ -73,11 +97,11 @@ GRANT SELECT, USAGE ON SEQUENCE fleet_connections_id_seq TO ggscale_app;
 
 ALTER TABLE fleets ADD COLUMN connection_id bigint;
 ALTER TABLE fleets ADD CONSTRAINT fleets_connection_fkey
-    FOREIGN KEY (connection_id, project_id) REFERENCES fleet_connections (id, project_id);
+    FOREIGN KEY (connection_id, project_id, tenant_id) REFERENCES fleet_connections (id, project_id, tenant_id);
 
 ALTER TABLE game_server_allocations ADD COLUMN connection_id bigint;
 ALTER TABLE game_server_allocations ADD CONSTRAINT game_server_allocations_connection_fkey
-    FOREIGN KEY (connection_id, project_id) REFERENCES fleet_connections (id, project_id) NOT VALID;
+    FOREIGN KEY (connection_id, project_id, tenant_id) REFERENCES fleet_connections (id, project_id, tenant_id) NOT VALID;
 
 ALTER TABLE feature_grants DROP CONSTRAINT feature_grants_feature_check;
 ALTER TABLE feature_grants ADD CONSTRAINT feature_grants_feature_check
