@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -174,13 +175,27 @@ func errFromStatus(ctx context.Context, err error) error {
 	case codes.ResourceExhausted:
 		return fmt.Errorf("%w: %s", fleet.ErrCapacity, s.Message())
 	case codes.Canceled, codes.DeadlineExceeded:
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := callerErr(ctx); ctxErr != nil {
 			return fmt.Errorf("%w: %s", ctxErr, s.Message())
 		}
 		return errors.New(s.Message())
 	default:
 		return errors.New(s.Message())
 	}
+}
+
+// callerErr returns the error of the caller context, or nil while it is
+// live. gRPC ends a call at the context deadline with its own timer, which
+// can fire before the timer of the context, so a passed deadline counts as
+// done even while ctx.Err is still nil.
+func callerErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // grpcServer runs inside the plugin subprocess and forwards inbound RPCs to a

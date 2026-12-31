@@ -183,6 +183,20 @@ func TestClient_should_return_a_deadline_error_when_the_call_times_out(t *testin
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+// passedDeadline is a context whose deadline has passed while its own timer
+// has not fired yet, so Err is still nil.
+type passedDeadline struct{ context.Context }
+
+func (passedDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+
+func TestErrFromStatus_should_return_a_deadline_error_when_the_deadline_passed_before_the_context_timer(t *testing.T) {
+	// gRPC ends the call with its own timer for the same deadline, which can
+	// fire before the timer of the context.
+	err := errFromStatus(passedDeadline{context.Background()}, status.Error(codes.DeadlineExceeded, "context deadline exceeded"))
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 func TestErrToStatusNilStaysNil(t *testing.T) {
 	assert.NoError(t, errToStatus(nil))
 	assert.NoError(t, errFromStatus(context.Background(), nil))
