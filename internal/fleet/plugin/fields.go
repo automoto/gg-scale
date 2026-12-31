@@ -59,8 +59,9 @@ func shortText(s string) string {
 // ErrMissingSecret means that a connection lacks a value for a required
 // secret or key pair field. The host does not send such a connection, and a
 // plugin refuses it: a plugin could serve it with other credentials, such as
-// those of the cluster it runs in. It is also fleet.ErrConnectionCredentials.
-var ErrMissingSecret = fmt.Errorf("fleet plugin: the connection lacks a required secret, so it is not used: %w", fleet.ErrConnectionCredentials)
+// those of the cluster it runs in. It is fleet.ErrConnectionSecretMissing, of
+// the credentials class.
+var ErrMissingSecret = fmt.Errorf("fleet plugin: the connection lacks a required secret, so it is not used: %w", fleet.ErrConnectionSecretMissing)
 
 // missingSecret reports whether secrets lacks a value for a required secret
 // or key pair field of fields.

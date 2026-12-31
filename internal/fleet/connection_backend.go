@@ -88,6 +88,9 @@ type ConnectionBackend interface {
 type ConnectionError struct {
 	class string
 	text  string
+	// kind is the more general error of the class that this error is a case
+	// of, or nil.
+	kind *ConnectionError
 }
 
 // Error returns the fixed text.
@@ -96,16 +99,29 @@ func (e *ConnectionError) Error() string { return e.text }
 // Class is the health class of the error.
 func (e *ConnectionError) Class() string { return e.class }
 
+// Unwrap returns the more general error of the class, so errors.Is finds
+// it, while errors.As finds this error and its own text first.
+func (e *ConnectionError) Unwrap() error {
+	if e.kind == nil {
+		return nil
+	}
+	return e.kind
+}
+
 // The errors of a call with a project connection. Each class is a value of
 // fleet_connections.health_class.
 var (
-	ErrConnectionAddressRefused = &ConnectionError{"address_refused", "The address of the backend is not allowed on this server."}
-	ErrConnectionUnreachable    = &ConnectionError{"unreachable", "The backend does not answer."}
-	ErrConnectionCredentials    = &ConnectionError{"credentials", "The backend refused the credentials."}
-	ErrConnectionPermissions    = &ConnectionError{"permissions", "The credentials do not have the permissions that a game server start needs."}
-	ErrConnectionTLS            = &ConnectionError{"tls", "The TLS check failed: check the CA certificate."}
-	ErrConnectionTimeout        = &ConnectionError{"timeout", "The backend did not answer in time."}
-	ErrConnectionPlugin         = &ConnectionError{"plugin", "The fleet plugin reported an error. The server log has the details."}
+	ErrConnectionAddressRefused = &ConnectionError{class: "address_refused", text: "The address of the backend is not allowed on this server."}
+	ErrConnectionUnreachable    = &ConnectionError{class: "unreachable", text: "The backend does not answer."}
+	ErrConnectionCredentials    = &ConnectionError{class: "credentials", text: "The backend refused the credentials."}
+	ErrConnectionPermissions    = &ConnectionError{class: "permissions", text: "The credentials do not have the permissions that a game server start needs."}
+	ErrConnectionTLS            = &ConnectionError{class: "tls", text: "The TLS check failed: check the CA certificate."}
+	ErrConnectionTimeout        = &ConnectionError{class: "timeout", text: "The backend did not answer in time."}
+	ErrConnectionPlugin         = &ConnectionError{class: "plugin", text: "The fleet plugin reported an error. The server log has the details."}
+	// ErrConnectionSecretMissing is a connection without a value for a
+	// required secret field. No backend was asked. It is also
+	// ErrConnectionCredentials.
+	ErrConnectionSecretMissing = &ConnectionError{class: "credentials", text: "A required credential of the connection is missing.", kind: ErrConnectionCredentials}
 )
 
 // ErrConnectionNotUsed is an answer of a plugin that does not name the

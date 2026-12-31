@@ -79,6 +79,27 @@ func TestValidateFields_should_refuse_a_bad_list(t *testing.T) {
 	}
 }
 
+// No backend was asked: the fixed text that a caller sees says that a
+// credential is missing, in the credentials class.
+func TestErrMissingSecret_should_give_a_true_fixed_text_of_the_credentials_class(t *testing.T) {
+	var ce *fleet.ConnectionError
+	require.ErrorAs(t, ErrMissingSecret, &ce)
+
+	assert.Equal(t,
+		[]any{"A required credential of the connection is missing.", "credentials", true},
+		[]any{ce.Error(), ce.Class(), errors.Is(ErrMissingSecret, fleet.ErrConnectionCredentials)})
+}
+
+// The plugin side sends the same refusal over the wire, and the host gets
+// the same fixed text back.
+func TestErrMissingSecret_should_keep_its_text_over_the_wire(t *testing.T) {
+	st, _ := status.FromError(connErrToStatus(fleet.ErrConnectionSecretMissing, ErrMissingSecret.Error()))
+
+	got := connErrorFor(st)
+
+	assert.Equal(t, []any{codes.Unauthenticated, fleet.ErrConnectionSecretMissing}, []any{st.Code(), got})
+}
+
 func TestPermissionNames_should_drop_a_name_with_a_control_or_bidi_character(t *testing.T) {
 	names := []string{"get pods", "get\x1b[2Jpods", "get\u202epods", "list\u2067pods", "watch\npods"}
 

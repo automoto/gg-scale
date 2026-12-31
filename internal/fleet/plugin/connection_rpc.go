@@ -122,7 +122,7 @@ func (s *grpcServer) TestConnection(ctx context.Context, req *fleetpb.TestConnec
 		return nil, status.Error(codes.InvalidArgument, "fleet plugin: a connection test needs a connection")
 	}
 	if missingSecret(cb.Fields(), req.GetConnection().GetSecrets()) {
-		return nil, connErrToStatus(fleet.ErrConnectionCredentials, ErrMissingSecret.Error())
+		return nil, connErrToStatus(fleet.ErrConnectionSecretMissing, ErrMissingSecret.Error())
 	}
 	conn := connFromProto(req.GetConnection())
 	res, err := cb.TestConnection(ctx, conn)

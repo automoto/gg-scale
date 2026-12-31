@@ -271,7 +271,7 @@ func (s *grpcServer) connection(p *fleetpb.Connection) (*fleet.Connection, error
 		return nil, status.Error(codes.FailedPrecondition, "fleet plugin: this backend does not serve a project connection")
 	}
 	if missingSecret(cb.Fields(), p.GetSecrets()) {
-		return nil, connErrToStatus(fleet.ErrConnectionCredentials, ErrMissingSecret.Error())
+		return nil, connErrToStatus(fleet.ErrConnectionSecretMissing, ErrMissingSecret.Error())
 	}
 	return connFromProto(p), nil
 }

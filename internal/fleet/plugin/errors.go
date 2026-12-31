@@ -20,6 +20,7 @@ const (
 	reasonAddress     = "address"
 	reasonPermissions = "permissions"
 	reasonTLS         = "tls"
+	reasonNoSecret    = "missing_secret"
 )
 
 // pluginTextMax caps the plugin text that the host logs for a failed
@@ -37,6 +38,8 @@ func connErrToStatus(ce *fleet.ConnectionError, msg string) error {
 		code = codes.Unavailable
 	case fleet.ErrConnectionCredentials:
 		code = codes.Unauthenticated
+	case fleet.ErrConnectionSecretMissing:
+		code, reason = codes.Unauthenticated, reasonNoSecret
 	case fleet.ErrConnectionPermissions:
 		code, reason = codes.FailedPrecondition, reasonPermissions
 	case fleet.ErrConnectionTLS:
@@ -78,6 +81,9 @@ func connErrorFor(s *status.Status) error {
 	case codes.Unavailable:
 		return fleet.ErrConnectionUnreachable
 	case codes.Unauthenticated:
+		if reasonOf(s) == reasonNoSecret {
+			return fleet.ErrConnectionSecretMissing
+		}
 		return fleet.ErrConnectionCredentials
 	case codes.DeadlineExceeded:
 		return fleet.ErrConnectionTimeout
