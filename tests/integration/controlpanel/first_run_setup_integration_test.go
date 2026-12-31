@@ -70,19 +70,124 @@ func newSetupHostWith(t *testing.T, pool *db.Pool, bootstrap *controlpanel.Boots
 // postSetup sends the last setup form and returns the status code. It runs
 // in a goroutine too, so it reports an error in place of a failed test.
 func postSetup(base, token, email string) (int, error) {
+	form := url.Values{"bootstrap_token": {token}, "email": {email}, "password": {setupTestPassword}}
+	return sendSetupRequest(30*time.Second, base, "/setup", form)
+}
+
+// sendSetupRequest sends a GET to path with no form, or a POST with form,
+// and returns the status code.
+func sendSetupRequest(timeout time.Duration, base, path string, form url.Values) (int, error) {
 	client := &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	form := url.Values{"bootstrap_token": {token}, "email": {email}, "password": {setupTestPassword}}
-	resp, err := client.PostForm(base+pathControlPanel+"/setup", form)
+	var resp *http.Response
+	var err error
+	if form == nil {
+		resp, err = client.Get(base + pathControlPanel + path)
+	} else {
+		resp, err = client.PostForm(base+pathControlPanel+path, form)
+	}
 	if err != nil {
 		return 0, err
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// setupRoutes are the routes of the setup flow, with the form of host B.
+func setupRoutes() []struct {
+	name string
+	path string
+	form url.Values
+} {
+	return []struct {
+		name string
+		path string
+		form url.Values
+	}{
+		{name: "token page", path: "/setup"},
+		{name: "token check and admin form", path: "/setup/token", form: url.Values{"bootstrap_token": {"token-of-host-b"}}},
+		{name: "admin create", path: "/setup", form: url.Values{
+			"bootstrap_token": {"token-of-host-b"}, "email": {"second-admin@example.com"}, "password": {setupTestPassword},
+		}},
+	}
+}
+
+func TestFirstRunSetup_should_stop_the_offer_on_another_host_once_an_admin_exists(t *testing.T) {
+	for _, route := range setupRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			pool, _ := startTwoFactorDB(t)
+			hostA := newSetupHost(t, pool, "token-of-host-a")
+			hostB := newSetupHost(t, pool, "token-of-host-b")
+			status, err := postSetup(hostA.URL, "token-of-host-a", "first-admin@example.com")
+			require.NoError(t, err)
+			require.Equal(t, http.StatusSeeOther, status)
+
+			status, err = sendSetupRequest(30*time.Second, hostB.URL, route.path, route.form)
+			require.NoError(t, err)
+
+			assert.Equal(t, http.StatusGone, status)
+		})
+	}
+}
+
+// lockUsersTable holds an ACCESS EXCLUSIVE lock on control_panel_users until
+// the test ends, so that any query of that table waits.
+func lockUsersTable(t *testing.T, raw *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := raw.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	_, err = tx.Exec(ctx, `LOCK TABLE control_panel_users IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
+}
+
+func TestFirstRunSetup_should_make_no_query_on_a_host_with_no_offer(t *testing.T) {
+	for _, route := range setupRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			pool, raw := startTwoFactorDB(t)
+			host := newSetupHostWith(t, pool, controlpanel.DisabledBootstrap())
+			lockUsersTable(t, raw)
+
+			status, err := sendSetupRequest(5*time.Second, host.URL, route.path, route.form)
+			require.NoError(t, err, "the request waited for the locked users table")
+
+			assert.Equal(t, http.StatusGone, status)
+		})
+	}
+}
+
+// Control for the test above: a host that offers setup reads the users
+// table, so the same lock holds its request.
+func TestFirstRunSetup_should_read_the_users_on_a_host_that_offers_setup(t *testing.T) {
+	pool, raw := startTwoFactorDB(t)
+	host := newSetupHost(t, pool, "token-of-host-b")
+	lockUsersTable(t, raw)
+
+	_, err := sendSetupRequest(time.Second, host.URL, "/setup", nil)
+
+	assert.Error(t, err)
+}
+
+func TestFirstRunSetup_should_work_as_before_when_no_admin_exists(t *testing.T) {
+	pool, _ := startTwoFactorDB(t)
+	host := newSetupHost(t, pool, "token-of-host-b")
+	routes := setupRoutes()
+	status, err := sendSetupRequest(30*time.Second, host.URL, routes[0].path, routes[0].form)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	status, err = sendSetupRequest(30*time.Second, host.URL, routes[1].path, routes[1].form)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+
+	status, err = sendSetupRequest(30*time.Second, host.URL, routes[2].path, routes[2].form)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusSeeOther, status)
 }
 
 type setupResult struct {
