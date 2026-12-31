@@ -12,7 +12,7 @@ import (
 )
 
 func TestNoopBackendAllocateReturnsReadyWithHardcodedAddress(t *testing.T) {
-	b := newNoopBackend()
+	b := newNoopBackend("")
 
 	got, err := b.Allocate(context.Background(), nil, fleet.AllocationRequest{
 		TenantID: 1, ProjectID: 2, Region: "us-east-1", GameMode: "ranked",
@@ -25,7 +25,7 @@ func TestNoopBackendAllocateReturnsReadyWithHardcodedAddress(t *testing.T) {
 }
 
 func TestNoopBackendAllocatePropagatesRequestFields(t *testing.T) {
-	b := newNoopBackend()
+	b := newNoopBackend("")
 
 	got, err := b.Allocate(context.Background(), nil, fleet.AllocationRequest{
 		TenantID: 42, ProjectID: 99, Region: "eu-1",
@@ -39,7 +39,7 @@ func TestNoopBackendAllocatePropagatesRequestFields(t *testing.T) {
 }
 
 func TestNoopBackendAllocateAssignsUniqueBackendRef(t *testing.T) {
-	b := newNoopBackend()
+	b := newNoopBackend("")
 
 	a, err := b.Allocate(context.Background(), nil, fleet.AllocationRequest{})
 	require.NoError(t, err)
@@ -51,7 +51,7 @@ func TestNoopBackendAllocateAssignsUniqueBackendRef(t *testing.T) {
 }
 
 func TestNoopBackendWatchEmitsReadyThenCloses(t *testing.T) {
-	b := newNoopBackend()
+	b := newNoopBackend("")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 

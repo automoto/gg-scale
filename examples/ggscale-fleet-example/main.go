@@ -7,11 +7,14 @@
 package main
 
 import (
+	"os"
+
 	goplugin "github.com/hashicorp/go-plugin"
 
 	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
 )
 
 func main() {
-	goplugin.Serve(fleetplugin.ServeConfig(newNoopBackend()))
+	backend := newNoopBackend(os.Getenv("GGSCALE_EXAMPLE_CALL_LOG"))
+	goplugin.Serve(fleetplugin.ServeConfig(backend, protocolVersions(os.Getenv)...))
 }
