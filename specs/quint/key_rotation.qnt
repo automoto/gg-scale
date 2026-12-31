@@ -28,7 +28,17 @@
 // take, and the code without the compare.
 //
 // Not in the model: the first conversion (secret_seal.qnt), a lost update of
-// a row during the re-seal (the same shape as rowKeepsLastWrite there).
+// a row during the re-seal (the same shape as rowKeepsLastWrite there), and
+// crossed keys: host "a" has new key X and previous key Y, host "b" has new
+// key Y and previous key X. Each start opens both keys and seals each row
+// again under its own new key, so the rows can end mixed. Both hosts still
+// open every row and no data is lost while both keys stay. But the log line
+// "SERVER_ENC_KEY_PREVIOUS opens no row now" can be wrong, and a host that
+// then removes its previous key stops with ErrWrongRootKey
+// (TestOpenStore_should_keep_rows_open_but_mixed_when_hosts_rotate_with_crossed_keys).
+// The code does not stop this case: a host whose previous key is the new key
+// of another host cannot know it. The guide says that every host must have
+// the same pair of keys.
 module key_rotation {
   // false: two deploys. (new key, opens old), then (new key).
   // true: three deploys. (old key, opens new), (new key, opens old), (new key).
