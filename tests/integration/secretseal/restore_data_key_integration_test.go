@@ -14,8 +14,8 @@ import (
 	"github.com/automoto/gg-scale/internal/secretseal"
 )
 
-// inContainer runs a command of the Postgres image as the owner of the tables
-// (the login of the migrations here, also a superuser).
+// inContainer runs a command of the Postgres image. Each command names its
+// database user with -U.
 func inContainer(t *testing.T, cmd ...string) {
 	t.Helper()
 	code, out, err := sharedCtr.Exec(context.Background(), cmd, tcexec.Multiplexed())

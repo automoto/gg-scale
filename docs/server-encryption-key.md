@@ -519,10 +519,11 @@ SELECT name, value_enc FROM restored WHERE name = 'data_enc_key';
 Use the most recent backup from after the first start with a key. Its root
 key must be one that `SERVER_ENC_KEY` or `SERVER_ENC_KEY_PREVIOUS` opens. Run
 steps 1 and 2 as a superuser, and step 3 as the owner of `server_secrets` or
-as a superuser. The encrypted copy goes through
-a file, so it is not on a command line or in the shell history.
+as a superuser. The encrypted copy goes through a file, so it is not on a
+command line or in the shell history.
 
-1. Restore the backup into a scratch database:
+1. Restore the backup (a custom format dump of `pg_dump -Fc`) into a scratch
+   database:
 
    ```sh
    createdb ggscale_restore
