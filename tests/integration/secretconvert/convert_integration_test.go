@@ -222,22 +222,24 @@ type configRecorder struct{ got map[string]string }
 
 func (*configRecorder) Name() string { return "plugin:x" }
 
-func (b *configRecorder) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *configRecorder) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b.got = req.Config
 	return &fleet.Allocation{BackendRef: "ref-1", Address: "127.0.0.1:7777", Status: fleet.StatusReady}, nil
 }
 
-func (*configRecorder) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (*configRecorder) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (*configRecorder) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (*configRecorder) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusAllocated, nil
 }
 
-func (*configRecorder) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (*configRecorder) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (*configRecorder) HealthCheck(context.Context) error { return nil }
+func (*configRecorder) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 func TestRun_should_count_nothing_at_a_second_run_with_nothing_left(t *testing.T) {
 	// Arrange

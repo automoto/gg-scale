@@ -51,7 +51,7 @@ func newStubBackend(name string) *stubBackend {
 
 func (s *stubBackend) Name() string { return s.name }
 
-func (s *stubBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (s *stubBackend) Allocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
 	n := s.allocateN.Add(1)
 	return &fleet.Allocation{
 		BackendRef: "ref-" + strconv.FormatInt(n, 10),
@@ -60,22 +60,22 @@ func (s *stubBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*f
 	}, nil
 }
 
-func (s *stubBackend) Deallocate(_ context.Context, _ fleet.AllocationID, _ string) error {
+func (s *stubBackend) Deallocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) error {
 	s.deallocateN.Add(1)
 	return nil
 }
 
-func (s *stubBackend) Status(_ context.Context, _ fleet.AllocationID, _ string) (fleet.Status, error) {
+func (s *stubBackend) Status(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (fleet.Status, error) {
 	return fleet.StatusReady, nil
 }
 
-func (s *stubBackend) Watch(_ context.Context, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
+func (s *stubBackend) Watch(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
 	ch := make(chan fleet.StatusUpdate)
 	close(ch)
 	return ch, nil
 }
 
-func (s *stubBackend) HealthCheck(_ context.Context) error {
+func (s *stubBackend) HealthCheck(_ context.Context, _ *fleet.Connection) error {
 	if s.healthy.Load() {
 		return nil
 	}

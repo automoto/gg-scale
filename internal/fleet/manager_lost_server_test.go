@@ -29,7 +29,7 @@ func newCluster() *cluster {
 	return &cluster{fakeBackend: &fakeBackend{name: "fake"}, servers: map[string]string{}}
 }
 
-func (c *cluster) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (c *cluster) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	c.started++
 	ref := fmt.Sprintf("ns/gs-%d", c.started)
 	c.servers[ref] = req.Labels["ggscale.dev/resolution-id"]
@@ -39,7 +39,7 @@ func (c *cluster) Allocate(_ context.Context, req fleet.AllocationRequest) (*fle
 	return &fleet.Allocation{BackendRef: ref, Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 }
 
-func (c *cluster) Deallocate(_ context.Context, _ fleet.AllocationID, ref string) error {
+func (c *cluster) Deallocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, ref string) error {
 	if c.stopErr != nil {
 		return c.stopErr
 	}
@@ -47,7 +47,7 @@ func (c *cluster) Deallocate(_ context.Context, _ fleet.AllocationID, ref string
 	return nil
 }
 
-func (c *cluster) CleanupResolution(_ context.Context, _ int64, id string, _ map[string]string) error {
+func (c *cluster) CleanupResolution(_ context.Context, _ *fleet.Connection, _ int64, id string, _ map[string]string) error {
 	if c.noCleaner {
 		return fleet.ErrUnsupported
 	}
@@ -196,7 +196,7 @@ func TestManager_Allocate_should_refuse_a_match_server_above_the_project_limit(t
 
 type searchFails struct{ *cluster }
 
-func (searchFails) CleanupResolution(context.Context, int64, string, map[string]string) error {
+func (searchFails) CleanupResolution(context.Context, *fleet.Connection, int64, string, map[string]string) error {
 	return errors.New("agones: project isolation needs the project id of the allocation")
 }
 

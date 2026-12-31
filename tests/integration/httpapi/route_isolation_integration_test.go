@@ -90,7 +90,7 @@ type isolationFleetBackend struct{ fleet.Backend }
 
 func (isolationFleetBackend) Name() string { return "plugin:agones" }
 
-func (isolationFleetBackend) Deallocate(context.Context, fleet.AllocationID, string) error {
+func (isolationFleetBackend) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
 	return nil
 }
 

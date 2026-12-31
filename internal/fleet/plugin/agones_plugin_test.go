@@ -36,9 +36,9 @@ func TestPlugin_agones_with_project_isolation_should_find_the_servers_of_the_pro
 	require.NoError(t, err)
 	client := pluginClient(t, b)
 
-	err = client.CleanupResolution(t.Context(), 7, "mm_1", nil)
+	err = client.CleanupResolution(t.Context(), nil, 7, "mm_1", nil)
 	require.NoError(t, err)
-	servers, err := client.ListServers(t.Context())
+	servers, err := client.ListServers(t.Context(), nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, []fleet.RunningServer{{BackendRef: "games/gs-1", Label: "mm_1", Status: fleet.StatusReady}}, servers)
@@ -46,7 +46,7 @@ func TestPlugin_agones_with_project_isolation_should_find_the_servers_of_the_pro
 }
 
 func TestPlugin_ListServers_should_be_optional(t *testing.T) {
-	_, err := pluginClient(t, struct{ fleet.Backend }{}).ListServers(t.Context())
+	_, err := pluginClient(t, struct{ fleet.Backend }{}).ListServers(t.Context(), nil)
 
 	assert.ErrorIs(t, err, fleet.ErrUnsupported)
 }
@@ -56,14 +56,14 @@ type statusBackend struct {
 	status fleet.Status
 }
 
-func (b statusBackend) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (b statusBackend) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return b.status, nil
 }
 
 // The cleanup job stops a server that has ended.
 func TestPlugin_Status_should_not_read_an_unknown_state_as_the_end(t *testing.T) {
-	_, unknown := pluginClient(t, statusBackend{status: 99}).Status(t.Context(), 1, "ref")
-	ended, err := pluginClient(t, statusBackend{status: fleet.StatusShutdown}).Status(t.Context(), 1, "ref")
+	_, unknown := pluginClient(t, statusBackend{status: 99}).Status(t.Context(), nil, 1, "ref")
+	ended, err := pluginClient(t, statusBackend{status: fleet.StatusShutdown}).Status(t.Context(), nil, 1, "ref")
 
 	require.NoError(t, err)
 	assert.Equal(t, fleet.StatusShutdown, ended)

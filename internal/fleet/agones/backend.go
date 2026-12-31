@@ -150,6 +150,19 @@ func restConfigFromEnvVars(apiURL, saToken, caCertB64 string) (*rest.Config, err
 // of its plugin supervisor on each row, which is the same value.
 func (b *Backend) Name() string { return fleet.AgonesBackend }
 
+// ErrNoProjectConnection is the answer to a call with a project connection.
+// The backend serves only its platform cluster, and a call for a project
+// connection must never reach that cluster.
+var ErrNoProjectConnection = fmt.Errorf("agones: this plugin does not serve a project connection yet: %w", fleet.ErrUnsupported)
+
+// platformOnly refuses a call with a project connection.
+func platformOnly(conn *fleet.Connection) error {
+	if conn != nil {
+		return ErrNoProjectConnection
+	}
+	return nil
+}
+
 // Template carries the per-allocation knobs the agones backend reads off
 // AllocationRequest.Config: the Agones Fleet to allocate from, optional
 // namespace override, and any additional selector labels.
@@ -181,7 +194,10 @@ func TemplateFromConfig(cfg map[string]string) Template {
 // Allocate creates a GameServerAllocation CR and reads the synchronous
 // Status the Agones controller writes back. UnAllocated (no ready server) is
 // fleet.ErrCapacity. Contention is an error that the manager tries again.
-func (b *Backend) Allocate(ctx context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *Backend) Allocate(ctx context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+	if err := platformOnly(conn); err != nil {
+		return nil, err
+	}
 	tmpl := TemplateFromConfig(req.Config)
 	namespace := b.resolveNamespace(tmpl.Namespace)
 	selector := selectorWithRegion(tmpl.SelectorLabels, req.Region)
@@ -261,7 +277,10 @@ func (b *Backend) resolveNamespace(tmplNamespace string) string {
 // A "not found" delete is treated as success (idempotent shutdown). An empty
 // ref (a row that stayed pending) names no GameServer, so there is nothing
 // to delete.
-func (b *Backend) Deallocate(ctx context.Context, _ fleet.AllocationID, backendRef string) error {
+func (b *Backend) Deallocate(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, backendRef string) error {
+	if err := platformOnly(conn); err != nil {
+		return err
+	}
 	namespace, name := b.splitBackendRef(backendRef)
 	if name == "" {
 		return nil
@@ -276,7 +295,10 @@ func (b *Backend) Deallocate(ctx context.Context, _ fleet.AllocationID, backendR
 }
 
 // Status maps the current GameServer CR state into the fleet lifecycle.
-func (b *Backend) Status(ctx context.Context, _ fleet.AllocationID, backendRef string) (fleet.Status, error) {
+func (b *Backend) Status(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, backendRef string) (fleet.Status, error) {
+	if err := platformOnly(conn); err != nil {
+		return fleet.StatusFailed, err
+	}
 	namespace, name := b.splitBackendRef(backendRef)
 	gs, err := b.cfg.API.GetGameServer(ctx, namespace, name)
 	if err != nil {
@@ -291,7 +313,10 @@ func (b *Backend) Status(ctx context.Context, _ fleet.AllocationID, backendRef s
 // Watch consumes the API-supplied event stream and surfaces fleet
 // StatusUpdates. The channel closes when the source closes or ctx is
 // cancelled.
-func (b *Backend) Watch(ctx context.Context, _ fleet.AllocationID, backendRef string) (<-chan fleet.StatusUpdate, error) {
+func (b *Backend) Watch(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, backendRef string) (<-chan fleet.StatusUpdate, error) {
+	if err := platformOnly(conn); err != nil {
+		return nil, err
+	}
 	namespace, name := b.splitBackendRef(backendRef)
 	src, err := b.cfg.API.WatchGameServer(ctx, namespace, name)
 	if err != nil {
@@ -327,7 +352,12 @@ func (b *Backend) Watch(ctx context.Context, _ fleet.AllocationID, backendRef st
 }
 
 // HealthCheck verifies the agones API server is reachable.
-func (b *Backend) HealthCheck(ctx context.Context) error { return b.cfg.API.Ping(ctx) }
+func (b *Backend) HealthCheck(ctx context.Context, conn *fleet.Connection) error {
+	if err := platformOnly(conn); err != nil {
+		return err
+	}
+	return b.cfg.API.Ping(ctx)
+}
 
 func selectorWithRegion(labels map[string]string, region string) map[string]string {
 	out := make(map[string]string, len(labels)+1)
@@ -458,7 +488,10 @@ func (a clientsetAdapter) Ping(ctx context.Context) error {
 
 // CleanupResolution removes all servers tagged by an interrupted allocation.
 // With ProjectIsolation on, it also selects by the ProjectLabel of projectID.
-func (b *Backend) CleanupResolution(ctx context.Context, projectID int64, id string, config map[string]string) error {
+func (b *Backend) CleanupResolution(ctx context.Context, conn *fleet.Connection, projectID int64, id string, config map[string]string) error {
+	if err := platformOnly(conn); err != nil {
+		return err
+	}
 	api, ok := b.cfg.API.(interface {
 		ListGameServers(context.Context, string, string) (*agonesv1.GameServerList, error)
 	})
@@ -487,7 +520,10 @@ func (b *Backend) CleanupResolution(ctx context.Context, projectID int64, id str
 
 // ListServers lists the labelled GameServers of the namespace. Without
 // ProjectIsolation a fleet can name any namespace, so there is no such list.
-func (b *Backend) ListServers(ctx context.Context) ([]fleet.RunningServer, error) {
+func (b *Backend) ListServers(ctx context.Context, conn *fleet.Connection) ([]fleet.RunningServer, error) {
+	if err := platformOnly(conn); err != nil {
+		return nil, err
+	}
 	api, ok := b.cfg.API.(interface {
 		ListGameServers(context.Context, string, string) (*agonesv1.GameServerList, error)
 	})

@@ -14,7 +14,7 @@ import (
 func TestNoopBackendAllocateReturnsReadyWithHardcodedAddress(t *testing.T) {
 	b := newNoopBackend()
 
-	got, err := b.Allocate(context.Background(), fleet.AllocationRequest{
+	got, err := b.Allocate(context.Background(), nil, fleet.AllocationRequest{
 		TenantID: 1, ProjectID: 2, Region: "us-east-1", GameMode: "ranked",
 	})
 
@@ -27,7 +27,7 @@ func TestNoopBackendAllocateReturnsReadyWithHardcodedAddress(t *testing.T) {
 func TestNoopBackendAllocatePropagatesRequestFields(t *testing.T) {
 	b := newNoopBackend()
 
-	got, err := b.Allocate(context.Background(), fleet.AllocationRequest{
+	got, err := b.Allocate(context.Background(), nil, fleet.AllocationRequest{
 		TenantID: 42, ProjectID: 99, Region: "eu-1",
 	})
 
@@ -41,9 +41,9 @@ func TestNoopBackendAllocatePropagatesRequestFields(t *testing.T) {
 func TestNoopBackendAllocateAssignsUniqueBackendRef(t *testing.T) {
 	b := newNoopBackend()
 
-	a, err := b.Allocate(context.Background(), fleet.AllocationRequest{})
+	a, err := b.Allocate(context.Background(), nil, fleet.AllocationRequest{})
 	require.NoError(t, err)
-	b2, err := b.Allocate(context.Background(), fleet.AllocationRequest{})
+	b2, err := b.Allocate(context.Background(), nil, fleet.AllocationRequest{})
 	require.NoError(t, err)
 
 	assert.NotEmpty(t, a.BackendRef)
@@ -55,7 +55,7 @@ func TestNoopBackendWatchEmitsReadyThenCloses(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	ch, err := b.Watch(ctx, 1, "ref-1")
+	ch, err := b.Watch(ctx, nil, 1, "ref-1")
 	require.NoError(t, err)
 
 	var updates []fleet.StatusUpdate

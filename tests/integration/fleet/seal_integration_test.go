@@ -120,7 +120,7 @@ type recordingBackend struct {
 	got map[string]string
 }
 
-func (b *recordingBackend) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *recordingBackend) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b.got = req.Config
 	return &fleet.Allocation{BackendRef: "ref-1", Address: "127.0.0.1:7777", Status: fleet.StatusReady}, nil
 }

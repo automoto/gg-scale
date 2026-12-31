@@ -237,7 +237,7 @@ func (m *Manager) cleanupTry(ctx context.Context, req AllocationRequest) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tryCleanupTimeout)
 	defer cancel()
-	err := cleaner.CleanupResolution(ctx, req.ProjectID, req.Labels[ResolutionLabel], req.Config)
+	err := cleaner.CleanupResolution(ctx, nil, req.ProjectID, req.Labels[ResolutionLabel], req.Config)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("fleet: clean up after a failed start: %w", err)
 	}
@@ -248,7 +248,7 @@ func (m *Manager) cleanupTry(ctx context.Context, req AllocationRequest) error {
 // use. It stops the server of such an answer. If the stop fails too, it returns
 // the server with the error.
 func (m *Manager) backendAllocate(ctx context.Context, id AllocationID, req AllocationRequest) (*Allocation, error) {
-	alloc, err := m.backend.Allocate(ctx, req)
+	alloc, err := m.backend.Allocate(ctx, nil, req)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +264,7 @@ func (m *Manager) backendAllocate(ctx context.Context, id AllocationID, req Allo
 	}
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer cancel()
-	if stopErr := m.backend.Deallocate(stopCtx, id, alloc.BackendRef); stopErr != nil && !errors.Is(stopErr, ErrNotFound) {
+	if stopErr := m.backend.Deallocate(stopCtx, nil, id, alloc.BackendRef); stopErr != nil && !errors.Is(stopErr, ErrNotFound) {
 		return alloc, errors.Join(err, fmt.Errorf("fleet: stop server %q: %w", alloc.BackendRef, stopErr))
 	}
 	return nil, err
@@ -296,7 +296,7 @@ func (m *Manager) deleteWithoutServer(ctx context.Context, id AllocationID) erro
 
 func (m *Manager) cleanupAfterMarkReadyFailure(ctx context.Context, id AllocationID, alloc *Allocation, markReadyErr error) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
-	deallocateErr := m.backend.Deallocate(cleanupCtx, id, alloc.BackendRef)
+	deallocateErr := m.backend.Deallocate(cleanupCtx, nil, id, alloc.BackendRef)
 	cancel()
 
 	errMessage := fmt.Sprintf("mark ready failed: %v; backend_ref=%q", markReadyErr, alloc.BackendRef)
@@ -387,7 +387,7 @@ func (m *Manager) stopByLabel(ctx context.Context, a *Allocation, label string) 
 	if err != nil {
 		return err
 	}
-	if err := cleaner.CleanupResolution(ctx, a.ProjectID, label, cfg); err != nil && !errors.Is(err, ErrNotFound) {
+	if err := cleaner.CleanupResolution(ctx, nil, a.ProjectID, label, cfg); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	return nil
@@ -396,7 +396,7 @@ func (m *Manager) stopByLabel(ctx context.Context, a *Allocation, label string) 
 // StopServer stops the backend resource and changes no row. A server that is
 // already gone is the same as one that was stopped.
 func (m *Manager) StopServer(ctx context.Context, id AllocationID, ref string) error {
-	err := m.backend.Deallocate(ctx, id, ref)
+	err := m.backend.Deallocate(ctx, nil, id, ref)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("fleet: backend deallocate: %w", err)
 	}
@@ -442,7 +442,7 @@ func (m *Manager) Watch(ctx context.Context, id AllocationID) (<-chan StatusUpda
 	if err != nil {
 		return nil, err
 	}
-	return m.backend.Watch(ctx, id, a.BackendRef)
+	return m.backend.Watch(ctx, nil, id, a.BackendRef)
 }
 
 // Get returns the persisted view of an allocation.

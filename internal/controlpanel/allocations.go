@@ -396,7 +396,7 @@ func (h *Handler) fleetBackendsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := h.fleet.Backend().HealthCheck(probeCtx); err != nil {
+	if err := h.fleet.Backend().HealthCheck(probeCtx, nil); err != nil {
 		// The error can have internal addresses of the cluster.
 		slog.WarnContext(r.Context(), "fleet backend health check failed", "err", err)
 		view.HealthErr = "the cluster does not answer. The server log has the details."

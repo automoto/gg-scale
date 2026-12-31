@@ -33,21 +33,23 @@ type panelPlugin struct{}
 
 func (panelPlugin) Name() string { return "plugin:demo" }
 
-func (panelPlugin) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (panelPlugin) Allocate(context.Context, *fleet.Connection, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (panelPlugin) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (panelPlugin) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (panelPlugin) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (panelPlugin) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusReady, nil
 }
 
-func (panelPlugin) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (panelPlugin) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (panelPlugin) HealthCheck(context.Context) error { return nil }
+func (panelPlugin) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 // A fleet with the backend name of an earlier release ("agones") shows the
 // Agones form. A save of that form must not store an empty config: the

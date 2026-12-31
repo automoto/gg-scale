@@ -31,11 +31,11 @@ type fakeCluster struct {
 
 func (c *fakeCluster) Name() string { return "fake" }
 
-func (c *fakeCluster) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (c *fakeCluster) Allocate(context.Context, *fleet.Connection, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return nil, fleet.ErrCapacity
 }
 
-func (c *fakeCluster) Deallocate(_ context.Context, _ fleet.AllocationID, ref string) error {
+func (c *fakeCluster) Deallocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, ref string) error {
 	if c.stopErr != nil {
 		return c.stopErr
 	}
@@ -43,20 +43,20 @@ func (c *fakeCluster) Deallocate(_ context.Context, _ fleet.AllocationID, ref st
 	return nil
 }
 
-func (c *fakeCluster) Status(_ context.Context, _ fleet.AllocationID, ref string) (fleet.Status, error) {
+func (c *fakeCluster) Status(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, ref string) (fleet.Status, error) {
 	if _, ok := c.servers[ref]; ok {
 		return fleet.StatusAllocated, nil
 	}
 	return fleet.StatusShutdown, nil
 }
 
-func (c *fakeCluster) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (c *fakeCluster) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (c *fakeCluster) HealthCheck(context.Context) error { return nil }
+func (c *fakeCluster) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
-func (c *fakeCluster) CleanupResolution(_ context.Context, _ int64, id string, _ map[string]string) error {
+func (c *fakeCluster) CleanupResolution(_ context.Context, _ *fleet.Connection, _ int64, id string, _ map[string]string) error {
 	if c.stopErr != nil {
 		return c.stopErr
 	}
@@ -64,7 +64,7 @@ func (c *fakeCluster) CleanupResolution(_ context.Context, _ int64, id string, _
 	return nil
 }
 
-func (c *fakeCluster) ListServers(context.Context) ([]fleet.RunningServer, error) {
+func (c *fakeCluster) ListServers(context.Context, *fleet.Connection) ([]fleet.RunningServer, error) {
 	var out []fleet.RunningServer
 	for ref, label := range c.servers {
 		if ref != c.hidden {
@@ -263,7 +263,7 @@ type pluginLike struct {
 	started bool
 }
 
-func (p *pluginLike) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (p *pluginLike) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	if !p.late {
 		p.servers["ns/lost"] = req.Labels[fleet.ResolutionLabel]
 		p.down = true
@@ -272,11 +272,11 @@ func (p *pluginLike) Allocate(_ context.Context, req fleet.AllocationRequest) (*
 	return nil, errors.New("plugin exited")
 }
 
-func (p *pluginLike) CleanupResolution(ctx context.Context, project int64, id string, cfg map[string]string) error {
+func (p *pluginLike) CleanupResolution(ctx context.Context, conn *fleet.Connection, project int64, id string, cfg map[string]string) error {
 	if p.down {
 		return errors.New("fleet plugin: supervisor has no live plugin")
 	}
-	err := p.fakeCluster.CleanupResolution(ctx, project, id, cfg)
+	err := p.fakeCluster.CleanupResolution(ctx, conn, project, id, cfg)
 	if p.late && p.started {
 		p.started = false
 		p.servers["ns/lost"] = id

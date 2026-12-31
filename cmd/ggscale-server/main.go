@@ -1050,7 +1050,7 @@ func pluginInfoFromCloser(ctx context.Context, mgr *fleet.Manager, closer io.Clo
 		if mgr != nil {
 			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			if err := mgr.Backend().HealthCheck(probeCtx); err != nil {
+			if err := mgr.Backend().HealthCheck(probeCtx, nil); err != nil {
 				snap.HealthErr = err.Error()
 			}
 		}

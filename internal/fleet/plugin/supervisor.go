@@ -348,52 +348,52 @@ func (s *Supervisor) Name() string {
 }
 
 // Allocate forwards to the live plugin.
-func (s *Supervisor) Allocate(ctx context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (s *Supervisor) Allocate(ctx context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b, err := s.backend()
 	if err != nil {
 		return nil, err
 	}
-	return b.Allocate(ctx, req)
+	return b.Allocate(ctx, conn, req)
 }
 
 // Deallocate forwards to the live plugin.
-func (s *Supervisor) Deallocate(ctx context.Context, id fleet.AllocationID, ref string) error {
+func (s *Supervisor) Deallocate(ctx context.Context, conn *fleet.Connection, id fleet.AllocationID, ref string) error {
 	b, err := s.backend()
 	if err != nil {
 		return err
 	}
-	return b.Deallocate(ctx, id, ref)
+	return b.Deallocate(ctx, conn, id, ref)
 }
 
 // Status forwards to the live plugin.
-func (s *Supervisor) Status(ctx context.Context, id fleet.AllocationID, ref string) (fleet.Status, error) {
+func (s *Supervisor) Status(ctx context.Context, conn *fleet.Connection, id fleet.AllocationID, ref string) (fleet.Status, error) {
 	b, err := s.backend()
 	if err != nil {
 		return fleet.StatusFailed, err
 	}
-	return b.Status(ctx, id, ref)
+	return b.Status(ctx, conn, id, ref)
 }
 
 // Watch forwards to the live plugin.
-func (s *Supervisor) Watch(ctx context.Context, id fleet.AllocationID, ref string) (<-chan fleet.StatusUpdate, error) {
+func (s *Supervisor) Watch(ctx context.Context, conn *fleet.Connection, id fleet.AllocationID, ref string) (<-chan fleet.StatusUpdate, error) {
 	b, err := s.backend()
 	if err != nil {
 		return nil, err
 	}
-	return b.Watch(ctx, id, ref)
+	return b.Watch(ctx, conn, id, ref)
 }
 
 // HealthCheck forwards to the live plugin.
-func (s *Supervisor) HealthCheck(ctx context.Context) error {
+func (s *Supervisor) HealthCheck(ctx context.Context, conn *fleet.Connection) error {
 	b, err := s.backend()
 	if err != nil {
 		return err
 	}
-	return b.HealthCheck(ctx)
+	return b.HealthCheck(ctx, conn)
 }
 
 // CleanupResolution forwards durable orphan recovery to capable plugins.
-func (s *Supervisor) CleanupResolution(ctx context.Context, projectID int64, id string, config map[string]string) error {
+func (s *Supervisor) CleanupResolution(ctx context.Context, conn *fleet.Connection, projectID int64, id string, config map[string]string) error {
 	backend, err := s.backend()
 	if err != nil {
 		return err
@@ -402,11 +402,11 @@ func (s *Supervisor) CleanupResolution(ctx context.Context, projectID int64, id 
 	if !ok {
 		return fleet.ErrUnsupported
 	}
-	return cleaner.CleanupResolution(ctx, projectID, id, config)
+	return cleaner.CleanupResolution(ctx, conn, projectID, id, config)
 }
 
 // ListServers forwards the search for lost servers to capable plugins.
-func (s *Supervisor) ListServers(ctx context.Context) ([]fleet.RunningServer, error) {
+func (s *Supervisor) ListServers(ctx context.Context, conn *fleet.Connection) ([]fleet.RunningServer, error) {
 	backend, err := s.backend()
 	if err != nil {
 		return nil, err
@@ -415,5 +415,5 @@ func (s *Supervisor) ListServers(ctx context.Context) ([]fleet.RunningServer, er
 	if !ok {
 		return nil, fleet.ErrUnsupported
 	}
-	return lister.ListServers(ctx)
+	return lister.ListServers(ctx, conn)
 }

@@ -25,7 +25,7 @@ type fakeBackend struct{ name string }
 
 func (f fakeBackend) Name() string { return f.name }
 
-func (fakeBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (fakeBackend) Allocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return &fleet.Allocation{
 		BackendRef: "fake-ref-1",
 		Address:    "127.0.0.1:7777",
@@ -33,17 +33,19 @@ func (fakeBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*flee
 	}, nil
 }
 
-func (fakeBackend) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (fakeBackend) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (fakeBackend) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (fakeBackend) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusAllocated, nil
 }
 
-func (fakeBackend) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (fakeBackend) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (fakeBackend) HealthCheck(context.Context) error { return nil }
+func (fakeBackend) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 // TestManager_resolves_fleet_then_allocates is the load-bearing assertion for
 // the fleet-template feature: an operator-authored fleet row in Postgres
@@ -121,12 +123,12 @@ type gatedBackend struct {
 	deallocated []string
 }
 
-func (b *gatedBackend) Allocate(ctx context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *gatedBackend) Allocate(ctx context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	<-b.gate
-	return b.fakeBackend.Allocate(ctx, req)
+	return b.fakeBackend.Allocate(ctx, conn, req)
 }
 
-func (b *gatedBackend) Deallocate(_ context.Context, _ fleet.AllocationID, ref string) error {
+func (b *gatedBackend) Deallocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, ref string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.deallocated = append(b.deallocated, ref)
@@ -242,7 +244,7 @@ func TestPostgresStore_ReleasePendingWithoutRef(t *testing.T) {
 // fullBackend has no free server.
 type fullBackend struct{ fakeBackend }
 
-func (fullBackend) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (fullBackend) Allocate(context.Context, *fleet.Connection, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return nil, fleet.ErrCapacity
 }
 
@@ -275,12 +277,12 @@ type endingBackend struct {
 	ended atomic.Bool
 }
 
-func (b *endingBackend) Allocate(ctx context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *endingBackend) Allocate(ctx context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b.ended.Store(true)
-	return b.fakeBackend.Allocate(ctx, req)
+	return b.fakeBackend.Allocate(ctx, conn, req)
 }
 
-func (b *endingBackend) Deallocate(context.Context, fleet.AllocationID, string) error {
+func (b *endingBackend) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
 	b.ended.Store(true)
 	return nil
 }

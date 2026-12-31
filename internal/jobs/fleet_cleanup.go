@@ -102,7 +102,7 @@ func reconcileServers(ctx context.Context, pool *db.Pool, m *fleet.Manager) erro
 	var servers []fleet.RunningServer
 	if lister, ok := m.Backend().(fleet.ServerLister); ok {
 		var err error
-		servers, err = lister.ListServers(ctx)
+		servers, err = lister.ListServers(ctx, nil)
 		if err != nil && !errors.Is(err, fleet.ErrUnsupported) {
 			return fmt.Errorf("fleet cleanup: %w", err)
 		}
@@ -172,7 +172,7 @@ func endGoneServer(ctx context.Context, m *fleet.Manager, r sqlcgen.ListAllocati
 	return withReleaseTimeout(ctx, func(ctx context.Context) error {
 		id := fleet.AllocationID(r.ID)
 		if r.Status != fleet.StatusPending.String() && r.Status != fleet.StatusFailed.String() {
-			status, err := m.Backend().Status(ctx, id, r.BackendRef)
+			status, err := m.Backend().Status(ctx, nil, id, r.BackendRef)
 			if errors.Is(err, fleet.ErrUnsupported) {
 				return nil
 			}

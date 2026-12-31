@@ -52,7 +52,7 @@ func TestSupervisor_RestartsAfterCrash(t *testing.T) {
 	defer func() { _ = sup.Close() }()
 
 	// Plugin is alive — first Allocate works.
-	a, err := sup.Allocate(context.Background(), fleet.AllocationRequest{TenantID: 1, Region: "us-east-1"})
+	a, err := sup.Allocate(context.Background(), nil, fleet.AllocationRequest{TenantID: 1, Region: "us-east-1"})
 	require.NoError(t, err)
 	assert.NotEmpty(t, a.Address)
 
@@ -69,7 +69,7 @@ func TestSupervisor_RestartsAfterCrash(t *testing.T) {
 	}, 10*time.Second, 50*time.Millisecond, "supervisor did not restart after subprocess kill")
 
 	// New instance is functional.
-	a2, err := sup.Allocate(context.Background(), fleet.AllocationRequest{TenantID: 1, Region: "us-east-1"})
+	a2, err := sup.Allocate(context.Background(), nil, fleet.AllocationRequest{TenantID: 1, Region: "us-east-1"})
 	require.NoError(t, err)
 	assert.NotEmpty(t, a2.Address)
 
@@ -112,7 +112,7 @@ func TestSupervisor_GivesUpAfterRepeatedPingFailures(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "supervisor did not exhaust restart budget after Ping failures")
 
 	// Once exhausted, subsequent ops fail cleanly rather than blocking.
-	_, err = sup.Allocate(context.Background(), fleet.AllocationRequest{})
+	_, err = sup.Allocate(context.Background(), nil, fleet.AllocationRequest{})
 	assert.Error(t, err)
 }
 
@@ -184,7 +184,7 @@ func TestExamplePlugin_should_allocate_with_an_empty_protocol(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sup.Close() })
 
-	a, err := sup.Allocate(t.Context(), fleet.AllocationRequest{TenantID: 1, Region: "eu"})
+	a, err := sup.Allocate(t.Context(), nil, fleet.AllocationRequest{TenantID: 1, Region: "eu"})
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"127.0.0.1:7777", ""}, []string{a.Address, a.Protocol})

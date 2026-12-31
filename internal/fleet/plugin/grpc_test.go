@@ -178,7 +178,7 @@ func TestClient_should_return_a_deadline_error_when_the_call_times_out(t *testin
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
-	_, err := c.Allocate(ctx, fleet.AllocationRequest{TenantID: 1})
+	_, err := c.Allocate(ctx, nil, fleet.AllocationRequest{TenantID: 1})
 
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
@@ -260,11 +260,11 @@ func (f *fakeBackend) Name() string {
 	return f.name
 }
 
-func (f *fakeBackend) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (f *fakeBackend) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return f.allocate(req)
 }
 
-func (f *fakeBackend) Deallocate(_ context.Context, id fleet.AllocationID, ref string) error {
+func (f *fakeBackend) Deallocate(_ context.Context, _ *fleet.Connection, id fleet.AllocationID, ref string) error {
 	f.mu.Lock()
 	f.deallocCalls = append(f.deallocCalls, id)
 	f.mu.Unlock()
@@ -274,15 +274,15 @@ func (f *fakeBackend) Deallocate(_ context.Context, id fleet.AllocationID, ref s
 	return nil
 }
 
-func (f *fakeBackend) Status(_ context.Context, _ fleet.AllocationID, _ string) (fleet.Status, error) {
+func (f *fakeBackend) Status(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (fleet.Status, error) {
 	return f.statusFn()
 }
 
-func (f *fakeBackend) Watch(_ context.Context, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
+func (f *fakeBackend) Watch(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
 	return f.watchFn()
 }
 
-func (f *fakeBackend) HealthCheck(_ context.Context) error {
+func (f *fakeBackend) HealthCheck(_ context.Context, _ *fleet.Connection) error {
 	if f.healthCheck == nil {
 		return nil
 	}
@@ -328,7 +328,7 @@ func TestRoundTripAllocate(t *testing.T) {
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
 
-	got, err := c.Allocate(context.Background(), fleet.AllocationRequest{
+	got, err := c.Allocate(context.Background(), nil, fleet.AllocationRequest{
 		TenantID: 1, GameMode: "ranked", Capacity: 4,
 	})
 
@@ -345,7 +345,7 @@ func TestRoundTripAllocateNotFoundSentinelSurfaces(t *testing.T) {
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
 
-	_, err := c.Allocate(context.Background(), fleet.AllocationRequest{})
+	_, err := c.Allocate(context.Background(), nil, fleet.AllocationRequest{})
 
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, fleet.ErrNotFound))
@@ -358,7 +358,7 @@ func TestRoundTripStatus(t *testing.T) {
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
 
-	got, err := c.Status(context.Background(), 5, "ref")
+	got, err := c.Status(context.Background(), nil, 5, "ref")
 
 	require.NoError(t, err)
 	assert.Equal(t, fleet.StatusAllocated, got)
@@ -369,7 +369,7 @@ func TestRoundTripDeallocateInvokesBackend(t *testing.T) {
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
 
-	err := c.Deallocate(context.Background(), 7, "ref-7")
+	err := c.Deallocate(context.Background(), nil, 7, "ref-7")
 
 	require.NoError(t, err)
 	assert.Equal(t, []fleet.AllocationID{7}, impl.deallocCalls)
@@ -389,7 +389,7 @@ func TestRoundTripWatchPipesUpdatesAndClosesOnEOF(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	ch, err := c.Watch(ctx, 1, "ref")
+	ch, err := c.Watch(ctx, nil, 1, "ref")
 	require.NoError(t, err)
 
 	got := drainStatuses(t, ch)
@@ -412,7 +412,7 @@ func TestRoundTripWatchPropagatesErrorMessage(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	ch, err := c.Watch(ctx, 1, "ref")
+	ch, err := c.Watch(ctx, nil, 1, "ref")
 	require.NoError(t, err)
 
 	got := drainStatuses(t, ch)
@@ -429,7 +429,7 @@ func TestRoundTripHealthCheckSurfacesError(t *testing.T) {
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
 
-	err := c.HealthCheck(context.Background())
+	err := c.HealthCheck(context.Background(), nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dead")
@@ -481,7 +481,7 @@ type resolutionBackend struct {
 	cleaned string
 }
 
-func (b *resolutionBackend) CleanupResolution(_ context.Context, _ int64, id string, _ map[string]string) error {
+func (b *resolutionBackend) CleanupResolution(_ context.Context, _ *fleet.Connection, _ int64, id string, _ map[string]string) error {
 	b.cleaned = id
 	return nil
 }
@@ -490,7 +490,7 @@ func TestRoundTripResolutionCleanup(t *testing.T) {
 	backend := &resolutionBackend{}
 	client, cleanup := dialBufconn(t, backend)
 	defer cleanup()
-	err := client.CleanupResolution(context.Background(), 2, "mm_recovery", map[string]string{"namespace": "games"})
+	err := client.CleanupResolution(context.Background(), nil, 2, "mm_recovery", map[string]string{"namespace": "games"})
 	assert.NoError(t, err)
 	assert.Equal(t, "mm_recovery", backend.cleaned)
 }

@@ -66,21 +66,23 @@ type fakeBackend struct{}
 
 func (fakeBackend) Name() string { return "plugin:agones" }
 
-func (fakeBackend) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (fakeBackend) Allocate(context.Context, *fleet.Connection, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return &fleet.Allocation{BackendRef: "gs-new", Address: "198.51.100.1:7777", Status: fleet.StatusReady}, nil
 }
 
-func (fakeBackend) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (fakeBackend) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (fakeBackend) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (fakeBackend) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusReady, nil
 }
 
-func (fakeBackend) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (fakeBackend) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (fakeBackend) HealthCheck(context.Context) error { return nil }
+func (fakeBackend) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 func (f *fixture) fleet(projectID int64, name string) int64 {
 	f.t.Helper()

@@ -75,9 +75,9 @@ func TestBackend_RealCluster_Allocate_to_Deallocate(t *testing.T) {
 		Namespace: ns,
 	}, kcfg)
 	require.NoError(t, err)
-	require.NoError(t, be.HealthCheck(ctx))
+	require.NoError(t, be.HealthCheck(ctx, nil))
 
-	got, err := be.Allocate(ctx, fleet.AllocationRequest{
+	got, err := be.Allocate(ctx, nil, fleet.AllocationRequest{
 		TenantID:  1,
 		ProjectID: 1,
 		FleetID:   1,
@@ -91,7 +91,7 @@ func TestBackend_RealCluster_Allocate_to_Deallocate(t *testing.T) {
 	assert.Equal(t, fleet.StatusReady, got.Status)
 	assert.NotEmpty(t, got.Address)
 
-	require.NoError(t, be.Deallocate(ctx, 0, got.BackendRef))
+	require.NoError(t, be.Deallocate(ctx, nil, 0, got.BackendRef))
 }
 
 func waitForState(ctx context.Context, t *testing.T, gsClient interface {

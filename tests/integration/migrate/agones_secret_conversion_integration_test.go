@@ -54,22 +54,24 @@ type configRecorder struct {
 
 func (b *configRecorder) Name() string { return b.name }
 
-func (b *configRecorder) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *configRecorder) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b.got = append(b.got, req.Config)
 	return &fleet.Allocation{BackendRef: "ref-1", Address: "127.0.0.1:7777", Status: fleet.StatusReady}, nil
 }
 
-func (*configRecorder) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (*configRecorder) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (*configRecorder) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (*configRecorder) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusAllocated, nil
 }
 
-func (*configRecorder) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (*configRecorder) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (*configRecorder) HealthCheck(context.Context) error { return nil }
+func (*configRecorder) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 // conversionRows are the fleets of a database of the release before secret
 // encryption, after all migrations and the start conversion.

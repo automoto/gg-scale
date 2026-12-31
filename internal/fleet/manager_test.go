@@ -30,7 +30,7 @@ type fakeBackend struct {
 
 func (f *fakeBackend) Name() string { return f.name }
 
-func (f *fakeBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (f *fakeBackend) Allocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
 	f.mu.Lock()
 	f.allocateCalls++
 	n := f.allocateCalls
@@ -38,7 +38,7 @@ func (f *fakeBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*f
 	return f.allocateImpl(n)
 }
 
-func (f *fakeBackend) Deallocate(ctx context.Context, id fleet.AllocationID, ref string) error {
+func (f *fakeBackend) Deallocate(ctx context.Context, _ *fleet.Connection, id fleet.AllocationID, ref string) error {
 	f.mu.Lock()
 	f.deallocateIDs = append(f.deallocateIDs, id)
 	f.deallocateRefs = append(f.deallocateRefs, ref)
@@ -49,11 +49,11 @@ func (f *fakeBackend) Deallocate(ctx context.Context, id fleet.AllocationID, ref
 	return nil
 }
 
-func (f *fakeBackend) Status(_ context.Context, _ fleet.AllocationID, _ string) (fleet.Status, error) {
+func (f *fakeBackend) Status(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (fleet.Status, error) {
 	return fleet.StatusReady, nil
 }
 
-func (f *fakeBackend) Watch(_ context.Context, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
+func (f *fakeBackend) Watch(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
 	if f.watchImpl == nil {
 		ch := make(chan fleet.StatusUpdate)
 		close(ch)
@@ -62,7 +62,7 @@ func (f *fakeBackend) Watch(_ context.Context, _ fleet.AllocationID, _ string) (
 	return f.watchImpl(), nil
 }
 
-func (f *fakeBackend) HealthCheck(_ context.Context) error { return nil }
+func (f *fakeBackend) HealthCheck(_ context.Context, _ *fleet.Connection) error { return nil }
 
 // fakeStore is an in-memory replacement for the Postgres-backed store. It
 // hands out monotonic IDs and lets tests inspect the persisted lifecycle.
@@ -619,7 +619,7 @@ type cleanupBackend struct {
 	cleanupProject int64
 }
 
-func (b *cleanupBackend) CleanupResolution(_ context.Context, projectID int64, _ string, _ map[string]string) error {
+func (b *cleanupBackend) CleanupResolution(_ context.Context, _ *fleet.Connection, projectID int64, _ string, _ map[string]string) error {
 	b.cleanupProject = projectID
 	return b.cleanupErr
 }
