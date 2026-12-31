@@ -34,9 +34,11 @@ GRANT UPDATE (value, value_enc) ON TABLE server_secrets TO ggscale_app;
 -- policy allows only that, so the app role cannot write a plain value of its
 -- choice (on a database with no root key, the JWT signing key) or clear both
 -- copies. A host with no root key inserts plain rows, so INSERT stays open.
--- Not FORCE: the owner and the migration role still restore and delete rows.
--- A role that is not the owner and has no BYPASSRLS reads no row, so a backup
--- role needs BYPASSRLS.
+-- Not FORCE: the owner (the role that runs the migrations) and a superuser
+-- still restore and delete rows. The policies bind the role ggscale_app; a
+-- login that can leave it (RESET ROLE) is not bound. A role that is not the
+-- owner, is not ggscale_app or a member of it, and has no BYPASSRLS reads no
+-- row, so such a backup role needs BYPASSRLS.
 ALTER TABLE server_secrets ENABLE ROW LEVEL SECURITY;
 CREATE POLICY server_secrets_app_select ON server_secrets FOR SELECT TO ggscale_app
     USING (true);

@@ -123,6 +123,9 @@ func OpenStore(ctx context.Context, pool *db.Pool, root *Cipher) (*Store, error)
 	if err := s.checkRootKey(ctx); err != nil {
 		return nil, err
 	}
+	// The marker is read once, before the data key step. If another host
+	// writes it in between, a plain data key row gets the repair text of
+	// "before the marker" here; the next start then gives the "after" text.
 	if err := s.readMarker(ctx); err != nil {
 		return nil, err
 	}
