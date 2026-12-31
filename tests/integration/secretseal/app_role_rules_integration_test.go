@@ -58,6 +58,9 @@ func TestServerSecrets_should_refuse_an_app_role_update_that_the_server_never_se
 			`UPDATE server_secrets SET value = NULL WHERE name = $1`, []any{"jwt_signing_key"}},
 		{"a_clear_of_the_sealed_copy", true,
 			`UPDATE server_secrets SET value_enc = NULL WHERE name = $1`, []any{"jwt_signing_key"}},
+		{"an_insert_that_updates_the_plain_jwt_key_on_conflict", false,
+			`INSERT INTO server_secrets (name, value) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`,
+			[]any{"jwt_signing_key", chosenKey}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -84,9 +87,14 @@ func TestServerSecrets_should_refuse_an_app_role_update_that_the_server_never_se
 
 func TestAuthLoad_should_not_sign_with_a_key_that_the_app_role_wrote_with_no_root_key(t *testing.T) {
 	// Arrange: a start with no root key made the JWT signing key. A writer
-	// with the database password of the server tries to replace it.
+	// with the rights of ggscale_app tries to replace it. The policy binds
+	// that role; a login that can leave it (RESET ROLE) is not bound.
 	ctx := context.Background()
 	pool, _ := storeDB(t)
+	var user string
+	require.NoError(t, pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT current_user`).Scan(&user)
+	}))
 	_, err := auth.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	_ = tryAsApp(pool, `UPDATE server_secrets SET value = $2 WHERE name = $1`, "jwt_signing_key", chosenKey)
@@ -100,6 +108,6 @@ func TestAuthLoad_should_not_sign_with_a_key_that_the_app_role_wrote_with_no_roo
 	require.NoError(t, err)
 	_, verifyErr := server.Verify(forged)
 
-	// Assert
-	assert.Error(t, verifyErr)
+	// Assert: the writes ran as ggscale_app, and the forged token fails.
+	assert.Equal(t, []any{"ggscale_app", true}, []any{user, verifyErr != nil})
 }
