@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -132,6 +133,56 @@ func TestFleetRowToModel_should_not_return_a_value_that_the_data_cipher_refuses(
 			assert.Empty(t, f.Config["api_token"])
 		})
 	}
+}
+
+// valueWithoutFleetID is a value sealed for the project and the key only,
+// with no fleet id in the row data.
+func valueWithoutFleetID(t *testing.T, c *secretseal.Cipher, key, plain string) string {
+	t.Helper()
+	frame, err := c.SealRow([]byte(plain), secretseal.RowAD("fleets.config", strconv.FormatInt(ownProject, 10), key))
+	require.NoError(t, err)
+	return "ggseal2:" + base64.StdEncoding.EncodeToString(frame)
+}
+
+func TestFleetRowToModel_should_not_open_a_value_sealed_without_the_fleet_id(t *testing.T) {
+	// Arrange
+	c := testDataCipher(t)
+	value := valueWithoutFleetID(t, c, "api_token", sealMarker)
+
+	// Act
+	f, err := fleet.FleetRowToModelForTest(c, ownRow(configJSON(t, "api_token", value)))
+
+	// Assert
+	require.NoError(t, err)
+	assert.Empty(t, f.Config["api_token"])
+}
+
+func TestConvertConfig_should_refuse_a_value_sealed_without_the_fleet_id(t *testing.T) {
+	// Arrange
+	data := testDataCipher(t)
+	value := valueWithoutFleetID(t, data, "api_token", sealMarker)
+
+	// Act
+	_, _, err := fleet.ConvertConfig(testCipher(t), data, ownProject, ownFleet, "plugin:x", configJSON(t, "api_token", value))
+
+	// Assert
+	assert.Error(t, err)
+}
+
+func TestConvertConfig_should_seal_as_text_an_inner_value_sealed_without_the_fleet_id(t *testing.T) {
+	// Arrange
+	legacy := testCipher(t)
+	data := testDataCipher(t)
+	inner := valueWithoutFleetID(t, data, "api_token", sealMarker)
+
+	// Act
+	got, _, err := fleet.ConvertConfig(legacy, data, ownProject, ownFleet, "plugin:x", configJSON(t, "api_token", sealedValue(t, legacy, inner)))
+
+	// Assert
+	require.NoError(t, err)
+	f, err := fleet.FleetRowToModelForTest(data, ownRow(got))
+	require.NoError(t, err)
+	assert.Equal(t, inner, f.Config["api_token"])
 }
 
 func TestFleetRowToModel_should_not_return_a_data_value_as_plain_with_a_legacy_cipher(t *testing.T) {
