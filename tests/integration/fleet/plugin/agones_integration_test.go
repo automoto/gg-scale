@@ -311,6 +311,10 @@ func TestAgonesPlugin_should_refuse_each_call_with_a_connection_on_the_host(t *t
 			_, err := backend.(fleet.ServerLister).ListServers(ctx, conn)
 			return err
 		},
+		"test connection": func() error {
+			_, err := backend.(fleet.ConnectionBackend).TestConnection(ctx, conn)
+			return err
+		},
 	}
 
 	for name, call := range calls {

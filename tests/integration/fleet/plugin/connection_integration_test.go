@@ -233,6 +233,10 @@ func TestHost_should_refuse_each_answer_of_a_plugin_that_drops_the_connection(t 
 		},
 		"health check": func() error { return sup.HealthCheck(ctx, conn) },
 		"cleanup":      func() error { return sup.CleanupResolution(ctx, conn, 2, "mm_1", nil) },
+		"list": func() error {
+			_, err := sup.ListServers(ctx, conn)
+			return err
+		},
 		"test connection": func() error {
 			_, err := sup.TestConnection(ctx, conn)
 			return err
