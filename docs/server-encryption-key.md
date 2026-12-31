@@ -17,7 +17,8 @@ The server has one root key: `SERVER_ENC_KEY`, or a file in
   `server_secrets`. It encrypts the row data: the TOTP secrets of control
   panel users and player accounts, the Steam Web API keys of projects, and the
   values of plugin fleet configs. The data key never changes. A rotation of the
-  root key does not touch the row data.
+  root key does not change the data key or the row data (see
+  [What a rotation does not change](#what-a-rotation-does-not-change)).
 - The CSRF token of a control panel session is computed from the session row
   with a server key. No CSRF secret is used from the database.
 
@@ -57,7 +58,15 @@ old release.
 3. Keep `TWO_FACTOR_ENC_KEY` and `CREDENTIAL_ENC_KEY` set, if you set them
    before.
 4. Stop all hosts of the old release.
-5. Start the new release. The first host applies the migrations and converts
+5. Check the role of `DB_MIGRATE_URL` (see
+   [The migration role](#the-migration-role)). In this query, one of the two
+   values must be `t`:
+
+   ```sql
+   SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = '<migration role>';
+   ```
+
+6. Start the new release. The first host applies the migrations and converts
    the secrets before it serves requests. Then start the other hosts.
 
 A self-hoster with one host sets the key and restarts the server.
@@ -69,6 +78,13 @@ wrote during the conversion is kept. The time of this step grows with the
 number of TOTP secrets, Steam keys, and fleet config values. It converts
 `SECRET_CONVERSION_BATCH_SIZE` rows (default 500) in each transaction and logs
 its progress.
+
+At the end of the conversion, the start logs `secret conversion: table done`
+one time for each table: `control_panel_user_totp`, `player_account_totp`,
+`projects`, and `fleets`. The field `table` names the table, and the field
+`converted` gives the number of rows that this start converted. If some rows
+do not convert, the report comes after these lines (see
+[Rows that do not convert](#rows-that-do-not-convert)).
 
 ### An old host that still runs
 
@@ -99,10 +115,11 @@ So the full stop is still necessary. Stop the old host as soon as you can.
 ### The legacy keys
 
 `TWO_FACTOR_ENC_KEY` and `CREDENTIAL_ENC_KEY` only decrypt now. The conversion
-needs them to open the rows that the old release wrote. Keep them set until a
-start has run with no report of rows that do not convert. A later release
-removes them, and it will refuse to start while a row in the old format
-exists.
+needs them to open the rows that the old release wrote. Keep them set after
+the `table done` lines too. Do not remove them before a later release tells
+you to. They must stay set while a start reports rows that do not convert. A
+later release removes them, and it will refuse to start while a row in the old
+format exists.
 
 ## The migration role
 
@@ -219,7 +236,13 @@ new base backup, so that your point-in-time recovery does not need the old WAL.
 
 ## Rotate the root key
 
-A rotation takes two deploys.
+A rotation takes two deploys. Every host must have the same pair of keys: the
+same new key and the same previous key. If two hosts have crossed keys (host A
+has new key X and previous key Y, host B has new key Y and previous key X),
+each start encrypts the rows again under its own new key. Each host still
+opens every row while it has both keys. But the rows can end under both keys,
+and the log line about the previous key (below) can tell a host to remove a
+key that a row still needs. That host then cannot start.
 
 ### Deploy 1: a full stop
 
@@ -237,11 +260,46 @@ The store then opens with the key of the first host.
 
 A host that has only the old key cannot start after deploy 1.
 
+When each row opens with the new key, the start logs
+`server secrets: SERVER_ENC_KEY_PREVIOUS opens no row now; remove it at the next deploy`.
+The server logs this line only while `SERVER_ENC_KEY_PREVIOUS` is set, so only
+in deploy 1. Start deploy 2 only after each host logged this line.
+
 ### Deploy 2: host by host
 
 Remove `SERVER_ENC_KEY_PREVIOUS` from each host. You do not need to stop all
-hosts. When no row needs the previous key, each start logs
-`SERVER_ENC_KEY_PREVIOUS opens no row now; remove it at the next deploy`.
+hosts.
+
+If a start stops with this error after you removed the previous key, put the
+previous key back and start again:
+
+```text
+server secrets: row <row>: SERVER_ENC_KEY and SERVER_ENC_KEY_PREVIOUS do not open the row
+```
+
+That start encrypts the rest of the rows under the new key. Then remove the
+previous key again.
+
+### Old backups
+
+Keep the old root key as long as you keep a backup or a WAL archive from
+before the rotation. In such a backup, the `server_secrets` rows, the data key
+included, are encrypted under the old key. To restore it, set the old key as
+`SERVER_ENC_KEY`. Or set the new key as `SERVER_ENC_KEY` and the old key as
+`SERVER_ENC_KEY_PREVIOUS`: the first start then rotates again. If you destroy
+the old key, you cannot open these backups.
+
+### What a rotation does not change
+
+A rotation of the root key does not change the data key. It encrypts the same
+data key again under the new root key, and the row data stays as it is. The
+other `server_secrets` values, for example the JWT signing key, do not change
+either.
+
+If the root key leaked together with a copy of the database, rotate the root
+key. Also have each user set up two-factor sign-in again, and have tenants
+enter their Steam keys and plugin config values again. The old root key opens
+the data key in that copy, and the data key opens the row data in it.
 
 ## Start errors
 
@@ -260,8 +318,9 @@ as `SERVER_ENC_KEY_PREVIOUS` for a rotation.
 ### A plain row after the conversion
 
 After the first conversion, a `server_secrets` row with a plain value and no
-encrypted copy stops the start. Only a writer outside the server makes such a
-row, for example an old host or a manual insert. The error names the row and
+encrypted copy stops the start. Only a writer outside this release makes such
+a row: for example a manual insert, or a host of the previous release whose
+start ran at the same time as the migration. The error names the row and
 says that an operator must remove or correct it by hand. Find where it came
 from. If you do not trust the value, delete the row as the migration role (the
 server role cannot delete rows of this table). The next start makes a new
