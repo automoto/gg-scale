@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -322,6 +323,10 @@ func TestOpenStore_should_give_two_hosts_that_start_together_one_data_key(t *tes
 	// Host b then makes the row, and reads its key.
 	pool, _ := storeDB(t)
 	hook := &pauseHook{reached: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(hook.release) }) }
+	// A failed assert must not leave host a waiting.
+	t.Cleanup(release)
 	paused := appPoolWithHook(t, hook)
 	type result struct {
 		key []byte
@@ -342,14 +347,18 @@ func TestOpenStore_should_give_two_hosts_that_start_together_one_data_key(t *tes
 	case <-time.After(30 * time.Second):
 		t.Fatal("host a did not reach the insert of the data key row")
 	}
-	keyB, err := secretseal.LoadDataKey(context.Background(), openStore(t, pool, keyring(t, rootKeyA)))
-	require.NoError(t, err)
+	storeB, errB := secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
+	var keyB []byte
+	if errB == nil {
+		keyB, errB = secretseal.LoadDataKey(context.Background(), storeB)
+	}
 
 	// Act
-	close(hook.release)
+	release()
 	a := <-done
 
 	// Assert
+	require.NoError(t, errB)
 	require.NoError(t, a.err)
 	assert.Equal(t, keyB, a.key)
 }
