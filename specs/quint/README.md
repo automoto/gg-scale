@@ -806,7 +806,11 @@ Since the data key step runs before the legacy key row (finding 29), the data
 key row also stops a host with another key before it seals the legacy key
 row, so `storeOpensWithOneKey` now holds in `secret_seal_no_key_check` too.
 The key check row stays the first write: it stops such a host before the
-data key insert, with `ErrWrongRootKey`.
+data key insert, with `ErrWrongRootKey`. The witness module
+`secret_seal_no_key_check_late_data_key` keeps the bug visible: no key check
+row, and the data key step after the legacy key row and the marker
+(`DATA_KEY_BEFORE_MARKER = false`, `MISSING_DATA_KEY_IS_ERROR = false`).
+There `storeOpensWithOneKey` fails.
 
 ### 26. Fixed: a host replaced a data key that it could not open
 

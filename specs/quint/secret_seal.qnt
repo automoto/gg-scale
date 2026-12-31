@@ -543,6 +543,21 @@ module secret_seal_no_key_check {
     KEY_OF_B = 2).*
 }
 
+// The witness that the key check row is for: no key check row, and the data
+// key step after the legacy key row and the marker (the order before
+// Store.ensureDataKey ran first). Host "b" with a wrong root key seals the
+// legacy key row under its key, and host "a" seals the data key under its
+// own (storeOpensWithOneKey fails).
+module secret_seal_no_key_check_late_data_key {
+  import secret_seal(LEGACY_KEY_IN_DB = true, OLD_HOST_RUNS = false, CONVERT_IN_BACKGROUND = false,
+    ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
+    CONVERSION_LOCK = false, KEY_CHECK_ROW = false, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
+    NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = false, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = false,
+    PLANTED_ROW = false, ROW_LOST = false,
+    KEY_OF_B = 2).*
+}
+
 // The code with a wrong root key on host "b", and a host that handles a value
 // that it cannot open as no value. This shows why the start must stop. The
 // key check row is off, because it also stops host "b". The legacy keys are
