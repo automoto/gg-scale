@@ -65,12 +65,36 @@ func TestValidateFields_should_refuse_a_bad_list(t *testing.T) {
 		"negative max length":     {{Key: "a", Label: "A", Type: fleet.FieldText, MaxLength: -1}},
 		"max length too large":    {{Key: "a", Label: "A", Type: fleet.FieldText, MaxLength: 65537}},
 		"33 fields":               tooMany,
+		"label with a control":    {{Key: "a", Label: "A\x1b[31m", Type: fleet.FieldText}},
+		"label with a bidi mark":  {{Key: "a", Label: "A\u202eB", Type: fleet.FieldText}},
+		"help with a control":     {{Key: "a", Label: "A", Help: "line\nline", Type: fleet.FieldText}},
+		"help with an isolate":    {{Key: "a", Label: "A", Help: "x\u2066y", Type: fleet.FieldText}},
+		"option with a control":   {{Key: "a", Label: "A", Type: fleet.FieldChoice, Options: []string{"a\x00"}}},
+		"option with a bidi mark": {{Key: "a", Label: "A", Type: fleet.FieldChoice, Options: []string{"\u202aeu"}}},
 	}
 	for name, fields := range cases {
 		t.Run(name, func(t *testing.T) {
 			assert.Error(t, validateFields(fields))
 		})
 	}
+}
+
+func TestPermissionNames_should_drop_a_name_with_a_control_or_bidi_character(t *testing.T) {
+	names := []string{"get pods", "get\x1b[2Jpods", "get\u202epods", "list\u2067pods", "watch\npods"}
+
+	assert.Equal(t, []string{"get pods"}, permissionNames(names, nil))
+}
+
+// A field list is small. A larger GetManifest answer is refused by the
+// transport before the host reads it.
+func TestGetManifest_should_refuse_an_answer_above_the_receive_limit(t *testing.T) {
+	c := dialServer(t, &manifestServer{fields: []*fleetpb.ConnectionField{
+		{Key: "a", Label: strings.Repeat("l", 2000000), Type: fleetpb.FieldType_FIELD_TYPE_TEXT},
+	}})
+
+	_, err := c.fetchFields(context.Background())
+
+	assert.Equal(t, codes.ResourceExhausted, status.Code(errors.Unwrap(err)), "err: %v", err)
 }
 
 func TestGetManifest_should_round_trip_each_field_type(t *testing.T) {

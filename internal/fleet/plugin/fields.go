@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/automoto/gg-scale/internal/fleet"
@@ -19,7 +20,18 @@ const (
 	maxFieldOptions     = 64
 	maxFieldOption      = 128
 	maxFieldLength      = 65536
+	// maxManifestBytes is the receive limit of a GetManifest answer.
+	maxManifestBytes = 1048576
 )
+
+// unsafeText reports whether s holds a control character or a character
+// that changes the direction of the text around it: a page or a log line
+// could then show another text than the plugin sent.
+func unsafeText(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+	})
+}
 
 // The bounds of the permission names in the answer of a connection test.
 const maxPermissionNames = 32
@@ -90,11 +102,11 @@ func validateField(f fleet.ConnectionField) error {
 	if f.Type < fleet.FieldText || f.Type > fleet.FieldKeyPair {
 		return errors.New("the field type is not one that the host knows")
 	}
-	if f.Label == "" || len(f.Label) > maxFieldLabel || !utf8.ValidString(f.Label) {
-		return fmt.Errorf("the label must be UTF-8 text of 1 to %d bytes", maxFieldLabel)
+	if f.Label == "" || len(f.Label) > maxFieldLabel || !utf8.ValidString(f.Label) || unsafeText(f.Label) {
+		return fmt.Errorf("the label must be UTF-8 text of 1 to %d bytes, without control or direction characters", maxFieldLabel)
 	}
-	if len(f.Help) > maxFieldHelp || !utf8.ValidString(f.Help) {
-		return fmt.Errorf("the help must be UTF-8 text of at most %d bytes", maxFieldHelp)
+	if len(f.Help) > maxFieldHelp || !utf8.ValidString(f.Help) || unsafeText(f.Help) {
+		return fmt.Errorf("the help must be UTF-8 text of at most %d bytes, without control or direction characters", maxFieldHelp)
 	}
 	if f.MaxLength < 0 || f.MaxLength > maxFieldLength {
 		return fmt.Errorf("the max length must be 0 to %d", maxFieldLength)
@@ -109,8 +121,8 @@ func validateField(f fleet.ConnectionField) error {
 		return fmt.Errorf("a choice field needs 1 to %d options", maxFieldOptions)
 	}
 	for _, o := range f.Options {
-		if o == "" || len(o) > maxFieldOption || !utf8.ValidString(o) {
-			return fmt.Errorf("each option must be UTF-8 text of 1 to %d bytes", maxFieldOption)
+		if o == "" || len(o) > maxFieldOption || !utf8.ValidString(o) || unsafeText(o) {
+			return fmt.Errorf("each option must be UTF-8 text of 1 to %d bytes, without control or direction characters", maxFieldOption)
 		}
 	}
 	return nil
@@ -126,7 +138,7 @@ func permissionNames(names []string, secrets fleet.Secrets) []string {
 		if len(out) == maxPermissionNames {
 			break
 		}
-		if !permissionName.MatchString(n) || holdsSecret(n, secrets) {
+		if !permissionName.MatchString(n) || unsafeText(n) || holdsSecret(n, secrets) {
 			continue
 		}
 		out = append(out, n)

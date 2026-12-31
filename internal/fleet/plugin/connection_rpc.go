@@ -2,8 +2,10 @@ package plugin
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -186,9 +188,11 @@ func (c *grpcClient) fetchFields(ctx context.Context) ([]fleet.ConnectionField, 
 	if c.version < ProtocolV2 {
 		return nil, fleet.ErrPluginTooOld
 	}
-	resp, err := c.client.GetManifest(ctx, &fleetpb.GetManifestRequest{})
+	// go-plugin sets the receive limit of the channel to the maximum. A field
+	// list is small, so this call has its own limit.
+	resp, err := c.client.GetManifest(ctx, &fleetpb.GetManifestRequest{}, grpc.MaxCallRecvMsgSize(maxManifestBytes))
 	if err != nil {
-		return nil, errFromStatus(ctx, err)
+		return nil, fmt.Errorf("fleet plugin: GetManifest: %w", err)
 	}
 	if len(resp.GetFields()) == 0 {
 		return nil, ErrNoConnectionFields
