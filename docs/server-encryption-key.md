@@ -189,6 +189,15 @@ A plugin fleet config value from an old release that starts with the text
 `ggseal1:` is one known case. A tenant could type such a value before the
 values were encrypted.
 
+A plugin fleet config value that starts with `ggseal2:` is the other known
+case. Releases before v0.9.91 kept plugin fleet config values as plain text,
+so a tenant could type such a value. If the same fleet also has a value to
+convert, the report of rows that do not convert lists the fleet. Set
+`SECRET_CONVERSION_SKIP_UNREADABLE=true`, or correct the row. If this is the
+only value of the fleet, the start does not list it. Then an allocation or a
+save of that fleet fails with "A saved plugin config value cannot be opened"
+until the tenant enters the config again.
+
 If the rows cannot be opened, set `SECRET_CONVERSION_SKIP_UNREADABLE=true`. The
 start then leaves these rows as they are, logs a warning with the count and the
 IDs at each start, and serves requests. The feature of a skipped row fails
