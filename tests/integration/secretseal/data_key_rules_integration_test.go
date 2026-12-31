@@ -75,6 +75,52 @@ func TestOpenStore_should_name_the_row_and_the_fix_for_a_plain_data_key_row(t *t
 	assert.ErrorContains(t, err, "row "+secretseal.DataKeySecretName+": the server never writes this row plain")
 }
 
+func TestOpenStore_should_say_to_delete_a_plain_data_key_row_before_the_conversion(t *testing.T) {
+	// Arrange
+	pool, _ := storeDB(t)
+	plantDataKey(t, pool)
+
+	// Act
+	_, err := secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
+
+	// Assert
+	assert.ErrorContains(t, err, "delete the row as the migration role before the next start")
+}
+
+// After the conversion the sealed values need the data key that the row had,
+// so a delete is the wrong repair: the next start would stop with
+// ErrDataKeyMissing.
+func TestOpenStore_should_say_to_restore_a_data_key_row_made_plain_after_the_conversion(t *testing.T) {
+	// Arrange
+	pool, owner := storeDB(t)
+	openStore(t, pool, keyring(t, rootKeyA))
+	_, err := owner.Exec(context.Background(), `UPDATE server_secrets SET value = $2, value_enc = NULL WHERE name = $1`,
+		secretseal.DataKeySecretName, plantedKey)
+	require.NoError(t, err)
+
+	// Act
+	_, err = secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
+
+	// Assert
+	assert.ErrorContains(t, err, "restore the row from a backup")
+}
+
+func TestOpenStore_should_not_say_to_delete_a_data_key_row_made_plain_after_the_conversion(t *testing.T) {
+	// Arrange
+	pool, owner := storeDB(t)
+	openStore(t, pool, keyring(t, rootKeyA))
+	_, err := owner.Exec(context.Background(), `UPDATE server_secrets SET value = $2, value_enc = NULL WHERE name = $1`,
+		secretseal.DataKeySecretName, plantedKey)
+	require.NoError(t, err)
+
+	// Act
+	_, err = secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyA))
+
+	// Assert
+	require.ErrorIs(t, err, secretseal.ErrPlainDataKey)
+	assert.NotContains(t, err.Error(), "delete the row")
+}
+
 func TestOpenStore_should_change_no_other_row_when_a_plain_data_key_row_stops_the_start(t *testing.T) {
 	// Arrange: plain legacy rows sort before and after the name of the data
 	// key row.
