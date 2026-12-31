@@ -396,7 +396,9 @@ func (h *Handler) fleetBackendsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := h.fleet.Backend().HealthCheck(probeCtx, nil); err != nil {
+	if b := h.fleet.DefaultBackend(); b == nil {
+		view.HealthErr = "this server has no platform default fleet backend."
+	} else if err := b.HealthCheck(probeCtx, nil); err != nil {
 		// The error can have internal addresses of the cluster.
 		slog.WarnContext(r.Context(), "fleet backend health check failed", "err", err)
 		view.HealthErr = "the cluster does not answer. The server log has the details."
@@ -560,7 +562,7 @@ func (h *Handler) fleetBackendName() string {
 	if h.fleet == nil {
 		return ""
 	}
-	if b := h.fleet.Backend(); b != nil {
+	if b := h.fleet.DefaultBackend(); b != nil {
 		return b.Name()
 	}
 	return ""

@@ -567,10 +567,11 @@ func (m *Manager) BackendsForTenant(ctx context.Context) ([]BackendStats, error)
 	return m.store.BackendsForTenant(ctx)
 }
 
-// Backend returns the in-process backend the manager is bound to. The control panel
-// uses this for live health probes (HealthCheck) and to surface the configured
-// backend name on the backends page.
-func (m *Manager) Backend() Backend {
+// DefaultBackend returns the platform default backend (FLEET_BACKEND), nil
+// when there is none. The control panel uses it for live health probes
+// (HealthCheck) and to surface the configured backend name on the backends
+// page. A caller must check for nil.
+func (m *Manager) DefaultBackend() Backend {
 	return m.backend
 }
 

@@ -438,7 +438,7 @@ func run() error {
 		}
 	}
 
-	fleetMgr, fleetCloser, err := buildFleet(cfg, appPool, credCipher, logger)
+	fleetMgr, fleetCloser, err := buildFleet(cfg, appPool, credCipher, authorizer, logger)
 	if err != nil {
 		return err
 	}
@@ -984,17 +984,17 @@ func newDBPool(ctx context.Context, url string, maxConns, minConns int, cfg *con
 //
 // Each backend is a plugin, so the io.Closer is non-nil; the caller defers
 // Close() so the subprocess is reaped on shutdown.
-func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, logger *slog.Logger) (*fleet.Manager, io.Closer, error) {
+func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, authorizer *rbac.Authorizer, logger *slog.Logger) (*fleet.Manager, io.Closer, error) {
 	if !cfg.FeatureFleetEnabled {
 		logger.Warn("fleet disabled: FEATURE_FLEET_ENABLED=false; fleet tickets stay queued")
 		return nil, nil, nil
 	}
-	if cfg.FleetBackend == "" {
+	if cfg.FleetBackend == "" && len(cfg.FleetProjectPlugins) == 0 {
 		logger.Warn("fleet disabled: FLEET_BACKEND unset; fleet tickets stay queued until a backend and a fleet are configured")
 		return nil, nil, nil
 	}
 
-	backend, err := fleetbuild.New(fleetbuild.Config{
+	backends, err := fleetbuild.NewBackends(fleetbuild.Config{
 		Backend:                cfg.FleetBackend,
 		Region:                 cfg.FleetRegion,
 		PluginDir:              cfg.FleetPluginDir,
@@ -1004,35 +1004,52 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, lo
 		K3sAPIURL:              cfg.K3sAPIURL,
 		K3sSAToken:             cfg.K3sSAToken,
 		K3sCACertB64:           cfg.K3sCACertB64,
+		ProjectPlugins:         cfg.FleetProjectPlugins,
+		AllowedCIDRs:           cfg.FleetConnectionAllowedCIDRs,
+		ClientCacheSize:        cfg.FleetPluginClientCacheSize,
+		ClientIdleTTL:          cfg.FleetPluginClientIdleTTL,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("fleet: %w", err)
 	}
 
-	var closer io.Closer
-	if c, ok := backend.(io.Closer); ok {
-		closer = c
+	store := fleet.NewPostgresStore(pool)
+	opts := fleet.ManagerOptions{
+		Retries:                    3,
+		MaxCapacity:                cfg.FleetAllocationMaxCapacity,
+		MaxLiveAllocations:         cfg.FleetMaxLiveAllocationsPerProject,
+		ConnectionCallTimeout:      cfg.FleetConnectionCallTimeout,
+		MaxConnectionCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
+	}
+	// The grant checks of a start: the backend grant of each fleet, and for a
+	// fleet on a connection the connection grant, read again under the lock.
+	if authorizer != nil {
+		store.Grants = authorizer
+		opts.Grants = authorizer
+	}
+	if len(backends.Project) > 0 {
+		conns, err := fleet.NewConnectionStore(pool, cipher)
+		if err != nil {
+			return nil, nil, errors.Join(fmt.Errorf("fleet: %w", err), backends.Close())
+		}
+		opts.ProjectBackends = backends.Project
+		opts.Connections = conns
 	}
 	fleets := fleet.NewPostgresFleetStore(pool, cipher)
 	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation
-	return fleet.NewManager(
-		fleet.NewPostgresStore(pool),
-		fleets,
-		backend,
-		fleet.ManagerOptions{
-			Retries:            3,
-			MaxCapacity:        cfg.FleetAllocationMaxCapacity,
-			MaxLiveAllocations: cfg.FleetMaxLiveAllocationsPerProject,
-		},
-	), closer, nil
+	return fleet.NewManager(store, fleets, backends.Default, opts), backends, nil
 }
 
 // pluginInfoFromCloser returns a snapshot closure for the control panel's
-// admin/plugins page when the fleet backend is a plugin supervisor. Returns
-// nil when no fleet backend runs, in which case the page renders
-// "no fleet backend configured".
+// admin/plugins page when the platform default backend is a plugin
+// supervisor. Returns nil when no platform default runs, in which case the
+// page renders "no fleet backend configured".
 func pluginInfoFromCloser(ctx context.Context, mgr *fleet.Manager, closer io.Closer) func() *controlpanel.PluginSnapshot {
-	sup, ok := closer.(*fleetplugin.Supervisor)
+	backends, ok := closer.(*fleetbuild.Backends)
+	if !ok {
+		return nil
+	}
+	sup, ok := backends.Default.(*fleetplugin.Supervisor)
 	if !ok {
 		return nil
 	}
@@ -1047,10 +1064,10 @@ func pluginInfoFromCloser(ctx context.Context, mgr *fleet.Manager, closer io.Clo
 			snap.Version = mf.Version
 			snap.ProtocolVersion = mf.ProtocolVersion
 		}
-		if mgr != nil {
+		if mgr != nil && mgr.DefaultBackend() != nil {
 			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			if err := mgr.Backend().HealthCheck(probeCtx, nil); err != nil {
+			if err := mgr.DefaultBackend().HealthCheck(probeCtx, nil); err != nil {
 				snap.HealthErr = err.Error()
 			}
 		}
