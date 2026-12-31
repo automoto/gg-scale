@@ -129,7 +129,7 @@ func startGatedControlPanel(t *testing.T, gate *writeGate) (*httptest.Server, *p
 	})
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: db.NewPool(gated), Config: controlpanel.Config{Mount: true}, Mailer: noopMailer,
-		TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey),
+		TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)

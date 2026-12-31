@@ -79,6 +79,7 @@ func newControlPanelAndPlayerServerWithDeps(t *testing.T, c *cluster, cfg contro
 		Mailer:                rec,
 		MailFrom:              "no-reply@example.test",
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:   []byte(testControlPanelCSRFKey),
 		RBAC:                  authorizer,
 		EnqueuePasswordReset: func(ctx context.Context, surface, email string) error {
 			return jobs.SendPasswordResetEmail(ctx, jobs.PasswordResetDeps{

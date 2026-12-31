@@ -85,7 +85,7 @@ func startSSOPanelWith(t *testing.T, mutate func(*controlpanel.Deps)) ssoPanel {
 		Config:           controlpanel.Config{Mount: true, SSOProviders: providers},
 		Mailer:           noopMailer,
 		TwoFactor:        cipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}
 	mutate(&deps)
 	root := chi.NewRouter()

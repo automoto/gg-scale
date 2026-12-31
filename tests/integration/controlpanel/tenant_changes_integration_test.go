@@ -81,9 +81,9 @@ func (p tokenPanel) panelServer(t *testing.T, opts panelPool, change func(*contr
 	require.NoError(t, err)
 	deps := controlpanel.Deps{
 		Pool: pool, Mailer: noopMailer, RBAC: p.authz, CredentialCipher: credCipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
-		StorageLimits:    storagelimit.NewStore(pool),
-		Config:           controlpanel.Config{Mount: true, FleetEnabled: true},
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
+		StorageLimits: storagelimit.NewStore(pool),
+		Config:        controlpanel.Config{Mount: true, FleetEnabled: true},
 	}
 	if change != nil {
 		change(&deps)

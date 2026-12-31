@@ -94,7 +94,7 @@ func newLeaderboardServer(t *testing.T) (srv *httptest.Server, raw *pgxpool.Pool
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, RBAC: authorizer,
 		CredentialCipher: credCipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv = httptest.NewServer(root)
 	t.Cleanup(srv.Close)

@@ -102,3 +102,37 @@ func TestUp_should_refuse_a_migration_role_that_row_level_security_hides_rows_fr
 	require.NoError(t, owner.QueryRow(ctx, `SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty))
 	assert.Equal(t, []any{false, 0, 93, true}, []any{hasColumn, floor, version, dirty})
 }
+
+// The stored CSRF secrets of control panel sessions are cleared: the token is
+// computed from the session row.
+func TestUp_should_clear_the_stored_csrf_secrets_of_control_panel_sessions(t *testing.T) {
+	// Arrange
+	ctx := context.Background()
+	dsn := startPostgres(t)
+	r, err := migrate.New(dsn, migrationsUpTo(t, 94))
+	require.NoError(t, err)
+	require.NoError(t, r.Up())
+	require.NoError(t, r.Close())
+	owner, err := pgx.Connect(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = owner.Close(ctx) })
+	_, err = owner.Exec(ctx, `
+		INSERT INTO control_panel_users (id, email, password_hash) VALUES (1, 'u@example.com', 'x');
+		INSERT INTO control_panel_sessions (control_panel_user_id, refresh_hash, csrf_secret, expires_at)
+		VALUES (1, 'a', 'secret-a', now() + interval '1 hour'), (1, 'b', 'secret-b', now() + interval '1 hour');`)
+	require.NoError(t, err)
+	all, err := migrate.New(dsn, migrationsDir(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = all.Close() })
+
+	// Act
+	require.NoError(t, all.Up())
+
+	// Assert
+	var stored int
+	var nullable string
+	require.NoError(t, owner.QueryRow(ctx, `SELECT count(*) FROM control_panel_sessions WHERE csrf_secret IS NOT NULL`).Scan(&stored))
+	require.NoError(t, owner.QueryRow(ctx,
+		`SELECT is_nullable FROM information_schema.columns WHERE table_name = 'control_panel_sessions' AND column_name = 'csrf_secret'`).Scan(&nullable))
+	assert.Equal(t, []any{0, "YES"}, []any{stored, nullable})
+}

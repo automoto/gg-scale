@@ -177,18 +177,17 @@ func (q *Queries) CreateControlPanelPasswordReset(ctx context.Context, arg Creat
 
 const createControlPanelSession = `-- name: CreateControlPanelSession :one
 INSERT INTO control_panel_sessions (
-    control_panel_user_id, refresh_hash, csrf_secret, expires_at, ip, user_agent
+    control_panel_user_id, refresh_hash, expires_at, ip, user_agent
 )
 SELECT
     u.id,
     $1::bytea,
-    $2::bytea,
-    $3::timestamptz,
-    $4::text,
-    $5::text
+    $2::timestamptz,
+    $3::text,
+    $4::text
 FROM control_panel_users u
-WHERE u.id = $6
-  AND u.session_epoch = $7
+WHERE u.id = $5
+  AND u.session_epoch = $6
   AND u.disabled_at IS NULL
 FOR SHARE
 RETURNING id, expires_at, created_at
@@ -196,7 +195,6 @@ RETURNING id, expires_at, created_at
 
 type CreateControlPanelSessionParams struct {
 	RefreshHash        []byte
-	CsrfSecret         []byte
 	ExpiresAt          pgtype.Timestamptz
 	Ip                 *string
 	UserAgent          *string
@@ -213,10 +211,10 @@ type CreateControlPanelSessionRow struct {
 // No row: the access of the user ended after the sign-in read session_epoch.
 // FOR SHARE makes an epoch bump and this insert run one after the other. A
 // bump that waits for this insert then revokes the new session.
+// No CSRF secret is stored: the token is computed from the session row.
 func (q *Queries) CreateControlPanelSession(ctx context.Context, arg CreateControlPanelSessionParams) (CreateControlPanelSessionRow, error) {
 	row := q.db.QueryRow(ctx, createControlPanelSession,
 		arg.RefreshHash,
-		arg.CsrfSecret,
 		arg.ExpiresAt,
 		arg.Ip,
 		arg.UserAgent,
@@ -355,7 +353,6 @@ const getControlPanelSessionByRefreshHash = `-- name: GetControlPanelSessionByRe
 SELECT
     s.id,
     s.control_panel_user_id,
-    s.csrf_secret,
     s.expires_at,
     s.revoked_at,
     s.created_at,
@@ -371,7 +368,6 @@ WHERE s.refresh_hash = $1
 type GetControlPanelSessionByRefreshHashRow struct {
 	ID                 int64
 	ControlPanelUserID int64
-	CsrfSecret         []byte
 	ExpiresAt          pgtype.Timestamptz
 	RevokedAt          pgtype.Timestamptz
 	CreatedAt          pgtype.Timestamptz
@@ -390,7 +386,6 @@ func (q *Queries) GetControlPanelSessionByRefreshHash(ctx context.Context, refre
 	err := row.Scan(
 		&i.ID,
 		&i.ControlPanelUserID,
-		&i.CsrfSecret,
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.CreatedAt,

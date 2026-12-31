@@ -94,6 +94,9 @@ type Deps struct {
 	// VerifySigningKey signs short-lived email-verification cookies. Startup
 	// supplies the same key to the control panel and player site.
 	VerifySigningKey []byte
+	// CSRFKey is the HMAC key of the CSRF token of a session (LoadCSRFKey).
+	// Each host must have the same key.
+	CSRFKey []byte
 	// StorageLimits (may be nil) reads/writes per-tenant/project storage-size
 	// overrides for the rate-limits page.
 	StorageLimits storagelimit.LimitStore
@@ -148,6 +151,7 @@ type Handler struct {
 	// verifySigningKey signs the short-lived verify-pending cookie and is shared
 	// across processes and the player site.
 	verifySigningKey     []byte
+	csrfKey              []byte
 	twoFactor            *twofactor.Cipher
 	credentialCipher     *secretseal.Cipher
 	storageLimits        storagelimit.LimitStore
@@ -416,6 +420,9 @@ func newHandler(d Deps) *Handler {
 	if len(d.VerifySigningKey) != verifycode.SigningKeySize {
 		panic(fmt.Sprintf("control panel: email verify signing key has %d bytes, want %d", len(d.VerifySigningKey), verifycode.SigningKeySize))
 	}
+	if len(d.CSRFKey) != CSRFKeySize {
+		panic(fmt.Sprintf("control panel: csrf key has %d bytes, want %d", len(d.CSRFKey), CSRFKeySize))
+	}
 	bootstrap := d.Bootstrap
 	if bootstrap == nil {
 		bootstrap = DisabledBootstrap()
@@ -443,6 +450,7 @@ func newHandler(d Deps) *Handler {
 		proxyTrust:           d.ProxyTrust,
 		metrics:              d.Metrics,
 		verifySigningKey:     append([]byte(nil), d.VerifySigningKey...),
+		csrfKey:              append([]byte(nil), d.CSRFKey...),
 		twoFactor:            d.TwoFactor,
 		credentialCipher:     d.CredentialCipher,
 		storageLimits:        d.StorageLimits,

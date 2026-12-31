@@ -57,6 +57,7 @@ func newControlPanelIntegrationServerWithMailer(t *testing.T, c *cluster, bootst
 		RBAC:                  authorizer,
 		Mailer:                rec,
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:   []byte(testControlPanelCSRFKey),
 		ControlPanel: controlpanel.Config{
 			Mount:    true,
 			MailFrom: "noreply@ggscale.test",

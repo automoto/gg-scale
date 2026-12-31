@@ -64,6 +64,7 @@ func newKeyCacheServer(t *testing.T, c *cluster) (srv *httptest.Server, lookups 
 		RBAC:                           authorizer,
 		Mailer:                         &mailer.Recorder{},
 		EmailVerifySigningKey:          []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:            []byte(testControlPanelCSRFKey),
 		ControlPanel:                   controlpanel.Config{Mount: true, MailFrom: "noreply@ggscale.test", ManagementAPIEnabled: true},
 		ControlPanelBootstrap:          controlpanel.DisabledBootstrap(),
 		EntitlementAPIToken:            keyCacheEntitlementToken,

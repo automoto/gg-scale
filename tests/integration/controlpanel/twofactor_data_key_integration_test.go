@@ -42,7 +42,7 @@ func keyedTwoFactor(t *testing.T, pool *db.Pool) *httptest.Server {
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
 	r := chi.NewRouter()
-	r.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: tf, VerifySigningKey: []byte(testEmailVerifySigningKey)}))
+	r.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, TwoFactor: tf, VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey)}))
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 	return srv

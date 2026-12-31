@@ -11,8 +11,8 @@ import (
 
 func TestVerifyPendingCookieSurvivesHandlerReconstruction(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
-	first := newHandler(Deps{VerifySigningKey: key})
-	second := newHandler(Deps{VerifySigningKey: key})
+	first := newHandler(Deps{VerifySigningKey: key, CSRFKey: make([]byte, CSRFKeySize)})
+	second := newHandler(Deps{VerifySigningKey: key, CSRFKey: make([]byte, CSRFKeySize)})
 	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
 	first.now = func() time.Time { return now }
 	second.now = func() time.Time { return now }

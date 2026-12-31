@@ -97,6 +97,7 @@ func newVerificationDeliveryServer(t *testing.T, c *cluster, bootstrap *controlp
 		Mailer:                mailer.Metered(testMailer, metrics),
 		MailFrom:              "no-reply@example.test",
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:   []byte(testControlPanelCSRFKey),
 		Registry:              reg,
 		Metrics:               metrics,
 		RBAC:                  authorizer,

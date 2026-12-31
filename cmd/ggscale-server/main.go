@@ -382,6 +382,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var controlPanelCSRFKey []byte
+	if cfg.ControlPanelEnabled {
+		controlPanelCSRFKey, err = controlpanel.LoadCSRFKey(ctx, secrets)
+		if err != nil {
+			return err
+		}
+	}
 	// Same zero-config pattern for the player-JWT key: JWT_SIGNING_KEY wins,
 	// otherwise the auto-generated database key keeps sessions valid across
 	// restarts and instances.
@@ -628,6 +635,7 @@ func run() error {
 		TwoFactor:                tfCipher,
 		CredentialCipher:         credCipher,
 		EmailVerifySigningKey:    emailVerifySigningKey,
+		ControlPanelCSRFKey:      controlPanelCSRFKey,
 		Cache:                    store,
 		Registry:                 registry,
 		Metrics:                  metrics,

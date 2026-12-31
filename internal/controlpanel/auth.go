@@ -40,10 +40,6 @@ func (h *Handler) insertSession(ctx context.Context, tx pgx.Tx, user controlPane
 	if err != nil {
 		return nil, err
 	}
-	csrfSecret, err := randomTokenBytes()
-	if err != nil {
-		return nil, err
-	}
 	refreshHash := sha256.Sum256([]byte(refreshToken))
 	expires := h.now().Add(sessionTTL)
 
@@ -51,7 +47,6 @@ func (h *Handler) insertSession(ctx context.Context, tx pgx.Tx, user controlPane
 		ControlPanelUserID: user.ID,
 		SessionEpoch:       user.SessionEpoch,
 		RefreshHash:        refreshHash[:],
-		CsrfSecret:         csrfSecret,
 		ExpiresAt:          pgtype.Timestamptz{Time: expires, Valid: true},
 		Ip:                 optionalString(ip),
 		UserAgent:          optionalString(userAgent),
@@ -114,7 +109,7 @@ func (h *Handler) lookupSession(ctx context.Context, cookieValue string) (contro
 				Email:           row.Email,
 				IsPlatformAdmin: row.IsPlatformAdmin,
 			},
-			CSRFToken:   base64.RawURLEncoding.EncodeToString(row.CsrfSecret),
+			CSRFToken:   CSRFToken(h.csrfKey, row.ID, row.CreatedAt.Time, refreshHash[:]),
 			ExpiresAt:   row.ExpiresAt.Time,
 			HasPassword: row.HasPassword,
 		}

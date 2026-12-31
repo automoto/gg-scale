@@ -45,6 +45,8 @@ const testSignerKey = "test-key-must-be-at-least-32-bytes-long"
 
 const testEmailVerifySigningKey = "0123456789abcdef0123456789abcdef"
 
+const testControlPanelCSRFKey = "abcdef0123456789abcdef0123456789"
+
 // newTestSigner builds a Signer over testSignerKey. Fails the test on
 // any constructor error; callers don't need to handle it.
 func newTestSigner(t *testing.T) *auth.Signer {

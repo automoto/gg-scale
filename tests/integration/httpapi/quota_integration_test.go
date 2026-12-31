@@ -513,6 +513,7 @@ func newQuotaMetricsServer(t *testing.T, c *cluster) *httptest.Server {
 		Metrics:               observability.NewMetrics(reg),
 		RBAC:                  authorizer,
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:   []byte(testControlPanelCSRFKey),
 		ControlPanel:          controlpanel.Config{Mount: true, BaseURL: "http://app.example.test"},
 		ControlPanelBootstrap: controlpanel.DisabledBootstrap(),
 	})

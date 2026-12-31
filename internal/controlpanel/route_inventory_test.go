@@ -130,7 +130,7 @@ var postRouteGuards = map[string]guardTier{
 }
 
 func TestControlPanelPostRoutesAreClassified(t *testing.T) {
-	h := controlpanel.New(controlpanel.Deps{VerifySigningKey: make([]byte, verifycode.SigningKeySize)})
+	h := controlpanel.New(controlpanel.Deps{VerifySigningKey: make([]byte, verifycode.SigningKeySize), CSRFKey: make([]byte, controlpanel.CSRFKeySize)})
 	routes, ok := h.(chi.Routes)
 	require.True(t, ok)
 
@@ -151,9 +151,9 @@ func TestControlPanelPostRoutesAreClassified(t *testing.T) {
 
 func newRateLimitedControlPanel() http.Handler {
 	return controlpanel.New(controlpanel.Deps{
-		VerifySigningKey: make([]byte, verifycode.SigningKeySize),
-		Limiter:          ratelimit.NewCacheLimiter(memory.New()),
-		Registry:         prometheus.NewRegistry(),
+		VerifySigningKey: make([]byte, verifycode.SigningKeySize), CSRFKey: make([]byte, controlpanel.CSRFKeySize),
+		Limiter:  ratelimit.NewCacheLimiter(memory.New()),
+		Registry: prometheus.NewRegistry(),
 	})
 }
 
@@ -221,7 +221,7 @@ func TestControlPanel_should_rate_limit_signed_in_credential_checks(t *testing.T
 // TestControlPanel_should_refuse_a_cross_site_write_on_every_route walks every
 // state-changing route, so a new route cannot miss the cross-origin check.
 func TestControlPanel_should_refuse_a_cross_site_write_on_every_route(t *testing.T) {
-	h := controlpanel.New(controlpanel.Deps{VerifySigningKey: make([]byte, verifycode.SigningKeySize)})
+	h := controlpanel.New(controlpanel.Deps{VerifySigningKey: make([]byte, verifycode.SigningKeySize), CSRFKey: make([]byte, controlpanel.CSRFKeySize)})
 	routes, ok := h.(chi.Routes)
 	require.True(t, ok)
 	param := regexp.MustCompile(`\{[^}]+\}`)
@@ -259,8 +259,8 @@ func refusedAsCrossOrigin(h http.Handler, req *http.Request) (refused bool) {
 
 func TestControlPanel_should_trust_a_post_from_the_base_url_origin(t *testing.T) {
 	h := controlpanel.New(controlpanel.Deps{
-		VerifySigningKey: make([]byte, verifycode.SigningKeySize),
-		Config:           controlpanel.Config{BaseURL: "https://panel.example"},
+		VerifySigningKey: make([]byte, verifycode.SigningKeySize), CSRFKey: make([]byte, controlpanel.CSRFKeySize),
+		Config: controlpanel.Config{BaseURL: "https://panel.example"},
 	})
 	req := httptest.NewRequest(http.MethodPost, "http://ggscale:8080/setup/token", nil)
 	req.Header.Set("Origin", "https://panel.example")
