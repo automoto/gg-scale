@@ -30,8 +30,15 @@
 // reads in one transaction and sends the page after its commit, so a page can
 // go out just after another host commits the first admin. The next request
 // to that host then gets 410, and the insert refuses a second admin.
-// startLocked is one step because the code holds the lock from the count to
-// the commit after the token write; noTokenAfterAdmin depends on that.
+//
+// noTokenAfterAdmin holds in first_run_setup_current by the step size:
+// startLocked is one step. The lock justifies that: the code holds it from the
+// count to the commit after the token write, and each first-admin insert
+// takes the same lock. Not in the model: when the start timeout ends during
+// a token write that blocks, LoadBootstrap fails and the lock goes free, but
+// the write can go on and finish after another host made the admin. That
+// token is dead: no host holds its hash, because the host that wrote it did
+// not start.
 module first_run_setup {
   // true: the setup transaction takes one advisory lock before the insert
   // (LockFirstControlPanelAdmin).
@@ -197,11 +204,13 @@ module first_run_setup {
   val refusedHostStopsOffer = REQUESTS.forall(r =>
     requests.get(r).pc == Refused implies not(pending.get(requests.get(r).host)))
 
-  // No host serves a setup page (the token page or the admin form) after an
-  // admin exists.
+  // No host serves a setup page (the token page or the admin form) when its
+  // check sees an admin. In the model the check and the page are one step;
+  // see the header for the code.
   val noSetupServedAfterAdmin = not(servedAfterAdmin)
 
-  // No host writes its token after an admin exists.
+  // No host writes its token after an admin exists. It holds by the step size
+  // of startLocked; see the header.
   val noTokenAfterAdmin = not(tokenAfterAdmin)
 
   // Not properties. A violation shows that setup can complete, that a

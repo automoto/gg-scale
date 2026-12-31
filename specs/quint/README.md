@@ -617,7 +617,9 @@ and finds no violation of these properties in the current code:
   it on and off (findings 6 and 7).
 - First-run setup: two setup requests on two app hosts make at most one
   platform admin, and a host that finds an admin stops the offer of setup.
-  No host serves a setup page or writes its token after an admin exists.
+  No host serves a setup page after its own check saw an admin: a page can
+  go out just after another host commits the admin, and the next request
+  then gets 410. No host starts to write its token after an admin exists.
   The modules reach a completed setup, a refused request and a served setup
   page (finding 22).
 
