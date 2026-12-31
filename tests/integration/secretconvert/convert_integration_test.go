@@ -180,6 +180,36 @@ func TestLoad_should_change_nothing_at_a_second_run_with_nothing_left(t *testing
 	assert.Equal(t, before, d.snapshot(t))
 }
 
+func TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again(t *testing.T) {
+	t.Skip("known gap: a host of the previous release that still runs reads a converted fleet value as " +
+		"plain text and seals that text again; the next start converts the text, so the plugin gets the " +
+		"sealed text and not the value")
+	// Arrange: the first start converts the value. A host of the previous
+	// release that still runs then renames the fleet. It reads the converted
+	// value as plain text, because the value has no ggseal1: prefix, and seals
+	// that text again under the legacy key.
+	d := newTestDB(t)
+	tenantID, projectID := d.seedTenant(t, "old-host")
+	id := d.seedFleet(t, tenantID, projectID, "plugin:x", fleetToken)
+	settings := secretconvert.Settings{CredentialEncKey: hexKey(envCredential)}
+	_, _, err := d.load(t, d.app, settings)
+	require.NoError(t, err)
+	var converted string
+	require.NoError(t, d.owner.QueryRow(context.Background(),
+		`SELECT config->>'api_token' FROM fleets WHERE id = $1`, id).Scan(&converted))
+	_, err = d.owner.Exec(context.Background(),
+		`UPDATE fleets SET config = jsonb_build_object('api_token', $2::text) WHERE id = $1`,
+		id, legacyFleetValue(t, envCredential, converted))
+	require.NoError(t, err)
+
+	// Act: the next start converts again.
+	_, cred, err := d.load(t, d.app, settings)
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, fleetToken, readFleetToken(t, cred, d, tenantID, id))
+}
+
 func TestRun_should_count_nothing_at_a_second_run_with_nothing_left(t *testing.T) {
 	// Arrange
 	d := newTestDB(t)
