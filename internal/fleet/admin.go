@@ -181,8 +181,7 @@ func configKeys(cfg map[string]string) []string {
 // CreateFleet inserts a fleet and its audit row in one transaction. It does
 // no authorization. The values of a plugin config are sealed with the
 // cipher of the store for the id of the new row; with a nil cipher they are
-// stored plain. The audit
-// payload has config keys, never values.
+// stored plain. The audit payload has config keys, never values.
 func (s *PostgresFleetStore) CreateFleet(ctx context.Context, tenantID int64, in FleetCreate, actor projectadmin.Actor) (*Fleet, error) {
 	if s == nil {
 		return nil, errNoFleetStore

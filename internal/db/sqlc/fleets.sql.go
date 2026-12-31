@@ -10,6 +10,7 @@ import (
 )
 
 const createFleet = `-- name: CreateFleet :one
+
 INSERT INTO fleets (
     id, tenant_id, project_id, name, backend, config
 )
@@ -32,6 +33,10 @@ type CreateFleetParams struct {
 	Config    []byte
 }
 
+// Fleet templates: operator-defined recipes that allocations are drawn from.
+// Lookup is by project-scoped name (the public identifier used by the SDK,
+// matchmaker API, and control panel URLs). Soft delete keeps historical
+// allocations referenceable in the UI.
 func (q *Queries) CreateFleet(ctx context.Context, arg CreateFleetParams) (Fleet, error) {
 	row := q.db.QueryRow(ctx, createFleet,
 		arg.ID,
@@ -228,14 +233,9 @@ func (q *Queries) ListFleetsForProject(ctx context.Context, projectID int64) ([]
 }
 
 const nextFleetID = `-- name: NextFleetID :one
-
 SELECT nextval('public.fleets_id_seq')::bigint AS id
 `
 
-// Fleet templates: operator-defined recipes that allocations are drawn from.
-// Lookup is by project-scoped name (the public identifier used by the SDK,
-// matchmaker API, and control panel URLs). Soft delete keeps historical
-// allocations referenceable in the UI.
 // Takes the id of a new fleet before the insert, so that the config values
 // can be sealed for the row. A failed create leaves a gap in the sequence.
 func (q *Queries) NextFleetID(ctx context.Context) (int64, error) {
