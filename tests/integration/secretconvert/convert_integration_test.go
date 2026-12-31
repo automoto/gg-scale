@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -181,9 +182,6 @@ func TestLoad_should_change_nothing_at_a_second_run_with_nothing_left(t *testing
 }
 
 func TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again(t *testing.T) {
-	t.Skip("known gap: a host of the previous release that still runs reads a converted fleet value as " +
-		"plain text and seals that text again; the next start converts the text, so the plugin gets the " +
-		"sealed text and not the value")
 	// Arrange: the first start converts the value. A host of the previous
 	// release that still runs then renames the fleet. It reads the converted
 	// value as plain text, because the value has no ggseal1: prefix, and seals
@@ -202,13 +200,43 @@ func TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrot
 		id, legacyFleetValue(t, envCredential, converted))
 	require.NoError(t, err)
 
-	// Act: the next start converts again.
+	// Act: the next start converts again, then a server is allocated.
 	_, cred, err := d.load(t, d.app, settings)
+	require.NoError(t, err)
+	backend := &configRecorder{}
+	mgr := fleet.NewManager(fleet.NewPostgresStore(d.app), fleet.NewPostgresFleetStore(d.app, cred), backend,
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+	_, err = mgr.Allocate(db.WithTenant(context.Background(), tenantID), fleet.AllocationRequest{
+		TenantID: tenantID, ProjectID: projectID, FleetID: id, Region: "local", Capacity: 1,
+	})
 
 	// Assert
 	require.NoError(t, err)
-	assert.Equal(t, fleetToken, readFleetToken(t, cred, d, tenantID, id))
+	assert.Equal(t, fleetToken, backend.got["api_token"])
 }
+
+// configRecorder is a plugin backend that keeps the config of the last
+// allocation.
+type configRecorder struct{ got map[string]string }
+
+func (*configRecorder) Name() string { return "plugin:x" }
+
+func (b *configRecorder) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+	b.got = req.Config
+	return &fleet.Allocation{BackendRef: "ref-1", Address: "127.0.0.1:7777", Status: fleet.StatusReady}, nil
+}
+
+func (*configRecorder) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+
+func (*configRecorder) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+	return fleet.StatusAllocated, nil
+}
+
+func (*configRecorder) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+	return nil, fleet.ErrUnsupported
+}
+
+func (*configRecorder) HealthCheck(context.Context) error { return nil }
 
 func TestRun_should_count_nothing_at_a_second_run_with_nothing_left(t *testing.T) {
 	// Arrange

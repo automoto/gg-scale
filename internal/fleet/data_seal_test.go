@@ -150,6 +150,48 @@ func TestConvertConfig(t *testing.T) {
 	})
 }
 
+// A host of the previous release reads a value in the data format as plain
+// text and seals that text again under the legacy key. The conversion keeps
+// the inner value only when it opens under the row data of this value.
+func TestConvertConfig_should_repair_only_a_value_of_its_own_row_that_an_old_host_sealed_again(t *testing.T) {
+	legacy := testCipher(t)
+	data := testDataCipher(t)
+	inner := func(t *testing.T, projectID int64, key string) string {
+		t.Helper()
+		raw, err := fleet.EncodeFleetConfigForTest(data, projectID, "plugin:x", map[string]string{key: sealMarker})
+		require.NoError(t, err)
+		return storedValue(t, raw, key)
+	}
+	ownRow := inner(t, 5, "api_token")
+	otherProject := inner(t, 6, "api_token")
+	otherKey := inner(t, 5, "other_key")
+	cases := []struct {
+		name   string
+		text   string
+		opened string
+	}{
+		{"should_keep_the_inner_value_of_its_own_row", ownRow, sealMarker},
+		{"should_keep_typed_text_with_the_data_prefix_as_text", "ggseal2:typed-by-a-tenant", "ggseal2:typed-by-a-tenant"},
+		{"should_not_take_the_inner_value_of_another_project", otherProject, otherProject},
+		{"should_not_take_the_inner_value_of_another_config_key", otherKey, otherKey},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			raw := configJSON(t, "api_token", sealedValue(t, legacy, tc.text))
+
+			// Act
+			got, _, err := fleet.ConvertConfig(legacy, data, 5, "plugin:x", raw)
+
+			// Assert
+			require.NoError(t, err)
+			f, err := fleet.FleetRowToModelForTest(data, sqlcgen.Fleet{ProjectID: 5, Backend: "plugin:x", Config: got})
+			require.NoError(t, err)
+			assert.Equal(t, tc.opened, f.Config["api_token"])
+		})
+	}
+}
+
 // The config keys are typed by a tenant, so a cause names the class of the
 // fault and no key.
 func TestConvertConfig_should_report_a_value_that_is_not_a_string_by_its_class(t *testing.T) {

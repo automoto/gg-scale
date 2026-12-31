@@ -390,12 +390,31 @@ func convertValue(legacy, data *secretseal.Cipher, projectID int64, key, value s
 		if plain, err = openToConvert(legacy, encoded, nil, secretseal.IsLegacyFrame); err != nil {
 			return "", false, fmt.Errorf("fleet config: no legacy key opens a value: %w", err)
 		}
+		if isOwnDataValue(data, projectID, key, plain) {
+			return plain, true, nil
+		}
 	}
 	stored, err := sealValue(data, projectID, key, plain)
 	if err != nil {
 		return "", false, err
 	}
 	return stored, true, nil
+}
+
+// isOwnDataValue reports whether text, opened from a legacy value, is a value
+// in the data format that opens under the row data of this project and key.
+// A host of the previous release reads such a value as plain text and seals
+// it again under the legacy key when a fleet is renamed or edited. The
+// conversion then keeps the inner value as it is. Text that does not open
+// under this row data is text that a tenant typed: it is sealed as text, and
+// no other row data is tried, so a value never moves to another row or key.
+func isOwnDataValue(data *secretseal.Cipher, projectID int64, key, text string) bool {
+	encoded, found := strings.CutPrefix(text, dataValuePrefix)
+	if !found {
+		return false
+	}
+	_, err := openToConvert(data, encoded, configAD(projectID, key), secretseal.IsDataFrame)
+	return err == nil
 }
 
 // openToConvert opens the base64 frame of a sealed value for the conversion.
