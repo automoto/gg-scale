@@ -102,7 +102,7 @@ Earlier releases ran Agones inside the server, with `FLEET_BACKEND=agones`. To u
 - If a tenant already has a `fleet_plugin_backend` grant that is off, the grant stays off. That tenant cannot use its Agones fleets until an operator turns the grant on.
 - There is no rollback. To go back, restore the backup from before the upgrade. The upgrade also needs the full stop of the [server encryption key upgrade](docs/server-encryption-key.md#upgrade-to-this-release): stop every host of the old release before the first host of the new release starts.
 
-If a host of the old release still runs after the migrations, it can write a fleet or a server with the old backend name `agones`. Manual SQL can do the same. The new release does not use such a row. It does not start a server on that fleet or stop a server with that name, and the control panel and the management API refuse to change or delete it. To fix the rows, run these statements as the migration role. That role bypasses row level security. With another role, the statements change no row and give no error.
+If a host of the old release still runs after the migrations, it can write a fleet or a server with the old backend name `agones`. Manual SQL can do the same. The new release does not use such a row. It does not start a server on that fleet or stop a server with that name, and the control panel and the management API refuse to change or delete it. To fix the rows, run these statements as the migration role. That role bypasses row level security. A role without that bypass, such as the server role, changes no row and gets no error.
 
 ```sql
 UPDATE fleets SET backend = 'plugin:agones', updated_at = now() WHERE backend = 'agones';
