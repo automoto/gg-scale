@@ -218,7 +218,7 @@ func TestConnection_read_from_a_row_should_not_print_the_sealed_column(t *testin
 
 	// Act
 	leaks := []bool{
-		strings.Contains(out, fmt.Sprint(stored)),
+		strings.Contains(out, fmt.Sprintf("%d", stored)),
 		strings.Contains(out, fmt.Sprintf("%x", stored)),
 		strings.Contains(out, "ggseal2:"),
 	}
