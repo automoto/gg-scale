@@ -10,6 +10,14 @@
 -- The server keeps the same rule in fleet.AgonesBackend. CREATE OR REPLACE
 -- keeps the owner and the grants of the function; the owner must stay the
 -- role of the migrations, which bypasses row level security.
+--
+-- Only the owner of the function (or a superuser) can replace it. If the
+-- role that runs this migration does not own it, Postgres says "must be owner
+-- of function secret_conversion_tenants", nothing changes, and the version
+-- stays dirty at 98. A superuser then runs
+--   ALTER FUNCTION public.secret_conversion_tenants(bigint, integer) OWNER TO <migration role>;
+-- (that role must be a superuser or have BYPASSRLS), then
+-- `ggscale-server migrate force 97`, and the server starts again.
 CREATE OR REPLACE FUNCTION public.secret_conversion_tenants(after_id bigint, max_rows integer) RETURNS SETOF bigint
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path = pg_catalog, public, pg_temp
@@ -32,3 +40,9 @@ $$;
 
 REVOKE ALL ON FUNCTION public.secret_conversion_tenants(bigint, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.secret_conversion_tenants(bigint, integer) TO ggscale_app;
+
+-- A build without this rule in Go seals the plain config of an Agones plugin
+-- fleet at its start and on each edit, and a sealed-looking value that a
+-- tenant typed stops its start. Hosts with the rule then blank those values
+-- and refuse allocations. So such a build must not start against this schema.
+UPDATE schema_compat SET min_bundled_version = GREATEST(min_bundled_version, 98);

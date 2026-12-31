@@ -1,5 +1,7 @@
 -- Puts back the function as it was before: it skips the fleets with the
--- backend 'agones'. CREATE OR REPLACE keeps the owner and the grants.
+-- backend 'agones'. CREATE OR REPLACE keeps the owner and the grants. The
+-- release floor stays at 98, as the down of the sealed server_secrets keeps
+-- its floor: a build that bundles fewer migrations still must not start.
 CREATE OR REPLACE FUNCTION public.secret_conversion_tenants(after_id bigint, max_rows integer) RETURNS SETOF bigint
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path = pg_catalog, public, pg_temp

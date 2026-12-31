@@ -23,6 +23,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/fleet"
+	"github.com/automoto/gg-scale/internal/migrate"
 	"github.com/automoto/gg-scale/internal/secretconvert"
 	"github.com/automoto/gg-scale/internal/secretseal"
 )
@@ -216,4 +217,53 @@ func TestSecretConversionTenantsMigration_should_keep_the_owner_and_the_settings
 
 	// Assert
 	assert.Equal(t, [][]string{before, before}, [][]string{afterUp, afterDown})
+}
+
+func releaseFloor(t *testing.T, conn *sql.DB) int {
+	t.Helper()
+	var floor int
+	require.NoError(t, conn.QueryRow(`SELECT min_bundled_version FROM schema_compat`).Scan(&floor))
+	return floor
+}
+
+func TestUp_should_raise_the_release_floor_to_the_agones_conversion_rule(t *testing.T) {
+	// Arrange
+	dsn := startPostgres(t)
+
+	// Act
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+
+	// Assert
+	assert.GreaterOrEqual(t, releaseFloor(t, openDB(t, dsn)), 98)
+}
+
+// A release with the secret conversion but without the Agones plugin rule
+// seals the plain config of a plugin:agones fleet, so it must refuse to start
+// against the migrated schema.
+func TestUp_should_refuse_a_release_without_the_agones_conversion_rule(t *testing.T) {
+	// Arrange
+	dsn := startPostgres(t)
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+	old, err := migrate.New(dsn, migrationsUpTo(t, 95))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = old.Close() })
+
+	// Act
+	err = old.Up()
+
+	// Assert
+	assert.ErrorContains(t, err, "this release stops at 95")
+}
+
+func TestDown_should_keep_the_release_floor_of_the_agones_conversion_rule(t *testing.T) {
+	// Arrange
+	dsn := startPostgres(t)
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+	conn := openDB(t, dsn)
+
+	// Act
+	execMigrationFile(t, conn, "0098_secret_conversion_tenants_agones_plugin.down.sql")
+
+	// Assert
+	assert.GreaterOrEqual(t, releaseFloor(t, conn), 98)
 }
