@@ -775,9 +775,11 @@ a newer row. TLC found it with an old host (9 steps,
 serves, a request on host a writes the row, host b writes what it read.
 
 Fix (`ROW_COMPARE_AND_SET`): each `Convert...` statement of
-`secret_conversion.sql` compares the bytes that the conversion read, and
-`table.again` reads a row whose compare lost. `SealServerSecret`,
-`ClearServerSecretValue` and `ResealServerSecret` compare in the same way. The
+`secret_conversion.sql` compares a SHA-256 of the bytes that the conversion
+read, and `table.again` reads a row whose compare lost. `SealServerSecret`
+compares a SHA-256 of the plain value; `ClearServerSecretValue` and
+`ResealServerSecret` compare the sealed value. A digest keeps a plain or old
+value out of the statement arguments, which Postgres can write to its log. The
 conversion runs before the host serves, and no lock is necessary.
 
 Tests: `TestLoad_should_keep_the_value_that_a_request_wrote_between_the_read_and_the_write`,

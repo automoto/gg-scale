@@ -88,8 +88,8 @@ A self-hoster with one host sets the key and restarts the server.
 
 The first start writes a key check row, makes the data key, encrypts each
 `server_secrets` row and clears its plain value, then encrypts the row data
-again under the data key. Each write compares the bytes that it read, so a
-value that a request wrote during the conversion is kept. The time of this step grows with the
+again under the data key. Each write compares a SHA-256 of the bytes that it
+read, so a value that a request wrote during the conversion is kept. The time of this step grows with the
 number of TOTP secrets, Steam keys, and fleet config values. It converts
 `SECRET_CONVERSION_BATCH_SIZE` rows (default 500) in each transaction and logs
 its progress.
@@ -154,7 +154,9 @@ report of rows that do not convert. It never reads the value as plain text.
 If an old release kept the legacy keys as rows of `server_secrets`
 (`two_factor_enc_key`, `credential_enc_key`), these rows stay and are
 encrypted under the root key. The start still uses them to open values in the
-old format.
+old format. For such a deployment, a value in the old format can still be
+moved to another row after you remove the two settings. This release has no
+step that removes these rows.
 
 ### Rows that the server did not write
 
@@ -404,13 +406,14 @@ as `SERVER_ENC_KEY_PREVIOUS` for a rotation.
 ### A plain row after the conversion
 
 After the first conversion, a `server_secrets` row with a plain value and no
-encrypted copy stops the start. Only a writer outside this release makes such
-a row: for example a manual insert, or a host of the previous release whose
-start ran at the same time as the migration. The error names the row and
-says that an operator must remove or correct it by hand. Find where it came
-from. If you do not trust the value, delete the row as the migration role (the
-server role cannot delete rows of this table). The next start makes a new
-value:
+encrypted copy stops the start. (A plain `data_enc_key` row stops each start
+with a root key, also the first one: see "A plain data key row" below.) Only
+a writer outside this release makes such a row: for example a manual insert,
+or a host of the previous release whose start ran at the same time as the
+migration. The error names the row and says that an operator must remove or
+correct it by hand. Find where it came from. If you do not trust the value,
+delete the row as the migration role (the server role cannot delete rows of
+this table). The next start makes a new value:
 
 ```sql
 DELETE FROM server_secrets WHERE name = '<row>' AND value_enc IS NULL;

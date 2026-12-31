@@ -25,8 +25,10 @@
 // - writeMarker: Store.writeMarker, after the data key (DATA_KEY_BEFORE_MARKER).
 // - listToConvert, convertRow: secretconvert.Run, table.batch and table.again
 //   in internal/secretconvert/tables.go (List...ToConvert, Get..., and the
-//   Convert... UPDATE that compares the bytes that it read). A lost compare
-//   reads the row again. secretconvert.Load runs before the host serves.
+//   Convert... UPDATE that compares a SHA-256 of the bytes that it read; the
+//   model compares the bytes, the same rule while SHA-256 has no collision).
+//   A lost compare reads the row again. secretconvert.Load runs before the
+//   host serves.
 // - oldWrite, oldStart: the release before (twofactor.Load, secretseal.Load,
 //   Cipher.Decrypt, DecryptOrPlain).
 //
