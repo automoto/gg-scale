@@ -802,6 +802,12 @@ other write.
 Tests: `TestOpenStore_should_stop_a_host_with_another_key_before_any_other_write`,
 `TestOpenStore_should_let_one_of_two_hosts_with_different_keys_start`.
 
+Since the data key step runs before the legacy key row (finding 29), the data
+key row also stops a host with another key before it seals the legacy key
+row, so `storeOpensWithOneKey` now holds in `secret_seal_no_key_check` too.
+The key check row stays the first write: it stops such a host before the
+data key insert, with `ErrWrongRootKey`.
+
 ### 26. Fixed: a host replaced a data key that it could not open
 
 A host with a wrong key that handles a value that it cannot open as no value
@@ -837,7 +843,8 @@ the statement.
 
 The name `data_enc_key` exists in no earlier release. A writer with the
 rights of `ggscale_app` and no root key inserts it with a plain value of its
-choice before the first start with `SERVER_ENC_KEY`. That start sealed the
+choice before the first start with `SERVER_ENC_KEY` (the policy keeps INSERT
+open: a host with no root key inserts plain rows). That start sealed the
 row and used it, so each row sealed under the data key opened with a key
 that the writer knew (`markerHasDataKey` in `secret_seal_planted_accepted`).
 
@@ -847,7 +854,18 @@ marker. `Store.insert` seals a new row in the same statement, so no path of
 the server writes this row plain, and no stop of a start leaves one. A row
 with a plain value beside a sealed copy keeps the rule "the sealed copy wins":
 only a holder of the root key makes a sealed copy. `secret_seal_current_planted`
-reaches no converted row (`neverConverted` holds).
+reaches no converted row (`neverConverted` holds). In the model, as in the
+code (`ensureDataKey` before `sealRows`), the data key step runs after the key
+check row and before the legacy key row, so the planted row stops the start
+before the legacy key row is sealed.
+
+The repair text depends on the marker: before it, delete the row; after it,
+restore the row from a backup (a new data key would leave each sealed value
+unreadable). The model plants the row only before the first start. A data key
+row made plain after the marker is not in the model: a row level security
+policy (migration 0093) lets `ggscale_app` update a `server_secrets` row only
+to a sealed copy with no plain value, so only the owner can make it. Test:
+`TestOpenStore_should_say_to_restore_a_data_key_row_made_plain_after_the_conversion`.
 
 Tests: `TestOpenStore_should_stop_on_a_plain_data_key_row_at_the_first_start`,
 `TestOpenStore_should_change_no_other_row_when_a_plain_data_key_row_stops_the_start`,

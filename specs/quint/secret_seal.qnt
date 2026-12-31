@@ -20,9 +20,11 @@
 //   row exists and no marker exists, Store.Ensure (InsertSealedServerSecret
 //   ... ON CONFLICT DO NOTHING, then Store.Get). With the marker and no row it
 //   stops (ErrDataKeyMissing). secretseal.LoadDataKey only reads the row.
-//   The code runs it before sealRows. The model runs it after the legacy key
-//   row, which gives other hosts more steps in between.
-// - writeMarker: Store.writeMarker, after the data key (DATA_KEY_BEFORE_MARKER).
+//   With DATA_KEY_BEFORE_MARKER it runs after the key check row and before
+//   the legacy key row, as in the code (ensureDataKey before sealRows), so a
+//   planted row stops the start before the legacy key row is sealed. Without
+//   it, it runs after the marker, where secretconvert.Load opened it before.
+// - writeMarker: Store.writeMarker, after the legacy key row.
 // - listToConvert, convertRow: secretconvert.Run, table.batch and table.again
 //   in internal/secretconvert/tables.go (List...ToConvert, Get..., and the
 //   Convert... UPDATE that compares a SHA-256 of the bytes that it read; the
@@ -57,6 +59,10 @@
 // - key rotation (key_rotation.qnt), more than one data row, a lost response
 //   after a commit (each write here is safe to run again), the bound of
 //   maxRowReads (the model reads again with no bound).
+// - a data key row made plain after the marker: the model plants the row only
+//   before the first start. The row level security policy of server_secrets
+//   refuses that UPDATE for the app role; only the owner can do it. Test:
+//   TestOpenStore_should_say_to_restore_a_data_key_row_made_plain_after_the_conversion.
 // - the rule of the marker for rows other than the data key: no step of the
 //   model writes a plain server_secrets row after the first conversion. Test:
 //   TestOpenStore_should_stop_on_a_plain_only_row_after_the_conversion.
@@ -132,7 +138,11 @@ module secret_seal {
   // The identity of the data key that the writer of a planted row chose.
   pure val PLANTED_SID = 9
 
-  // Between: the host did the first of the data key and the marker.
+  // Between: the host did the first of the data key and the marker. With
+  // DATA_KEY_BEFORE_MARKER the order is KeyChecked, Between (data key),
+  // LoadedLegacy, SealedLegacy, ClearedLegacy, HasDataKey (marker). Without
+  // it: KeyChecked, LoadedLegacy, SealedLegacy, ClearedLegacy, Between
+  // (marker), HasDataKey (data key).
   type Pc = Down | KeyChecked | LoadedLegacy | SealedLegacy | ClearedLegacy | Between | HasDataKey | ReadRow | Up
   type Row = { fmt: int, ver: int }
   type Host = { pc: Pc, memLegacy: bool, memData: int, didSeal: bool, seen: Row }
@@ -218,7 +228,7 @@ module secret_seal {
     val readable = not(LEGACY_KEY_IN_DB) or
       (if (store.legacyEnc != 0) store.legacyEnc == keyOf(h) else store.legacyPlain)
     all {
-      pcOf(h) == KeyChecked,
+      pcOf(h) == (if (DATA_KEY_BEFORE_MARKER) Between else KeyChecked),
       if (readable) all {
         hosts' = hosts.set(h, hosts.get(h).with("pc", LoadedLegacy).with("memLegacy", true)),
         lock' = lock, store' = store, keep,
@@ -263,7 +273,7 @@ module secret_seal {
     val me = hosts.get(h)
     val after = if (DATA_KEY_BEFORE_MARKER) Between else HasDataKey
     all {
-      pcOf(h) == (if (DATA_KEY_BEFORE_MARKER) ClearedLegacy else Between),
+      pcOf(h) == (if (DATA_KEY_BEFORE_MARKER) KeyChecked else Between),
       if (planted and REFUSE_PLAIN_DATA_KEY) stopStart(h)
       else if (planted) all {
         // Store.settle seals the plain row and clears the value.
@@ -285,7 +295,7 @@ module secret_seal {
 
   // Store.writeMarker: INSERT ... ON CONFLICT DO NOTHING of the marker.
   action writeMarker(h: str): bool = all {
-    pcOf(h) == (if (DATA_KEY_BEFORE_MARKER) Between else ClearedLegacy),
+    pcOf(h) == ClearedLegacy,
     store' = store.with("marker", true),
     hosts' = hosts.set(h, hosts.get(h).with("pc", if (DATA_KEY_BEFORE_MARKER) HasDataKey else Between)),
     lock' = lock, keep,
@@ -518,8 +528,11 @@ module secret_seal_two_statements {
     KEY_OF_B = 1).*
 }
 
-// The code without the key check row, with a wrong root key on host "b". This
-// shows what the key check row is for.
+// The code without the key check row, with a wrong root key on host "b". When
+// the data key step ran after the legacy key row, this module showed what the
+// key check row is for (storeOpensWithOneKey failed). Now the data key step
+// runs first, and its row also stops host "b" before the legacy key row:
+// storeOpensWithOneKey holds here too.
 module secret_seal_no_key_check {
   import secret_seal(LEGACY_KEY_IN_DB = true, OLD_HOST_RUNS = false, CONVERT_IN_BACKGROUND = false,
     ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
