@@ -260,17 +260,50 @@ func TestGRPCClient_should_send_a_connection_without_an_optional_secret(t *testi
 	assert.Equal(t, []any{nil, 1}, []any{err, fake.sent})
 }
 
-// The plugin side keeps the same rule, for a host that does not.
+// The plugin side keeps the same rule on each connection call, for a host
+// that does not.
 func TestPlugin_should_refuse_a_connection_that_lacks_a_required_secret(t *testing.T) {
-	impl := &connectionImpl{fields: requiredSecretFields()}
-	srv := newGRPCServer(impl, 2)
+	ctx := context.Background()
+	conn := &fleetpb.Connection{Id: 9, TenantId: 1, ProjectId: 2, Secrets: map[string]string{"token": versionMarker, "access_key": ""}}
+	calls := map[string]func(s *grpcServer) error{
+		"allocate": func(s *grpcServer) error {
+			_, err := s.Allocate(ctx, &fleetpb.AllocateRequest{Request: &fleetpb.AllocationRequest{TenantId: 1, ProjectId: 2}, Connection: conn})
+			return err
+		},
+		"deallocate": func(s *grpcServer) error {
+			_, err := s.Deallocate(ctx, &fleetpb.DeallocateRequest{Connection: conn})
+			return err
+		},
+		"status": func(s *grpcServer) error {
+			_, err := s.Status(ctx, &fleetpb.StatusRequest{Connection: conn})
+			return err
+		},
+		"health check": func(s *grpcServer) error {
+			_, err := s.HealthCheck(ctx, &fleetpb.HealthCheckRequest{Connection: conn})
+			return err
+		},
+		"cleanup": func(s *grpcServer) error {
+			_, err := s.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ProjectId: 2, Connection: conn})
+			return err
+		},
+		"list": func(s *grpcServer) error {
+			_, err := s.ListServers(ctx, &fleetpb.ListServersRequest{Connection: conn})
+			return err
+		},
+		"test": func(s *grpcServer) error {
+			_, err := s.TestConnection(ctx, &fleetpb.TestConnectionRequest{Connection: conn})
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			impl := &connectionImpl{fields: requiredSecretFields()}
 
-	_, err := srv.Allocate(context.Background(), &fleetpb.AllocateRequest{
-		Request:    &fleetpb.AllocationRequest{TenantId: 1, ProjectId: 2},
-		Connection: &fleetpb.Connection{Id: 9, TenantId: 1, ProjectId: 2, Secrets: map[string]string{"token": versionMarker, "access_key": ""}},
-	})
+			err := call(newGRPCServer(impl, 2))
 
-	assert.Equal(t, []any{codes.Unauthenticated, 0}, []any{status.Code(err), len(impl.got)})
+			assert.Equal(t, []any{codes.Unauthenticated, 0}, []any{status.Code(err), len(impl.got)})
+		})
+	}
 }
 
 func TestPlugin_should_pass_the_connection_of_the_request_to_the_backend(t *testing.T) {
