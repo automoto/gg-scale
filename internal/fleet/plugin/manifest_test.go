@@ -1,8 +1,11 @@
 package plugin
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -181,6 +184,30 @@ func TestReadManifest_should_accept_each_protocol_version_of_the_host(t *testing
 			_, err := readManifest(bin)
 
 			assert.NoError(t, err)
+		})
+	}
+}
+
+// The negotiated version is the true one. A manifest that names another
+// version is only a wrong file, so the start goes on with a warning.
+func TestWarnManifestVersion_should_warn_only_when_the_manifest_disagrees(t *testing.T) {
+	tests := map[string]struct {
+		manifest *Manifest
+		want     bool
+	}{
+		"no manifest":      {manifest: nil, want: false},
+		"no version in it": {manifest: &Manifest{}, want: false},
+		"same version":     {manifest: &Manifest{ProtocolVersion: ProtocolV2}, want: false},
+		"another version":  {manifest: &Manifest{ProtocolVersion: ProtocolV1}, want: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+
+			warnManifestVersion(logger, "example", tt.manifest, ProtocolV2)
+
+			assert.Equal(t, tt.want, strings.Contains(logs.String(), "level=WARN"), logs.String())
 		})
 	}
 }

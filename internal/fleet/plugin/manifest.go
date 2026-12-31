@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -86,6 +87,16 @@ func readManifest(binaryPath string) (*Manifest, error) {
 		}
 	}
 	return m, nil
+}
+
+// warnManifestVersion logs a warning when the manifest names another
+// protocol version than the one that the handshake chose.
+func warnManifestVersion(logger *slog.Logger, name string, m *Manifest, negotiated int) {
+	if m == nil || m.ProtocolVersion == 0 || m.ProtocolVersion == negotiated {
+		return
+	}
+	logger.Warn("fleet plugin: the manifest names another protocol version than the plugin speaks; the server uses the version of the handshake",
+		"plugin", name, "manifest_version", m.ProtocolVersion, "negotiated_version", negotiated)
 }
 
 // stripComment truncates s at the first unquoted '#'. Quote awareness keeps

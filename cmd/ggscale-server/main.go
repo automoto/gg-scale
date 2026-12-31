@@ -1050,6 +1050,32 @@ func fleetAllowedCIDRs(cfg *config.Config) []string {
 	return out
 }
 
+// pluginState is the part of a plugin supervisor that the admin plugin page
+// shows.
+type pluginState interface {
+	Pid() int
+	RestartCount() int
+	TotalRestartCount() int
+	Manifest() *fleetplugin.Manifest
+	ProtocolVersion() int
+}
+
+// supervisorSnapshot is the page state of a plugin. The protocol version is
+// the version that the handshake chose, not the one in the manifest file.
+func supervisorSnapshot(sup pluginState) *controlpanel.PluginSnapshot {
+	snap := &controlpanel.PluginSnapshot{
+		Pid:               sup.Pid(),
+		RestartCount:      sup.RestartCount(),
+		TotalRestartCount: sup.TotalRestartCount(),
+		ProtocolVersion:   sup.ProtocolVersion(),
+	}
+	if mf := sup.Manifest(); mf != nil {
+		snap.Name = mf.Name
+		snap.Version = mf.Version
+	}
+	return snap
+}
+
 // pluginInfoFromCloser returns a snapshot closure for the control panel's
 // admin/plugins page when the platform default backend is a plugin
 // supervisor. Returns nil when no platform default runs, in which case the
@@ -1064,16 +1090,7 @@ func pluginInfoFromCloser(ctx context.Context, mgr *fleet.Manager, closer io.Clo
 		return nil
 	}
 	return func() *controlpanel.PluginSnapshot {
-		snap := &controlpanel.PluginSnapshot{
-			Pid:               sup.Pid(),
-			RestartCount:      sup.RestartCount(),
-			TotalRestartCount: sup.TotalRestartCount(),
-		}
-		if mf := sup.Manifest(); mf != nil {
-			snap.Name = mf.Name
-			snap.Version = mf.Version
-			snap.ProtocolVersion = mf.ProtocolVersion
-		}
+		snap := supervisorSnapshot(sup)
 		if mgr != nil && mgr.DefaultBackend() != nil {
 			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/automoto/gg-scale/internal/config"
+	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
 )
 
 func TestBuildFleet_should_build_no_manager_with_no_backend_and_no_project_plugin(t *testing.T) {
@@ -16,6 +17,33 @@ func TestBuildFleet_should_build_no_manager_with_no_backend_and_no_project_plugi
 	mgr, closer, err := buildFleet(cfg, nil, nil, nil, slog.New(slog.DiscardHandler))
 
 	assert.Equal(t, []any{true, nil, nil}, []any{mgr == nil, closer, err})
+}
+
+type fakePluginState struct {
+	manifest *fleetplugin.Manifest
+	version  int
+}
+
+func (fakePluginState) Pid() int                          { return 7 }
+func (fakePluginState) RestartCount() int                 { return 0 }
+func (fakePluginState) TotalRestartCount() int            { return 0 }
+func (f fakePluginState) Manifest() *fleetplugin.Manifest { return f.manifest }
+func (f fakePluginState) ProtocolVersion() int            { return f.version }
+
+func TestSupervisorSnapshot_should_show_the_negotiated_protocol_version(t *testing.T) {
+	tests := map[string]struct {
+		manifest *fleetplugin.Manifest
+	}{
+		"manifest names another version": {manifest: &fleetplugin.Manifest{Name: "example", ProtocolVersion: fleetplugin.ProtocolV1}},
+		"no manifest":                    {manifest: nil},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			snap := supervisorSnapshot(fakePluginState{manifest: tt.manifest, version: fleetplugin.ProtocolV2})
+
+			assert.Equal(t, fleetplugin.ProtocolV2, snap.ProtocolVersion)
+		})
+	}
 }
 
 // The plugin gets the allow-list in the form that the host checks: the

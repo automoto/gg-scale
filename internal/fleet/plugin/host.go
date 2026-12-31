@@ -188,6 +188,7 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 	if cfg.Logger != nil {
 		backend.logger = cfg.Logger
 	}
+	warnManifestVersion(backend.logger, cfg.Name, manifest, backend.version)
 	backend.fields, backend.fieldsErr = loadFields(cfg, backend)
 	return &Plugin{Backend: backend, client: client, manifest: manifest, stderr: stderr, version: backend.version}, nil
 }
