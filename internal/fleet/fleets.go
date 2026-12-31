@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,7 +50,7 @@ type Fleet struct {
 // not open.
 func (f *Fleet) OpenedConfig(ctx context.Context) (map[string]string, error) {
 	if f.configErr != nil {
-		slog.ErrorContext(ctx, "fleet: a sealed plugin config value does not open; check CREDENTIAL_ENC_KEY", "fleet_id", f.ID)
+		slog.ErrorContext(ctx, "fleet: a sealed plugin config value does not open; check SERVER_ENC_KEY, or CREDENTIAL_ENC_KEY when SERVER_ENC_KEY is not set", "fleet_id", f.ID)
 		return nil, f.configErr
 	}
 	return f.Config, nil
@@ -210,14 +211,29 @@ func fleetRowToModel(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, erro
 		f.DeletedAt = &t
 	}
 	if ConfigIsSecret(row.Backend) {
-		f.configErr = openConfig(cipher, cfg)
+		f.configErr = openConfig(cipher, row.ProjectID, row.ID, cfg)
 	}
 	return f, nil
 }
 
-// sealedValuePrefix marks a sealed config value. The secretseal frame is
-// binary, so a stored value is this prefix and the base64 of the frame.
+// sealedValuePrefix marks a config value sealed under a legacy key. The
+// secretseal frame is binary, so a stored value is this prefix and the
+// base64 of the frame.
 const sealedValuePrefix = "ggseal1:"
+
+// dataValuePrefix marks a config value sealed under the data key, bound to
+// its project, fleet and config key.
+const dataValuePrefix = "ggseal2:"
+
+const configPurpose = "fleets.config"
+
+// configAD binds a sealed config value to its row: the project, the fleet id
+// and the config key. A value copied into another fleet, even one of the same
+// project with the same key, does not open there. CreateFleet takes the id
+// from the sequence before it seals.
+func configAD(projectID, fleetID int64, key string) []byte {
+	return secretseal.RowAD(configPurpose, strconv.FormatInt(projectID, 10), strconv.FormatInt(fleetID, 10), key)
+}
 
 // ConfigIsSecret reports whether the config values of a backend are sealed
 // at rest and kept out of the dashboard. Only agones config is known and has
@@ -228,18 +244,18 @@ func ConfigIsSecret(backend string) bool {
 
 // encodeFleetConfig returns the stored JSON of a config. With a cipher, each
 // value of a secret config is sealed; keys stay plain.
-func encodeFleetConfig(cipher *secretseal.Cipher, backend string, m map[string]string) ([]byte, error) {
+func encodeFleetConfig(cipher *secretseal.Cipher, projectID, fleetID int64, backend string, m map[string]string) ([]byte, error) {
 	if len(m) == 0 {
 		return []byte("{}"), nil
 	}
 	if cipher != nil && ConfigIsSecret(backend) {
 		sealed := make(map[string]string, len(m))
 		for k, v := range m {
-			frame, err := cipher.Encrypt([]byte(v))
+			stored, err := sealValue(cipher, projectID, fleetID, k, v)
 			if err != nil {
-				return nil, fmt.Errorf("fleet: seal config: %w", err)
+				return nil, err
 			}
-			sealed[k] = sealedValuePrefix + base64.StdEncoding.EncodeToString(frame)
+			sealed[k] = stored
 		}
 		m = sealed
 	}
@@ -250,20 +266,33 @@ func encodeFleetConfig(cipher *secretseal.Cipher, backend string, m map[string]s
 	return b, nil
 }
 
-// openConfig opens the sealed values of a plugin config in place. A value
-// without the prefix is plain (a row written before sealing, or with no
-// cipher). A sealed value that does not open is set to empty, so its sealed
-// text never reaches a caller, and ErrConfigNotOpened is returned. Only a
-// plugin config is opened: an agones config is returned by the API, so
-// opening it would decrypt any frame that a caller puts in it.
-func openConfig(cipher *secretseal.Cipher, cfg map[string]string) error {
+func sealValue(cipher *secretseal.Cipher, projectID, fleetID int64, key, value string) (string, error) {
+	prefix := sealedValuePrefix
+	if cipher.IsDataCipher() {
+		prefix = dataValuePrefix
+	}
+	frame, err := cipher.SealRow([]byte(value), configAD(projectID, fleetID, key))
+	if err != nil {
+		return "", fmt.Errorf("fleet: seal config: %w", err)
+	}
+	return prefix + base64.StdEncoding.EncodeToString(frame), nil
+}
+
+// openConfig opens the sealed values of a plugin config in place. With a
+// legacy cipher or none, a value without a prefix is plain (a row written
+// before sealing, or with no cipher). With the data cipher only a value
+// sealed under the data key for this project, fleet and key is valid. A
+// value that does not open is set to empty, so its sealed text never reaches
+// a caller, and ErrConfigNotOpened is returned. Only a plugin config is
+// opened: an agones config is returned by the API, so opening it would
+// decrypt any frame that a caller puts in it.
+func openConfig(cipher *secretseal.Cipher, projectID, fleetID int64, cfg map[string]string) error {
 	var err error
 	for k, v := range cfg {
-		encoded, ok := strings.CutPrefix(v, sealedValuePrefix)
-		if !ok {
+		plain, ok, sealed := openValue(cipher, projectID, fleetID, k, v)
+		if !sealed {
 			continue
 		}
-		plain, ok := openSealed(cipher, encoded)
 		if !ok {
 			err = ErrConfigNotOpened
 		}
@@ -272,19 +301,144 @@ func openConfig(cipher *secretseal.Cipher, cfg map[string]string) error {
 	return err
 }
 
-func openSealed(cipher *secretseal.Cipher, encoded string) (string, bool) {
+// openValue opens one stored value. sealed is false for a plain value that
+// the cipher accepts as plain.
+func openValue(cipher *secretseal.Cipher, projectID, fleetID int64, key, value string) (plain string, ok, sealed bool) {
+	if encoded, found := strings.CutPrefix(value, dataValuePrefix); found {
+		if !cipher.IsDataCipher() {
+			return "", false, true
+		}
+		plain, err := openSealed(cipher, encoded, configAD(projectID, fleetID, key))
+		return plain, err == nil, true
+	}
+	if cipher.IsDataCipher() {
+		return "", false, true
+	}
+	if encoded, found := strings.CutPrefix(value, sealedValuePrefix); found {
+		plain, err := openSealed(cipher, encoded, nil)
+		return plain, err == nil, true
+	}
+	return value, true, false
+}
+
+// openSealed opens the base64 frame of a sealed value. The error has no
+// part of the value.
+func openSealed(cipher *secretseal.Cipher, encoded string, ad []byte) (string, error) {
 	if cipher == nil {
-		return "", false
+		return "", errors.New("no key to open it")
 	}
 	frame, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return "", false
+		return "", err
 	}
-	plain, err := cipher.Decrypt(frame)
+	plain, err := cipher.OpenRow(frame, ad)
 	if err != nil {
-		return "", false
+		return "", err
 	}
-	return string(plain), true
+	return string(plain), nil
+}
+
+// ConvertConfig returns a stored config in the format of the data key.
+// changed is false when it already is, and for an agones config, which stays
+// plain. A value sealed under a legacy key must open with legacy; a value
+// with no prefix is plain. A value that does not open is an error and is
+// never taken as plain.
+func ConvertConfig(legacy, data *secretseal.Cipher, projectID, fleetID int64, backend string, raw []byte) (converted []byte, changed bool, err error) {
+	if !ConfigIsSecret(backend) {
+		return raw, false, nil
+	}
+	cfg, err := decodeFleetConfig(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make(map[string]string, len(cfg))
+	for k, v := range cfg {
+		next, moved, err := convertValue(legacy, data, projectID, fleetID, k, v)
+		if err != nil {
+			return nil, false, err
+		}
+		out[k] = next
+		changed = changed || moved
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	converted, err = json.Marshal(out)
+	if err != nil {
+		return nil, false, fmt.Errorf("fleet: encode config: %w", err)
+	}
+	return converted, true, nil
+}
+
+// The causes of a config value that does not convert. A tenant types the
+// config keys and can type a value with a sealed prefix, so a cause names
+// only its class: no key, no offset and no byte of the value.
+var (
+	errValueNotBase64 = errors.New("the value is not base64")
+	errValueNotFrame  = errors.New("the value is not a sealed frame")
+	errValueNoKey     = errors.New("no key to open it")
+)
+
+func convertValue(legacy, data *secretseal.Cipher, projectID, fleetID int64, key, value string) (string, bool, error) {
+	if encoded, found := strings.CutPrefix(value, dataValuePrefix); found {
+		if _, err := openToConvert(data, encoded, configAD(projectID, fleetID, key), secretseal.IsDataFrame); err != nil {
+			return "", false, fmt.Errorf("fleet config: the data key does not open a value: %w", err)
+		}
+		return value, false, nil
+	}
+	plain := value
+	if encoded, found := strings.CutPrefix(value, sealedValuePrefix); found {
+		var err error
+		if plain, err = openToConvert(legacy, encoded, nil, secretseal.IsLegacyFrame); err != nil {
+			return "", false, fmt.Errorf("fleet config: no legacy key opens a value: %w", err)
+		}
+		if isOwnDataValue(data, projectID, fleetID, key, plain) {
+			return plain, true, nil
+		}
+	}
+	stored, err := sealValue(data, projectID, fleetID, key, plain)
+	if err != nil {
+		return "", false, err
+	}
+	return stored, true, nil
+}
+
+// isOwnDataValue reports whether text, opened from a legacy value, is a value
+// in the data format that opens under the row data of this project, fleet and
+// key. A host of the previous release reads such a value as plain text and
+// seals it again under the legacy key when a fleet is renamed or edited. The
+// conversion then keeps the inner value as it is. Text that does not open
+// under this row data, for example the value of another fleet of the project,
+// is sealed as text, and no other row data is tried, so a value never moves to
+// another row or key.
+func isOwnDataValue(data *secretseal.Cipher, projectID, fleetID int64, key, text string) bool {
+	encoded, found := strings.CutPrefix(text, dataValuePrefix)
+	if !found {
+		return false
+	}
+	_, err := openToConvert(data, encoded, configAD(projectID, fleetID, key), secretseal.IsDataFrame)
+	return err == nil
+}
+
+// openToConvert opens the base64 frame of a sealed value for the conversion.
+// isFrame checks the version byte first, so an open error is one of the
+// fixed texts of the cipher (a short frame or a failed authentication).
+func openToConvert(cipher *secretseal.Cipher, encoded string, ad []byte, isFrame func([]byte) bool) (string, error) {
+	if cipher == nil {
+		return "", errValueNoKey
+	}
+	frame, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", errValueNotBase64
+	}
+	if !isFrame(frame) {
+		return "", errValueNotFrame
+	}
+	plain, err := cipher.OpenRow(frame, ad)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
 }
 
 func decodeFleetConfig(b []byte) (map[string]string, error) {
@@ -293,7 +447,17 @@ func decodeFleetConfig(b []byte) (map[string]string, error) {
 	}
 	var out map[string]string
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("fleet: decode config: %w", err)
+		// The texts of the JSON errors name a character of the input or a
+		// config key, which a tenant types: keep only the class.
+		var typeErr *json.UnmarshalTypeError
+		switch {
+		case errors.As(err, &typeErr) && typeErr.Field != "":
+			return nil, errors.New("fleet: decode config: a value is not a string")
+		case errors.As(err, &typeErr):
+			return nil, errors.New("fleet: decode config: not a JSON object")
+		default:
+			return nil, errors.New("fleet: decode config: not valid JSON")
+		}
 	}
 	if out == nil {
 		out = map[string]string{}

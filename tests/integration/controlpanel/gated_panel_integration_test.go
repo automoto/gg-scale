@@ -39,7 +39,7 @@ func gatedPanel(t *testing.T, raw *pgxpool.Pool, tracer pgx.QueryTracer) (string
 	})
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: tracedPool(t, raw, tracer), Config: controlpanel.Config{Mount: true}, Mailer: noopMailer,
-		TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey),
+		TwoFactor: cipher, VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)

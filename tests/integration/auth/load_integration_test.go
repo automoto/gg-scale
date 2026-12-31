@@ -17,6 +17,7 @@ import (
 	"github.com/automoto/gg-scale/internal/auth"
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/migrate"
+	"github.com/automoto/gg-scale/internal/secretseal"
 )
 
 func startAuthLoadDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {
@@ -71,7 +72,7 @@ func TestLoad_generates_and_persists_key_when_nothing_configured(t *testing.T) {
 	pool, raw := startAuthLoadDB(t)
 	ctx := context.Background()
 
-	first, err := auth.Load(ctx, pool, "")
+	first, err := auth.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	require.NotNil(t, first)
 	assert.Equal(t, int64(1), storedJWTKeyCount(t, raw))
@@ -80,7 +81,7 @@ func TestLoad_generates_and_persists_key_when_nothing_configured(t *testing.T) {
 
 	// A second boot loads the same key: tokens minted before the restart
 	// still verify, and no second row appears.
-	second, err := auth.Load(ctx, pool, "")
+	second, err := auth.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	got, err := second.Verify(tok)
 	require.NoError(t, err)
@@ -92,7 +93,7 @@ func TestLoad_env_only_never_writes_a_database_key(t *testing.T) {
 	pool, raw := startAuthLoadDB(t)
 	envHex := strings.Repeat("ab", 32)
 
-	s, err := auth.Load(context.Background(), pool, envHex)
+	s, err := auth.Load(context.Background(), plainStore(t, pool), envHex)
 
 	require.NoError(t, err)
 	require.NotNil(t, s)
@@ -109,11 +110,11 @@ func TestLoad_env_key_wins_over_database_key(t *testing.T) {
 	ctx := context.Background()
 	envHex := strings.Repeat("ab", 32)
 
-	dbOnly, err := auth.Load(ctx, pool, "")
+	dbOnly, err := auth.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	dbToken := signTestToken(t, dbOnly)
 
-	envLoaded, err := auth.Load(ctx, pool, envHex)
+	envLoaded, err := auth.Load(ctx, plainStore(t, pool), envHex)
 	require.NoError(t, err)
 
 	// The env key is primary and exclusive: tokens minted under the
@@ -123,4 +124,13 @@ func TestLoad_env_key_wins_over_database_key(t *testing.T) {
 	assert.Error(t, err)
 	_, err = envLoaded.Verify(signTestToken(t, envLoaded))
 	assert.NoError(t, err)
+}
+
+// plainStore opens the server_secrets store with no root key, as a start
+// outside production does.
+func plainStore(t *testing.T, pool *db.Pool) *secretseal.Store {
+	t.Helper()
+	s, err := secretseal.OpenStore(context.Background(), pool, nil)
+	require.NoError(t, err)
+	return s
 }

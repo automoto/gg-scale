@@ -28,7 +28,8 @@ func (h *Handler) requireCSRF(next http.Handler) http.Handler {
 			}
 			token = r.Form.Get("_csrf")
 		}
-		if subtle.ConstantTimeCompare([]byte(token), []byte(session.CSRFToken)) != 1 {
+		// An empty token never matches, also when the computed one is empty.
+		if session.CSRFToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(session.CSRFToken)) != 1 {
 			http.Error(w, "invalid csrf token", http.StatusForbidden)
 			return
 		}

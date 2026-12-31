@@ -77,13 +77,13 @@ func (p tokenPanel) panelServer(t *testing.T, opts panelPool, change func(*contr
 	t.Cleanup(p.authz.Close)
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
-	credCipher, err := secretseal.Load(ctx, pool, "")
+	credCipher, err := secretseal.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	deps := controlpanel.Deps{
 		Pool: pool, Mailer: noopMailer, RBAC: p.authz, CredentialCipher: credCipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
-		StorageLimits:    storagelimit.NewStore(pool),
-		Config:           controlpanel.Config{Mount: true, FleetEnabled: true},
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
+		StorageLimits: storagelimit.NewStore(pool),
+		Config:        controlpanel.Config{Mount: true, FleetEnabled: true},
 	}
 	if change != nil {
 		change(&deps)

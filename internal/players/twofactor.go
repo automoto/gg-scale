@@ -279,6 +279,7 @@ func (s accountTOTPStore) Credential(ctx context.Context) (twofactor.Credential,
 	}
 	return twofactor.Credential{
 		SecretEnc:   row.SecretEnc,
+		SecretAD:    twofactor.PlayerAccountSecretAD(uuid.UUID(s.accountID.Bytes)),
 		Confirmed:   row.ConfirmedAt.Valid,
 		Locked:      row.LockedUntil.Valid,
 		LockedUntil: row.LockedUntil.Time,
@@ -488,7 +489,7 @@ func (h *Handler) accountTwoFactorSetup(w http.ResponseWriter, r *http.Request) 
 		webutil.InternalError(w, "account 2fa setup", err)
 		return
 	}
-	secretEnc, err := h.twoFactor.Encrypt([]byte(key.Secret()))
+	secretEnc, err := h.twoFactor.EncryptFor([]byte(key.Secret()), twofactor.PlayerAccountSecretAD(sess.AccountID))
 	if err != nil {
 		webutil.InternalError(w, "account 2fa setup", err)
 		return
@@ -562,7 +563,7 @@ func (h *Handler) accountTwoFactorConfirm(w http.ResponseWriter, r *http.Request
 		alreadyOn()
 		return
 	}
-	secret, err := h.twoFactor.Decrypt(row.SecretEnc)
+	secret, err := h.twoFactor.DecryptFor(row.SecretEnc, twofactor.PlayerAccountSecretAD(sess.AccountID))
 	if err != nil {
 		webutil.InternalError(w, "account 2fa confirm", err)
 		return

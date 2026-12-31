@@ -247,13 +247,13 @@ WHERE control_panel_user_id = sqlc.arg(control_panel_user_id)
 -- No row: the access of the user ended after the sign-in read session_epoch.
 -- FOR SHARE makes an epoch bump and this insert run one after the other. A
 -- bump that waits for this insert then revokes the new session.
+-- No CSRF secret is stored: the token is computed from the session row.
 INSERT INTO control_panel_sessions (
-    control_panel_user_id, refresh_hash, csrf_secret, expires_at, ip, user_agent
+    control_panel_user_id, refresh_hash, expires_at, ip, user_agent
 )
 SELECT
     u.id,
     sqlc.arg(refresh_hash)::bytea,
-    sqlc.arg(csrf_secret)::bytea,
     sqlc.arg(expires_at)::timestamptz,
     sqlc.narg(ip)::text,
     sqlc.narg(user_agent)::text
@@ -272,7 +272,6 @@ RETURNING id, expires_at, created_at;
 SELECT
     s.id,
     s.control_panel_user_id,
-    s.csrf_secret,
     s.expires_at,
     s.revoked_at,
     s.created_at,

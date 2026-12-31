@@ -85,6 +85,18 @@ func TestCipherDecryptRejectsBadInput(t *testing.T) {
 	}
 }
 
+func TestDecrypt_should_not_name_a_byte_of_a_value_of_another_version(t *testing.T) {
+	// Arrange
+	c, err := NewCipher(testHexKey)
+	require.NoError(t, err)
+
+	// Act
+	_, err = c.Decrypt([]byte("{this is a plain TOTP secret}"))
+
+	// Assert
+	assert.NotContains(t, err.Error(), "123")
+}
+
 func TestNewCipherKeyring(t *testing.T) {
 	k1 := []byte(strings.Repeat("a", 32))
 	k2 := []byte(strings.Repeat("b", 32))

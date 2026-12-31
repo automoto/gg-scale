@@ -845,6 +845,10 @@ type queueCursor struct {
 	Mode, Region, GameMode, Status string
 }
 
+// queueCursorAD binds a sealed cursor to its purpose, so no stored value
+// sealed under the data key opens as a cursor, and no cursor as a value.
+var queueCursorAD = secretseal.RowAD("matchmaking queue cursor")
+
 // encodeQueueCursor seals the key with the credential cipher, so the cursor
 // does not carry player text a client could read.
 func encodeQueueCursor(cipher *secretseal.Cipher, c queueCursor) (string, error) {
@@ -855,7 +859,7 @@ func encodeQueueCursor(cipher *secretseal.Cipher, c queueCursor) (string, error)
 	if err != nil {
 		return "", err
 	}
-	sealed, err := cipher.Encrypt(raw)
+	sealed, err := cipher.CursorCipher().SealRow(raw, queueCursorAD)
 	if err != nil {
 		return "", err
 	}
@@ -870,7 +874,7 @@ func decodeQueueCursor(cipher *secretseal.Cipher, s string) (queueCursor, bool) 
 	if err != nil || cipher == nil || base64.RawURLEncoding.EncodeToString(sealed) != s {
 		return queueCursor{}, false
 	}
-	raw, err := cipher.Decrypt(sealed)
+	raw, err := cipher.CursorCipher().OpenRow(sealed, queueCursorAD)
 	if err != nil || json.Unmarshal(raw, &c) != nil {
 		return queueCursor{}, false
 	}

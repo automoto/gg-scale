@@ -56,6 +56,7 @@ func newSSOServer(t *testing.T, c *cluster) (*httptest.Server, *ssotest.Fake) {
 		Mailer:                &mailer.Recorder{},
 		MailFrom:              "no-reply@example.test",
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:   []byte(testControlPanelCSRFKey),
 		ControlPanel: controlpanel.Config{
 			Mount:        true,
 			SSOProviders: google("/v1/control-panel/sso"),

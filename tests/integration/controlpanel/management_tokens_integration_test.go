@@ -59,13 +59,13 @@ func newTokenPanelWithFleet(t *testing.T, enabled, fleetEnabled bool) tokenPanel
 	t.Cleanup(p.authz.Close)
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
-	credCipher, err := secretseal.Load(ctx, pool, "")
+	credCipher, err := secretseal.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Mailer: noopMailer, RBAC: p.authz, CredentialCipher: credCipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 		Config: controlpanel.Config{
 			Mount: true, ManagementAPIEnabled: enabled, FleetEnabled: fleetEnabled, ManagementMaxExpiryDays: 90, ManagementMaxProjectTokens: 2,
 		},
@@ -395,13 +395,13 @@ func TestMatchmakerQueue_admin_can_open_queue_but_not_fleets(t *testing.T) {
 	t.Cleanup(authz.Close)
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
-	credCipher, err := secretseal.Load(ctx, pool, "")
+	credCipher, err := secretseal.Load(ctx, plainStore(t, pool), "")
 	require.NoError(t, err)
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Mailer: noopMailer, RBAC: authz, CredentialCipher: credCipher,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
-		Config:           controlpanel.Config{Mount: true, FleetEnabled: true},
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
+		Config: controlpanel.Config{Mount: true, FleetEnabled: true},
 	}))
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)

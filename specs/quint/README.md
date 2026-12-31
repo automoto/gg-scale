@@ -23,6 +23,8 @@ is a small model to start from.
 | `sign_in_epoch.qnt` | `internal/controlpanel/login.go`, `auth.go`, `twofactor.go`, `password_reset.go`, `account.go`, `users_admin.go`, `internal/players/account.go`, `twofactor.go`, `account_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `control_panel_totp.sql`, `player_accounts.sql`, `player_totp.sql` | A sign-in to the control panel or the player website while a password reset, a password change, a disable or the start of two-factor sign-in runs. |
 | `email_code_attempts.qnt` | `internal/controlpanel/verify.go`, `internal/players/account.go`, `internal/httpapi/auth.go`, `auth_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `player_accounts.sql`, `email_challenges.sql`, `auth.sql` | The attempt counters of one email code (control panel, player website, game API, password reset), with requests at the same time, the end of a lock and a request for a new code. |
 | `first_run_setup.qnt` | `internal/controlpanel/bootstrap.go`, `login.go`, `internal/db/queries/control_panel_users.sql` | First-run setup of the control panel: the start of two app hosts, each with its own bootstrap token, the setup page, and two setup requests, as interleaved READ COMMITTED transactions. |
+| `secret_seal.qnt` | `internal/secretseal/store.go`, `datakey.go`, `internal/secretconvert/secretconvert.go`, `tables.go`, `internal/db/queries/server_secrets.sql`, `secret_conversion.sql` | The first start of the release that seals the secrets: two new hosts, one host of the old release, requests, crashes, a wrong root key and a backup. |
+| `key_rotation.qnt` | `internal/secretseal/store.go` (`checkRootKey`, `reseal`), `internal/db/queries/server_secrets.sql` (`ResealServerSecret`) | A change of the root key in two deploys, with the same or another new key on the second host, and the design choices that the code did not take. |
 | `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `auth_password_reset.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
 
 ## Run
@@ -558,6 +560,31 @@ guard. Tests:
   `AcceptBackupCode` in `consumeBackup`), so each sign-in of the owner gives a person who guesses
   five more wrong codes. `Verify` does this on purpose: only wrong codes
   count toward the lock.
+- The release that seals the secrets needs a full stop. `oldHostCanOpen`,
+  `newHostsCanOpen` and `noPlainAfterStart` fail in
+  `secret_seal_current_old_host`: a host of the old release cannot open a
+  converted row, and it writes rows in the old format, which a new host does
+  not open until its next start converts them. No rule of the new host
+  corrects this. `rowKeepsLastWrite`, `dataKeyNeverReplaced` and
+  `storeOpensWithOneKey` hold in that module, so no write is lost. The model
+  does not have one more path of the old host: it reads a converted plugin
+  fleet config value as plain text and seals that text again when a fleet is
+  renamed or edited. `fleet.ConvertConfig` repairs it at the next start: it
+  keeps the inner value when it opens under the row data of that value (the
+  project, the fleet and the config key), and seals any other text as text,
+  also the value of another fleet of the same project.
+  `TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again`
+  and `TestConvertConfig_should_repair_only_a_value_of_its_own_row_that_an_old_host_sealed_again`
+  replay it.
+- `oldBackupOpensNoCurrentSecret` fails when the legacy key was a row of
+  `server_secrets`: a backup from before the conversion holds that key and
+  the rows, and a TOTP secret changes only at a new setup. The operator guide
+  says that such a backup stays sensitive.
+- A rotation of the root key takes two deploys, and the first is a full stop.
+  `everyHostCanStart` fails in `key_rotation_two_steps_envelope`: a host that
+  has only the old key cannot start again after another host sealed the rows
+  under the new key. Test:
+  `TestOpenStore_should_stop_and_write_nothing_with_only_the_old_key_after_a_rotation`.
 
 ## What the models confirm
 
@@ -582,6 +609,21 @@ and finds no violation of these properties in the current code:
   password of a player account is never a password that a game client held.
   A person with a new address and no ban still gets a player and a new player
   account (the module reaches that state) (findings 13 to 18).
+- Secret conversion: with a full stop, each new host that serves can open
+  the data row, the conversion never writes over a newer row, the data key
+  of the rows is the stored data key, one root key opens each sealed row, and
+  after a complete start no plain key and no row in the old format is left,
+  also with crashes and two hosts that start at the same time
+  (`secret_seal_current`, findings 23 to 26). A store with the marker has a
+  data key that a host with the root key made (findings 28 and 29). A host
+  with a wrong root key never starts (`secret_seal_current_wrong_key`). A
+  plain data key row from before the first start stops each start
+  (`secret_seal_current_planted`), and so does a data key row lost after the
+  marker (`secret_seal_current_lost_row`).
+- Key rotation: with the same new key on each host, each host that runs can
+  read, each host can start again, and after the second deploy nothing is
+  under the old key (`key_rotation_current`). With another new key on host
+  b, host b stops and host a keeps the store (finding 27).
 - Connection cap: with no store fault, the region never admits more than the
   ceiling; `localGrantValidity` always ends before the store lease
   (`leaseCoversLocalGrant`, once finding 1 is fixed); emergency admissions
@@ -705,6 +747,158 @@ Tests in `tests/integration/controlpanel/first_run_setup_integration_test.go`:
   start did not end).
 
 Each failed on the code before the fix.
+
+### 23. Fixed: a start that stopped between the seal and the clear left the plain key
+
+The design sealed a plain `server_secrets` row and cleared its plain value in
+two statements, and a start cleared only the value that it sealed itself.
+TLC found (13 steps, `secret_seal_design`): host a seals the legacy key,
+crashes, starts again, sees the sealed copy, does not clear the plain value,
+and completes the start with the plain key in the table.
+
+Fix (`ONE_STATEMENT_SEAL`, `CLEAR_CHECKS_PLAIN`): `SealServerSecret` seals and
+clears in one `UPDATE`, and `Store.settleSealed` clears a plain value beside a
+sealed copy with `ClearServerSecretValue`. `secret_seal_two_statements` is the
+code without both rules.
+
+Tests: `TestOpenStore_should_seal_a_plain_row_and_clear_its_value_to_null`,
+`TestOpenStore_should_clear_a_plain_value_that_has_a_sealed_copy`,
+`TestOpenStore_should_still_clear_a_crash_state_row_after_the_conversion`.
+
+### 24. Fixed: the conversion wrote over a row that a request wrote after the read
+
+A conversion that writes the row that it read, with no condition, writes over
+a newer row. TLC found it with an old host (9 steps,
+`secret_seal_design_old_host`), with a conversion in the background (11 steps,
+`secret_seal_design_background`), and with two new hosts and no lock
+(`secret_seal_no_compare`): host b reads the row, host a converts it and
+serves, a request on host a writes the row, host b writes what it read.
+
+Fix (`ROW_COMPARE_AND_SET`): each `Convert...` statement of
+`secret_conversion.sql` compares a SHA-256 of the bytes that the conversion
+read, and `table.again` reads a row whose compare lost. `SealServerSecret`
+compares a SHA-256 of the plain value; `ClearServerSecretValue` and
+`ResealServerSecret` compare the sealed value. A digest keeps a plain or old
+value out of the statement arguments, which Postgres can write to its log. The
+conversion runs before the host serves, and no lock is necessary.
+
+Tests: `TestLoad_should_keep_the_value_that_a_request_wrote_between_the_read_and_the_write`,
+`TestLoad_should_end_correct_when_two_hosts_start_at_the_same_time`,
+`TestSealServerSecret_should_not_write_over_a_row_that_changed_after_the_read`,
+`TestClearServerSecretValue_should_not_clear_a_row_whose_sealed_copy_changed`.
+
+### 25. Fixed: a host with another root key sealed rows under its own key
+
+With no lock and no key check row, two hosts with different root keys start
+at the same time. Host b seals the legacy key under its key, host a stores
+the data key under its key, and no single root key opens the store
+(`storeOpensWithOneKey` in `secret_seal_no_key_check`).
+
+Fix (`KEY_CHECK_ROW`): the first write of `Store.checkRootKey` is the key check
+row (`InsertSealedServerSecret` of `server_enc_key_check`). A host whose keys
+do not open the row that is stored stops with `ErrWrongRootKey` before any
+other write.
+
+Tests: `TestOpenStore_should_stop_a_host_with_another_key_before_any_other_write`,
+`TestOpenStore_should_let_one_of_two_hosts_with_different_keys_start`.
+
+Since the data key step runs before the legacy key row (finding 29), the data
+key row also stops a host with another key before it seals the legacy key
+row, so `storeOpensWithOneKey` now holds in `secret_seal_no_key_check` too.
+The key check row stays the first write: it stops such a host before the
+data key insert, with `ErrWrongRootKey`. The witness module
+`secret_seal_no_key_check_late_data_key` keeps the bug visible: no key check
+row, and the data key step after the legacy key row and the marker
+(`DATA_KEY_BEFORE_MARKER = false`, `MISSING_DATA_KEY_IS_ERROR = false`).
+There `storeOpensWithOneKey` fails.
+
+### 26. Fixed: a host replaced a data key that it could not open
+
+A host with a wrong key that handles a value that it cannot open as no value
+generates a new data key and stores it over the first. The rows that host a
+converted then open with no stored key
+(`secret_seal_unreadable_is_absent`).
+
+Fix (`UNREADABLE_IS_ERROR`): `Store.Get` returns `ErrCannotOpen` for a sealed
+copy that no key opens, and only a missing row lets `Store.Ensure` store a new
+value.
+
+Tests: `TestOpenStore_should_not_replace_a_data_key_that_does_not_open`,
+`TestEnsure_should_return_an_error_and_generate_nothing_when_no_key_opens_the_row`.
+
+### 27. Fixed: two hosts with different new root keys took the store from each other
+
+In a rotation, host a and host b both open the rows with the old key. Host a
+seals them under its new key. Host b seals them under another new key with no
+comparison. Host a runs with a key that no longer opens the store, and cannot
+start again (8 steps, `upHostsCanStartAgain` in `key_rotation_wrong_key`).
+
+Fix (`RESEAL_COMPARES`): `Store.reseal` calls `ResealServerSecret`, an `UPDATE`
+with `value_enc = <the bytes that it read>` in its `WHERE` clause. Host b's
+compare changes no row, host b reads the key check row again, cannot open it,
+and stops before it writes another row. `everyHostCanStart` fails in
+`key_rotation_current_wrong_key` by design: host b must not start.
+
+Test: `TestOpenStore_should_stop_the_host_that_loses_when_hosts_rotate_to_different_keys`,
+a table of four orders. Its race cases fail when the compare is removed from
+the statement.
+
+### 28. Fixed: a plain data key row that existed before the first start became the data key
+
+The name `data_enc_key` exists in no earlier release. A writer with the
+rights of `ggscale_app` and no root key inserts it with a plain value of its
+choice before the first start with `SERVER_ENC_KEY` (the policy keeps INSERT
+open: a host with no root key inserts plain rows). That start sealed the
+row and used it, so each row sealed under the data key opened with a key
+that the writer knew (`markerHasDataKey` in `secret_seal_planted_accepted`).
+
+Fix (`REFUSE_PLAIN_DATA_KEY`): `Store.settle` refuses a data key row with a
+plain value and no sealed copy (`ErrPlainDataKey`), before and after the
+marker. `Store.insert` seals a new row in the same statement, so no path of
+the server writes this row plain, and no stop of a start leaves one. A row
+with a plain value beside a sealed copy keeps the rule "the sealed copy wins":
+only a holder of the root key makes a sealed copy. `secret_seal_current_planted`
+reaches no converted row (`neverConverted` holds). In the model, as in the
+code (`ensureDataKey` before `sealRows`), the data key step runs after the key
+check row and before the legacy key row, so the planted row stops the start
+before the legacy key row is sealed.
+
+The repair text depends on the marker: before it, delete the row; after it,
+restore the row from a backup (a new data key would leave each sealed value
+unreadable). The model plants the row only before the first start. A data key
+row made plain after the marker is not in the model: a row level security
+policy (migration 0093) lets `ggscale_app` update a `server_secrets` row only
+to a sealed copy with no plain value, so only the owner can make it. Test:
+`TestOpenStore_should_say_to_restore_a_data_key_row_made_plain_after_the_conversion`.
+
+Tests: `TestOpenStore_should_stop_on_a_plain_data_key_row_at_the_first_start`,
+`TestOpenStore_should_change_no_other_row_when_a_plain_data_key_row_stops_the_start`,
+`TestGet_should_refuse_a_plain_data_key_row`,
+`TestOpenStore_should_convert_no_row_data_when_a_plain_data_key_row_was_planted`.
+
+### 29. Fixed: a lost data key row gave a new key and no report
+
+The start wrote the marker in `secretseal.OpenStore`, and
+`secretconvert.Load` made the data key after it. A start that stopped
+between the two left a marker with no data key (`markerHasDataKey` in
+`secret_seal_marker_first`). When the data key row was lost after the
+conversion, the next start made a new key, and the converted rows did not
+open with it (`newHostsCanOpen` and `dataKeyNeverReplaced` in
+`secret_seal_lost_row_new_key`). The list queries of the conversion skip
+values in the data format, so the start reported nothing.
+
+Fix (`DATA_KEY_BEFORE_MARKER`, `MISSING_DATA_KEY_IS_ERROR`):
+`Store.ensureDataKey` runs in `OpenStore` before the marker, so a store with
+the marker has a data key row. With the marker and no data key row the start
+stops (`ErrDataKeyMissing`), and `secretseal.LoadDataKey` only reads the row.
+In `secret_seal_current_lost_row` a host that starts after the loss stops,
+and no host makes a new key.
+
+Tests: `TestOpenStore_should_make_the_data_key_before_the_marker`,
+`TestOpenStore_should_write_no_marker_when_the_start_stops_at_the_data_key`,
+`TestOpenStore_should_stop_when_the_data_key_row_is_missing_after_the_conversion`,
+`TestOpenStore_should_recover_from_each_stop_of_a_first_start`,
+`TestOpenStore_should_give_two_hosts_that_start_together_one_data_key`.
 
 ## Limits
 

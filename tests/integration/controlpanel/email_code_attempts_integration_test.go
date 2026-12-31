@@ -120,7 +120,7 @@ func newCodeAttempts(t *testing.T) *codeAttempts {
 		Pool:             db.NewPool(traced),
 		Config:           controlpanel.Config{Mount: true, MailFrom: "noreply@test"},
 		Mailer:           mail,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), codeRequestKey{}, r.Header.Get(codeRequestHeader))

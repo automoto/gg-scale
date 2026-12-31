@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -47,6 +48,8 @@ func nonEmpty(vals ...string) []string {
 func (c *Config) Validate() error {
 	checks := []func() error{
 		c.checkSecretLengths,
+		func() error { return checkServerEncKeys(c.ServerEncKey, c.ServerEncKeyPrevious) },
+		c.checkDistinctEncKeys,
 		func() error { return validateLifecycle(c.LifecycleToken, c.LifecycleReadToken, c.DrainTimeout) },
 		c.checkFeatureSwitches,
 		c.checkRelay,
@@ -439,6 +442,9 @@ func (c *Config) checkProductionPosture() error {
 	if c.EmailVerifySigningKey == "" {
 		return fmt.Errorf("EMAIL_VERIFY_SIGNING_KEY must be set in production")
 	}
+	if c.ServerEncKey == "" {
+		return fmt.Errorf("SERVER_ENC_KEY must be set in production (or SERVER_ENC_KEY_FILE): it seals the server secrets")
+	}
 	if !c.MetricsAuthDisabled && c.MetricsAuthToken == "" {
 		return fmt.Errorf("METRICS_AUTH_TOKEN (or _FILE) must be set in production; set METRICS_AUTH_DISABLED=true to explicitly serve /metrics unauthenticated")
 	}
@@ -539,6 +545,9 @@ func cacheTimeError(envName string) error {
 // Validate: Validate is exercised by tests with sparse configs whose
 // zero-valued durations and counts would trip the positivity checks below.
 func (c *Config) checkFields() error {
+	if err := c.checkSecretConversionBatchSize(); err != nil {
+		return err
+	}
 	for _, d := range []struct {
 		name string
 		val  time.Duration
@@ -611,6 +620,7 @@ func (c *Config) checkFields() error {
 		{"SERVER_LIST_MAX_PER_TENANT", int64(c.ServerListMaxPerTenant)},
 		{"FLEET_ALLOCATION_MAX_CAPACITY", int64(c.FleetAllocationMaxCapacity)},
 		{"FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT", int64(c.FleetMaxLiveAllocationsPerProject)},
+		{"SECRET_CONVERSION_BATCH_SIZE", int64(c.SecretConversionBatchSize)},
 	} {
 		// The message has no value: the name tells the operator what to fix,
 		// and a value read from a field such as ...APIKeys is reported by
@@ -673,6 +683,65 @@ func checkTwoFactorKey(key string) error {
 
 func checkEmailVerifySigningKey(key string) error {
 	return checkExactHexKey("EMAIL_VERIFY_SIGNING_KEY", key, 32)
+}
+
+// maxSecretConversionBatchSize keeps each conversion transaction short.
+const maxSecretConversionBatchSize = 10000
+
+// checkSecretConversionBatchSize refuses a batch so large that one
+// transaction of the startup conversion holds many row locks.
+func (c *Config) checkSecretConversionBatchSize() error {
+	if c.SecretConversionBatchSize > maxSecretConversionBatchSize {
+		return fmt.Errorf("SECRET_CONVERSION_BATCH_SIZE: must be %d or less", maxSecretConversionBatchSize)
+	}
+	return nil
+}
+
+// checkServerEncKeys accepts no root key, or a 32-byte hex root key with an
+// optional 32-byte hex previous key. A previous key alone is a mistake: it
+// opens rows but nothing seals.
+// The error never wraps the decode error, which names a character of the key.
+func checkServerEncKeys(key, previous string) error {
+	if checkExactHexKey("SERVER_ENC_KEY", key, 32) != nil {
+		return fmt.Errorf("SERVER_ENC_KEY: must be 64 hex characters (32 bytes)")
+	}
+	if checkExactHexKey("SERVER_ENC_KEY_PREVIOUS", previous, 32) != nil {
+		return fmt.Errorf("SERVER_ENC_KEY_PREVIOUS: must be 64 hex characters (32 bytes)")
+	}
+	if key == "" && previous != "" {
+		return fmt.Errorf("SERVER_ENC_KEY_PREVIOUS is set but SERVER_ENC_KEY is not")
+	}
+	return nil
+}
+
+// checkDistinctEncKeys refuses a root key that is also the previous root key
+// or a legacy key: one key would then open values of two purposes. It
+// compares decoded keys, so a change of letter case does not hide a match.
+func (c *Config) checkDistinctEncKeys() error {
+	type namedKey struct{ name, value string }
+	roots := []namedKey{{"SERVER_ENC_KEY", c.ServerEncKey}, {"SERVER_ENC_KEY_PREVIOUS", c.ServerEncKeyPrevious}}
+	others := []namedKey{{"TWO_FACTOR_ENC_KEY", c.TwoFactorEncKey}, {"CREDENTIAL_ENC_KEY", c.CredentialEncKey}}
+	if sameHexKey(c.ServerEncKey, c.ServerEncKeyPrevious) {
+		return fmt.Errorf("SERVER_ENC_KEY_PREVIOUS must differ from SERVER_ENC_KEY")
+	}
+	for _, root := range roots {
+		for _, other := range others {
+			if sameHexKey(root.value, other.value) {
+				return fmt.Errorf("%s must differ from %s", root.name, other.name)
+			}
+		}
+	}
+	return nil
+}
+
+// sameHexKey reports whether two set hex values decode to the same bytes.
+func sameHexKey(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	rawA, errA := hex.DecodeString(a)
+	rawB, errB := hex.DecodeString(b)
+	return errA == nil && errB == nil && bytes.Equal(rawA, rawB)
 }
 
 func checkExactHexKey(name, key string, wantBytes int) error {

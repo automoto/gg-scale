@@ -48,6 +48,7 @@ INTEGRATION_TEST_PACKAGES := \
 	./tests/integration/managementapi/... \
 	./tests/integration/players/... \
 	./tests/integration/projectadmin/... \
+	./tests/integration/secretconvert/... \
 	./tests/integration/secretseal/... \
 	./tests/integration/tenant/... \
 	./tests/integration/twofactor/... \

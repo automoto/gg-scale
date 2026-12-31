@@ -51,6 +51,7 @@ func newPlayersServerForCluster(t *testing.T, c *cluster) *httptest.Server {
 		Signer:                signer,
 		Cache:                 c.cache,
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:   []byte(testControlPanelCSRFKey),
 		Players:               players.Config{Mount: true},
 	})
 	srv := httptest.NewServer(router)

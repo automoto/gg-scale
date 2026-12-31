@@ -11,6 +11,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/auth"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/quota"
 	"github.com/automoto/gg-scale/internal/steamauth"
 )
@@ -63,8 +64,9 @@ func verifySteamTicketForProject(ctx context.Context, d Deps, projectID int64, t
 			return errSteamNotConfigured
 		}
 		appID = cfg.SteamAppID
-		webAPIKey = d.CredentialCipher.DecryptOrPlain(cfg.SteamWebAPIKey)
-		return nil
+		var oerr error
+		webAPIKey, oerr = projectadmin.OpenSteamKey(d.CredentialCipher, projectID, cfg.SteamWebAPIKey)
+		return oerr
 	})
 	switch {
 	case errors.Is(err, errSteamNotConfigured), errors.Is(err, pgx.ErrNoRows):

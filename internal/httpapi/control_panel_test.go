@@ -18,6 +18,7 @@ func newControlPanelServer(t *testing.T) *httptest.Server {
 		Version:               "v1",
 		Commit:                "test",
 		EmailVerifySigningKey: []byte("0123456789abcdef0123456789abcdef"),
+		ControlPanelCSRFKey:   []byte("abcdef0123456789abcdef0123456789"),
 		ControlPanel: controlpanel.Config{
 			Mount: true,
 		},

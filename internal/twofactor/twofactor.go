@@ -27,6 +27,7 @@ import (
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
+	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/signedcookie"
 )
 
@@ -70,6 +71,9 @@ type Cipher struct {
 	aead       cipher.AEAD
 	fallbacks  []cipher.AEAD
 	pendingKey []byte
+	// data is the cipher of the data key. When it is set, aead and fallbacks
+	// are not, and only EncryptFor and DecryptFor seal and open.
+	data *secretseal.Cipher
 }
 
 // NewCipher builds a single-key Cipher from a 64-char hex string (32-byte
@@ -134,6 +138,9 @@ func (c *Cipher) PendingKey() []byte {
 // Encrypt seals plaintext as version || nonce || ciphertext. The framing is
 // owned here so the schema stores a single opaque column.
 func (c *Cipher) Encrypt(plaintext []byte) ([]byte, error) {
+	if c.data != nil {
+		return nil, errLegacyCall
+	}
 	nonce := make([]byte, c.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
@@ -147,11 +154,16 @@ func (c *Cipher) Encrypt(plaintext []byte) ([]byte, error) {
 // Decrypt opens data produced by Encrypt, trying the primary key first and
 // then each fallback key.
 func (c *Cipher) Decrypt(data []byte) ([]byte, error) {
+	if c.data != nil {
+		return nil, errLegacyCall
+	}
 	if len(data) < 1+c.aead.NonceSize() {
 		return nil, errors.New("two-factor secret: truncated")
 	}
 	if data[0] != secretVersion {
-		return nil, fmt.Errorf("two-factor secret: unknown version %d", data[0])
+		// The error names no byte of the value: a plain value starts with a
+		// byte of the secret.
+		return nil, errors.New("two-factor secret: the value is not a frame of this key")
 	}
 	nonce := data[1 : 1+c.aead.NonceSize()]
 	ciphertext := data[1+c.aead.NonceSize():]

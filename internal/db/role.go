@@ -10,7 +10,8 @@ import (
 // AssertAppRole verifies that a runtime pool is operating as ggscale_app.
 // Production additionally rejects a login identity that could recover tenant
 // table ownership after RESET ROLE. Development may deliberately use one owner
-// credential for migrations and runtime.
+// credential for migrations and runtime. server_secrets is in the lists
+// because its row level security is not FORCE: it does not bind the owner.
 func AssertAppRole(ctx context.Context, pool *pgxpool.Pool, requireUnprivilegedSession bool) error {
 	var currentUser string
 	var sessionUser string
@@ -26,7 +27,7 @@ SELECT current_user,
            JOIN pg_roles r ON r.oid = c.relowner
            WHERE n.nspname = 'public'
              AND c.relkind IN ('r', 'p')
-             AND c.relname IN ('tenants', 'projects', 'api_keys', 'project_players', 'sessions')
+             AND c.relname IN ('tenants', 'projects', 'api_keys', 'project_players', 'sessions', 'server_secrets')
              AND r.rolname = current_user
        ),
        EXISTS (
@@ -36,7 +37,7 @@ SELECT current_user,
            JOIN pg_roles r ON r.oid = c.relowner
            WHERE n.nspname = 'public'
              AND c.relkind IN ('r', 'p')
-             AND c.relname IN ('tenants', 'projects', 'api_keys', 'project_players', 'sessions')
+             AND c.relname IN ('tenants', 'projects', 'api_keys', 'project_players', 'sessions', 'server_secrets')
              AND (
                  r.rolname = session_user
                  OR pg_has_role(session_user, r.rolname, 'MEMBER')

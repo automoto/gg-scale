@@ -110,7 +110,7 @@ func restorePanel(t *testing.T, m mailer.Mailer) (string, *pgxpool.Pool) {
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Config: controlpanel.Config{Mount: true, MailFrom: "noreply@test"}, Mailer: m,
-		VerifySigningKey: []byte(testEmailVerifySigningKey),
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)

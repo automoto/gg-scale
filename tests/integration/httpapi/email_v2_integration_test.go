@@ -914,7 +914,7 @@ func TestEmailV2_verify_should_need_a_steam_ticket_for_a_steam_player(t *testing
 	var cipher *secretseal.Cipher
 	srv, rec := newEmailServer(t, c, func(d *httpapi.Deps) {
 		var err error
-		cipher, err = secretseal.Load(context.Background(), d.Pool, "")
+		cipher, err = secretseal.Load(context.Background(), plainStore(t, d.Pool), "")
 		require.NoError(t, err)
 		d.CredentialCipher = cipher
 		d.SteamAuth = &steamauth.Client{BaseURL: valve.URL}
@@ -1046,7 +1046,7 @@ func TestAuth_a_session_alone_should_add_no_sign_in_to_a_player_with_an_owner(t 
 	var cipher *secretseal.Cipher
 	srv, rec := newEmailServer(t, c, func(d *httpapi.Deps) {
 		var err error
-		cipher, err = secretseal.Load(context.Background(), d.Pool, "")
+		cipher, err = secretseal.Load(context.Background(), plainStore(t, d.Pool), "")
 		require.NoError(t, err)
 		d.CredentialCipher = cipher
 		d.SteamAuth = &steamauth.Client{BaseURL: valve.URL}
@@ -1139,7 +1139,7 @@ func TestAuth_a_credential_should_open_only_a_player_of_its_own_kind(t *testing.
 	var cipher *secretseal.Cipher
 	srv, rec := newEmailServer(t, c, func(d *httpapi.Deps) {
 		var err error
-		cipher, err = secretseal.Load(context.Background(), d.Pool, "")
+		cipher, err = secretseal.Load(context.Background(), plainStore(t, d.Pool), "")
 		require.NoError(t, err)
 		d.CredentialCipher = cipher
 		d.SteamAuth = &steamauth.Client{BaseURL: valve.URL}

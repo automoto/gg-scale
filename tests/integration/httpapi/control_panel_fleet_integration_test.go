@@ -157,6 +157,7 @@ func newControlPanelFleetServerWithManager(t *testing.T, c *cluster, mgr *fleet.
 		RBAC:                  authorizer,
 		CredentialCipher:      cipher,
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:   []byte(testControlPanelCSRFKey),
 		ControlPanel: controlpanel.Config{
 			Mount:        true,
 			FleetEnabled: true,

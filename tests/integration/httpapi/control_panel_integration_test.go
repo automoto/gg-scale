@@ -39,6 +39,13 @@ func newControlPanelIntegrationServer(t *testing.T, c *cluster, bootstrap *contr
 
 func newControlPanelIntegrationServerWithMailer(t *testing.T, c *cluster, bootstrap *controlpanel.Bootstrap) (*httptest.Server, *mailer.Recorder) {
 	t.Helper()
+	return newControlPanelIntegrationServerWithCSRFKey(t, c, bootstrap, []byte(testControlPanelCSRFKey))
+}
+
+// newControlPanelIntegrationServerWithCSRFKey is the server with the CSRF key
+// csrfKey in its router deps.
+func newControlPanelIntegrationServerWithCSRFKey(t *testing.T, c *cluster, bootstrap *controlpanel.Bootstrap, csrfKey []byte) (*httptest.Server, *mailer.Recorder) {
+	t.Helper()
 	signer, err := auth.NewSigner([]byte(testSignerKey))
 	require.NoError(t, err)
 	pool := db.NewPool(c.appPool)
@@ -57,6 +64,7 @@ func newControlPanelIntegrationServerWithMailer(t *testing.T, c *cluster, bootst
 		RBAC:                  authorizer,
 		Mailer:                rec,
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey),
+		ControlPanelCSRFKey:   csrfKey,
 		ControlPanel: controlpanel.Config{
 			Mount:    true,
 			MailFrom: "noreply@ggscale.test",

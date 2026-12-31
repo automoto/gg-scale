@@ -149,7 +149,9 @@ type Deps struct {
 	SteamAuth steamauth.Verifier
 	// EmailVerifySigningKey signs verification cookies for both web surfaces.
 	EmailVerifySigningKey []byte
-	Cache                 cache.Store
+	// ControlPanelCSRFKey is the HMAC key of the control panel CSRF token.
+	ControlPanelCSRFKey []byte
+	Cache               cache.Store
 	// APIKeyCache is the cache behind Lookup, when Lookup is cached. Write
 	// paths that change a key or its tenant drop entries from it. nil is a
 	// no-op.
@@ -450,6 +452,7 @@ func NewRouter(d Deps) http.Handler {
 				TwoFactor:            d.TwoFactor,
 				CredentialCipher:     d.CredentialCipher,
 				VerifySigningKey:     d.EmailVerifySigningKey,
+				CSRFKey:              d.ControlPanelCSRFKey,
 				StorageLimits:        d.StorageLimits,
 				BillingHandoffKey:    d.BillingHandoffKey,
 				EnqueuePasswordReset: passwordResetEnqueuer(d, jobs.PasswordResetSurfaceControlPanel),

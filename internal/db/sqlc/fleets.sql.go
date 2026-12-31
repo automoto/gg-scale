@@ -12,19 +12,21 @@ import (
 const createFleet = `-- name: CreateFleet :one
 
 INSERT INTO fleets (
-    tenant_id, project_id, name, backend, config
+    id, tenant_id, project_id, name, backend, config
 )
 VALUES (
-    current_setting('app.tenant_id', true)::bigint,
     $1,
+    current_setting('app.tenant_id', true)::bigint,
     $2,
     $3,
-    $4
+    $4,
+    $5
 )
 RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
 `
 
 type CreateFleetParams struct {
+	ID        int64
 	ProjectID int64
 	Name      string
 	Backend   string
@@ -37,6 +39,7 @@ type CreateFleetParams struct {
 // allocations referenceable in the UI.
 func (q *Queries) CreateFleet(ctx context.Context, arg CreateFleetParams) (Fleet, error) {
 	row := q.db.QueryRow(ctx, createFleet,
+		arg.ID,
 		arg.ProjectID,
 		arg.Name,
 		arg.Backend,
@@ -227,6 +230,19 @@ func (q *Queries) ListFleetsForProject(ctx context.Context, projectID int64) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const nextFleetID = `-- name: NextFleetID :one
+SELECT nextval('public.fleets_id_seq')::bigint AS id
+`
+
+// Takes the id of a new fleet before the insert, so that the config values
+// can be sealed for the row. A failed create leaves a gap in the sequence.
+func (q *Queries) NextFleetID(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, nextFleetID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const restoreProjectFleet = `-- name: RestoreProjectFleet :one
