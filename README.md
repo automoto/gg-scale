@@ -95,18 +95,21 @@ The Agones backend runs as a plugin, a separate process named `ggscale-fleet-ago
 
 Earlier releases ran Agones inside the server, with `FLEET_BACKEND=agones`. To upgrade:
 
-- Put the plugin binary `ggscale-fleet-agones` in `FLEET_PLUGIN_DIR` before you start the new release. If it is not there, the server does not start. The official image already has it.
+- Put the plugin binary `ggscale-fleet-agones` in `FLEET_PLUGIN_DIR` before the first start of the new release. The server applies the migrations before it loads the plugin. If the binary is not there, the server applies the migrations and then does not start. The official image already has the binary.
 - Change `FLEET_BACKEND=agones` to `FLEET_BACKEND=plugin:agones`. The server refuses the old value.
-- Keep `AGONES_PROJECT_ISOLATION` set, as before. If it has no value, the server does not start.
+- Give `AGONES_PROJECT_ISOLATION` a value, `true` or `false`. If it has no value, the server does not start.
 - The migrations rename the stored Agones fleets and servers to `plugin:agones`. They copy each enabled `fleet_agones_backend` grant to `fleet_plugin_backend`, at the same scope. They do not copy a disabled grant.
-- If a tenant already has a `fleet_plugin_backend` grant that is off, the grant stays off. That tenant cannot use its Agones fleets until an operator turns the grant on.
+- The migrations do not change a `fleet_plugin_backend` grant that already exists. If such a grant is off at the same scope (tenant or project) as an enabled `fleet_agones_backend` grant, it stays off, and that tenant or project cannot use its Agones fleets until an operator turns it on. The server reads a project grant before the tenant grant, so a project with its own `fleet_plugin_backend` grant that is on can still use its fleets.
 - There is no rollback. To go back, restore the backup from before the upgrade. The upgrade also needs the full stop of the [server encryption key upgrade](docs/server-encryption-key.md#upgrade-to-this-release): stop every host of the old release before the first host of the new release starts.
 
-If a host of the old release still runs after the migrations, it can write a fleet or a server with the old backend name `agones`. Manual SQL can do the same. The new release does not use such a row. It does not start a server on that fleet or stop a server with that name, and the control panel and the management API refuse to change or delete it. To fix the rows, run these statements as the migration role. That role bypasses row level security. A role without that bypass, such as the server role, changes no row and gets no error.
+If a host of the old release still runs after the migrations, it can write a fleet or a server with the old backend name `agones`. Manual SQL can do the same. The new release does not use such a row. It does not start a server on that fleet or stop a server with that name, and the control panel and the management API refuse to change or delete it. To fix the rows, run this block as the migration role, which bypasses row level security. The block turns row level security off for its transaction, as the migrations do. A role without the bypass, such as the server role, gets an error and changes nothing.
 
 ```sql
+BEGIN;
+SET LOCAL row_security = off;
 UPDATE fleets SET backend = 'plugin:agones', updated_at = now() WHERE backend = 'agones';
 UPDATE game_server_allocations SET backend = 'plugin:agones' WHERE backend = 'agones';
+COMMIT;
 ```
 
 ## Contributing and license

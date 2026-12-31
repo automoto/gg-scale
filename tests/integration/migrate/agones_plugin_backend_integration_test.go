@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -249,38 +250,45 @@ func appPool(t *testing.T, dsn string) *db.Pool {
 	return db.NewPool(raw)
 }
 
-// leftoverRenameSQL are the statements that the README gives operators for
-// the rows with the old name that a host of an earlier release wrote after
-// the rename.
-var leftoverRenameSQL = []string{
-	`UPDATE fleets SET backend = 'plugin:agones', updated_at = now() WHERE backend = 'agones'`,
-	`UPDATE game_server_allocations SET backend = 'plugin:agones' WHERE backend = 'agones'`,
+// readmeLeftoverRenameSQL returns the SQL block that the README gives
+// operators for the rows with the old name that a host of an earlier release
+// wrote after the rename.
+func readmeLeftoverRenameSQL(t *testing.T) string {
+	t.Helper()
+	readme, err := os.ReadFile(filepath.Join("..", "..", "..", "README.md"))
+	require.NoError(t, err)
+	_, block, found := strings.Cut(string(readme), "```sql\nBEGIN;\nSET LOCAL row_security = off;\nUPDATE fleets SET backend = 'plugin:agones'")
+	require.True(t, found, "the README has no leftover rename block")
+	block, _, found = strings.Cut(block, "```")
+	require.True(t, found)
+	return "BEGIN;\nSET LOCAL row_security = off;\nUPDATE fleets SET backend = 'plugin:agones'" + block
 }
 
-// renameLeftoverRowsAs runs leftoverRenameSQL as a new role with the given
-// row level security attribute and returns the rows that each statement
-// changed.
-func renameLeftoverRowsAs(t *testing.T, conn *sql.DB, role, rls string) []int64 {
+// createRole adds a login-less role that may read and change the two tables
+// with a backend name.
+func createRole(t *testing.T, conn *sql.DB, role, rls string) {
 	t.Helper()
-	ctx := context.Background()
 	_, err := conn.Exec(`CREATE ROLE ` + role + ` NOSUPERUSER ` + rls + `;
 		GRANT SELECT, UPDATE ON TABLE fleets, game_server_allocations TO ` + role)
 	require.NoError(t, err)
+}
+
+// runAs runs a SQL text as role on one connection, then ends any open
+// transaction, so that a failed text leaves no change.
+func runAs(t *testing.T, conn *sql.DB, role, text string) error {
+	t.Helper()
+	ctx := context.Background()
 	c, err := conn.Conn(ctx)
 	require.NoError(t, err)
 	defer func() { _ = c.Close() }()
 	_, err = c.ExecContext(ctx, `SET ROLE `+role)
 	require.NoError(t, err)
-	defer func() { _, _ = c.ExecContext(ctx, `RESET ROLE`) }()
-	var changed []int64
-	for _, stmt := range leftoverRenameSQL {
-		res, err := c.ExecContext(ctx, stmt)
-		require.NoError(t, err)
-		n, err := res.RowsAffected()
-		require.NoError(t, err)
-		changed = append(changed, n)
-	}
-	return changed
+	runErr := func() error { _, err := c.ExecContext(ctx, text); return err }()
+	_, err = c.ExecContext(ctx, `ROLLBACK`)
+	require.NoError(t, err)
+	_, err = c.ExecContext(ctx, `RESET ROLE`)
+	require.NoError(t, err)
+	return runErr
 }
 
 // leftoverAgonesRows gives a migrated database one fleet and two
@@ -297,33 +305,53 @@ func leftoverAgonesRows(t *testing.T) (*sql.DB, agonesRows) {
 	return conn, r
 }
 
+// leftoverBackends returns the backend of the fleet and of the three
+// allocations of leftoverAgonesRows.
+func leftoverBackends(t *testing.T, conn *sql.DB, r agonesRows) []string {
+	t.Helper()
+	return []string{
+		backendOf(t, conn, "fleets", r.fleetID),
+		backendOf(t, conn, "game_server_allocations", r.liveAllocID),
+		backendOf(t, conn, "game_server_allocations", r.endedAllocID),
+		backendOf(t, conn, "game_server_allocations", r.otherAllocID),
+	}
+}
+
 func TestLeftoverRename_should_rename_the_old_agones_rows_as_a_role_that_bypasses_row_level_security(t *testing.T) {
 	// Arrange
 	conn, r := leftoverAgonesRows(t)
+	createRole(t, conn, "leftover_migrator", "BYPASSRLS")
 
 	// Act
-	changed := renameLeftoverRowsAs(t, conn, "leftover_migrator", "BYPASSRLS")
+	err := runAs(t, conn, "leftover_migrator", readmeLeftoverRenameSQL(t))
 
 	// Assert
 	assert.Equal(t,
-		[]any{[]int64{1, 2}, "plugin:agones", "plugin:agones", "plugin:agones", "plugin:ovh"},
-		[]any{changed, backendOf(t, conn, "fleets", r.fleetID),
-			backendOf(t, conn, "game_server_allocations", r.liveAllocID),
-			backendOf(t, conn, "game_server_allocations", r.endedAllocID),
-			backendOf(t, conn, "game_server_allocations", r.otherAllocID)})
+		[]any{nil, []string{"plugin:agones", "plugin:agones", "plugin:agones", "plugin:ovh"}},
+		[]any{err, leftoverBackends(t, conn, r)})
 }
 
-// The README says to run the statements as the migration role: a role that
-// row level security applies to changes no row, with no error.
-func TestLeftoverRename_should_change_no_row_as_a_role_without_the_row_level_security_bypass(t *testing.T) {
-	// Arrange
-	conn, _ := leftoverAgonesRows(t)
+// The README block turns row level security off for its transaction, so a
+// role that row level security applies to gets an error and changes nothing,
+// and does not see a silent UPDATE 0.
+func TestLeftoverRename_should_fail_and_change_nothing_as_a_role_without_the_row_level_security_bypass(t *testing.T) {
+	for _, role := range []string{"ggscale_app", "leftover_app"} {
+		t.Run(role, func(t *testing.T) {
+			// Arrange
+			conn, r := leftoverAgonesRows(t)
+			if role == "leftover_app" {
+				createRole(t, conn, role, "NOBYPASSRLS")
+			}
 
-	// Act
-	changed := renameLeftoverRowsAs(t, conn, "leftover_app", "NOBYPASSRLS")
+			// Act
+			err := runAs(t, conn, role, readmeLeftoverRenameSQL(t))
 
-	// Assert
-	assert.Equal(t, []int64{0, 0}, changed)
+			// Assert
+			assert.Equal(t,
+				[]any{true, []string{"agones", "agones", "agones", "plugin:ovh"}},
+				[]any{err != nil && strings.Contains(err.Error(), "row-level security"), leftoverBackends(t, conn, r)})
+		})
+	}
 }
 
 func TestAgonesPluginMigration_should_work_on_a_database_with_no_agones_rows(t *testing.T) {
