@@ -48,7 +48,7 @@ func (q *Queries) ConvertControlPanelTOTPSecrets(ctx context.Context, arg Conver
 const convertFleetConfigs = `-- name: ConvertFleetConfigs :many
 UPDATE fleets AS f
 SET config = v.new_config
-FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::bytea[]) AS old_sha256, unnest($3::jsonb[]) AS new_config) AS v
+FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::bytea[]) AS old_sha256, unnest($3::text[])::jsonb AS new_config) AS v
 WHERE f.id = v.id AND sha256(convert_to(f.config::text, 'UTF8')) = v.old_sha256
 RETURNING f.id
 `
@@ -56,7 +56,7 @@ RETURNING f.id
 type ConvertFleetConfigsParams struct {
 	Ids        []int64
 	OldSha256s [][]byte
-	NewConfigs [][]byte
+	NewConfigs []string
 }
 
 func (q *Queries) ConvertFleetConfigs(ctx context.Context, arg ConvertFleetConfigsParams) ([]int64, error) {
@@ -300,8 +300,10 @@ type ListControlPanelTOTPToConvertRow struct {
 // bytes that were read, so a row that a request changed in between is not
 // overwritten, and no old value (a plain Steam key or fleet config value) is
 // a parameter that a Postgres log can write. A fleet config is hashed as its
-// jsonb text, the bytes that the read returns. The unnest calls in one select
-// list give the rows of the three arrays in step.
+// jsonb text, the bytes that the read returns. The new configs are sent as
+// text and cast to jsonb here: a jsonb[] argument fails with the simple
+// protocol (pgbouncer). The unnest calls in one select list give the rows of
+// the three arrays in step.
 func (q *Queries) ListControlPanelTOTPToConvert(ctx context.Context, arg ListControlPanelTOTPToConvertParams) ([]ListControlPanelTOTPToConvertRow, error) {
 	rows, err := q.db.Query(ctx, listControlPanelTOTPToConvert, arg.AfterID, arg.BatchSize)
 	if err != nil {
