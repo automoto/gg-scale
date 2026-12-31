@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -388,21 +389,56 @@ func TestLoadBootstrap_should_release_the_lock_after_the_token_is_out(t *testing
 	assert.Equal(t, http.StatusSeeOther, status)
 }
 
-// blockingWriter never returns, like a stderr pipe that nobody reads.
-type blockingWriter struct{ release chan struct{} }
+// receiveWithin returns the next value of ch, or fails the test after 10
+// seconds, so that a hang fails this test and not the whole package run.
+func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not happen within 10 seconds", what)
+		var zero T
+		return zero
+	}
+}
+
+// blockingWriter does not return until release closes, like a stderr pipe
+// that nobody reads. It closes reached when the first Write starts.
+type blockingWriter struct {
+	reached chan struct{}
+	release chan struct{}
+	once    *sync.Once
+}
+
+func newBlockingWriter() blockingWriter {
+	return blockingWriter{reached: make(chan struct{}), release: make(chan struct{}), once: &sync.Once{}}
+}
 
 func (w blockingWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.reached) })
 	<-w.release
 	return len(p), nil
 }
 
 func TestLoadBootstrap_should_free_the_lock_when_the_token_write_blocks(t *testing.T) {
 	pool, raw := startTwoFactorDB(t)
-	stuck := blockingWriter{release: make(chan struct{})}
+	stuck := newBlockingWriter()
 	t.Cleanup(func() { close(stuck.release) })
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	res := <-loadBootstrapAsync(ctx, pool, stuck)
+	done := loadBootstrapAsync(ctx, pool, stuck)
+	select {
+	case <-stuck.reached:
+	case res := <-done:
+		t.Fatalf("LoadBootstrap ended before the token write: %v", res.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("LoadBootstrap did not reach the token write within 10 seconds")
+	}
+
+	// Act: the start time ends while the write blocks.
+	cancel()
+	res := receiveWithin(t, done, "the end of LoadBootstrap after the cancel")
 	require.Error(t, res.err)
 
 	// pgx closes the connection when the rollback fails on the ended ctx;
