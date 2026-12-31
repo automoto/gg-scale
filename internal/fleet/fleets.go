@@ -254,11 +254,19 @@ func configAD(projectID int64, key string) []byte {
 	return secretseal.RowAD(configPurpose, strconv.FormatInt(projectID, 10), key)
 }
 
+// legacyAgonesBackend is the stored backend name of an Agones fleet before
+// the rename to AgonesBackend. It is only for a row that a host of an older
+// release (or manual SQL) wrote after the rename: its config is an Agones
+// config, so it stays plain. The server never writes this name.
+const legacyAgonesBackend = "agones"
+
 // ConfigIsSecret reports whether the config values of a backend are sealed
 // at rest and kept out of the dashboard. Only the Agones plugin config is
-// known and has no secret; another plugin config is free-form.
+// known and has no secret; another plugin config is free-form. The SQL rule
+// in secret_conversion_tenants and ListFleetConfigsToConvert names the same
+// two backends.
 func ConfigIsSecret(backend string) bool {
-	return backend != AgonesBackend
+	return backend != AgonesBackend && backend != legacyAgonesBackend
 }
 
 // encodeFleetConfig returns the stored JSON of a config. With a cipher, each

@@ -133,6 +133,19 @@ func TestManagerAllocate_should_refuse_an_agones_fleet_with_a_value_in_the_data_
 	assert.Equal(t, []any{true, true}, []any{errors.Is(err, fleet.ErrConfigNotOpened), backend.got == nil})
 }
 
+func TestConfigIsSecret_should_keep_both_agones_names_plain(t *testing.T) {
+	got := []bool{fleet.ConfigIsSecret(fleet.AgonesBackend), fleet.ConfigIsSecret("agones"), fleet.ConfigIsSecret("plugin:x")}
+
+	assert.Equal(t, []bool{false, false, true}, got)
+}
+
+func TestFleetRowToModel_should_keep_a_plain_value_of_an_old_agones_row(t *testing.T) {
+	f, err := fleet.FleetRowToModelForTest(testDataCipher(t), sqlcgen.Fleet{ProjectID: 2, Backend: "agones", Config: configJSON(t, "fleet_name", "doomerang")})
+
+	require.NoError(t, err)
+	assert.Equal(t, "doomerang", f.Config["fleet_name"])
+}
+
 func TestFleetRowToModel_should_keep_a_plain_agones_value(t *testing.T) {
 	f, err := fleet.FleetRowToModelForTest(testCipher(t), sqlcgen.Fleet{Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", "doomerang")})
 

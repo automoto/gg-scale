@@ -4,6 +4,7 @@ package secretconvert_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -38,7 +39,7 @@ func (d *testDB) fleetsToConvert(t *testing.T, tenantID int64) []int64 {
 	ctx := db.WithTenant(context.Background(), tenantID)
 	var ids []int64
 	require.NoError(t, d.app.Q(ctx, func(tx pgx.Tx) error {
-		rows, err := sqlcgen.New(tx).ListFleetConfigsToConvert(ctx, fleetConfigsToConvert(0, 100))
+		rows, err := sqlcgen.New(tx).ListFleetConfigsToConvert(ctx, sqlcgen.ListFleetConfigsToConvertParams{AfterID: 0, BatchSize: 100})
 		for _, r := range rows {
 			ids = append(ids, r.ID)
 		}
@@ -47,8 +48,80 @@ func (d *testDB) fleetsToConvert(t *testing.T, tenantID int64) []int64 {
 	return ids
 }
 
-func fleetConfigsToConvert(after int64, n int32) sqlcgen.ListFleetConfigsToConvertParams {
-	return sqlcgen.ListFleetConfigsToConvertParams{AfterID: after, PlainBackend: fleet.AgonesBackend, BatchSize: n}
+// seedLeftoverAgonesRows adds fleets with the old Agones backend name, as a
+// host of an older release, or manual SQL, writes them after the rename.
+func (d *testDB) seedLeftoverAgonesRows(t *testing.T, tenantID, projectID int64) []int64 {
+	t.Helper()
+	return []int64{
+		d.seedFleet(t, tenantID, projectID, "agones", "plain-name"),
+		d.seedFleet(t, tenantID, projectID, "agones", "ggseal1:x"),
+		d.seedFleet(t, tenantID, projectID, "agones", "ggseal2:x"),
+	}
+}
+
+func (d *testDB) fleetConfigs(t *testing.T, ids []int64) []string {
+	t.Helper()
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, d.fleetConfig(t, id))
+	}
+	return out
+}
+
+func TestLoad_should_not_change_a_leftover_agones_row(t *testing.T) {
+	// Arrange
+	d := newTestDB(t)
+	tenantID, projectID := d.seedTenant(t, "leftover")
+	ids := d.seedLeftoverAgonesRows(t, tenantID, projectID)
+	before := d.fleetConfigs(t, ids)
+
+	// Act
+	_, _, err := d.load(t, d.app, secretconvert.Settings{})
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, before, d.fleetConfigs(t, ids))
+}
+
+func TestConversionTenants_should_not_list_a_tenant_with_only_leftover_agones_rows(t *testing.T) {
+	// Arrange
+	d := newTestDB(t)
+	tenantID, projectID := d.seedTenant(t, "leftover")
+	d.seedLeftoverAgonesRows(t, tenantID, projectID)
+
+	// Act
+	got := d.conversionTenants(t)
+
+	// Assert
+	assert.Empty(t, got)
+}
+
+// agonesRecorder is a recorder that runs as the Agones plugin backend.
+type agonesRecorder struct{ *configRecorder }
+
+func (agonesRecorder) Name() string { return fleet.AgonesBackend }
+
+func TestManagerAllocate_should_refuse_a_leftover_agones_row(t *testing.T) {
+	// Arrange
+	d := newTestDB(t)
+	tenantID, projectID := d.seedTenant(t, "leftover")
+	ids := d.seedLeftoverAgonesRows(t, tenantID, projectID)
+	_, cred, err := d.load(t, d.app, secretconvert.Settings{})
+	require.NoError(t, err)
+	backend := agonesRecorder{&configRecorder{}}
+	mgr := fleet.NewManager(fleet.NewPostgresStore(d.app), fleet.NewPostgresFleetStore(d.app, cred), backend, fleet.ManagerOptions{})
+
+	// Act
+	var refused []bool
+	for _, id := range ids {
+		_, err := mgr.Allocate(db.WithTenant(context.Background(), tenantID), fleet.AllocationRequest{
+			TenantID: tenantID, ProjectID: projectID, FleetID: id, Region: "local", Capacity: 1,
+		})
+		refused = append(refused, errors.Is(err, fleet.ErrFleetBackendMismatch))
+	}
+
+	// Assert
+	assert.Equal(t, []any{[]bool{true, true, true}, true}, []any{refused, backend.got == nil})
 }
 
 func TestConversionTenants_should_not_list_a_tenant_with_only_agones_fleets(t *testing.T) {
@@ -113,6 +186,7 @@ func TestListFleetConfigsToConvert_should_read_only_the_plugin_fleets(t *testing
 	d := newTestDB(t)
 	tenantID, projectID := d.seedTenant(t, "both")
 	d.seedFleet(t, tenantID, projectID, fleet.AgonesBackend, "plain-name")
+	d.seedLeftoverAgonesRows(t, tenantID, projectID)
 	pluginID := d.seedFleet(t, tenantID, projectID, "plugin:demo", fleetToken)
 
 	// Act

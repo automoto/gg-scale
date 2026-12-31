@@ -7,7 +7,9 @@
 --
 -- The config of the Agones plugin (backend 'plugin:agones', the name that
 -- the rename of the Agones fleets gives) stays plain and is never converted.
--- The server keeps the same rule in fleet.AgonesBackend. CREATE OR REPLACE
+-- So does a row with the old name 'agones' that a host of an older release
+-- or manual SQL wrote after the rename. The server keeps the same rule in
+-- fleet.ConfigIsSecret. CREATE OR REPLACE
 -- keeps the owner and the grants of the function; the owner must stay the
 -- role of the migrations, which bypasses row level security.
 --
@@ -29,7 +31,7 @@ CREATE OR REPLACE FUNCTION public.secret_conversion_tenants(after_id bigint, max
           AND substring(steam_web_api_key FROM 1 FOR 1) <> '\x02'::bytea
         UNION
         SELECT tenant_id FROM fleets
-        WHERE backend <> 'plugin:agones'
+        WHERE backend NOT IN ('agones', 'plugin:agones')
           AND jsonb_typeof(config) = 'object'
           AND EXISTS (SELECT 1 FROM jsonb_each_text(config) AS e WHERE e.value NOT LIKE 'ggseal2:%')
     ) AS t
