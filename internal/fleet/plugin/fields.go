@@ -32,6 +32,26 @@ var permissionName = regexp.MustCompile(`^[A-Za-z0-9 ._:/*-]{1,128}$`)
 // it cannot serve a project connection. It still serves the platform default.
 var ErrNoConnectionFields = errors.New("fleet plugin: the plugin gave no connection fields, so it cannot serve a project connection")
 
+// ErrMissingSecret means that a connection lacks a value for a required
+// secret or key pair field. The host does not send such a connection, and a
+// plugin refuses it: a plugin could serve it with other credentials, such as
+// those of the cluster it runs in. It is also fleet.ErrConnectionCredentials.
+var ErrMissingSecret = fmt.Errorf("fleet plugin: the connection lacks a required secret, so it is not used: %w", fleet.ErrConnectionCredentials)
+
+// missingSecret reports whether secrets lacks a value for a required secret
+// or key pair field of fields.
+func missingSecret(fields []fleet.ConnectionField, secrets map[string]string) bool {
+	for _, f := range fields {
+		if !f.Required || (f.Type != fleet.FieldSecret && f.Type != fleet.FieldKeyPair) {
+			continue
+		}
+		if secrets[f.Key] == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // validateFields checks the connection field list of a plugin. Labels and help
 // are text from an operator-installed binary; the pages escape them.
 func validateFields(fields []fleet.ConnectionField) error {

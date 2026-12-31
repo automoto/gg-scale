@@ -259,8 +259,12 @@ func (s *grpcServer) connection(p *fleetpb.Connection) (*fleet.Connection, error
 	if s.version < ProtocolV2 {
 		return nil, status.Error(codes.FailedPrecondition, "fleet plugin: a connection at plugin protocol version 1")
 	}
-	if _, ok := s.impl.(fleet.ConnectionBackend); !ok {
+	cb, ok := s.impl.(fleet.ConnectionBackend)
+	if !ok {
 		return nil, status.Error(codes.FailedPrecondition, "fleet plugin: this backend does not serve a project connection")
+	}
+	if missingSecret(cb.Fields(), p.GetSecrets()) {
+		return nil, connErrToStatus(fleet.ErrConnectionCredentials, ErrMissingSecret.Error())
 	}
 	return connFromProto(p), nil
 }
@@ -395,6 +399,9 @@ func (c *grpcClient) connection(conn *fleet.Connection) (*fleetpb.Connection, er
 	}
 	if c.fieldsErr != nil {
 		return nil, c.fieldsErr
+	}
+	if missingSecret(c.fields, conn.Secrets) {
+		return nil, ErrMissingSecret
 	}
 	return connToProto(conn, c.allowedCIDRs), nil
 }

@@ -14,8 +14,9 @@ import (
 
 // The example serves project connections (plugin protocol version 2). A
 // connection has two fields: the https address of the backend and its token.
-// The example only checks that the token is set; a real plugin builds a client
-// from the values of each call and keeps no value on disk.
+// The example only checks that the token is set, and refuses a call without
+// it; a real plugin builds a client from the values of each call and keeps no
+// value on disk.
 //
 // Test helpers, read only by this example:
 //   - GGSCALE_EXAMPLE_PROTOCOL=1 offers plugin protocol version 1 only.
@@ -38,7 +39,7 @@ func (b *noopBackend) TestConnection(_ context.Context, conn *fleet.Connection) 
 	if err := b.call("test", conn); err != nil {
 		return fleet.TestResult{}, err
 	}
-	return fleet.TestResult{Reachable: true, CredentialsOK: conn.Secrets["token"] != ""}, nil
+	return fleet.TestResult{Reachable: true, CredentialsOK: true}, nil
 }
 
 func (b *noopBackend) ForgetConnection(_ context.Context, id int64) error {
@@ -72,6 +73,11 @@ func (b *noopBackend) call(name string, conn *fleet.Connection) error {
 		return nil
 	}
 	b.record(callRecord{Call: name, ConnectionID: conn.ID, ConnectionVersion: conn.Version, SecretInEnv: secretInProcess(conn.Secrets)})
+	// A call without the token is refused. A plugin never serves a connection
+	// with other credentials, for example those of the cluster it runs in.
+	if conn.Secrets["token"] == "" {
+		return fmt.Errorf("example: the connection has no token: %w", fleet.ErrConnectionCredentials)
+	}
 	return connectionFailure(conn)
 }
 

@@ -170,7 +170,10 @@ func (AllocationStatus) EnumDescriptor() ([]byte, []int) {
 
 // Connection is the project connection of one call. It is absent for the
 // platform default. secrets holds the credentials that the host opened for
-// this call: never log a message that holds a Connection.
+// this call: never log a message that holds a Connection. The host never
+// sends a connection that lacks a value for a required SECRET or KEY_PAIR
+// field, and a plugin refuses one (UNAUTHENTICATED): it never serves a
+// connection with other credentials, such as those of its own cluster.
 type Connection struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Id        int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`

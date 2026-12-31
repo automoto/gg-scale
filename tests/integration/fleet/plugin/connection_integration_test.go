@@ -111,6 +111,19 @@ func TestHost_should_send_the_connection_to_a_version_2_plugin(t *testing.T) {
 		[]any{sup.ProtocolVersion(), calls, strings.Contains(raw, connectionMarker)})
 }
 
+// The token is a required secret of the example. A connection without it
+// never reaches the plugin, which could serve it with other credentials.
+func TestHost_should_not_send_a_connection_without_its_required_secret(t *testing.T) {
+	sup, callLog := exampleSupervisor(t, nil)
+	conn := testConnection("https://203.0.113.10")
+	conn.Secrets = fleet.Secrets{}
+
+	_, err := sup.Allocate(context.Background(), conn, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+
+	calls, _ := readCalls(t, callLog)
+	assert.Equal(t, []any{true, true, 0}, []any{errors.Is(err, fleetplugin.ErrMissingSecret), errors.Is(err, fleet.ErrConnectionCredentials), len(calls)})
+}
+
 func TestHost_should_read_the_field_list_of_the_plugin(t *testing.T) {
 	sup, _ := exampleSupervisor(t, nil)
 

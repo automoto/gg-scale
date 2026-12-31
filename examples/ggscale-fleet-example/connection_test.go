@@ -110,17 +110,43 @@ func TestExampleBackend_should_serve_a_connection_whose_url_does_not_fail(t *tes
 	assert.NoError(t, err)
 }
 
-func TestExampleBackend_test_should_check_that_the_token_is_set(t *testing.T) {
+func TestExampleBackend_test_should_report_the_credentials_as_good(t *testing.T) {
 	b := newNoopBackend("")
-	withToken := exampleConnection("https://203.0.113.10")
-	noToken := exampleConnection("https://203.0.113.10")
-	noToken.Secrets = fleet.Secrets{}
 
-	good, err1 := b.TestConnection(context.Background(), withToken)
-	bad, err2 := b.TestConnection(context.Background(), noToken)
+	got, err := b.TestConnection(context.Background(), exampleConnection("https://203.0.113.10"))
 
-	require.NoError(t, errors.Join(err1, err2))
-	assert.Equal(t, []fleet.TestResult{{Reachable: true, CredentialsOK: true}, {Reachable: true}}, []fleet.TestResult{good, bad})
+	require.NoError(t, err)
+	assert.Equal(t, fleet.TestResult{Reachable: true, CredentialsOK: true}, got)
+}
+
+// A connection call without the token is refused. It is never served with
+// other credentials, for example those of the cluster the plugin runs in.
+func TestExampleBackend_should_refuse_each_connection_call_without_the_token(t *testing.T) {
+	ctx := context.Background()
+	calls := map[string]func(b *noopBackend, conn *fleet.Connection) error{
+		"allocate": func(b *noopBackend, conn *fleet.Connection) error {
+			_, err := b.Allocate(ctx, conn, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+			return err
+		},
+		"deallocate": func(b *noopBackend, conn *fleet.Connection) error { return b.Deallocate(ctx, conn, 1, "ref") },
+		"health":     func(b *noopBackend, conn *fleet.Connection) error { return b.HealthCheck(ctx, conn) },
+		"test": func(b *noopBackend, conn *fleet.Connection) error {
+			_, err := b.TestConnection(ctx, conn)
+			return err
+		},
+	}
+	for _, secrets := range []fleet.Secrets{nil, {"token": ""}} {
+		for name, call := range calls {
+			t.Run(name, func(t *testing.T) {
+				conn := exampleConnection("https://203.0.113.10")
+				conn.Secrets = secrets
+
+				err := call(newNoopBackend(""), conn)
+
+				assert.ErrorIs(t, err, fleet.ErrConnectionCredentials)
+			})
+		}
+	}
 }
 
 func TestProtocolVersions_should_offer_version_1_only_when_asked(t *testing.T) {

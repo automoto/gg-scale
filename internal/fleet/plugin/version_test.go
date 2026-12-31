@@ -199,6 +199,80 @@ func (b *connectionImpl) ForgetConnection(_ context.Context, id int64) error {
 	return nil
 }
 
+// requiredSecretFields is a field list with a required secret and a required
+// key pair, and an optional secret.
+func requiredSecretFields() []fleet.ConnectionField {
+	return []fleet.ConnectionField{
+		{Key: "api_url", Label: "API URL", Type: fleet.FieldURL, Required: true},
+		{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true},
+		{Key: "access_key", Label: "Access key", Type: fleet.FieldKeyPair, Required: true},
+		{Key: "extra", Label: "Extra", Type: fleet.FieldSecret},
+	}
+}
+
+// A connection that lacks a required secret never leaves the host: a plugin
+// could serve it with other credentials, such as those of its own cluster.
+func TestGRPCClient_should_refuse_a_connection_that_lacks_a_required_secret_before_any_request(t *testing.T) {
+	cases := map[string]fleet.Secrets{
+		"no secrets":         nil,
+		"no token":           {"access_key": "k"},
+		"empty token":        {"token": "", "access_key": "k"},
+		"no key pair key":    {"token": versionMarker},
+		"empty key pair key": {"token": versionMarker, "access_key": ""},
+	}
+	for name, secrets := range cases {
+		for call := range connectionCalls(nil) {
+			t.Run(name+"/"+call, func(t *testing.T) {
+				fake := &countingClient{}
+				c := newGRPCClient(context.Background(), fake, 2)
+				c.fields = requiredSecretFields()
+				conn := markerConnection()
+				conn.Secrets = secrets
+
+				err := connectionCalls(conn)[call](c)
+
+				assert.Equal(t, []any{true, true, 0}, []any{errors.Is(err, ErrMissingSecret), errors.Is(err, fleet.ErrConnectionCredentials), fake.sent})
+			})
+		}
+		t.Run(name+"/test", func(t *testing.T) {
+			fake := &countingClient{}
+			c := newGRPCClient(context.Background(), fake, 2)
+			c.fields = requiredSecretFields()
+			conn := markerConnection()
+			conn.Secrets = secrets
+
+			_, err := c.TestConnection(context.Background(), conn)
+
+			assert.Equal(t, []any{true, 0}, []any{errors.Is(err, ErrMissingSecret), fake.sent})
+		})
+	}
+}
+
+func TestGRPCClient_should_send_a_connection_without_an_optional_secret(t *testing.T) {
+	fake := &countingClient{}
+	c := newGRPCClient(context.Background(), fake, 2)
+	c.fields = requiredSecretFields()
+	conn := markerConnection()
+	conn.Secrets = fleet.Secrets{"token": versionMarker, "access_key": "k"}
+
+	_, err := c.Allocate(context.Background(), conn, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+
+	assert.Equal(t, []any{nil, 1}, []any{err, fake.sent})
+}
+
+// The plugin side keeps the same rule, for a host that does not.
+func TestPlugin_should_refuse_a_connection_that_lacks_a_required_secret(t *testing.T) {
+	impl := &connectionImpl{fields: requiredSecretFields()}
+	srv := newGRPCServer(impl, 2)
+
+	_, err := srv.Allocate(context.Background(), &fleetpb.AllocateRequest{
+		Request:    &fleetpb.AllocationRequest{TenantId: 1, ProjectId: 2},
+		Connection: &fleetpb.Connection{Id: 9, TenantId: 1, ProjectId: 2, Secrets: map[string]string{"token": versionMarker, "access_key": ""}},
+	})
+
+	assert.Equal(t, []any{codes.Unauthenticated, 0}, []any{status.Code(err), len(impl.got)})
+}
+
 func TestPlugin_should_pass_the_connection_of_the_request_to_the_backend(t *testing.T) {
 	impl := &connectionImpl{}
 	srv := newGRPCServer(impl, 2)
