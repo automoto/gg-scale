@@ -89,8 +89,9 @@ A self-hoster with one host sets the key and restarts the server.
 The first start writes a key check row, makes the data key, encrypts each
 `server_secrets` row and clears its plain value, then encrypts the row data
 again under the data key. Each write compares a SHA-256 of the bytes that it
-read, so a value that a request wrote during the conversion is kept. The time of this step grows with the
-number of TOTP secrets, Steam keys, and fleet config values. It converts
+read, so a value that a request wrote during the conversion is kept. The time
+of this step grows with the number of TOTP secrets, Steam keys, and fleet
+config values. It converts
 `SECRET_CONVERSION_BATCH_SIZE` rows (default 500) in each transaction and logs
 its progress.
 
@@ -231,6 +232,20 @@ secret conversion: the role <role> that owns secret_conversion_tenants (the role
 
 Here you do not need `migrate force`. Run the `ALTER ROLE` command and start
 again.
+
+### The rights of the server role on server_secrets
+
+The server role (`ggscale_app`) can read each row of `server_secrets` and
+insert a new row. It cannot delete a row. A row level security policy lets it
+change a row only to an encrypted copy with no plain value. So the server role
+cannot write a plain value of its choice (for example a new JWT signing key on
+a database with no root key), and it cannot clear both copies of a row. The
+table owner and the migration role are not under this policy.
+
+A role that is not the owner and has no `BYPASSRLS` reads no row of
+`server_secrets`. A backup or read-only role that must read this table needs
+`BYPASSRLS`, or run the backup as the owner. Without it, `pg_dump` stops with
+an error on this table.
 
 ## Rows that do not convert
 
@@ -425,25 +440,38 @@ players. A new CSRF key makes open control panel forms fail one time.
 
 ### A plain data key row
 
-The start stops with this error, before it encrypts any other row:
+The server makes the data key and encrypts it in the same statement, so a
+plain `data_enc_key` row always comes from outside the server. If the server
+used it, each TOTP secret, Steam key, and fleet config value would be
+encrypted under a key that the writer knows. The start stops before it
+encrypts any other row. In both cases below, find out who could write to the
+database, and change that password.
+
+Before the first conversion (no `server_secrets_converted` row), the error is:
 
 ```text
 server secrets: row data_enc_key: the server never writes this row plain, so a writer outside the server chose this key: find out who wrote it, then delete the row as the migration role before the next start
 ```
 
-The server makes the data key and encrypts it in the same statement, so a
-plain `data_enc_key` row always comes from outside the server. If the server
-used it, each TOTP secret, Steam key, and fleet config value would be
-encrypted under a key that the writer knows. Find out who could write to the
-database, and change that password. Then delete the row as the migration role:
+No value is encrypted under a data key yet. Delete the row as the migration
+role. The next start makes a new data key:
 
 ```sql
 DELETE FROM server_secrets WHERE name = 'data_enc_key' AND value_enc IS NULL;
 ```
 
-The next start makes a new data key. A row with a plain value and an
-encrypted copy does not stop the start: the encrypted copy wins, and the start
-clears the plain value.
+After the conversion, the error is:
+
+```text
+server secrets: row data_enc_key: the server never writes this row plain, so a writer outside the server chose this key: find out who wrote it, then restore the row from a backup as the migration role: the conversion marker exists, and a new data key would leave each sealed value unreadable
+```
+
+Someone replaced the encrypted data key. Do not delete the row: the next start
+would then stop with the error of a missing data key row. Restore the row
+from a backup, as in "The data key row is missing" below.
+
+A row with a plain value and an encrypted copy does not stop the start: the
+encrypted copy wins, and the start clears the plain value.
 
 ### The data key row is missing
 
