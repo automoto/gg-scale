@@ -11,12 +11,18 @@
 // - getLegacyRow, sealServerSecret, clearServerSecretValue: Store.sealRows,
 //   which calls Store.Get and Store.settle for each row that has content.
 //   SealServerSecret seals a plain value and clears it in one UPDATE that
-//   compares the plain value. Store.settleSealed opens a sealed copy, and
-//   ClearServerSecretValue clears a plain value beside it with an UPDATE that
-//   compares value_enc. twofactor.LoadLegacy and secretseal.LoadLegacy then
-//   read the row again with Store.Get.
-// - loadDataKey: secretseal.LoadDataKey, which calls Store.Ensure
-//   (InsertSealedServerSecret ... ON CONFLICT DO NOTHING, then Store.Get).
+//   compares a SHA-256 of the plain value. Store.settleSealed opens a sealed
+//   copy, and ClearServerSecretValue clears a plain value beside it with an
+//   UPDATE that compares value_enc. twofactor.LoadLegacy and
+//   secretseal.LoadLegacy then read the row again with Store.Get.
+// - loadDataKey: Store.ensureDataKey in OpenStore, which calls Store.Get
+//   (Store.settle refuses a plain data key row: ErrPlainDataKey) and, when no
+//   row exists and no marker exists, Store.Ensure (InsertSealedServerSecret
+//   ... ON CONFLICT DO NOTHING, then Store.Get). With the marker and no row it
+//   stops (ErrDataKeyMissing). secretseal.LoadDataKey only reads the row.
+//   The code runs it before sealRows. The model runs it after the legacy key
+//   row, which gives other hosts more steps in between.
+// - writeMarker: Store.writeMarker, after the data key (DATA_KEY_BEFORE_MARKER).
 // - listToConvert, convertRow: secretconvert.Run, table.batch and table.again
 //   in internal/secretconvert/tables.go (List...ToConvert, Get..., and the
 //   Convert... UPDATE that compares the bytes that it read). A lost compare
@@ -25,14 +31,21 @@
 //   Cipher.Decrypt, DecryptOrPlain).
 //
 // The design modules keep the weakest reading of the design that came before
-// the code: separate statements and no check. Each rule is a flag.
+// the code: separate statements and no check. Each rule is a flag. The flags
+// of the data key row (DATA_KEY_BEFORE_MARKER, REFUSE_PLAIN_DATA_KEY,
+// MISSING_DATA_KEY_IS_ERROR) have the value of the code in each module, the
+// design modules too, except in the module that shows why the rule exists.
 //
 // The store has:
 // - one server_secrets row with a plain value: the legacy key that seals the
 //   row data of the release before (two_factor_enc_key or credential_enc_key).
 //   A deployment that has these keys in the environment has no such row.
 // - one new server_secrets row: the data key (data_enc_key), sealed under the
-//   root key.
+//   root key. With PLANTED_ROW a writer with no root key put a plain data key
+//   row of its choice in the store before the first start.
+// - the conversion marker (server_secrets_converted). With ROW_LOST the data
+//   key row can be lost once after the marker (a manual delete, a partial
+//   restore).
 // - one data row (a TOTP secret, a Steam key or a fleet config value), with a
 //   version that goes up at each write of a request. The control panel
 //   computes its CSRF token from the session row, so csrf_secret is not in the
@@ -42,8 +55,8 @@
 // - key rotation (key_rotation.qnt), more than one data row, a lost response
 //   after a commit (each write here is safe to run again), the bound of
 //   maxRowReads (the model reads again with no bound).
-// - the conversion marker (server_secrets_converted): no step of the model
-//   writes a plain server_secrets row after the first conversion. Test:
+// - the rule of the marker for rows other than the data key: no step of the
+//   model writes a plain server_secrets row after the first conversion. Test:
 //   TestOpenStore_should_stop_on_a_plain_only_row_after_the_conversion.
 // - the row name as associated data: the model has one row of each kind. Test:
 //   TestOpenStore_should_stop_when_the_sealed_copy_of_another_row_is_copied_in.
@@ -91,6 +104,20 @@ module secret_seal {
   // the data format, so a row that an old host writes after the conversion
   // fails on a new host until the next start converts it.
   const NEW_HOST_OPENS_LEGACY: bool
+  // true: a start makes or opens the data key before it writes the marker
+  // (Store.ensureDataKey before Store.writeMarker). false: the marker first.
+  const DATA_KEY_BEFORE_MARKER: bool
+  // true: a plain data key row with no sealed copy stops the start
+  // (ErrPlainDataKey). false: the start seals it and uses it.
+  const REFUSE_PLAIN_DATA_KEY: bool
+  // true: with the marker and no data key row the start stops
+  // (ErrDataKeyMissing). false: it makes a new data key.
+  const MISSING_DATA_KEY_IS_ERROR: bool
+  // true: a writer with no root key put a plain data key row in the store
+  // before the first start.
+  const PLANTED_ROW: bool
+  // true: the data key row can be lost once after the marker.
+  const ROW_LOST: bool
   // The root key of host "b". Host "a" has key 1. 2 is a wrong key.
   const KEY_OF_B: int
 
@@ -100,16 +127,22 @@ module secret_seal {
   // The format of the data row: 0 is the old format (sealed under the legacy
   // key). n > 0 is the new format, sealed under the data key with identity n.
   pure val LEGACY = 0
+  // The identity of the data key that the writer of a planted row chose.
+  pure val PLANTED_SID = 9
 
-  type Pc = Down | KeyChecked | LoadedLegacy | SealedLegacy | ClearedLegacy | HasDataKey | ReadRow | Up
+  // Between: the host did the first of the data key and the marker.
+  type Pc = Down | KeyChecked | LoadedLegacy | SealedLegacy | ClearedLegacy | Between | HasDataKey | ReadRow | Up
   type Row = { fmt: int, ver: int }
   type Host = { pc: Pc, memLegacy: bool, memData: int, didSeal: bool, seen: Row }
   type Store = {
     legacyPlain: bool, // server_secrets.value of the legacy key holds the key
     legacyEnc: int,    // root key of value_enc of the legacy key. 0: none
     keyCheck: int,     // root key of the key check row. 0: no row
-    dataEnc: int,      // root key that seals the data key. 0: no row
+    dataEnc: int,      // root key that seals the data key. 0: no sealed copy
     dataSid: int,      // identity of the data key. 0: no row
+    dataPlain: bool,   // the data key row has a plain value and no sealed copy
+    marker: bool,      // the conversion marker exists
+    dataLost: bool,    // history: the data key row was lost after the marker
     row: Row,
   }
   type Backup = { taken: bool, legacyPlain: bool, fmt: int, ver: int }
@@ -130,7 +163,11 @@ module secret_seal {
   var backup: Backup
 
   action init = all {
-    store' = { legacyPlain: LEGACY_KEY_IN_DB, legacyEnc: 0, keyCheck: 0, dataEnc: 0, dataSid: 0, row: { fmt: LEGACY, ver: 1 } },
+    store' = {
+      legacyPlain: LEGACY_KEY_IN_DB, legacyEnc: 0, keyCheck: 0, dataEnc: 0,
+      dataSid: if (PLANTED_ROW) PLANTED_SID else 0, dataPlain: PLANTED_ROW,
+      marker: false, dataLost: false, row: { fmt: LEGACY, ver: 1 },
+    },
     hosts' = HOSTS.mapBy(_ => DOWN),
     lock' = "",
     oldUp' = true,
@@ -214,24 +251,53 @@ module secret_seal {
     }
   }
 
-  // LoadDataKey: INSERT ... ON CONFLICT DO NOTHING of a new sealed key, then a
-  // read of the row that won (Store.Ensure).
+  // Store.ensureDataKey: a read of the data key row; with no row, INSERT ...
+  // ON CONFLICT DO NOTHING of a new sealed key, then a read of the row that
+  // won (Store.Ensure).
   action loadDataKey(h: str): bool = {
-    val absent = store.dataEnc == 0
+    val planted = store.dataPlain and store.dataEnc == 0
+    val absent = store.dataEnc == 0 and not(store.dataPlain)
     val mine = store.dataEnc == keyOf(h)
     val me = hosts.get(h)
+    val after = if (DATA_KEY_BEFORE_MARKER) Between else HasDataKey
     all {
-      pcOf(h) == ClearedLegacy,
-      if (absent or (not(mine) and not(UNREADABLE_IS_ERROR))) all {
+      pcOf(h) == (if (DATA_KEY_BEFORE_MARKER) ClearedLegacy else Between),
+      if (planted and REFUSE_PLAIN_DATA_KEY) stopStart(h)
+      else if (planted) all {
+        // Store.settle seals the plain row and clears the value.
+        store' = store.with("dataEnc", keyOf(h)).with("dataPlain", false),
+        hosts' = hosts.set(h, me.with("pc", after).with("memData", store.dataSid)),
+        lock' = lock, keep,
+      } else if (absent and store.marker and MISSING_DATA_KEY_IS_ERROR) stopStart(h)
+      else if (absent or (not(mine) and not(UNREADABLE_IS_ERROR))) all {
         store' = store.with("dataEnc", keyOf(h)).with("dataSid", nextSid),
-        hosts' = hosts.set(h, me.with("pc", HasDataKey).with("memData", nextSid)),
+        hosts' = hosts.set(h, me.with("pc", after).with("memData", nextSid)),
         nextSid' = nextSid + 1,
         lock' = lock, oldUp' = oldUp, lastWrite' = lastWrite, crashes' = crashes, backup' = backup,
       } else if (mine) all {
-        hosts' = hosts.set(h, me.with("pc", HasDataKey).with("memData", store.dataSid)),
+        hosts' = hosts.set(h, me.with("pc", after).with("memData", store.dataSid)),
         store' = store, lock' = lock, keep,
       } else stopStart(h),
     }
+  }
+
+  // Store.writeMarker: INSERT ... ON CONFLICT DO NOTHING of the marker.
+  action writeMarker(h: str): bool = all {
+    pcOf(h) == (if (DATA_KEY_BEFORE_MARKER) Between else ClearedLegacy),
+    store' = store.with("marker", true),
+    hosts' = hosts.set(h, hosts.get(h).with("pc", if (DATA_KEY_BEFORE_MARKER) HasDataKey else Between)),
+    lock' = lock, keep,
+  }
+
+  // The data key row is lost after the marker: a manual delete, or a restore
+  // of a part of the table. The app role cannot delete a row.
+  action loseDataKey = all {
+    ROW_LOST,
+    store.marker,
+    store.dataEnc != 0,
+    not(store.dataLost),
+    store' = store.with("dataEnc", 0).with("dataSid", 0).with("dataLost", true),
+    hosts' = hosts, lock' = lock, keep,
   }
 
   // The conversion reads a data row (List...ToConvert, or Get... after a lost
@@ -325,8 +391,8 @@ module secret_seal {
     nondet h = HOSTS.oneOf()
     any {
       checkRootKey(h), getLegacyRow(h), sealServerSecret(h), clearServerSecretValue(h), loadDataKey(h),
-      listToConvert(h), convertRow(h), crash(h), newWrite(h),
-      oldWrite, oldStop, oldStart, takeBackup,
+      writeMarker(h), listToConvert(h), convertRow(h), crash(h), newWrite(h),
+      oldWrite, oldStop, oldStart, takeBackup, loseDataKey,
     }
   }
 
@@ -342,8 +408,15 @@ module secret_seal {
   // The data row is the last row that a request wrote.
   val rowKeepsLastWrite = store.row.ver == lastWrite
 
-  // The data key that seals the data row is the data key of the store.
-  val dataKeyNeverReplaced = store.row.fmt != LEGACY implies store.row.fmt == store.dataSid
+  // The data key that seals the data row is the data key of the store, when
+  // the store has a data key row.
+  val dataKeyNeverReplaced =
+    (store.row.fmt != LEGACY and store.dataSid != 0) implies store.row.fmt == store.dataSid
+
+  // A store with the marker has a data key, and a host with the root key
+  // made it.
+  val markerHasDataKey =
+    store.marker implies (store.dataEnc != 0 and store.dataSid != PLANTED_SID)
 
   // The sealed rows of the store open with one root key.
   val storeOpensWithOneKey =
@@ -380,6 +453,8 @@ module secret_seal_current {
     ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
     NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -389,6 +464,8 @@ module secret_seal_current_env {
     ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
     NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -398,6 +475,8 @@ module secret_seal_current_wrong_key {
     ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
     NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 2).*
 }
 
@@ -409,6 +488,8 @@ module secret_seal_current_old_host {
     ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
     NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -418,6 +499,8 @@ module secret_seal_no_compare {
     ROW_COMPARE_AND_SET = false, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
     NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -428,6 +511,8 @@ module secret_seal_two_statements {
     ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = false, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = false, RELEASE_FLOOR = true,
     NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -438,6 +523,8 @@ module secret_seal_no_key_check {
     ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = false, KEY_CHECK_ROW = false, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
     NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 2).*
 }
 
@@ -451,7 +538,71 @@ module secret_seal_unreadable_is_absent {
     ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = false,
     CONVERSION_LOCK = false, KEY_CHECK_ROW = false, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
     NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 2).*
+}
+
+// The code, with a plain data key row that a writer with no root key put in
+// the store before the first start. No host starts and no row converts.
+module secret_seal_current_planted {
+  import secret_seal(LEGACY_KEY_IN_DB = true, OLD_HOST_RUNS = false, CONVERT_IN_BACKGROUND = false,
+    ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
+    CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
+    NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = true, ROW_LOST = false,
+    KEY_OF_B = 1).*
+}
+
+// The code, when the data key row is lost after the marker. A host that
+// starts after the loss stops, and makes no new key.
+module secret_seal_current_lost_row {
+  import secret_seal(LEGACY_KEY_IN_DB = true, OLD_HOST_RUNS = false, CONVERT_IN_BACKGROUND = false,
+    ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
+    CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
+    NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = true,
+    KEY_OF_B = 1).*
+}
+
+// The code before the rule of a plain data key row: the first start seals
+// the planted row and uses the key that the writer chose.
+module secret_seal_planted_accepted {
+  import secret_seal(LEGACY_KEY_IN_DB = true, OLD_HOST_RUNS = false, CONVERT_IN_BACKGROUND = false,
+    ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
+    CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
+    NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = false, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = true, ROW_LOST = false,
+    KEY_OF_B = 1).*
+}
+
+// The order of the code before: the marker, then the data key, and a new key
+// when its row does not exist. A start that stops between the two leaves a
+// marker with no data key, a state that the store cannot tell from a lost
+// row. With the rule of a lost row, each later start would stop there.
+module secret_seal_marker_first {
+  import secret_seal(LEGACY_KEY_IN_DB = true, OLD_HOST_RUNS = false, CONVERT_IN_BACKGROUND = false,
+    ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
+    CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
+    NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = false, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = false,
+    PLANTED_ROW = false, ROW_LOST = false,
+    KEY_OF_B = 1).*
+}
+
+// The code before the rule of a lost data key row: the next start makes a
+// new data key, and the converted row does not open with it.
+module secret_seal_lost_row_new_key {
+  import secret_seal(LEGACY_KEY_IN_DB = true, OLD_HOST_RUNS = false, CONVERT_IN_BACKGROUND = false,
+    ROW_COMPARE_AND_SET = true, CLEAR_CHECKS_PLAIN = true, UNREADABLE_IS_ERROR = true,
+    CONVERSION_LOCK = false, KEY_CHECK_ROW = true, ONE_STATEMENT_SEAL = true, RELEASE_FLOOR = true,
+    NEW_HOST_OPENS_LEGACY = false,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = false,
+    PLANTED_ROW = false, ROW_LOST = true,
+    KEY_OF_B = 1).*
 }
 
 // The design before the code, for a zero-config deployment with a full stop.
@@ -460,6 +611,8 @@ module secret_seal_design {
     ROW_COMPARE_AND_SET = false, CLEAR_CHECKS_PLAIN = false, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = true, KEY_CHECK_ROW = false, ONE_STATEMENT_SEAL = false, RELEASE_FLOOR = false,
     NEW_HOST_OPENS_LEGACY = true,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -470,6 +623,8 @@ module secret_seal_design_env {
     ROW_COMPARE_AND_SET = false, CLEAR_CHECKS_PLAIN = false, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = true, KEY_CHECK_ROW = false, ONE_STATEMENT_SEAL = false, RELEASE_FLOOR = false,
     NEW_HOST_OPENS_LEGACY = true,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -479,6 +634,8 @@ module secret_seal_design_old_host {
     ROW_COMPARE_AND_SET = false, CLEAR_CHECKS_PLAIN = false, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = true, KEY_CHECK_ROW = false, ONE_STATEMENT_SEAL = false, RELEASE_FLOOR = false,
     NEW_HOST_OPENS_LEGACY = true,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -489,6 +646,8 @@ module secret_seal_design_background {
     ROW_COMPARE_AND_SET = false, CLEAR_CHECKS_PLAIN = false, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = true, KEY_CHECK_ROW = false, ONE_STATEMENT_SEAL = false, RELEASE_FLOOR = false,
     NEW_HOST_OPENS_LEGACY = true,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 1).*
 }
 
@@ -498,5 +657,7 @@ module secret_seal_design_wrong_key {
     ROW_COMPARE_AND_SET = false, CLEAR_CHECKS_PLAIN = false, UNREADABLE_IS_ERROR = true,
     CONVERSION_LOCK = true, KEY_CHECK_ROW = false, ONE_STATEMENT_SEAL = false, RELEASE_FLOOR = false,
     NEW_HOST_OPENS_LEGACY = true,
+    DATA_KEY_BEFORE_MARKER = true, REFUSE_PLAIN_DATA_KEY = true, MISSING_DATA_KEY_IS_ERROR = true,
+    PLANTED_ROW = false, ROW_LOST = false,
     KEY_OF_B = 2).*
 }
