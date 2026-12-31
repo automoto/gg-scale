@@ -264,6 +264,44 @@ func TestLoadCSRFKey_should_give_the_same_key_at_each_start_with_and_without_a_r
 	}
 }
 
+func TestLoadCSRFKey_should_return_the_key_that_its_row_stores(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		root []byte
+	}{
+		{"no root key", nil},
+		{"root key", []byte("0123456789abcdef0123456789abcdef")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			pool, raw := startTwoFactorDB(t)
+			var root *secretseal.Cipher
+			if tc.root != nil {
+				var err error
+				root, err = secretseal.NewCipherKeyring(tc.root)
+				require.NoError(t, err)
+			}
+			s, err := secretseal.OpenStore(context.Background(), pool, root)
+			require.NoError(t, err)
+
+			// Act
+			got, err := controlpanel.LoadCSRFKey(context.Background(), s)
+			require.NoError(t, err)
+
+			// Assert: the key in the row, opened as the store opens it.
+			var value, valueEnc []byte
+			require.NoError(t, raw.QueryRow(context.Background(),
+				`SELECT value, value_enc FROM server_secrets WHERE name = 'control_panel_csrf_key'`).Scan(&value, &valueEnc))
+			stored := value
+			if root != nil {
+				stored, err = root.DecryptWithAD(valueEnc, secretseal.ServerSecretAD("control_panel_csrf_key"))
+				require.NoError(t, err)
+			}
+			assert.Equal(t, stored, got)
+		})
+	}
+}
+
 // moveSession copies the session cookie of c from one host to another.
 func moveSession(t *testing.T, c *http.Client, from, to string) {
 	t.Helper()
