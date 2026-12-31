@@ -134,11 +134,11 @@ func TestAllocateServer_should_cap_the_live_allocations_of_the_project(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			store := newFakeStore()
 			for _, st := range tc.seed {
-				id, _ := store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 2}, "fake")
+				id, _, _ := store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 2}, "fake", nil)
 				store.allocations[id].Status = st
 			}
 			for range tc.otherLive {
-				_, _ = store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 9}, "fake")
+				_, _, _ = store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 9}, "fake", nil)
 			}
 			backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
 				return &fleet.Allocation{BackendRef: "ref", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil

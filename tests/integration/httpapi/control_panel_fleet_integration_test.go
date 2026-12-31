@@ -881,8 +881,8 @@ func (failingLookupStore) GetByName(context.Context, int64, string) (*fleet.Flee
 // failingInsertStore is an allocation store whose insert fails with a marker.
 type failingInsertStore struct{ fleet.Store }
 
-func (failingInsertStore) InsertPending(context.Context, fleet.AllocationRequest, string) (fleet.AllocationID, error) {
-	return 0, errors.New("insert-store-marker")
+func (failingInsertStore) InsertPending(context.Context, fleet.AllocationRequest, string, *fleet.ConnectionRef) (fleet.AllocationID, *fleet.Connection, error) {
+	return 0, nil, errors.New("insert-store-marker")
 }
 
 // newAllocateErrorServer serves the control panel for an owner with the

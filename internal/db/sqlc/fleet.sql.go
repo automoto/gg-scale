@@ -54,6 +54,24 @@ func (q *Queries) CountLiveAllocationsOfBackend(ctx context.Context, arg CountLi
 	return column_1, err
 }
 
+const countUnreleasedAllocationsForProject = `-- name: CountUnreleasedAllocationsForProject :one
+SELECT count(*)::bigint
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND released_at IS NULL
+`
+
+// For the live limit: every row of the project that is not released, of the
+// platform default and of each connection. A row of a backend that no longer
+// runs counts too, until it is released.
+func (q *Queries) CountUnreleasedAllocationsForProject(ctx context.Context, projectID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnreleasedAllocationsForProject, projectID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createPendingAllocation = `-- name: CreatePendingAllocation :one
 INSERT INTO game_server_allocations (
     tenant_id, project_id, fleet_id, backend, region, status, metadata, connection_id

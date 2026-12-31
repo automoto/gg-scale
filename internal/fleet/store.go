@@ -11,6 +11,7 @@ import (
 
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+	"github.com/automoto/gg-scale/internal/rbac"
 )
 
 // PostgresStore is the production Store. It reads tenant_id from context via
@@ -19,6 +20,9 @@ import (
 // keep out of the API.
 type PostgresStore struct {
 	pool *db.Pool
+	// Grants reads the fleet_connections grant in the insert transaction of
+	// a start on a connection. With none, such a start is refused.
+	Grants TxGrantReader
 }
 
 // NewPostgresStore returns a Store bound to the given pool.
@@ -27,22 +31,36 @@ func NewPostgresStore(pool *db.Pool) *PostgresStore {
 }
 
 // InsertPending creates a row in state 'pending'. The caller is expected to
-// follow up with MarkReady or MarkFailed. When req.MaxLive is above 0, a
-// per-project lock holds the count and the insert in one transaction, so
-// parallel requests cannot pass the cap.
-func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest, backend string) (AllocationID, error) {
+// follow up with MarkReady or MarkFailed. In one transaction: the project
+// lock (always), with ref the second read of the connection and of its grant,
+// with req.MaxLive above 0 the count of every unreleased row of the project,
+// then the insert with the connection id. With ref it returns the connection
+// row that it read, credentials still sealed.
+func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest, backend string, ref *ConnectionRef) (AllocationID, *Connection, error) {
 	meta, err := encodeLabels(req.Labels)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	var id AllocationID
+	var conn *Connection
 	err = s.pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		if req.MaxLive > 0 {
-			if err := q.LockProjectForAllocationCap(ctx, req.ProjectID); err != nil {
+		// Always, also with no limit: a delete or a change of a connection
+		// takes the same lock before its check, so it commits before the
+		// read below or waits until this row is in.
+		if err := q.LockProjectForAllocationCap(ctx, req.ProjectID); err != nil {
+			return err
+		}
+		var connID *int64
+		if ref != nil {
+			c, err := s.recheckConnection(ctx, tx, req, *ref)
+			if err != nil {
 				return err
 			}
-			n, err := q.CountLiveAllocationsOfBackend(ctx, sqlcgen.CountLiveAllocationsOfBackendParams{ProjectID: req.ProjectID, Backend: backend})
+			conn, connID = c, &c.ID
+		}
+		if req.MaxLive > 0 {
+			n, err := q.CountUnreleasedAllocationsForProject(ctx, req.ProjectID)
 			if err != nil {
 				return err
 			}
@@ -51,11 +69,12 @@ func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest
 			}
 		}
 		row, qerr := q.CreatePendingAllocation(ctx, sqlcgen.CreatePendingAllocationParams{
-			ProjectID: req.ProjectID,
-			FleetID:   &req.FleetID,
-			Backend:   backend,
-			Region:    req.Region,
-			Metadata:  meta,
+			ProjectID:    req.ProjectID,
+			FleetID:      &req.FleetID,
+			Backend:      backend,
+			Region:       req.Region,
+			Metadata:     meta,
+			ConnectionID: connID,
 		})
 		if qerr != nil {
 			return qerr
@@ -64,9 +83,44 @@ func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("fleet: insert pending: %w", err)
+		return 0, nil, fmt.Errorf("fleet: insert pending: %w", err)
 	}
-	return id, nil
+	return id, conn, nil
+}
+
+// recheckConnection is the second read of a start, under the project lock:
+// the connection must still be live in the project and tenant, with the
+// locked version that the first read found, and the fleet_connections grant
+// row must still be on. The grant is read in tx with no cache.
+func (s *PostgresStore) recheckConnection(ctx context.Context, tx pgx.Tx, req AllocationRequest, ref ConnectionRef) (*Connection, error) {
+	row, err := sqlcgen.New(tx).GetFleetConnection(ctx, sqlcgen.GetFleetConnectionParams{ProjectID: req.ProjectID, ID: ref.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrConnectionGone
+	}
+	if err != nil {
+		return nil, err
+	}
+	c, err := connectionRowToModel(row)
+	if err != nil {
+		return nil, err
+	}
+	if c.TenantID != req.TenantID || c.ProjectID != req.ProjectID {
+		return nil, ErrConnectionGone
+	}
+	if c.LockedVersion != ref.LockedVersion {
+		return nil, ErrConnectionChanged
+	}
+	if s.Grants == nil {
+		return nil, fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)
+	}
+	granted, err := s.Grants.FeatureGrantedTx(ctx, tx, req.TenantID, req.ProjectID, rbac.FeatureFleetConnections)
+	if err != nil {
+		return nil, err
+	}
+	if !granted {
+		return nil, fmt.Errorf("%w: %s", ErrFeatureRevoked, rbac.FeatureFleetConnections)
+	}
+	return c, nil
 }
 
 type commitHookKey struct{}
@@ -293,16 +347,17 @@ func rowToAllocation(row sqlcgen.GetAllocationRow) (*Allocation, error) {
 		fleetID = *row.FleetID
 	}
 	return &Allocation{
-		ID:         AllocationID(row.ID),
-		TenantID:   row.TenantID,
-		ProjectID:  row.ProjectID,
-		FleetID:    fleetID,
-		Backend:    row.Backend,
-		BackendRef: row.BackendRef,
-		Region:     row.Region,
-		Address:    row.Address,
-		Status:     status,
-		Metadata:   labels,
+		ID:           AllocationID(row.ID),
+		TenantID:     row.TenantID,
+		ProjectID:    row.ProjectID,
+		FleetID:      fleetID,
+		Backend:      row.Backend,
+		BackendRef:   row.BackendRef,
+		Region:       row.Region,
+		Address:      row.Address,
+		Status:       status,
+		Metadata:     labels,
+		ConnectionID: row.ConnectionID,
 	}, nil
 }
 

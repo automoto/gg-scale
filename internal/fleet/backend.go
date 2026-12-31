@@ -143,6 +143,10 @@ type Allocation struct {
 	Protocol string
 	Status   Status
 	Metadata map[string]string
+	// ConnectionID is the project connection that the row was started on, or
+	// nil for the platform default. Each stop uses it, never the connection
+	// of the fleet now.
+	ConnectionID *int64
 }
 
 // StatusUpdate is the unit of progress a Backend.Watch pushes back to the

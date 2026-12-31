@@ -226,6 +226,28 @@ func (s *ConnectionStore) Get(ctx context.Context, projectID, id int64) (*Connec
 	return out, nil
 }
 
+// GetForStop returns a connection of the project also when it is deleted. A
+// stop uses the connection of its allocation row; Open then refuses a deleted
+// one, so the stop fails and the row stays.
+func (s *ConnectionStore) GetForStop(ctx context.Context, projectID, id int64) (*Connection, error) {
+	var out *Connection
+	err := s.pool.Q(ctx, func(tx pgx.Tx) error {
+		row, err := sqlcgen.New(tx).GetFleetConnectionForStop(ctx, sqlcgen.GetFleetConnectionForStopParams{ProjectID: projectID, ID: id})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrConnectionNotFound
+		}
+		if err != nil {
+			return err
+		}
+		out, err = connectionRowToModel(row)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Open fills c.Secrets from the credentials that c was read with. A value
 // that does not open for the project, connection and field of c is
 // ErrCredentialsNotOpened, and c.Secrets stays nil. A deleted connection is

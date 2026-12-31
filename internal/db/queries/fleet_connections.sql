@@ -30,3 +30,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL;
+
+-- name: GetFleetConnectionForStop :one
+-- A connection of one project, also when it is deleted: a stop uses the
+-- connection of its allocation row. The caller refuses a deleted row, whose
+-- credentials are gone.
+SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+       health_class, health_checked_at, created_at, updated_at, deleted_at
+FROM fleet_connections
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = sqlc.arg(project_id)
+  AND id = sqlc.arg(id);

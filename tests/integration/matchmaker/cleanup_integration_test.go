@@ -263,10 +263,10 @@ func TestPGQueue_EndResolution(t *testing.T) {
 			want := 0
 			if withServerRow {
 				want = 1
-				_, err := fleet.NewPostgresStore(w.app).InsertPending(w.ctx, fleet.AllocationRequest{
+				_, _, err := fleet.NewPostgresStore(w.app).InsertPending(w.ctx, fleet.AllocationRequest{
 					TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet(t),
 					Labels: map[string]string{"ggscale.dev/resolution-id": m.ID},
-				}, "fake")
+				}, "fake", nil)
 				require.NoError(t, err)
 			}
 

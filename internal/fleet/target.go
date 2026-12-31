@@ -1,0 +1,357 @@
+package fleet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/automoto/gg-scale/internal/rbac"
+)
+
+// The errors of a start or stop on a project connection. A call for a
+// connection never falls back to the platform default: each of these ends it.
+var (
+	// ErrConnectionGone is a connection that was deleted (or is not visible
+	// to the tenant) when the call read it.
+	ErrConnectionGone = errors.New("fleet: the backend connection of the fleet was deleted")
+	// ErrConnectionChanged is a connection whose locked fields changed after
+	// the start read it. The next try reads the new row.
+	ErrConnectionChanged = errors.New("fleet: the backend connection of the fleet changed during the start")
+	// ErrConnectionBusy is a connection with as many calls in progress on
+	// this host as FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT allows.
+	ErrConnectionBusy = errors.New("fleet: the backend connection of the fleet has too many calls in progress")
+	// ErrFeatureRevoked is a feature grant of the fleet backend that is off.
+	ErrFeatureRevoked = errors.New("fleet: the feature grant of the fleet backend is off")
+	// ErrNoPlatformDefault is a fleet with no connection on a server with no
+	// platform default backend for it.
+	ErrNoPlatformDefault = errors.New("fleet: the fleet has no backend")
+	// ErrPluginNotAllowed is a connection whose plugin is not in
+	// FLEET_PROJECT_PLUGINS, or not running, or not able to serve it.
+	ErrPluginNotAllowed = errors.New("fleet: the fleet backend is not available")
+)
+
+// ConnectionRef names the connection that the first read of a start found:
+// its id and its locked version. The insert of the row reads the connection
+// again and stops when the locked version is not the same.
+type ConnectionRef struct {
+	ID            int64
+	LockedVersion int64
+}
+
+// TxGrantReader reads a feature grant row in a transaction, with no cache.
+// *rbac.Authorizer is one.
+type TxGrantReader interface {
+	FeatureGrantedTx(ctx context.Context, tx pgx.Tx, tenantID, projectID int64, feature rbac.Feature) (bool, error)
+}
+
+// GrantReader answers a feature grant from the cache of the process. It is
+// the first of the two grant reads of a start. *rbac.Authorizer is one.
+type GrantReader interface {
+	FeatureEnabled(ctx context.Context, tenantID, projectID int64, feature rbac.Feature) (bool, error)
+}
+
+// ConnectionSource reads and opens the connections of the manager.
+// *ConnectionStore is one; tests use a double.
+type ConnectionSource interface {
+	// Get returns a live connection of the project, credentials sealed.
+	Get(ctx context.Context, projectID, id int64) (*Connection, error)
+	// GetForStop returns a connection of the project also when it is
+	// deleted, so that a stop can say that it cannot reach the server.
+	GetForStop(ctx context.Context, projectID, id int64) (*Connection, error)
+	// Open fills the secrets of a connection that Get, GetForStop or the
+	// insert of the row returned.
+	Open(c *Connection) error
+}
+
+// connectionFielder is a backend that can say whether it serves project
+// connections. *plugin.Supervisor is one: its error is ErrPluginTooOld or
+// the error of a field list that it refused.
+type connectionFielder interface {
+	ConnectionFields() ([]ConnectionField, error)
+}
+
+// target is where one call goes: a backend and the connection of the call,
+// nil for the platform default. name is the backend name that the row
+// records.
+type target struct {
+	backend Backend
+	conn    *Connection
+	name    string
+}
+
+// safe returns the error that a caller may see. For a connection call that is
+// a fixed error with a fixed text: the plugin chooses the text of its errors
+// and of its answers. The platform default is the operator's own cluster, so
+// its text stays.
+func (t target) safe(err error) error {
+	if t.conn == nil || err == nil {
+		return err
+	}
+	return fixedError(err)
+}
+
+// text is the error text of an event row.
+func (t target) text(err error) string {
+	return t.safe(err).Error()
+}
+
+// knownErrors keep their own fixed text on a connection call, so callers can
+// still tell them apart.
+var knownErrors = []error{
+	ErrCapacity, ErrNotFound, ErrUnsupported, ErrLiveAllocationLimit,
+	ErrConnectionBusy, ErrConnectionGone, ErrConnectionChanged, ErrFeatureRevoked,
+	ErrPluginNotAllowed, ErrPluginTooOld, ErrCredentialsNotOpened,
+	context.DeadlineExceeded, context.Canceled,
+}
+
+// fixedError maps an error of a connection call to an error with a fixed
+// text: its connection class, a known error, or the plugin class.
+func fixedError(err error) error {
+	var ce *ConnectionError
+	if errors.As(err, &ce) {
+		return ce
+	}
+	for _, known := range knownErrors {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	return ErrConnectionPlugin
+}
+
+// ConnectionErrorText returns the fixed text and HTTP status that a tenant
+// sees for an error of the fleet target: of a connection, of the grant, or of
+// a backend that is not there. ok is false for other errors.
+func ConnectionErrorText(err error) (text string, status int, ok bool) {
+	var ce *ConnectionError
+	switch {
+	case errors.Is(err, ErrConnectionGone):
+		return "the backend of the fleet was deleted", http.StatusConflict, true
+	case errors.Is(err, ErrFeatureRevoked):
+		return "This fleet backend is not enabled for this Account Tenant.", http.StatusForbidden, true
+	case errors.Is(err, ErrNoPlatformDefault):
+		return "the fleet has no backend", http.StatusConflict, true
+	case errors.Is(err, ErrPluginTooOld), errors.Is(err, ErrPluginNotAllowed), errors.Is(err, ErrCredentialsNotOpened):
+		return "the fleet backend is not available", http.StatusServiceUnavailable, true
+	case errors.As(err, &ce):
+		return ce.Error(), http.StatusBadGateway, true
+	}
+	return "", 0, false
+}
+
+// startTarget is the first read of a start: the cached grants, the backend,
+// and for a fleet on a connection the connection row. It returns the
+// reference that the insert checks again under the project lock. A fleet on
+// a connection never falls back to the platform default.
+func (m *Manager) startTarget(ctx context.Context, req AllocationRequest, f *Fleet) (target, *ConnectionRef, error) {
+	onConnection := f.ConnectionID != nil
+	if feature, ok := rbac.BackendFeature(f.Backend); ok {
+		if err := m.checkGrant(ctx, req, feature, onConnection); err != nil {
+			return target{}, nil, err
+		}
+	}
+	if !onConnection {
+		if m.backend == nil {
+			return target{}, nil, ErrNoPlatformDefault
+		}
+		if !BackendMatches(f.Backend, m.backend.Name()) {
+			return target{}, nil, fmt.Errorf("%w: fleet %q wants %q, manager runs %q",
+				ErrFleetBackendMismatch, f.Name, f.Backend, m.backend.Name())
+		}
+		return target{backend: m.backend, name: m.backend.Name()}, nil, nil
+	}
+	be, ok := m.opts.ProjectBackends[f.Backend]
+	if !ok || m.opts.Connections == nil {
+		return target{}, nil, fmt.Errorf("%w: %q is not a project plugin of this server", ErrPluginNotAllowed, f.Backend)
+	}
+	if err := m.checkGrant(ctx, req, rbac.FeatureFleetConnections, true); err != nil {
+		return target{}, nil, err
+	}
+	if err := servesConnections(be); err != nil {
+		return target{}, nil, err
+	}
+	c, err := m.opts.Connections.Get(ctx, f.ProjectID, *f.ConnectionID)
+	if errors.Is(err, ErrConnectionNotFound) {
+		return target{}, nil, ErrConnectionGone
+	}
+	if err != nil {
+		return target{}, nil, fmt.Errorf("fleet: read the connection of fleet %q: %w", f.Name, err)
+	}
+	if err := checkConnection(c, req.TenantID, f); err != nil {
+		return target{}, nil, err
+	}
+	return target{backend: be, name: f.Backend}, &ConnectionRef{ID: c.ID, LockedVersion: c.LockedVersion}, nil
+}
+
+// checkGrant is the cached grant read. With no grant reader, only a required
+// read fails.
+func (m *Manager) checkGrant(ctx context.Context, req AllocationRequest, feature rbac.Feature, required bool) error {
+	if m.opts.Grants == nil {
+		if required {
+			return fmt.Errorf("%w: no grant reader for %s", ErrFeatureRevoked, feature)
+		}
+		return nil
+	}
+	enabled, err := m.opts.Grants.FeatureEnabled(ctx, req.TenantID, req.ProjectID, feature)
+	if err != nil {
+		return fmt.Errorf("fleet: read the %s grant: %w", feature, err)
+	}
+	if !enabled {
+		return fmt.Errorf("%w: %s", ErrFeatureRevoked, feature)
+	}
+	return nil
+}
+
+func servesConnections(be Backend) error {
+	cf, ok := be.(connectionFielder)
+	if !ok {
+		return fmt.Errorf("%w: the plugin serves no project connection", ErrPluginNotAllowed)
+	}
+	if _, err := cf.ConnectionFields(); err != nil {
+		return fmt.Errorf("%w: %w", ErrPluginNotAllowed, err)
+	}
+	return nil
+}
+
+// checkConnection checks a connection row against the fleet and the tenant of
+// the start: row level security already scopes the read, and this compares
+// the tenant and the project again.
+func checkConnection(c *Connection, tenantID int64, f *Fleet) error {
+	switch {
+	case c == nil, c.DeletedAt != nil, c.TenantID != tenantID, c.ProjectID != f.ProjectID:
+		return ErrConnectionGone
+	case "plugin:"+c.Plugin != f.Backend:
+		return fmt.Errorf("%w: the connection of fleet %q is of another plugin", ErrFleetBackendMismatch, f.Name)
+	}
+	return nil
+}
+
+// stopTarget is where a stop of a row goes: the connection of the row, never
+// the connection of the fleet now. It checks no grant: a stop must work
+// after a grant removal. A row on a deleted connection cannot be stopped with
+// its credentials; that is an error, and no call goes to the platform
+// default.
+func (m *Manager) stopTarget(ctx context.Context, a *Allocation) (target, error) {
+	if a.ConnectionID == nil {
+		if m.backend == nil || a.Backend != m.backend.Name() {
+			return target{}, fmt.Errorf("%w: allocation %d is of %q, manager runs %q", ErrStartedByOtherBackend, a.ID, a.Backend, m.defaultName())
+		}
+		return target{backend: m.backend, name: m.backend.Name()}, nil
+	}
+	be, ok := m.opts.ProjectBackends[a.Backend]
+	if !ok || m.opts.Connections == nil {
+		return target{}, fmt.Errorf("%w: allocation %d is of %q on a project connection, which this server does not serve", ErrStartedByOtherBackend, a.ID, a.Backend)
+	}
+	c, err := m.opts.Connections.GetForStop(ctx, a.ProjectID, *a.ConnectionID)
+	if errors.Is(err, ErrConnectionNotFound) {
+		return target{}, goneForStop(a, err)
+	}
+	if err != nil {
+		return target{}, fmt.Errorf("fleet: read the connection of allocation %d: %w", a.ID, err)
+	}
+	if c.TenantID != a.TenantID || c.ProjectID != a.ProjectID {
+		return target{}, goneForStop(a, ErrConnectionNotFound)
+	}
+	if err := m.opts.Connections.Open(c); err != nil {
+		if errors.Is(err, ErrConnectionDeleted) {
+			return target{}, goneForStop(a, err)
+		}
+		return target{}, fmt.Errorf("fleet: open the connection of allocation %d: %w", a.ID, err)
+	}
+	return target{backend: be, conn: c, name: a.Backend}, nil
+}
+
+// goneForStop says loudly that a server cannot be stopped: its row stays, and
+// an operator must stop the server in the cluster.
+func goneForStop(a *Allocation, cause error) error {
+	slog.Error("fleet: a server on a deleted connection cannot be stopped; the row stays",
+		"allocation_id", int64(a.ID), "connection_id", *a.ConnectionID, "project_id", a.ProjectID)
+	return fmt.Errorf("%w: allocation %d cannot be stopped: %w", ErrConnectionGone, a.ID, cause)
+}
+
+func (m *Manager) defaultName() string {
+	if m.backend == nil {
+		return ""
+	}
+	return m.backend.Name()
+}
+
+// timed runs one plugin call with the call timeout of a connection.
+func (m *Manager) timed(ctx context.Context, t target, call func(ctx context.Context) error) error {
+	if t.conn == nil || m.opts.ConnectionCallTimeout <= 0 {
+		return call(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, m.opts.ConnectionCallTimeout)
+	defer cancel()
+	return call(ctx)
+}
+
+// limited runs one plugin call of a stop: it waits for a call slot of the
+// connection (until ctx ends), then runs it with the call timeout.
+func (m *Manager) limited(ctx context.Context, t target, call func(ctx context.Context) error) error {
+	if t.conn == nil {
+		return call(ctx)
+	}
+	release, err := m.limiter.acquire(ctx, t.conn.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return m.timed(ctx, t, call)
+}
+
+// connLimiter limits the plugin calls on each connection on this host, so a
+// slow cluster of one tenant holds only its own calls.
+type connLimiter struct {
+	max   int
+	mu    sync.Mutex
+	slots map[int64]chan struct{}
+}
+
+func newConnLimiter(maxCalls int) *connLimiter {
+	return &connLimiter{max: maxCalls, slots: map[int64]chan struct{}{}}
+}
+
+func (l *connLimiter) sem(id int64) chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s, ok := l.slots[id]
+	if !ok {
+		s = make(chan struct{}, l.max)
+		l.slots[id] = s
+	}
+	return s
+}
+
+// tryAcquire takes a slot of the connection at once or reports false.
+func (l *connLimiter) tryAcquire(id int64) (release func(), ok bool) {
+	if l.max <= 0 {
+		return func() {}, true
+	}
+	s := l.sem(id)
+	select {
+	case s <- struct{}{}:
+		return func() { <-s }, true
+	default:
+		return nil, false
+	}
+}
+
+// acquire waits for a slot of the connection until ctx ends.
+func (l *connLimiter) acquire(ctx context.Context, id int64) (release func(), err error) {
+	if l.max <= 0 {
+		return func() {}, nil
+	}
+	s := l.sem(id)
+	select {
+	case s <- struct{}{}:
+		return func() { <-s }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", ErrConnectionBusy, ctx.Err())
+	}
+}

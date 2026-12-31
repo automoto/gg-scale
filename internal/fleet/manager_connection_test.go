@@ -1,0 +1,611 @@
+package fleet_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automoto/gg-scale/internal/fleet"
+	"github.com/automoto/gg-scale/internal/rbac"
+)
+
+const (
+	conMarker  = "tok-MGRMARKER-7d1e"
+	textMarker = "plugin-text-MGRMARKER-55b0"
+)
+
+// connCall is one call that reached a backend: the call, the connection id
+// (0 for the platform default), the connection version and the token.
+type connCall struct {
+	call    string
+	connID  int64
+	version int64
+	token   string
+}
+
+// connBackend is a plugin backend that serves project connections and
+// records the connection of each call.
+type connBackend struct {
+	mu        sync.Mutex
+	name      string
+	calls     []connCall
+	fieldsErr error
+	// allocate answers a start; nil answers a ready server.
+	allocate func(ctx context.Context, conn *fleet.Connection) (*fleet.Allocation, error)
+	stopErr  error
+}
+
+func (b *connBackend) record(call string, conn *fleet.Connection) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := connCall{call: call}
+	if conn != nil {
+		c.connID, c.version, c.token = conn.ID, conn.Version, conn.Secrets["token"]
+	}
+	b.calls = append(b.calls, c)
+}
+
+func (b *connBackend) recorded() []connCall {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]connCall(nil), b.calls...)
+}
+
+func (b *connBackend) Name() string { return b.name }
+
+func (b *connBackend) Allocate(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
+	b.record("allocate", conn)
+	if b.allocate != nil {
+		return b.allocate(ctx, conn)
+	}
+	return &fleet.Allocation{BackendRef: "ns/gs-1", Address: "203.0.113.9:7777", Status: fleet.StatusReady}, nil
+}
+
+func (b *connBackend) Deallocate(_ context.Context, conn *fleet.Connection, _ fleet.AllocationID, _ string) error {
+	b.record("deallocate", conn)
+	return b.stopErr
+}
+
+func (b *connBackend) Status(_ context.Context, conn *fleet.Connection, _ fleet.AllocationID, _ string) (fleet.Status, error) {
+	b.record("status", conn)
+	return fleet.StatusReady, nil
+}
+
+func (b *connBackend) Watch(_ context.Context, conn *fleet.Connection, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
+	b.record("watch", conn)
+	ch := make(chan fleet.StatusUpdate)
+	close(ch)
+	return ch, nil
+}
+
+func (b *connBackend) HealthCheck(_ context.Context, conn *fleet.Connection) error {
+	b.record("health", conn)
+	return nil
+}
+
+func (b *connBackend) CleanupResolution(_ context.Context, conn *fleet.Connection, _ int64, _ string, _ map[string]string) error {
+	b.record("cleanup", conn)
+	return nil
+}
+
+func (b *connBackend) ConnectionFields() ([]fleet.ConnectionField, error) {
+	if b.fieldsErr != nil {
+		return nil, b.fieldsErr
+	}
+	return []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}, nil
+}
+
+// fakeConnections is the connection source of the manager.
+type fakeConnections struct {
+	mu      sync.Mutex
+	rows    map[int64]*fleet.Connection
+	secrets map[int64]fleet.Secrets
+	openErr error
+}
+
+func (f *fakeConnections) row(id int64) (*fleet.Connection, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.rows[id]
+	if !ok {
+		return nil, false
+	}
+	cp := *c
+	return &cp, true
+}
+
+func (f *fakeConnections) Get(_ context.Context, projectID, id int64) (*fleet.Connection, error) {
+	c, ok := f.row(id)
+	if !ok || c.ProjectID != projectID || c.DeletedAt != nil {
+		return nil, fleet.ErrConnectionNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeConnections) GetForStop(_ context.Context, projectID, id int64) (*fleet.Connection, error) {
+	c, ok := f.row(id)
+	if !ok || c.ProjectID != projectID {
+		return nil, fleet.ErrConnectionNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeConnections) Open(c *fleet.Connection) error {
+	if c.DeletedAt != nil {
+		return fleet.ErrConnectionDeleted
+	}
+	if f.openErr != nil {
+		return f.openErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c.Secrets = f.secrets[c.ID]
+	return nil
+}
+
+func (f *fakeConnections) update(id int64, change func(c *fleet.Connection)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f.rows[id])
+}
+
+// fakeGrants answers the cached grant read.
+type fakeGrants struct {
+	mu  sync.Mutex
+	off map[rbac.Feature]bool
+}
+
+func (g *fakeGrants) FeatureEnabled(_ context.Context, _, _ int64, feature rbac.Feature) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.off[feature], nil
+}
+
+// connWorld is a project (tenant 1, project 2) with a platform default fleet
+// (id 1) and fleets on connection 7 (id 2) and connection 8 (id 3), all on
+// one plugin that is the platform default and a project plugin.
+type connWorld struct {
+	store   *fakeStore
+	fleets  *fakeFleetStore
+	backend *connBackend
+	conns   *fakeConnections
+	grants  *fakeGrants
+	opts    fleet.ManagerOptions
+	// revoked makes the second grant read of the insert say off.
+	revoked bool
+}
+
+const (
+	defaultFleetID = 1
+	connFleetID    = 2
+	otherFleetID   = 3
+)
+
+func newConnWorld() *connWorld {
+	w := &connWorld{
+		store:   newFakeStore(),
+		fleets:  newFakeFleetStore(),
+		backend: &connBackend{name: "plugin:agones"},
+		conns: &fakeConnections{
+			rows: map[int64]*fleet.Connection{
+				7: {ID: 7, Version: 1, LockedVersion: 1, TenantID: 1, ProjectID: 2, Plugin: "agones", Settings: map[string]string{"api_url": "https://k8s-7.example.com"}},
+				8: {ID: 8, Version: 1, LockedVersion: 1, TenantID: 1, ProjectID: 2, Plugin: "agones", Settings: map[string]string{"api_url": "https://k8s-8.example.com"}},
+			},
+			secrets: map[int64]fleet.Secrets{7: {"token": conMarker + "-7"}, 8: {"token": conMarker + "-8"}},
+		},
+		grants: &fakeGrants{off: map[rbac.Feature]bool{}},
+	}
+	w.fleets.seed(2, "default", "plugin:agones", map[string]string{})
+	w.fleets.seed(2, "on-7", "plugin:agones", map[string]string{}).ConnectionID = ptr(int64(7))
+	w.fleets.seed(2, "on-8", "plugin:agones", map[string]string{}).ConnectionID = ptr(int64(8))
+	// The second read of the insert, as the Postgres store does it.
+	w.store.recheck = func(ref fleet.ConnectionRef) (*fleet.Connection, error) {
+		c, ok := w.conns.row(ref.ID)
+		switch {
+		case !ok || c.DeletedAt != nil:
+			return nil, fleet.ErrConnectionGone
+		case c.LockedVersion != ref.LockedVersion:
+			return nil, fleet.ErrConnectionChanged
+		case w.revoked:
+			return nil, fleet.ErrFeatureRevoked
+		}
+		return c, nil
+	}
+	w.opts = fleet.ManagerOptions{
+		Clock:                      zeroClock,
+		ProjectBackends:            map[string]fleet.Backend{"plugin:agones": w.backend},
+		Connections:                w.conns,
+		Grants:                     w.grants,
+		ConnectionCallTimeout:      5 * time.Second,
+		MaxConnectionCallsInFlight: 2,
+	}
+	return w
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func (w *connWorld) manager() *fleet.Manager {
+	return fleet.NewManager(w.store, w.fleets, w.backend, w.opts)
+}
+
+func connReq(fleetID int64) fleet.AllocationRequest {
+	return fleet.AllocationRequest{TenantID: 1, ProjectID: 2, FleetID: fleetID, Region: "local"}
+}
+
+func TestAllocate_should_send_the_connection_of_the_fleet(t *testing.T) {
+	w := newConnWorld()
+
+	alloc, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	require.NoError(t, err)
+	stored, err := w.store.Get(t.Context(), alloc.ID)
+	require.NoError(t, err)
+	assert.Equal(t,
+		[]any{[]connCall{{call: "allocate", connID: 7, version: 1, token: conMarker + "-7"}}, ptr(int64(7))},
+		[]any{w.backend.recorded(), stored.ConnectionID})
+}
+
+func TestAllocate_on_the_platform_default_should_send_no_connection(t *testing.T) {
+	w := newConnWorld()
+
+	_, err := w.manager().Allocate(t.Context(), connReq(defaultFleetID))
+
+	require.NoError(t, err)
+	assert.Equal(t, []connCall{{call: "allocate"}}, w.backend.recorded())
+}
+
+// The start uses the row that the insert read again under the lock, never
+// the row of the first read.
+func TestAllocate_should_use_the_row_of_the_second_read(t *testing.T) {
+	w := newConnWorld()
+	first := w.store.recheck
+	w.store.recheck = func(ref fleet.ConnectionRef) (*fleet.Connection, error) {
+		w.conns.update(7, func(c *fleet.Connection) { c.Version = 2 })
+		return first(ref)
+	}
+
+	_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), w.backend.recorded()[0].version)
+}
+
+// Each case refuses the start before any plugin call, and never falls back
+// to the platform default.
+func TestAllocate_on_a_connection_should_refuse_before_any_plugin_call(t *testing.T) {
+	plainBackend := &fakeBackend{name: "plugin:agones"}
+	tests := []struct {
+		name    string
+		arrange func(w *connWorld)
+		want    error
+	}{
+		{"connection deleted before the first read", func(w *connWorld) {
+			w.conns.update(7, func(c *fleet.Connection) { c.DeletedAt = ptr(time.Now()) })
+		}, fleet.ErrConnectionGone},
+		{"connection of another project", func(w *connWorld) {
+			w.conns.update(7, func(c *fleet.Connection) { c.ProjectID = 3 })
+		}, fleet.ErrConnectionGone},
+		{"connection of another tenant", func(w *connWorld) {
+			w.conns.update(7, func(c *fleet.Connection) { c.TenantID = 9 })
+		}, fleet.ErrConnectionGone},
+		{"connection of another plugin", func(w *connWorld) {
+			w.conns.update(7, func(c *fleet.Connection) { c.Plugin = "other" })
+		}, fleet.ErrFleetBackendMismatch},
+		{"plugin too old", func(w *connWorld) { w.backend.fieldsErr = fleet.ErrPluginTooOld }, fleet.ErrPluginTooOld},
+		{"plugin with no field list", func(w *connWorld) { w.backend.fieldsErr = errors.New("no fields") }, fleet.ErrPluginNotAllowed},
+		{"backend that serves no connection", func(w *connWorld) {
+			w.opts.ProjectBackends = map[string]fleet.Backend{"plugin:agones": plainBackend}
+		}, fleet.ErrPluginNotAllowed},
+		{"allow-list empty", func(w *connWorld) { w.opts.ProjectBackends = nil }, fleet.ErrPluginNotAllowed},
+		{"no connection store", func(w *connWorld) { w.opts.Connections = nil }, fleet.ErrPluginNotAllowed},
+		{"grant off in the cache", func(w *connWorld) { w.grants.off[rbac.FeatureFleetConnections] = true }, fleet.ErrFeatureRevoked},
+		{"backend grant off", func(w *connWorld) { w.grants.off[rbac.FeatureFleetPluginBackend] = true }, fleet.ErrFeatureRevoked},
+		{"no grant reader", func(w *connWorld) { w.opts.Grants = nil }, fleet.ErrFeatureRevoked},
+		{"connection deleted between the reads", func(w *connWorld) {
+			first := w.store.recheck
+			w.store.recheck = func(ref fleet.ConnectionRef) (*fleet.Connection, error) {
+				w.conns.update(7, func(c *fleet.Connection) { c.DeletedAt = ptr(time.Now()) })
+				return first(ref)
+			}
+		}, fleet.ErrConnectionGone},
+		{"locked field changed between the reads", func(w *connWorld) {
+			first := w.store.recheck
+			w.store.recheck = func(ref fleet.ConnectionRef) (*fleet.Connection, error) {
+				w.conns.update(7, func(c *fleet.Connection) { c.LockedVersion = 2 })
+				return first(ref)
+			}
+		}, fleet.ErrConnectionChanged},
+		{"grant removed between the reads", func(w *connWorld) { w.revoked = true }, fleet.ErrFeatureRevoked},
+		{"credentials that do not open", func(w *connWorld) { w.conns.openErr = fleet.ErrCredentialsNotOpened }, fleet.ErrCredentialsNotOpened},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			w := newConnWorld()
+			tt.arrange(w)
+
+			// Act
+			_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+			// Assert
+			assert.Equal(t, []any{true, 0, 0, 0},
+				[]any{errors.Is(err, tt.want), len(w.backend.recorded()), plainBackend.allocateCalls, int(w.store.countLive(2))},
+				"err: %v", err)
+		})
+	}
+}
+
+// The matchmaker, the parties and the API all start through Allocate, so
+// the backend grant is checked there for each of them.
+func TestAllocate_should_refuse_a_platform_default_fleet_when_the_backend_grant_is_off(t *testing.T) {
+	w := newConnWorld()
+	w.grants.off[rbac.FeatureFleetPluginBackend] = true
+
+	_, err := w.manager().Allocate(t.Context(), connReq(defaultFleetID))
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrFeatureRevoked), len(w.backend.recorded())})
+}
+
+func TestAllocate_with_no_platform_default_should_refuse_a_fleet_without_a_connection(t *testing.T) {
+	w := newConnWorld()
+
+	_, err := fleet.NewManager(w.store, w.fleets, nil, w.opts).Allocate(t.Context(), connReq(defaultFleetID))
+
+	assert.ErrorIs(t, err, fleet.ErrNoPlatformDefault)
+}
+
+func TestAllocate_with_no_platform_default_should_start_on_a_connection(t *testing.T) {
+	w := newConnWorld()
+
+	_, err := fleet.NewManager(w.store, w.fleets, nil, w.opts).Allocate(t.Context(), connReq(connFleetID))
+
+	assert.NoError(t, err)
+}
+
+// A failed connection call is never tried again on the platform default.
+func TestAllocate_should_not_fall_back_to_the_platform_default_after_a_failed_connection_call(t *testing.T) {
+	w := newConnWorld()
+	w.opts.Retries = 2
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return nil, fleet.ErrConnectionCredentials
+	}
+
+	_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	nilCalls := 0
+	for _, c := range w.backend.recorded() {
+		if c.connID == 0 {
+			nilCalls++
+		}
+	}
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrConnectionCredentials), nilCalls})
+}
+
+// For a connection call, the event rows and the error get only the fixed
+// class text: a plugin chooses the text of its errors and its answers.
+func TestAllocate_on_a_connection_should_keep_the_plugin_text_out_of_the_events_and_the_error(t *testing.T) {
+	tests := map[string]func(w *connWorld){
+		"plugin error text": func(w *connWorld) {
+			w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+				return nil, errors.New("the cluster said " + textMarker)
+			}
+		},
+		"answer that is not usable": func(w *connWorld) {
+			w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+				return &fleet.Allocation{BackendRef: "ref-" + textMarker, Address: textMarker, Status: fleet.StatusPending}, nil
+			}
+		},
+		"failed stop of an answer that is not usable": func(w *connWorld) {
+			w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+				return &fleet.Allocation{BackendRef: "ref-" + textMarker, Status: fleet.StatusPending}, nil
+			}
+			w.backend.stopErr = errors.New("stop said " + textMarker)
+		},
+		"failed mark ready": func(w *connWorld) {
+			w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+				return &fleet.Allocation{BackendRef: "ref-" + textMarker, Address: "203.0.113.9:7777", Status: fleet.StatusReady}, nil
+			}
+			w.store.markReadyErr = errors.New("database down")
+			w.backend.stopErr = errors.New("stop said " + textMarker)
+		},
+	}
+	for name, arrange := range tests {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			w := newConnWorld()
+			arrange(w)
+
+			// Act
+			_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+			// Assert
+			require.Error(t, err)
+			texts := []string{err.Error()}
+			for _, e := range w.store.events {
+				texts = append(texts, e.ErrMessage, e.Address)
+			}
+			assert.NotContains(t, strings.Join(texts, "\n"), textMarker)
+		})
+	}
+}
+
+// The platform default is the operator's own cluster: its text stays.
+func TestAllocate_on_the_platform_default_should_keep_the_backend_text(t *testing.T) {
+	w := newConnWorld()
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return nil, errors.New("the cluster said " + textMarker)
+	}
+
+	_, err := w.manager().Allocate(t.Context(), connReq(defaultFleetID))
+
+	assert.ErrorContains(t, err, textMarker)
+}
+
+// blockingStarts makes each start on connection 7 wait until release is
+// closed, and says on started when it waits.
+func blockingStarts(w *connWorld) (started chan struct{}, release chan struct{}) {
+	started, release = make(chan struct{}, 8), make(chan struct{})
+	w.backend.allocate = func(ctx context.Context, conn *fleet.Connection) (*fleet.Allocation, error) {
+		if conn != nil && conn.ID == 7 {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return &fleet.Allocation{BackendRef: "ns/gs-1", Address: "203.0.113.9:7777", Status: fleet.StatusReady}, nil
+	}
+	return started, release
+}
+
+// One slow cluster holds only the calls of its own connection: a start on it
+// fails at once when its calls are all in progress, and the starts of another
+// connection and of the platform default go on.
+func TestAllocate_should_keep_a_slow_connection_from_holding_the_others(t *testing.T) {
+	// Arrange
+	w := newConnWorld()
+	w.opts.MaxConnectionCallsInFlight = 1
+	started, release := blockingStarts(w)
+	mgr := w.manager()
+	first := make(chan error, 1)
+	go func() {
+		_, err := mgr.Allocate(context.Background(), connReq(connFleetID))
+		first <- err
+	}()
+	<-started
+
+	// Act
+	_, busyErr := mgr.Allocate(t.Context(), connReq(connFleetID))
+	_, otherErr := mgr.Allocate(t.Context(), connReq(otherFleetID))
+	_, defaultErr := mgr.Allocate(t.Context(), connReq(defaultFleetID))
+	close(release)
+
+	// Assert
+	assert.Equal(t, []any{true, nil, nil, nil}, []any{errors.Is(busyErr, fleet.ErrConnectionBusy), otherErr, defaultErr, <-first})
+}
+
+func TestAllocate_should_end_a_connection_call_at_the_call_timeout(t *testing.T) {
+	w := newConnWorld()
+	w.opts.ConnectionCallTimeout = 50 * time.Millisecond
+	blockingStarts(w)
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := w.manager().Allocate(context.Background(), connReq(connFleetID))
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start did not end at the call timeout")
+	}
+}
+
+// startOnConnection starts a server on connection 7 and returns its row.
+func startOnConnection(t *testing.T, w *connWorld, mgr *fleet.Manager, labels map[string]string) fleet.AllocationID {
+	t.Helper()
+	req := connReq(connFleetID)
+	req.Labels = labels
+	alloc, err := mgr.Allocate(t.Context(), req)
+	require.NoError(t, err)
+	w.backend.mu.Lock()
+	w.backend.calls = nil
+	w.backend.mu.Unlock()
+	return alloc.ID
+}
+
+func TestDeallocate_should_stop_on_the_connection_of_the_row_after_the_fleet_moved(t *testing.T) {
+	// Arrange
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, map[string]string{fleet.ResolutionLabel: "mm_moved"})
+	f, err := w.fleets.GetByID(t.Context(), connFleetID)
+	require.NoError(t, err)
+	f.ConnectionID = ptr(int64(8))
+
+	// Act
+	err = mgr.Deallocate(t.Context(), id)
+
+	// Assert
+	require.NoError(t, err)
+	assert.Equal(t, []connCall{
+		{call: "deallocate", connID: 7, version: 1, token: conMarker + "-7"},
+		{call: "cleanup", connID: 7, version: 1, token: conMarker + "-7"},
+	}, w.backend.recorded())
+}
+
+// The label search of a row on a connection asks that connection and reads
+// no fleet: here the fleet is gone.
+func TestStopByLabel_should_search_the_connection_of_the_row(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, map[string]string{fleet.ResolutionLabel: "mm_label"})
+	w.store.allocations[id].BackendRef = ""
+	delete(w.fleets.byID, connFleetID)
+
+	err := mgr.Deallocate(t.Context(), id)
+
+	require.NoError(t, err)
+	assert.Equal(t, []connCall{{call: "cleanup", connID: 7, version: 1, token: conMarker + "-7"}}, w.backend.recorded())
+}
+
+// A server on a deleted connection cannot be stopped with its credentials.
+// The stop fails, the row stays, and no call goes to the platform default.
+func TestDeallocate_should_refuse_a_row_whose_connection_is_deleted(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.conns.update(7, func(c *fleet.Connection) { c.DeletedAt = ptr(time.Now()) })
+
+	err := mgr.Deallocate(t.Context(), id)
+
+	stored, getErr := w.store.Get(t.Context(), id)
+	require.NoError(t, getErr)
+	assert.Equal(t, []any{true, 0, fleet.StatusReady}, []any{errors.Is(err, fleet.ErrConnectionGone), len(w.backend.recorded()), stored.Status})
+}
+
+// A stop must work after a grant removal.
+func TestDeallocate_should_not_check_a_grant(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.grants.off[rbac.FeatureFleetConnections] = true
+	w.grants.off[rbac.FeatureFleetPluginBackend] = true
+
+	err := mgr.Deallocate(t.Context(), id)
+
+	assert.NoError(t, err)
+}
+
+func TestDeallocate_of_a_connection_row_should_refuse_when_its_plugin_does_not_run(t *testing.T) {
+	w := newConnWorld()
+	id := startOnConnection(t, w, w.manager(), nil)
+	w.opts.ProjectBackends = nil
+
+	err := w.manager().Deallocate(t.Context(), id)
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrStartedByOtherBackend), len(w.backend.recorded())})
+}
+
+func TestWatch_should_use_the_connection_of_the_row(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	f, err := w.fleets.GetByID(t.Context(), connFleetID)
+	require.NoError(t, err)
+	f.ConnectionID = ptr(int64(8))
+
+	_, err = mgr.Watch(t.Context(), id)
+
+	require.NoError(t, err)
+	assert.Equal(t, []connCall{{call: "watch", connID: 7, version: 1, token: conMarker + "-7"}}, w.backend.recorded())
+}

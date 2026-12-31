@@ -224,9 +224,9 @@ func TestPostgresStore_ReleasePendingWithoutRef(t *testing.T) {
 	}, actor)
 	require.NoError(t, err)
 	req := fleet.AllocationRequest{TenantID: tenantID, ProjectID: projectID, FleetID: tmpl.ID, Region: "local"}
-	pending, err := store.InsertPending(ctx, req, "plugin:agones")
+	pending, _, err := store.InsertPending(ctx, req, "plugin:agones", nil)
 	require.NoError(t, err)
-	ready, err := store.InsertPending(ctx, req, "plugin:agones")
+	ready, _, err := store.InsertPending(ctx, req, "plugin:agones", nil)
 	require.NoError(t, err)
 	require.NoError(t, store.MarkReady(ctx, ready, "ns/gs-1", "203.0.113.1:7777"))
 

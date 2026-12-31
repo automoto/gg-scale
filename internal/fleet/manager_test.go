@@ -76,31 +76,46 @@ type fakeStore struct {
 	markFailedIDs      []fleet.AllocationID
 	markFailedActive   bool
 	markFailedDeadline bool
+	// recheck is the second read of the connection in the insert.
+	recheck func(ref fleet.ConnectionRef) (*fleet.Connection, error)
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{allocations: map[fleet.AllocationID]*fleet.Allocation{}}
 }
 
-func (s *fakeStore) InsertPending(_ context.Context, req fleet.AllocationRequest, backend string) (fleet.AllocationID, error) {
+func (s *fakeStore) InsertPending(_ context.Context, req fleet.AllocationRequest, backend string, ref *fleet.ConnectionRef) (fleet.AllocationID, *fleet.Connection, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var conn *fleet.Connection
+	var connID *int64
+	if ref != nil {
+		if s.recheck == nil {
+			return 0, nil, errors.New("fake store: no second read of the connection")
+		}
+		c, err := s.recheck(*ref)
+		if err != nil {
+			return 0, nil, err
+		}
+		conn, connID = c, &c.ID
+	}
 	if req.MaxLive > 0 && s.countLive(req.ProjectID) >= int64(req.MaxLive) {
-		return 0, fleet.ErrLiveAllocationLimit
+		return 0, nil, fleet.ErrLiveAllocationLimit
 	}
 	s.next++
 	a := &fleet.Allocation{
-		ID:        s.next,
-		TenantID:  req.TenantID,
-		ProjectID: req.ProjectID,
-		FleetID:   req.FleetID,
-		Backend:   backend,
-		Region:    req.Region,
-		Status:    fleet.StatusPending,
-		Metadata:  req.Labels,
+		ID:           s.next,
+		TenantID:     req.TenantID,
+		ProjectID:    req.ProjectID,
+		FleetID:      req.FleetID,
+		Backend:      backend,
+		Region:       req.Region,
+		Status:       fleet.StatusPending,
+		Metadata:     req.Labels,
+		ConnectionID: connID,
 	}
 	s.allocations[s.next] = a
-	return s.next, nil
+	return s.next, conn, nil
 }
 
 func (s *fakeStore) MarkReady(_ context.Context, id fleet.AllocationID, ref, address string) error {
@@ -599,7 +614,7 @@ func TestManagerRetainsUnknownResolutionWithoutOptionalCleaner(t *testing.T) {
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_unknown"}
-	id, err := store.InsertPending(t.Context(), req, backend.name)
+	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
 	if !assert.NoError(t, err) {
 		return
 	}
@@ -748,7 +763,7 @@ func TestManager_Deallocate_pending_row_with_no_ref(t *testing.T) {
 				return tc.backendErr
 			}}
 			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
-			id, err := store.InsertPending(t.Context(), sampleReq(), backend.name)
+			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 			require.NoError(t, err)
 
 			err = mgr.Deallocate(t.Context(), id)
@@ -765,7 +780,7 @@ func TestManager_Deallocate_should_add_a_shutdown_event_with_no_address_for_a_pe
 	store := newFakeStore()
 	backend := &fakeBackend{name: "fake"}
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
-	id, err := store.InsertPending(t.Context(), sampleReq(), backend.name)
+	id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 	require.NoError(t, err)
 	store.allocations[id].Address = "203.0.113.1:7777"
 
@@ -812,7 +827,7 @@ func TestManager_Deallocate_should_stop_the_server_when_mark_ready_wins_the_race
 				return tc.backendErr
 			}}
 			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
-			id, err := store.InsertPending(t.Context(), sampleReq(), backend.name)
+			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 			require.NoError(t, err)
 			require.NoError(t, store.MarkReady(t.Context(), id, "ns/gs-1", "203.0.113.1:7777"))
 
@@ -835,7 +850,7 @@ func TestManagerResolutionCleanup_should_stop_the_server_when_mark_ready_wins_th
 	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_race"}
-	id, err := store.InsertPending(t.Context(), req, backend.name)
+	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
 	require.NoError(t, err)
 	require.NoError(t, store.MarkReady(t.Context(), id, "ns/gs-late", "203.0.113.1:7777"))
 

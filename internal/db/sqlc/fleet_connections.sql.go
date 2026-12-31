@@ -101,6 +101,45 @@ func (q *Queries) GetFleetConnection(ctx context.Context, arg GetFleetConnection
 	return i, err
 }
 
+const getFleetConnectionForStop = `-- name: GetFleetConnectionForStop :one
+SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+       health_class, health_checked_at, created_at, updated_at, deleted_at
+FROM fleet_connections
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND id = $2
+`
+
+type GetFleetConnectionForStopParams struct {
+	ProjectID int64
+	ID        int64
+}
+
+// A connection of one project, also when it is deleted: a stop uses the
+// connection of its allocation row. The caller refuses a deleted row, whose
+// credentials are gone.
+func (q *Queries) GetFleetConnectionForStop(ctx context.Context, arg GetFleetConnectionForStopParams) (FleetConnection, error) {
+	row := q.db.QueryRow(ctx, getFleetConnectionForStop, arg.ProjectID, arg.ID)
+	var i FleetConnection
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Plugin,
+		&i.Settings,
+		&i.Credentials,
+		&i.Version,
+		&i.LockedVersion,
+		&i.HealthClass,
+		&i.HealthCheckedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const nextFleetConnectionID = `-- name: NextFleetConnectionID :one
 
 SELECT nextval('public.fleet_connections_id_seq')::bigint AS id

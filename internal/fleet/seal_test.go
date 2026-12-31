@@ -294,7 +294,7 @@ func TestManagerDeallocate_should_not_clean_up_with_a_plugin_value_that_does_not
 	mgr := fleet.NewManager(store, rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_sealed"}
-	id, err := store.InsertPending(t.Context(), req, backend.name)
+	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
 	require.NoError(t, err)
 
 	err = mgr.Deallocate(t.Context(), id)

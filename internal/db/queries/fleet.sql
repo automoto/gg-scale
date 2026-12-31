@@ -107,6 +107,16 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND backend = sqlc.arg(backend)
   AND released_at IS NULL;
 
+-- name: CountUnreleasedAllocationsForProject :one
+-- For the live limit: every row of the project that is not released, of the
+-- platform default and of each connection. A row of a backend that no longer
+-- runs counts too, until it is released.
+SELECT count(*)::bigint
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = sqlc.arg(project_id)
+  AND released_at IS NULL;
+
 -- name: ListAllocationBackendsForTenant :many
 -- Distinct backends seen across this tenant's recent allocations. Drives
 -- the backends-health page so operators see which backends actually serve
