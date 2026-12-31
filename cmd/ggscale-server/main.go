@@ -1005,7 +1005,7 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, au
 		K3sSAToken:             cfg.K3sSAToken,
 		K3sCACertB64:           cfg.K3sCACertB64,
 		ProjectPlugins:         cfg.FleetProjectPlugins,
-		AllowedCIDRs:           cfg.FleetConnectionAllowedCIDRs,
+		AllowedCIDRs:           fleetAllowedCIDRs(cfg),
 		ClientCacheSize:        cfg.FleetPluginClientCacheSize,
 		ClientIdleTTL:          cfg.FleetPluginClientIdleTTL,
 	})
@@ -1038,6 +1038,16 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, au
 	fleets := fleet.NewPostgresFleetStore(pool, cipher)
 	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation
 	return fleet.NewManager(store, fleets, backends.Default, opts), backends, nil
+}
+
+// fleetAllowedCIDRs is the address allow-list that the host sends in each
+// connection: the parsed, masked prefixes of FLEET_CONNECTION_ALLOWED_CIDRS.
+func fleetAllowedCIDRs(cfg *config.Config) []string {
+	var out []string
+	for _, p := range cfg.FleetConnectionAllowedPrefixes() {
+		out = append(out, p.String())
+	}
+	return out
 }
 
 // pluginInfoFromCloser returns a snapshot closure for the control panel's
