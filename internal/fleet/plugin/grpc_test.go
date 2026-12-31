@@ -197,6 +197,28 @@ func TestErrFromStatus_should_return_a_deadline_error_when_the_deadline_passed_b
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+// A plugin can end a call with DeadlineExceeded or Canceled of its own (for
+// example a call to its cluster that timed out). While the deadline of the
+// caller is far away, that is a plugin error, not a context error of the
+// caller.
+func TestErrFromStatus_should_not_return_a_context_error_when_the_caller_deadline_has_not_passed(t *testing.T) {
+	for _, code := range []codes.Code{codes.DeadlineExceeded, codes.Canceled} {
+		t.Run(code.String(), func(t *testing.T) {
+			// Arrange
+			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			defer cancel()
+
+			// Act
+			err := errFromStatus(ctx, status.Error(code, "cluster call timed out"))
+
+			// Assert
+			assert.Equal(t,
+				[]bool{true, false, false},
+				[]bool{err != nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled)})
+		})
+	}
+}
+
 func TestErrToStatusNilStaysNil(t *testing.T) {
 	assert.NoError(t, errToStatus(nil))
 	assert.NoError(t, errFromStatus(context.Background(), nil))
