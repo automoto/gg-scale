@@ -2,6 +2,7 @@ package projectadmin
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/automoto/gg-scale/internal/secretseal"
@@ -34,26 +35,26 @@ func OpenSteamKey(cipher *secretseal.Cipher, projectID int64, stored []byte) ([]
 }
 
 // ConvertSteamKey returns a stored Steam Web API key in the frame of the data
-// key. changed is false when it already is. A legacy frame must open with
-// legacy. A plain key is accepted only in the exact key format; any other
-// value is an error and is never taken as plain.
+// key. changed is false when it already is. A value that starts with the
+// legacy version byte must open with legacy, and one that starts with the
+// data version byte must open with data. Any other value is a plain key, as
+// the release before sealing stored it, and is sealed as it is: that release
+// sent it to Valve as it was.
 func ConvertSteamKey(legacy, data *secretseal.Cipher, projectID int64, stored []byte) (converted []byte, changed bool, err error) {
 	ad := SteamKeyAD(projectID)
-	if secretseal.IsDataFrame(stored) {
-		if _, err := data.OpenRow(stored, ad); err != nil {
-			return nil, false, errors.New("steam web api key: the data key does not open it")
-		}
-		return stored, false, nil
-	}
 	plain := stored
 	switch {
-	case validateSteamKey(string(stored)) == nil:
-	case secretseal.IsLegacyFrame(stored) && legacy != nil:
-		if plain, err = legacy.Decrypt(stored); err != nil {
-			return nil, false, errors.New("steam web api key: no legacy key opens it")
+	case secretseal.IsDataFrame(stored):
+		if _, err := data.OpenRow(stored, ad); err != nil {
+			return nil, false, fmt.Errorf("steam web api key: the data key does not open it: %w", err)
 		}
-	default:
-		return nil, false, errors.New("steam web api key: not a sealed frame and not a plain key")
+		return stored, false, nil
+	case secretseal.IsLegacyFrame(stored) && legacy == nil:
+		return nil, false, errors.New("steam web api key: no legacy key to open it")
+	case secretseal.IsLegacyFrame(stored):
+		if plain, err = legacy.Decrypt(stored); err != nil {
+			return nil, false, fmt.Errorf("steam web api key: no legacy key opens it: %w", err)
+		}
 	}
 	converted, err = data.SealRow(plain, ad)
 	if err != nil {

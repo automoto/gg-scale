@@ -56,10 +56,23 @@ func TestConvertSteamKey(t *testing.T) {
 
 		assert.Error(t, err)
 	})
-	t.Run("should_refuse_a_value_that_is_no_frame_and_no_plain_key", func(t *testing.T) {
-		_, _, err := ConvertSteamKey(legacy, data, 9, []byte("not a key"))
+	t.Run("should_seal_a_plain_value_of_another_shape_as_it_is", func(t *testing.T) {
+		got, changed, err := ConvertSteamKey(legacy, data, 9, []byte("not a key"))
 
-		assert.Error(t, err)
+		require.NoError(t, err)
+		plain, err := data.OpenRow(got, SteamKeyAD(9))
+		require.NoError(t, err)
+		assert.Equal(t, []any{true, "not a key"}, []any{changed, string(plain)})
+	})
+	t.Run("should_refuse_a_value_with_the_legacy_version_byte_that_does_not_open", func(t *testing.T) {
+		_, _, err := ConvertSteamKey(legacy, data, 9, append([]byte{1}, []byte("not a frame at all, too short?")...))
+
+		assert.ErrorContains(t, err, "no legacy key opens it")
+	})
+	t.Run("should_refuse_a_value_with_the_data_version_byte_that_does_not_open", func(t *testing.T) {
+		_, _, err := ConvertSteamKey(legacy, data, 9, append([]byte{2}, []byte("not a frame at all, too short?")...))
+
+		assert.ErrorContains(t, err, "the data key does not open it")
 	})
 }
 
