@@ -29,9 +29,9 @@ type Manifest struct {
 const manifestMaxBytes = 4096
 
 // readManifest loads "<binaryPath>.manifest.toml" if present. Returns
-// (nil, nil) when the file is absent. A declared protocol_version that does
-// not match Handshake.ProtocolVersion is rejected here so the operator sees
-// a clear error instead of a gRPC handshake timeout.
+// (nil, nil) when the file is absent. A declared protocol_version that the
+// host does not speak is rejected here so the operator sees a clear error
+// instead of a gRPC handshake timeout.
 //
 // The parser is intentionally permissive: lines without an `=` (TOML
 // section headers, stray text) are skipped, and inline `#` comments are
@@ -79,8 +79,8 @@ func readManifest(binaryPath string) (*Manifest, error) {
 			if perr != nil || n < 0 {
 				return nil, fmt.Errorf("manifest: protocol_version must be a non-negative integer, got %q", v)
 			}
-			if uint(n) != Handshake.ProtocolVersion { //nolint:gosec // n is bounds-checked above
-				return nil, fmt.Errorf("manifest: protocol_version %d does not match host %d", n, Handshake.ProtocolVersion)
+			if !supportedVersion(n) {
+				return nil, fmt.Errorf("manifest: protocol_version %d is not a version that the host speaks (%d or %d)", n, ProtocolV1, ProtocolV2)
 			}
 			m.ProtocolVersion = n
 		}

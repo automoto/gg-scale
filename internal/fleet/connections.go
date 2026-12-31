@@ -30,6 +30,12 @@ const connectionPurpose = "fleet_connections.credentials"
 // part of the associated data, so it must hold no NUL byte.
 var connectionFieldKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
+// ValidConnectionFieldKey reports whether key has the form of a connection
+// field key: ^[a-z][a-z0-9_]{0,63}$.
+func ValidConnectionFieldKey(key string) bool {
+	return connectionFieldKey.MatchString(key)
+}
+
 var (
 	// ErrNoDataCipher means that the connection store has no data cipher.
 	// Connection credentials are sealed only under the data key, bound to
@@ -96,8 +102,12 @@ type Connection struct {
 	Settings      map[string]string
 	// SecretKeys are the keys of the stored credentials, in order. It is
 	// known without opening them.
-	SecretKeys      []string
-	Secrets         Secrets
+	SecretKeys []string
+	Secrets    Secrets
+	// AllowedCIDRs is the address allow-list of the host
+	// (FLEET_CONNECTION_ALLOWED_CIDRS), as the plugin side reads it from the
+	// request. The host sends its own list and ignores this value.
+	AllowedCIDRs    []string
 	HealthClass     string
 	HealthCheckedAt *time.Time
 	CreatedAt       time.Time

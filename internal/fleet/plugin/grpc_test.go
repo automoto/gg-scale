@@ -293,7 +293,7 @@ func dialBufconn(t *testing.T, impl fleet.Backend) (*grpcClient, func()) {
 	t.Helper()
 	lis := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	fleetpb.RegisterFleetBackendServer(srv, newGRPCServer(impl))
+	fleetpb.RegisterFleetBackendServer(srv, newGRPCServer(impl, ProtocolV2))
 	go func() { _ = srv.Serve(lis) }()
 
 	conn, err := grpc.NewClient(
@@ -303,7 +303,7 @@ func dialBufconn(t *testing.T, impl fleet.Backend) (*grpcClient, func()) {
 	)
 	require.NoError(t, err)
 
-	c := newGRPCClient(context.Background(), fleetpb.NewFleetBackendClient(conn))
+	c := newGRPCClient(context.Background(), fleetpb.NewFleetBackendClient(conn), ProtocolV2)
 	cleanup := func() {
 		_ = conn.Close()
 		srv.Stop()

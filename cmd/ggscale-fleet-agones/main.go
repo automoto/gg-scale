@@ -27,9 +27,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "ggscale-fleet-agones:", err)
 		os.Exit(1)
 	}
-	goplugin.Serve(&goplugin.ServeConfig{
-		HandshakeConfig: fleetplugin.Handshake,
-		Plugins:         fleetplugin.Plugins(backend),
-		GRPCServer:      goplugin.DefaultGRPCServer,
-	})
+	// Both protocol versions: the backend does not serve a project
+	// connection yet, so the plugin side refuses a request with one.
+	goplugin.Serve(fleetplugin.ServeConfig(backend))
 }

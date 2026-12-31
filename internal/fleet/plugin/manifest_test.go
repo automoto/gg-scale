@@ -172,3 +172,27 @@ func TestReadManifestRejectsMismatchedProtocolVersion(t *testing.T) {
 	assert.Contains(t, err.Error(), "protocol_version")
 	assert.Contains(t, err.Error(), "99")
 }
+
+func TestReadManifest_should_accept_each_protocol_version_of_the_host(t *testing.T) {
+	for _, v := range []string{"1", "2"} {
+		t.Run(v, func(t *testing.T) {
+			bin := writeManifest(t, "protocol_version = "+v)
+
+			_, err := readManifest(bin)
+
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestReadManifest_should_refuse_a_protocol_version_the_host_does_not_speak(t *testing.T) {
+	for _, v := range []string{"0", "3"} {
+		t.Run(v, func(t *testing.T) {
+			bin := writeManifest(t, "protocol_version = "+v)
+
+			_, err := readManifest(bin)
+
+			assert.ErrorContains(t, err, "protocol_version "+v)
+		})
+	}
+}

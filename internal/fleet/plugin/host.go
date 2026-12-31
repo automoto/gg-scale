@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"time"
 
 	hclog "github.com/hashicorp/go-hclog"
 	goplugin "github.com/hashicorp/go-plugin"
@@ -32,6 +34,16 @@ type LaunchConfig struct {
 	// SecretEnv is passed to the subprocess as it is. The host puts only the
 	// values here that the plugin needs, for example its cluster token.
 	SecretEnv []string
+	// AllowedCIDRs is the address allow-list (FLEET_CONNECTION_ALLOWED_CIDRS)
+	// that the host sends in each project connection. The credentials of a
+	// connection travel only inside the request, never in Env or SecretEnv.
+	AllowedCIDRs []string
+	// ManifestTimeout bounds the GetManifest call after the start. Default
+	// 10s.
+	ManifestTimeout time.Duration
+	// Logger gets the plugin text of a failed connection call and a refused
+	// field list. Default slog.Default().
+	Logger *slog.Logger
 }
 
 // CommandEnv is the whole environment of the subprocess: the safe host
@@ -60,6 +72,16 @@ type Plugin struct {
 	client   *goplugin.Client
 	manifest *Manifest
 	stderr   *stderrTail // last stderr bytes, to show why the plugin stopped
+	version  int         // the negotiated protocol version
+}
+
+// ProtocolVersion is the plugin protocol version that this launch
+// negotiated.
+func (p *Plugin) ProtocolVersion() int {
+	if p == nil {
+		return 0
+	}
+	return p.version
 }
 
 // Manifest returns the parsed sidecar manifest, or nil if none was present.
@@ -132,8 +154,10 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 	cmd.Env = cfg.CommandEnv()
 	stderr := &stderrTail{}
 	client := goplugin.NewClient(&goplugin.ClientConfig{
-		HandshakeConfig:  Handshake,
-		Plugins:          Plugins(nil),
+		HandshakeConfig: Handshake,
+		// go-plugin picks the highest version that both sides offer, and
+		// dispenses the plugin set of that version.
+		VersionedPlugins: VersionedPlugins(nil),
 		Cmd:              cmd,
 		AllowedProtocols: []goplugin.Protocol{goplugin.ProtocolGRPC},
 		AutoMTLS:         true,
@@ -155,12 +179,39 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 		client.Kill()
 		return nil, fmt.Errorf("fleet plugin %q: dispense: %w", cfg.Name, err)
 	}
-	backend, ok := raw.(fleet.Backend)
+	backend, ok := raw.(*grpcClient)
 	if !ok {
 		client.Kill()
 		return nil, fmt.Errorf("fleet plugin %q: unexpected impl type %T", cfg.Name, raw)
 	}
-	return &Plugin{Backend: backend, client: client, manifest: manifest, stderr: stderr}, nil
+	backend.allowedCIDRs = slices.Clone(cfg.AllowedCIDRs)
+	if cfg.Logger != nil {
+		backend.logger = cfg.Logger
+	}
+	backend.fields, backend.fieldsErr = loadFields(cfg, backend)
+	return &Plugin{Backend: backend, client: client, manifest: manifest, stderr: stderr, version: backend.version}, nil
+}
+
+// loadFields asks a version 2 plugin for its connection fields. A refused or
+// missing list does not stop the start: the plugin still serves the platform
+// default, and the client refuses each call with a connection.
+func loadFields(cfg LaunchConfig, c *grpcClient) ([]fleet.ConnectionField, error) {
+	if c.version < ProtocolV2 {
+		return nil, fleet.ErrPluginTooOld
+	}
+	timeout := cfg.ManifestTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	fields, err := c.fetchFields(ctx)
+	if err == nil || errors.Is(err, ErrNoConnectionFields) {
+		return fields, err
+	}
+	err = fmt.Errorf("fleet plugin %q: the connection field list is refused: %w", cfg.Name, err)
+	c.logger.Warn("fleet plugin: the plugin cannot serve a project connection", "plugin", cfg.Name, "err", err)
+	return nil, err
 }
 
 var _ io.Closer = (*Plugin)(nil)

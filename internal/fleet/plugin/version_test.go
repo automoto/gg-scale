@@ -6,56 +6,75 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/automoto/gg-scale/internal/fleet"
 	fleetpb "github.com/automoto/gg-scale/internal/fleet/plugin/proto"
 )
 
-// countingClient counts each request that would leave the host. Any method
+// countingClient records each request that would leave the host. Any method
 // it does not override panics, so a call it does not know about also fails
 // the test.
 type countingClient struct {
 	fleetpb.FleetBackendClient
-	sent int
+	sent  int
+	conns []*fleetpb.Connection
 }
 
-func (c *countingClient) Allocate(context.Context, *fleetpb.AllocateRequest, ...grpc.CallOption) (*fleetpb.AllocateResponse, error) {
+func (c *countingClient) record(conn *fleetpb.Connection) {
 	c.sent++
-	return &fleetpb.AllocateResponse{}, nil
+	c.conns = append(c.conns, conn)
 }
 
-func (c *countingClient) Deallocate(context.Context, *fleetpb.DeallocateRequest, ...grpc.CallOption) (*fleetpb.DeallocateResponse, error) {
-	c.sent++
+func (c *countingClient) Allocate(_ context.Context, r *fleetpb.AllocateRequest, _ ...grpc.CallOption) (*fleetpb.AllocateResponse, error) {
+	c.record(r.GetConnection())
+	return &fleetpb.AllocateResponse{Allocation: &fleetpb.Allocation{Status: fleetpb.AllocationStatus_ALLOCATION_STATUS_READY}}, nil
+}
+
+func (c *countingClient) Deallocate(_ context.Context, r *fleetpb.DeallocateRequest, _ ...grpc.CallOption) (*fleetpb.DeallocateResponse, error) {
+	c.record(r.GetConnection())
 	return &fleetpb.DeallocateResponse{}, nil
 }
 
-func (c *countingClient) Status(context.Context, *fleetpb.StatusRequest, ...grpc.CallOption) (*fleetpb.StatusResponse, error) {
-	c.sent++
-	return &fleetpb.StatusResponse{}, nil
+func (c *countingClient) Status(_ context.Context, r *fleetpb.StatusRequest, _ ...grpc.CallOption) (*fleetpb.StatusResponse, error) {
+	c.record(r.GetConnection())
+	return &fleetpb.StatusResponse{Status: fleetpb.AllocationStatus_ALLOCATION_STATUS_READY}, nil
 }
 
-func (c *countingClient) Watch(context.Context, *fleetpb.WatchRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[fleetpb.StatusUpdate], error) {
-	c.sent++
-	return nil, nil
+func (c *countingClient) Watch(_ context.Context, r *fleetpb.WatchRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[fleetpb.StatusUpdate], error) {
+	c.record(r.GetConnection())
+	return nil, status.Error(codes.Unimplemented, "no stream in this fake")
 }
 
-func (c *countingClient) HealthCheck(context.Context, *fleetpb.HealthCheckRequest, ...grpc.CallOption) (*fleetpb.HealthCheckResponse, error) {
-	c.sent++
+func (c *countingClient) HealthCheck(_ context.Context, r *fleetpb.HealthCheckRequest, _ ...grpc.CallOption) (*fleetpb.HealthCheckResponse, error) {
+	c.record(r.GetConnection())
 	return &fleetpb.HealthCheckResponse{}, nil
 }
 
-func (c *countingClient) CleanupResolution(context.Context, *fleetpb.CleanupResolutionRequest, ...grpc.CallOption) (*fleetpb.CleanupResolutionResponse, error) {
-	c.sent++
+func (c *countingClient) CleanupResolution(_ context.Context, r *fleetpb.CleanupResolutionRequest, _ ...grpc.CallOption) (*fleetpb.CleanupResolutionResponse, error) {
+	c.record(r.GetConnection())
 	return &fleetpb.CleanupResolutionResponse{}, nil
 }
 
-func (c *countingClient) ListServers(context.Context, *fleetpb.ListServersRequest, ...grpc.CallOption) (*fleetpb.ListServersResponse, error) {
-	c.sent++
+func (c *countingClient) ListServers(_ context.Context, r *fleetpb.ListServersRequest, _ ...grpc.CallOption) (*fleetpb.ListServersResponse, error) {
+	c.record(r.GetConnection())
 	return &fleetpb.ListServersResponse{}, nil
 }
 
-// connectionCalls runs each backend call with a connection.
+func (c *countingClient) TestConnection(_ context.Context, r *fleetpb.TestConnectionRequest, _ ...grpc.CallOption) (*fleetpb.TestConnectionResponse, error) {
+	c.record(r.GetConnection())
+	return &fleetpb.TestConnectionResponse{}, nil
+}
+
+func (c *countingClient) ForgetConnection(_ context.Context, _ *fleetpb.ForgetConnectionRequest, _ ...grpc.CallOption) (*fleetpb.ForgetConnectionResponse, error) {
+	c.record(nil)
+	return &fleetpb.ForgetConnectionResponse{}, nil
+}
+
+// connectionCalls runs each backend call with conn.
 func connectionCalls(conn *fleet.Connection) map[string]func(*grpcClient) error {
 	ctx := context.Background()
 	return map[string]func(*grpcClient) error{
@@ -81,23 +100,171 @@ func connectionCalls(conn *fleet.Connection) map[string]func(*grpcClient) error 
 	}
 }
 
+const versionMarker = "tok-VERSIONMARKER-51c2"
+
 func markerConnection() *fleet.Connection {
 	return &fleet.Connection{
 		ID: 9, Version: 3, TenantID: 1, ProjectID: 2,
 		Settings: map[string]string{"api_url": "https://203.0.113.10"},
-		Secrets:  fleet.Secrets{"token": "tok-VERSIONMARKER-51c2"},
+		Secrets:  fleet.Secrets{"token": versionMarker},
 	}
 }
 
-func TestGRPCClient_at_version_1_should_refuse_a_connection_before_any_request(t *testing.T) {
+func TestGRPCClient_below_version_2_should_refuse_a_connection_before_any_request(t *testing.T) {
+	for _, version := range []int{0, 1} {
+		for name, call := range connectionCalls(markerConnection()) {
+			t.Run(name, func(t *testing.T) {
+				fake := &countingClient{}
+				c := newGRPCClient(context.Background(), fake, version)
+
+				err := call(c)
+
+				assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrPluginTooOld), fake.sent})
+			})
+		}
+	}
+}
+
+func TestGRPCClient_at_version_2_should_send_the_connection_in_each_request(t *testing.T) {
 	for name, call := range connectionCalls(markerConnection()) {
 		t.Run(name, func(t *testing.T) {
 			fake := &countingClient{}
-			c := newGRPCClient(context.Background(), fake)
+			c := newGRPCClient(context.Background(), fake, 2)
 
-			err := call(c)
+			_ = call(c)
 
-			assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrPluginTooOld), fake.sent})
+			require.Len(t, fake.conns, 1)
+			got := fake.conns[0]
+			assert.Equal(t,
+				[]any{int64(9), int64(3), int64(1), int64(2), "https://203.0.113.10", versionMarker},
+				[]any{got.GetId(), got.GetVersion(), got.GetTenantId(), got.GetProjectId(), got.GetSettings()["api_url"], got.GetSecrets()["token"]})
 		})
 	}
+}
+
+func TestGRPCClient_without_a_connection_should_send_no_connection_field(t *testing.T) {
+	for name, call := range connectionCalls(nil) {
+		t.Run(name, func(t *testing.T) {
+			fake := &countingClient{}
+			c := newGRPCClient(context.Background(), fake, 2)
+
+			_ = call(c)
+
+			assert.Equal(t, []*fleetpb.Connection{nil}, fake.conns)
+		})
+	}
+}
+
+func TestGRPCClient_should_send_its_own_address_allow_list(t *testing.T) {
+	fake := &countingClient{}
+	c := newGRPCClient(context.Background(), fake, 2)
+	c.allowedCIDRs = []string{"127.0.0.0/8"}
+	conn := markerConnection()
+	conn.AllowedCIDRs = []string{"0.0.0.0/0"}
+
+	_, _ = c.Allocate(context.Background(), conn, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+
+	assert.Equal(t, []string{"127.0.0.0/8"}, fake.conns[0].GetAllowedCidrs())
+}
+
+// connectionImpl is a plugin backend that serves project connections and
+// records the connection of each call.
+type connectionImpl struct {
+	fakeBackend
+	got    []*fleet.Connection
+	fields []fleet.ConnectionField
+	result fleet.TestResult
+	forgot []int64
+}
+
+func (b *connectionImpl) Allocate(_ context.Context, conn *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
+	b.got = append(b.got, conn)
+	return &fleet.Allocation{BackendRef: "ref-1", Status: fleet.StatusReady}, nil
+}
+
+func (b *connectionImpl) CleanupResolution(_ context.Context, conn *fleet.Connection, _ int64, _ string, _ map[string]string) error {
+	b.got = append(b.got, conn)
+	return nil
+}
+
+func (b *connectionImpl) Fields() []fleet.ConnectionField { return b.fields }
+
+func (b *connectionImpl) TestConnection(_ context.Context, conn *fleet.Connection) (fleet.TestResult, error) {
+	b.got = append(b.got, conn)
+	return b.result, nil
+}
+
+func (b *connectionImpl) ForgetConnection(_ context.Context, id int64) error {
+	b.forgot = append(b.forgot, id)
+	return nil
+}
+
+func TestPlugin_should_pass_the_connection_of_the_request_to_the_backend(t *testing.T) {
+	impl := &connectionImpl{}
+	srv := newGRPCServer(impl, 2)
+
+	_, err := srv.Allocate(context.Background(), &fleetpb.AllocateRequest{
+		Request:    &fleetpb.AllocationRequest{TenantId: 1, ProjectId: 2},
+		Connection: &fleetpb.Connection{Id: 9, Version: 3, TenantId: 1, ProjectId: 2, Secrets: map[string]string{"token": versionMarker}, AllowedCidrs: []string{"127.0.0.0/8"}},
+	})
+
+	require.NoError(t, err)
+	got := impl.got[0]
+	assert.Equal(t, []any{int64(9), int64(3), versionMarker, []string{"127.0.0.0/8"}}, []any{got.ID, got.Version, got.Secrets["token"], got.AllowedCIDRs})
+}
+
+func TestPlugin_at_version_1_should_refuse_a_request_with_a_connection(t *testing.T) {
+	impl := &connectionImpl{}
+	srv := newGRPCServer(impl, 1)
+
+	_, err := srv.Allocate(context.Background(), &fleetpb.AllocateRequest{
+		Request:    &fleetpb.AllocationRequest{TenantId: 1, ProjectId: 2},
+		Connection: &fleetpb.Connection{Id: 9, TenantId: 1, ProjectId: 2},
+	})
+
+	assert.Equal(t, []any{codes.FailedPrecondition, 0}, []any{status.Code(err), len(impl.got)})
+}
+
+func TestPlugin_should_refuse_a_connection_for_a_backend_that_cannot_serve_one(t *testing.T) {
+	impl := &fakeBackend{allocate: func(fleet.AllocationRequest) (*fleet.Allocation, error) {
+		return &fleet.Allocation{BackendRef: "ref-1"}, nil
+	}}
+	srv := newGRPCServer(impl, 2)
+
+	_, err := srv.Allocate(context.Background(), &fleetpb.AllocateRequest{
+		Request:    &fleetpb.AllocationRequest{TenantId: 1, ProjectId: 2},
+		Connection: &fleetpb.Connection{Id: 9, TenantId: 1, ProjectId: 2},
+	})
+
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+}
+
+func TestPlugin_should_refuse_a_connection_of_another_project(t *testing.T) {
+	cases := map[string]*fleetpb.Connection{
+		"another project": {Id: 9, TenantId: 1, ProjectId: 3},
+		"another tenant":  {Id: 9, TenantId: 4, ProjectId: 2},
+	}
+	for name, conn := range cases {
+		t.Run(name, func(t *testing.T) {
+			impl := &connectionImpl{}
+			srv := newGRPCServer(impl, 2)
+
+			_, err := srv.Allocate(context.Background(), &fleetpb.AllocateRequest{
+				Request: &fleetpb.AllocationRequest{TenantId: 1, ProjectId: 2}, Connection: conn,
+			})
+
+			assert.Equal(t, []any{codes.FailedPrecondition, 0}, []any{status.Code(err), len(impl.got)})
+		})
+	}
+}
+
+func TestPlugin_cleanup_should_refuse_a_connection_of_another_project(t *testing.T) {
+	impl := &connectionImpl{}
+	srv := newGRPCServer(impl, 2)
+
+	_, err := srv.CleanupResolution(context.Background(), &fleetpb.CleanupResolutionRequest{
+		ProjectId: 2, ResolutionId: "mm_1", Connection: &fleetpb.Connection{Id: 9, TenantId: 1, ProjectId: 3},
+	})
+
+	assert.Equal(t, []any{codes.FailedPrecondition, 0}, []any{status.Code(err), len(impl.got)})
 }

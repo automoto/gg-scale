@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -142,6 +145,10 @@ func errToStatus(err error) error {
 	if err == nil {
 		return nil
 	}
+	var ce *fleet.ConnectionError
+	if errors.As(err, &ce) {
+		return connErrToStatus(ce, err.Error())
+	}
 	switch {
 	case errors.Is(err, fleet.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
@@ -198,16 +205,64 @@ func callerErr(ctx context.Context) error {
 	return nil
 }
 
+// connToProto builds the connection field of a request. It copies the maps,
+// and it sets the address allow-list of the host, not the one of conn.
+func connToProto(conn *fleet.Connection, allowedCIDRs []string) *fleetpb.Connection {
+	return &fleetpb.Connection{
+		Id:           conn.ID,
+		Version:      conn.Version,
+		TenantId:     conn.TenantID,
+		ProjectId:    conn.ProjectID,
+		Settings:     maps.Clone(conn.Settings),
+		Secrets:      maps.Clone(map[string]string(conn.Secrets)),
+		AllowedCidrs: slices.Clone(allowedCIDRs),
+	}
+}
+
+func connFromProto(p *fleetpb.Connection) *fleet.Connection {
+	return &fleet.Connection{
+		ID:           p.GetId(),
+		Version:      p.GetVersion(),
+		TenantID:     p.GetTenantId(),
+		ProjectID:    p.GetProjectId(),
+		Settings:     p.GetSettings(),
+		Secrets:      fleet.Secrets(p.GetSecrets()),
+		AllowedCIDRs: p.GetAllowedCidrs(),
+	}
+}
+
 // grpcServer runs inside the plugin subprocess and forwards inbound RPCs to a
-// real fleet.Backend.
+// real fleet.Backend. version is the negotiated protocol version.
 
 type grpcServer struct {
 	fleetpb.UnimplementedFleetBackendServer
-	impl fleet.Backend
+	impl    fleet.Backend
+	version int
 }
 
-func newGRPCServer(impl fleet.Backend) *grpcServer {
-	return &grpcServer{impl: impl}
+func newGRPCServer(impl fleet.Backend, version int) *grpcServer {
+	return &grpcServer{impl: impl, version: version}
+}
+
+// errOtherProject refuses a connection that is not of the tenant and project
+// of the request. The host checks this first; the plugin checks it again.
+var errOtherProject = status.Error(codes.FailedPrecondition, "fleet plugin: the connection is not of the project of the request")
+
+// connection reads the connection of a request. It refuses a connection at
+// protocol version 1 (the host never sends one) and a connection for a
+// backend that cannot serve one: such a call must never reach the platform
+// cluster.
+func (s *grpcServer) connection(p *fleetpb.Connection) (*fleet.Connection, error) {
+	if p == nil {
+		return nil, nil
+	}
+	if s.version < ProtocolV2 {
+		return nil, status.Error(codes.FailedPrecondition, "fleet plugin: a connection at plugin protocol version 1")
+	}
+	if _, ok := s.impl.(fleet.ConnectionBackend); !ok {
+		return nil, status.Error(codes.FailedPrecondition, "fleet plugin: this backend does not serve a project connection")
+	}
+	return connFromProto(p), nil
 }
 
 func (s *grpcServer) Name(_ context.Context, _ *fleetpb.NameRequest) (*fleetpb.NameResponse, error) {
@@ -215,7 +270,15 @@ func (s *grpcServer) Name(_ context.Context, _ *fleetpb.NameRequest) (*fleetpb.N
 }
 
 func (s *grpcServer) Allocate(ctx context.Context, req *fleetpb.AllocateRequest) (*fleetpb.AllocateResponse, error) {
-	a, err := s.impl.Allocate(ctx, nil, reqFromProto(req.GetRequest()))
+	conn, err := s.connection(req.GetConnection())
+	if err != nil {
+		return nil, err
+	}
+	r := reqFromProto(req.GetRequest())
+	if conn != nil && (conn.TenantID != r.TenantID || conn.ProjectID != r.ProjectID) {
+		return nil, errOtherProject
+	}
+	a, err := s.impl.Allocate(ctx, conn, r)
 	if err != nil {
 		return nil, errToStatus(err)
 	}
@@ -223,14 +286,22 @@ func (s *grpcServer) Allocate(ctx context.Context, req *fleetpb.AllocateRequest)
 }
 
 func (s *grpcServer) Deallocate(ctx context.Context, req *fleetpb.DeallocateRequest) (*fleetpb.DeallocateResponse, error) {
-	if err := s.impl.Deallocate(ctx, nil, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef()); err != nil {
+	conn, err := s.connection(req.GetConnection())
+	if err != nil {
+		return nil, err
+	}
+	if err := s.impl.Deallocate(ctx, conn, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef()); err != nil {
 		return nil, errToStatus(err)
 	}
 	return &fleetpb.DeallocateResponse{}, nil
 }
 
 func (s *grpcServer) Status(ctx context.Context, req *fleetpb.StatusRequest) (*fleetpb.StatusResponse, error) {
-	st, err := s.impl.Status(ctx, nil, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef())
+	conn, err := s.connection(req.GetConnection())
+	if err != nil {
+		return nil, err
+	}
+	st, err := s.impl.Status(ctx, conn, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef())
 	if err != nil {
 		return nil, errToStatus(err)
 	}
@@ -238,7 +309,11 @@ func (s *grpcServer) Status(ctx context.Context, req *fleetpb.StatusRequest) (*f
 }
 
 func (s *grpcServer) Watch(req *fleetpb.WatchRequest, stream fleetpb.FleetBackend_WatchServer) error {
-	ch, err := s.impl.Watch(stream.Context(), nil, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef())
+	conn, err := s.connection(req.GetConnection())
+	if err != nil {
+		return err
+	}
+	ch, err := s.impl.Watch(stream.Context(), conn, fleet.AllocationID(req.GetAllocationId()), req.GetBackendRef())
 	if err != nil {
 		return errToStatus(err)
 	}
@@ -264,8 +339,12 @@ func (s *grpcServer) Watch(req *fleetpb.WatchRequest, stream fleetpb.FleetBacken
 	}
 }
 
-func (s *grpcServer) HealthCheck(ctx context.Context, _ *fleetpb.HealthCheckRequest) (*fleetpb.HealthCheckResponse, error) {
-	if err := s.impl.HealthCheck(ctx, nil); err != nil {
+func (s *grpcServer) HealthCheck(ctx context.Context, req *fleetpb.HealthCheckRequest) (*fleetpb.HealthCheckResponse, error) {
+	conn, err := s.connection(req.GetConnection())
+	if err != nil {
+		return nil, err
+	}
+	if err := s.impl.HealthCheck(ctx, conn); err != nil {
 		return nil, errToStatus(err)
 	}
 	return &fleetpb.HealthCheckResponse{}, nil
@@ -283,14 +362,41 @@ func (s *grpcServer) Ping(ctx context.Context, _ *fleetpb.PingRequest) (*fleetpb
 // grpcClient implements fleet.Backend on the host side. Name is cached after
 // the first call so the manager doesn't pay a round-trip every touch.
 type grpcClient struct {
-	client     fleetpb.FleetBackendClient
-	ctx        context.Context // plugin lifetime; per-call deadlines come from the method ctx
+	client fleetpb.FleetBackendClient
+	ctx    context.Context // plugin lifetime; per-call deadlines come from the method ctx
+	// version is the protocol version that this launch negotiated.
+	version int
+	// allowedCIDRs is the address allow-list that each connection carries.
+	allowedCIDRs []string
+	// logger gets the plugin text of a failed connection call.
+	logger *slog.Logger
+	// fields is the checked field list of the plugin. fieldsErr says why the
+	// plugin cannot serve a project connection; it is set at launch.
+	fields     []fleet.ConnectionField
+	fieldsErr  error
 	nameMu     sync.Mutex
 	cachedName string
 }
 
-func newGRPCClient(ctx context.Context, c fleetpb.FleetBackendClient) *grpcClient {
-	return &grpcClient{client: c, ctx: ctx}
+func newGRPCClient(ctx context.Context, c fleetpb.FleetBackendClient, version int) *grpcClient {
+	return &grpcClient{client: c, ctx: ctx, version: version, logger: slog.Default()}
+}
+
+// connection builds the connection field of a request, or nil for the
+// platform default. Below version 2 it refuses a connection before any
+// request is built: a version 1 plugin ignores the field and would serve the
+// call from its platform cluster.
+func (c *grpcClient) connection(conn *fleet.Connection) (*fleetpb.Connection, error) {
+	if conn == nil {
+		return nil, nil
+	}
+	if c.version < ProtocolV2 {
+		return nil, fleet.ErrPluginTooOld
+	}
+	if c.fieldsErr != nil {
+		return nil, c.fieldsErr
+	}
+	return connToProto(conn, c.allowedCIDRs), nil
 }
 
 func (c *grpcClient) Name() string {
@@ -307,23 +413,14 @@ func (c *grpcClient) Name() string {
 	return c.cachedName
 }
 
-// noConnection refuses a call with a project connection before any request
-// is built: a version 1 plugin ignores the connection and would serve the
-// call from its platform cluster.
-func noConnection(conn *fleet.Connection) error {
-	if conn != nil {
-		return fleet.ErrPluginTooOld
-	}
-	return nil
-}
-
 func (c *grpcClient) Allocate(ctx context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
-	if err := noConnection(conn); err != nil {
+	pc, err := c.connection(conn)
+	if err != nil {
 		return nil, err
 	}
-	resp, err := c.client.Allocate(ctx, &fleetpb.AllocateRequest{Request: reqToProto(req)})
+	resp, err := c.client.Allocate(ctx, &fleetpb.AllocateRequest{Request: reqToProto(req), Connection: pc})
 	if err != nil {
-		return nil, errFromStatus(ctx, err)
+		return nil, c.callErr(ctx, conn, err)
 	}
 	if resp.GetAllocation() == nil {
 		return nil, errors.New("fleet plugin: the answer has no allocation")
@@ -332,20 +429,22 @@ func (c *grpcClient) Allocate(ctx context.Context, conn *fleet.Connection, req f
 }
 
 func (c *grpcClient) Deallocate(ctx context.Context, conn *fleet.Connection, id fleet.AllocationID, backendRef string) error {
-	if err := noConnection(conn); err != nil {
+	pc, err := c.connection(conn)
+	if err != nil {
 		return err
 	}
-	_, err := c.client.Deallocate(ctx, &fleetpb.DeallocateRequest{AllocationId: int64(id), BackendRef: backendRef})
-	return errFromStatus(ctx, err)
+	_, err = c.client.Deallocate(ctx, &fleetpb.DeallocateRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
+	return c.callErr(ctx, conn, err)
 }
 
 func (c *grpcClient) Status(ctx context.Context, conn *fleet.Connection, id fleet.AllocationID, backendRef string) (fleet.Status, error) {
-	if err := noConnection(conn); err != nil {
+	pc, err := c.connection(conn)
+	if err != nil {
 		return fleet.StatusFailed, err
 	}
-	resp, err := c.client.Status(ctx, &fleetpb.StatusRequest{AllocationId: int64(id), BackendRef: backendRef})
+	resp, err := c.client.Status(ctx, &fleetpb.StatusRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
 	if err != nil {
-		return fleet.StatusFailed, errFromStatus(ctx, err)
+		return fleet.StatusFailed, c.callErr(ctx, conn, err)
 	}
 	// An unknown state must not read as the end of the server: the cleanup job
 	// stops a server that has ended.
@@ -356,17 +455,18 @@ func (c *grpcClient) Status(ctx context.Context, conn *fleet.Connection, id flee
 }
 
 func (c *grpcClient) Watch(ctx context.Context, conn *fleet.Connection, id fleet.AllocationID, backendRef string) (<-chan fleet.StatusUpdate, error) {
-	if err := noConnection(conn); err != nil {
+	pc, err := c.connection(conn)
+	if err != nil {
 		return nil, err
 	}
 	// Derive a cancellable child ctx so the gRPC stream is torn down as
 	// soon as the goroutine exits — whether the caller cancelled, the
 	// stream closed, or we returned because the caller stopped reading.
 	streamCtx, cancel := context.WithCancel(ctx)
-	stream, err := c.client.Watch(streamCtx, &fleetpb.WatchRequest{AllocationId: int64(id), BackendRef: backendRef})
+	stream, err := c.client.Watch(streamCtx, &fleetpb.WatchRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
 	if err != nil {
 		cancel()
-		return nil, errFromStatus(ctx, err)
+		return nil, c.callErr(ctx, conn, err)
 	}
 	out := make(chan fleet.StatusUpdate, 1)
 	go func() {
@@ -382,7 +482,7 @@ func (c *grpcClient) Watch(ctx context.Context, conn *fleet.Connection, id fleet
 				Address: msg.GetAddress(),
 			}
 			if m := msg.GetErrorMessage(); m != "" {
-				upd.Err = errors.New(m)
+				upd.Err = c.watchErr(conn, m)
 			}
 			select {
 			case <-ctx.Done():
@@ -395,11 +495,12 @@ func (c *grpcClient) Watch(ctx context.Context, conn *fleet.Connection, id fleet
 }
 
 func (c *grpcClient) HealthCheck(ctx context.Context, conn *fleet.Connection) error {
-	if err := noConnection(conn); err != nil {
+	pc, err := c.connection(conn)
+	if err != nil {
 		return err
 	}
-	_, err := c.client.HealthCheck(ctx, &fleetpb.HealthCheckRequest{})
-	return errFromStatus(ctx, err)
+	_, err = c.client.HealthCheck(ctx, &fleetpb.HealthCheckRequest{Connection: pc})
+	return c.callErr(ctx, conn, err)
 }
 
 // Ping is the host's plugin-liveness probe; not part of fleet.Backend.
@@ -409,30 +510,42 @@ func (c *grpcClient) Ping(ctx context.Context) error {
 }
 
 func (s *grpcServer) CleanupResolution(ctx context.Context, req *fleetpb.CleanupResolutionRequest) (*fleetpb.CleanupResolutionResponse, error) {
+	conn, err := s.connection(req.GetConnection())
+	if err != nil {
+		return nil, err
+	}
+	if conn != nil && conn.ProjectID != req.GetProjectId() {
+		return nil, errOtherProject
+	}
 	cleaner, ok := s.impl.(fleet.ResolutionCleaner)
 	if !ok {
 		return nil, errToStatus(fleet.ErrUnsupported)
 	}
-	if err := cleaner.CleanupResolution(ctx, nil, req.GetProjectId(), req.GetResolutionId(), req.GetConfig()); err != nil {
+	if err := cleaner.CleanupResolution(ctx, conn, req.GetProjectId(), req.GetResolutionId(), req.GetConfig()); err != nil {
 		return nil, errToStatus(err)
 	}
 	return &fleetpb.CleanupResolutionResponse{}, nil
 }
 
 func (c *grpcClient) CleanupResolution(ctx context.Context, conn *fleet.Connection, projectID int64, id string, config map[string]string) error {
-	if err := noConnection(conn); err != nil {
+	pc, err := c.connection(conn)
+	if err != nil {
 		return err
 	}
-	_, err := c.client.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ResolutionId: id, Config: config, ProjectId: projectID})
-	return errFromStatus(ctx, err)
+	_, err = c.client.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ResolutionId: id, Config: config, ProjectId: projectID, Connection: pc})
+	return c.callErr(ctx, conn, err)
 }
 
-func (s *grpcServer) ListServers(ctx context.Context, _ *fleetpb.ListServersRequest) (*fleetpb.ListServersResponse, error) {
+func (s *grpcServer) ListServers(ctx context.Context, req *fleetpb.ListServersRequest) (*fleetpb.ListServersResponse, error) {
+	conn, err := s.connection(req.GetConnection())
+	if err != nil {
+		return nil, err
+	}
 	lister, ok := s.impl.(fleet.ServerLister)
 	if !ok {
 		return nil, errToStatus(fleet.ErrUnsupported)
 	}
-	servers, err := lister.ListServers(ctx, nil)
+	servers, err := lister.ListServers(ctx, conn)
 	if err != nil {
 		return nil, errToStatus(err)
 	}
@@ -446,12 +559,13 @@ func (s *grpcServer) ListServers(ctx context.Context, _ *fleetpb.ListServersRequ
 }
 
 func (c *grpcClient) ListServers(ctx context.Context, conn *fleet.Connection) ([]fleet.RunningServer, error) {
-	if err := noConnection(conn); err != nil {
+	pc, err := c.connection(conn)
+	if err != nil {
 		return nil, err
 	}
-	resp, err := c.client.ListServers(ctx, &fleetpb.ListServersRequest{})
+	resp, err := c.client.ListServers(ctx, &fleetpb.ListServersRequest{Connection: pc})
 	if err != nil {
-		return nil, errFromStatus(ctx, err)
+		return nil, c.callErr(ctx, conn, err)
 	}
 	servers := make([]fleet.RunningServer, 0, len(resp.GetServers()))
 	for _, server := range resp.GetServers() {

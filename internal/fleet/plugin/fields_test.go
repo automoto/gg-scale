@@ -1,0 +1,213 @@
+package plugin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automoto/gg-scale/internal/fleet"
+	fleetpb "github.com/automoto/gg-scale/internal/fleet/plugin/proto"
+)
+
+// eachFieldType is a valid field list with one field of each type.
+func eachFieldType() []fleet.ConnectionField {
+	return []fleet.ConnectionField{
+		{Key: "namespace", Label: "Namespace", Help: "A DNS label.", Type: fleet.FieldText, Required: true, LockedWhileActive: true, MaxLength: 63},
+		{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true},
+		{Key: "api_url", Label: "API URL", Type: fleet.FieldURL, Required: true, LockedWhileActive: true},
+		{Key: "ca_certificate", Label: "CA certificate", Type: fleet.FieldCertificate},
+		{Key: "region", Label: "Region", Type: fleet.FieldChoice, Options: []string{"eu", "us"}},
+		{Key: "access_key", Label: "Access key", Type: fleet.FieldKeyPair},
+	}
+}
+
+func TestValidateFields_should_accept_a_field_of_each_type(t *testing.T) {
+	assert.NoError(t, validateFields(eachFieldType()))
+}
+
+func TestValidateFields_should_refuse_a_bad_list(t *testing.T) {
+	text := func(key string) fleet.ConnectionField {
+		return fleet.ConnectionField{Key: key, Label: "Label", Type: fleet.FieldText}
+	}
+	tooMany := make([]fleet.ConnectionField, 0, 33)
+	for i := range 33 {
+		tooMany = append(tooMany, text(fmt.Sprintf("f%d", i)))
+	}
+	manyOptions := make([]string, 65)
+	for i := range manyOptions {
+		manyOptions[i] = fmt.Sprintf("o%d", i)
+	}
+	cases := map[string][]fleet.ConnectionField{
+		"unknown type":            {{Key: "a", Label: "A", Type: fleet.FieldType(0)}},
+		"type after the last":     {{Key: "a", Label: "A", Type: fleet.FieldType(99)}},
+		"empty key":               {text("")},
+		"key with a capital":      {text("Token")},
+		"key with a dash":         {text("api-url")},
+		"key that is too long":    {text("a" + strings.Repeat("b", 64))},
+		"key with a NUL byte":     {text("a\x00")},
+		"duplicate key":           {text("a"), text("a")},
+		"empty label":             {{Key: "a", Type: fleet.FieldText}},
+		"label that is too long":  {{Key: "a", Label: strings.Repeat("l", 65), Type: fleet.FieldText}},
+		"label that is not UTF-8": {{Key: "a", Label: "\xff", Type: fleet.FieldText}},
+		"help that is too long":   {{Key: "a", Label: "A", Help: strings.Repeat("h", 257), Type: fleet.FieldText}},
+		"choice without options":  {{Key: "a", Label: "A", Type: fleet.FieldChoice}},
+		"choice with 65 options":  {{Key: "a", Label: "A", Type: fleet.FieldChoice, Options: manyOptions}},
+		"empty option":            {{Key: "a", Label: "A", Type: fleet.FieldChoice, Options: []string{""}}},
+		"options on a text field": {{Key: "a", Label: "A", Type: fleet.FieldText, Options: []string{"x"}}},
+		"negative max length":     {{Key: "a", Label: "A", Type: fleet.FieldText, MaxLength: -1}},
+		"max length too large":    {{Key: "a", Label: "A", Type: fleet.FieldText, MaxLength: 65537}},
+		"33 fields":               tooMany,
+	}
+	for name, fields := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Error(t, validateFields(fields))
+		})
+	}
+}
+
+func TestGetManifest_should_round_trip_each_field_type(t *testing.T) {
+	c, cleanup := dialBufconn(t, &connectionImpl{fields: eachFieldType()})
+	defer cleanup()
+
+	got, err := c.fetchFields(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, eachFieldType(), got)
+}
+
+// manifestServer answers GetManifest with a fixed list.
+type manifestServer struct {
+	fleetpb.UnimplementedFleetBackendServer
+	fields []*fleetpb.ConnectionField
+}
+
+func (s *manifestServer) GetManifest(context.Context, *fleetpb.GetManifestRequest) (*fleetpb.GetManifestResponse, error) {
+	return &fleetpb.GetManifestResponse{Fields: s.fields}, nil
+}
+
+func TestGetManifest_should_refuse_a_field_type_that_the_host_does_not_know(t *testing.T) {
+	c := dialServer(t, &manifestServer{fields: []*fleetpb.ConnectionField{
+		{Key: "token", Label: "Token", Type: fleetpb.FieldType(99)},
+	}})
+
+	_, err := c.fetchFields(context.Background())
+
+	assert.ErrorContains(t, err, "token")
+}
+
+func TestGetManifest_of_a_backend_without_connections_should_report_no_fields(t *testing.T) {
+	c, cleanup := dialBufconn(t, &fakeBackend{})
+	defer cleanup()
+
+	_, err := c.fetchFields(context.Background())
+
+	assert.ErrorIs(t, err, ErrNoConnectionFields)
+}
+
+func TestGetManifest_at_version_1_should_not_ask_the_plugin(t *testing.T) {
+	fake := &countingClient{}
+	c := newGRPCClient(context.Background(), fake, 1)
+
+	_, err := c.fetchFields(context.Background())
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrPluginTooOld), fake.sent})
+}
+
+func TestGRPCClient_with_a_refused_field_list_should_refuse_a_connection_before_any_request(t *testing.T) {
+	fake := &countingClient{}
+	c := newGRPCClient(context.Background(), fake, 2)
+	c.fieldsErr = ErrNoConnectionFields
+
+	_, err := c.Allocate(context.Background(), markerConnection(), fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, ErrNoConnectionFields), fake.sent})
+}
+
+func TestGRPCClient_with_a_refused_field_list_should_serve_the_platform_default(t *testing.T) {
+	fake := &countingClient{}
+	c := newGRPCClient(context.Background(), fake, 2)
+	c.fieldsErr = ErrNoConnectionFields
+
+	_, err := c.Allocate(context.Background(), nil, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+
+	assert.NoError(t, err)
+}
+
+func TestTestConnection_should_round_trip_the_result(t *testing.T) {
+	want := fleet.TestResult{Reachable: true, CredentialsOK: true, MissingPermissions: []string{"create gameserverallocations.allocation.agones.dev"}}
+	impl := &connectionImpl{result: want}
+	c, cleanup := dialBufconn(t, impl)
+	defer cleanup()
+
+	got, err := c.TestConnection(context.Background(), markerConnection())
+
+	require.NoError(t, err)
+	assert.Equal(t, []any{want, versionMarker}, []any{got, impl.got[0].Secrets["token"]})
+}
+
+func TestTestConnection_should_keep_only_permission_names_of_the_fixed_form(t *testing.T) {
+	names := []string{
+		"create gameservers.agones.dev",
+		"has " + versionMarker,
+		"bad\nline",
+		"<script>",
+		strings.Repeat("p", 129),
+		"",
+	}
+	impl := &connectionImpl{result: fleet.TestResult{Reachable: true, MissingPermissions: names}}
+	c, cleanup := dialBufconn(t, impl)
+	defer cleanup()
+
+	got, err := c.TestConnection(context.Background(), markerConnection())
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"create gameservers.agones.dev"}, got.MissingPermissions)
+}
+
+func TestTestConnection_should_keep_at_most_32_permission_names(t *testing.T) {
+	names := make([]string, 40)
+	for i := range names {
+		names[i] = fmt.Sprintf("get thing%d", i)
+	}
+	c, cleanup := dialBufconn(t, &connectionImpl{result: fleet.TestResult{MissingPermissions: names}})
+	defer cleanup()
+
+	got, err := c.TestConnection(context.Background(), markerConnection())
+
+	require.NoError(t, err)
+	assert.Len(t, got.MissingPermissions, 32)
+}
+
+func TestForgetConnection_should_reach_the_plugin(t *testing.T) {
+	impl := &connectionImpl{}
+	c, cleanup := dialBufconn(t, impl)
+	defer cleanup()
+
+	err := c.ForgetConnection(context.Background(), 9)
+
+	require.NoError(t, err)
+	assert.Equal(t, []int64{9}, impl.forgot)
+}
+
+func TestForgetConnection_at_version_1_should_not_ask_the_plugin(t *testing.T) {
+	fake := &countingClient{}
+	c := newGRPCClient(context.Background(), fake, 1)
+
+	err := c.ForgetConnection(context.Background(), 9)
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrPluginTooOld), fake.sent})
+}
+
+func TestPlugin_connection_call_to_a_backend_without_connections_should_be_unsupported(t *testing.T) {
+	c, cleanup := dialBufconn(t, &fakeBackend{})
+	defer cleanup()
+
+	err := c.ForgetConnection(context.Background(), 9)
+
+	assert.ErrorIs(t, err, fleet.ErrUnsupported)
+}

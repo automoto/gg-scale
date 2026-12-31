@@ -13,9 +13,5 @@ import (
 )
 
 func main() {
-	goplugin.Serve(&goplugin.ServeConfig{
-		HandshakeConfig: fleetplugin.Handshake,
-		Plugins:         fleetplugin.Plugins(newNoopBackend()),
-		GRPCServer:      goplugin.DefaultGRPCServer,
-	})
+	goplugin.Serve(fleetplugin.ServeConfig(newNoopBackend()))
 }

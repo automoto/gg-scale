@@ -82,6 +82,9 @@ func NewSupervisor(cfg SupervisorConfig) (*Supervisor, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.Launch.Logger == nil {
+		cfg.Launch.Logger = cfg.Logger
+	}
 	p, err := Launch(cfg.Launch)
 	if err != nil {
 		return nil, err
@@ -403,6 +406,73 @@ func (s *Supervisor) CleanupResolution(ctx context.Context, conn *fleet.Connecti
 		return fleet.ErrUnsupported
 	}
 	return cleaner.CleanupResolution(ctx, conn, projectID, id, config)
+}
+
+// connectionCaller is the host side of the connection RPCs; *grpcClient
+// implements it.
+type connectionCaller interface {
+	fleet.ConnectionBackend
+	ConnectionFields() ([]fleet.ConnectionField, error)
+}
+
+func (s *Supervisor) connectionCaller() (connectionCaller, error) {
+	b, err := s.backend()
+	if err != nil {
+		return nil, err
+	}
+	cc, ok := b.(connectionCaller)
+	if !ok {
+		return nil, fleet.ErrPluginTooOld
+	}
+	return cc, nil
+}
+
+// ProtocolVersion is the plugin protocol version of the live plugin, or 0 when
+// no plugin is live. Each restart negotiates again.
+func (s *Supervisor) ProtocolVersion() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.current.ProtocolVersion()
+}
+
+// ConnectionFields returns the checked connection fields of the live plugin,
+// or the reason why it cannot serve a project connection. The supervisor has
+// the methods of fleet.ConnectionBackend in each case: check this error, not
+// a type assertion, to know whether the plugin serves project connections.
+func (s *Supervisor) ConnectionFields() ([]fleet.ConnectionField, error) {
+	cc, err := s.connectionCaller()
+	if err != nil {
+		return nil, err
+	}
+	return cc.ConnectionFields()
+}
+
+// Fields returns the connection fields of the live plugin, or nil.
+func (s *Supervisor) Fields() []fleet.ConnectionField {
+	fields, err := s.ConnectionFields()
+	if err != nil {
+		return nil
+	}
+	return fields
+}
+
+// TestConnection forwards a connection test to the live plugin.
+func (s *Supervisor) TestConnection(ctx context.Context, conn *fleet.Connection) (fleet.TestResult, error) {
+	cc, err := s.connectionCaller()
+	if err != nil {
+		return fleet.TestResult{}, err
+	}
+	return cc.TestConnection(ctx, conn)
+}
+
+// ForgetConnection asks the live plugin to drop its cached client of a
+// connection.
+func (s *Supervisor) ForgetConnection(ctx context.Context, id int64) error {
+	cc, err := s.connectionCaller()
+	if err != nil {
+		return err
+	}
+	return cc.ForgetConnection(ctx, id)
 }
 
 // ListServers forwards the search for lost servers to capable plugins.
