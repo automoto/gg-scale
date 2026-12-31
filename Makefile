@@ -2,7 +2,7 @@
 	test-integration test-integration-ci test-e2e test-e2e-a test-e2e-b test-e2e-ci \
 	test-plugins e2e e2e-agones \
 	lint check quint quint-docker sqlc-gen templ-generate openapi \
-	proto build-example-plugin build-agones-plugin seed \
+	proto proto-docker build-example-plugin build-agones-plugin seed \
 	up down logs psql migrate migrate-new \
 	up-full down-full \
 	bootstrap-token \
@@ -195,6 +195,18 @@ openapi: ## Regenerate openapi.yaml from the /v1 routes
 # `go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest`).
 proto: ## Regenerate fleet plugin gRPC stubs (needs protoc)
 	PATH="$$PATH:$$(go env GOPATH)/bin" protoc \
+		--go_out=. --go_opt=paths=source_relative \
+		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
+		internal/fleet/plugin/proto/fleet.proto
+
+PROTO_IMAGE ?= ggscale-proto:local
+
+# Same as `make proto`, in Docker with the pinned protoc and plugin versions
+# of internal/fleet/plugin/proto/Dockerfile, so nothing is installed on the
+# host and the output is the same on each computer.
+proto-docker: ## Regenerate fleet plugin gRPC stubs in Docker (no protoc on the host)
+	docker build -q -t $(PROTO_IMAGE) - < internal/fleet/plugin/proto/Dockerfile
+	docker run --rm -v $(CURDIR):/src -w /src $(PROTO_IMAGE) protoc \
 		--go_out=. --go_opt=paths=source_relative \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		internal/fleet/plugin/proto/fleet.proto
