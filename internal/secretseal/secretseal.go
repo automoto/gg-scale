@@ -133,12 +133,15 @@ func (c *Cipher) OpenRow(data, ad []byte) ([]byte, error) {
 // OpenCredential opens a stored credential. With the data cipher a value
 // that does not open is an error: no plain value is valid. With a legacy
 // cipher or none, a value that does not open is returned as plain text, as
-// before the data key.
+// before the data key, except a frame of the data key, which is an error.
 func (c *Cipher) OpenCredential(data, ad []byte) ([]byte, error) {
-	if !c.IsDataCipher() {
-		return c.decryptOrPlain(data), nil
+	if c.IsDataCipher() {
+		return c.DecryptWithAD(data, ad)
 	}
-	return c.DecryptWithAD(data, ad)
+	if IsDataFrame(data) {
+		return nil, ErrDataFrameWithoutDataKey
+	}
+	return c.decryptOrPlain(data), nil
 }
 
 // NewCipherKeyring builds a Cipher from raw 32-byte keys: the first is the
@@ -187,8 +190,12 @@ func (c *Cipher) Encrypt(plaintext []byte) ([]byte, error) {
 
 // EncryptWithAD seals plaintext like Encrypt and binds ad as AES-GCM
 // associated data: the value opens only with the same ad. The frame is the
-// same, and an empty ad gives the frame of Encrypt.
+// same, and an empty ad gives the frame of Encrypt. The data cipher refuses
+// an empty ad: each of its values is bound to a row.
 func (c *Cipher) EncryptWithAD(plaintext, ad []byte) ([]byte, error) {
+	if c.IsDataCipher() && len(ad) == 0 {
+		return nil, ErrNoRow
+	}
 	nonce := make([]byte, c.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
@@ -207,8 +214,12 @@ func (c *Cipher) Decrypt(data []byte) ([]byte, error) {
 }
 
 // DecryptWithAD opens data produced by EncryptWithAD with the same ad, trying
-// the primary key first and then each fallback key.
+// the primary key first and then each fallback key. The data cipher refuses
+// an empty ad, as EncryptWithAD does.
 func (c *Cipher) DecryptWithAD(data, ad []byte) ([]byte, error) {
+	if c.IsDataCipher() && len(ad) == 0 {
+		return nil, ErrNoRow
+	}
 	plaintext, _, err := c.decryptWithADFrom(data, ad)
 	return plaintext, err
 }
@@ -220,7 +231,9 @@ func (c *Cipher) decryptWithADFrom(data, ad []byte) (plaintext []byte, primary b
 		return nil, false, errors.New("secretseal: truncated")
 	}
 	if data[0] != c.version {
-		return nil, false, fmt.Errorf("secretseal: unknown version %d", data[0])
+		// The error names no byte of the value: a plain value starts with a
+		// byte of the secret.
+		return nil, false, errors.New("secretseal: the value is not a frame of this key")
 	}
 	nonce := data[1 : 1+c.aead.NonceSize()]
 	ciphertext := data[1+c.aead.NonceSize():]
