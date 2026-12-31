@@ -29,6 +29,23 @@ ALTER TABLE server_secrets ALTER COLUMN value DROP NOT NULL;
 -- and no row is deleted.
 GRANT UPDATE (value, value_enc) ON TABLE server_secrets TO ggscale_app;
 
+-- Each UPDATE of the server leaves a sealed copy and no plain value
+-- (SealServerSecret, ClearServerSecretValue, ResealServerSecret). The UPDATE
+-- policy allows only that, so the app role cannot write a plain value of its
+-- choice (on a database with no root key, the JWT signing key) or clear both
+-- copies. A host with no root key inserts plain rows, so INSERT stays open.
+-- Not FORCE: the owner and the migration role still restore and delete rows.
+-- A role that is not the owner and has no BYPASSRLS reads no row, so a backup
+-- role needs BYPASSRLS.
+ALTER TABLE server_secrets ENABLE ROW LEVEL SECURITY;
+CREATE POLICY server_secrets_app_select ON server_secrets FOR SELECT TO ggscale_app
+    USING (true);
+CREATE POLICY server_secrets_app_insert ON server_secrets FOR INSERT TO ggscale_app
+    WITH CHECK (true);
+CREATE POLICY server_secrets_app_update ON server_secrets FOR UPDATE TO ggscale_app
+    USING (true)
+    WITH CHECK (value IS NULL AND value_enc IS NOT NULL);
+
 -- A release before this one reads a cleared value as no key and drops a
 -- stored legacy key with no error, so it must not start against this schema.
 UPDATE schema_compat SET min_bundled_version = GREATEST(min_bundled_version, 93);
