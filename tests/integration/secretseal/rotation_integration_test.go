@@ -309,10 +309,11 @@ func TestOpenStore_should_stop_on_a_frame_of_another_row_under_the_previous_key_
 	_, err := secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyB, rootKeyA))
 
 	// Assert
+	require.Error(t, err)
 	row, _ := readRow(t, owner, copied)
 	assert.Equal(t,
-		[]any{true, jwt.ValueEnc},
-		[]any{errors.Is(err, secretseal.ErrCannotOpen), row.ValueEnc})
+		[]any{true, true, jwt.ValueEnc},
+		[]any{errors.Is(err, secretseal.ErrCannotOpen), strings.Contains(err.Error(), "row "+copied+":"), row.ValueEnc})
 }
 
 // Crossed keys: host A has new key A and previous key B, host B has new key B
