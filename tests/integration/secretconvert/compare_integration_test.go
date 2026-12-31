@@ -89,6 +89,9 @@ func TestLoad_should_keep_the_value_that_a_request_wrote_between_the_read_and_th
 			ctx := context.Background()
 			tx, err := d.owner.Begin(ctx)
 			require.NoError(t, err)
+			// Runs before the pools close, so a failed wait does not hang
+			// the test.
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 			_, err = tx.Exec(ctx, sql, args...)
 			require.NoError(t, err)
 			type result struct {

@@ -190,16 +190,20 @@ func TestOpenStore_should_keep_the_sealed_data_key_when_a_plain_value_is_written
 }
 
 func TestOpenStore_should_make_the_data_key_before_the_marker(t *testing.T) {
-	// Arrange
-	pool, owner := storeDB(t)
+	// Arrange: the start stops at the insert of the marker.
+	_, owner := storeDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopping := appPoolWithHook(t, &cancelHook{cancel: cancel, name: secretseal.ConversionMarkerName})
 
 	// Act
-	openStore(t, pool, keyring(t, rootKeyA))
+	_, err := secretseal.OpenStore(ctx, stopping, keyring(t, rootKeyA))
+	require.Error(t, err)
 
 	// Assert
-	row, found := readRow(t, owner, secretseal.DataKeySecretName)
-	require.True(t, found)
-	assert.Len(t, openRow(t, rootKeyA, row), 32)
+	_, dataKey := readRow(t, owner, secretseal.DataKeySecretName)
+	_, marker := readRow(t, owner, secretseal.ConversionMarkerName)
+	assert.Equal(t, []any{true, false}, []any{dataKey, marker})
 }
 
 func TestOpenStore_should_stop_when_the_data_key_row_is_missing_after_the_conversion(t *testing.T) {
@@ -332,14 +336,15 @@ func appPoolWithHook(t *testing.T, hook pgx.QueryTracer) *db.Pool {
 	return db.NewPool(app)
 }
 
-// cancelHook cancels the start when it inserts the data key row: the start
-// stops at that point.
+// cancelHook cancels the start when it inserts the row name: the start stops
+// at that point, and the insert is not sent.
 type cancelHook struct {
 	cancel context.CancelFunc
+	name   string
 }
 
 func (h *cancelHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "InsertSealedServerSecret") && len(data.Args) > 0 && data.Args[0] == secretseal.DataKeySecretName {
+	if strings.Contains(data.SQL, "InsertSealedServerSecret") && len(data.Args) > 0 && data.Args[0] == h.name {
 		h.cancel()
 	}
 	return ctx
@@ -352,7 +357,7 @@ func TestOpenStore_should_write_no_marker_when_the_start_stops_at_the_data_key(t
 	pool, owner := storeDB(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stopping := appPoolWithHook(t, &cancelHook{cancel: cancel})
+	stopping := appPoolWithHook(t, &cancelHook{cancel: cancel, name: secretseal.DataKeySecretName})
 
 	// Act
 	_, err := secretseal.OpenStore(ctx, stopping, keyring(t, rootKeyA))
