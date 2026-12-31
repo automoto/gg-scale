@@ -10,10 +10,12 @@ package controlpanel_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +28,7 @@ import (
 	"github.com/automoto/gg-scale/internal/config"
 	"github.com/automoto/gg-scale/internal/controlpanel"
 	"github.com/automoto/gg-scale/internal/db"
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/mailer"
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/secretseal"
@@ -36,6 +39,12 @@ const setupTestPassword = "first-run-setup-password"
 // newSetupHost mounts the control panel of one app host whose first-run
 // token is token.
 func newSetupHost(t *testing.T, pool *db.Pool, token string) *httptest.Server {
+	t.Helper()
+	return newSetupHostWith(t, pool, controlpanel.NewBootstrap(token, ""))
+}
+
+// newSetupHostWith mounts the control panel of one app host with bootstrap.
+func newSetupHostWith(t *testing.T, pool *db.Pool, bootstrap *controlpanel.Bootstrap) *httptest.Server {
 	t.Helper()
 	ctx := context.Background()
 	authorizer, err := rbac.NewAuthorizer(pool)
@@ -50,7 +59,7 @@ func newSetupHost(t *testing.T, pool *db.Pool, token string) *httptest.Server {
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Config: controlpanel.Config{Mount: true}, Mailer: noopMailer, RBAC: authorizer,
 		CredentialCipher: credCipher,
-		Bootstrap:        controlpanel.NewBootstrap(token, ""),
+		Bootstrap:        bootstrap,
 		VerifySigningKey: []byte(testEmailVerifySigningKey),
 	}))
 	srv := httptest.NewServer(root)
@@ -179,4 +188,121 @@ func TestLoadBootstrap_should_print_nothing_when_a_user_exists(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Empty(t, stderr.String())
+}
+
+type loadResult struct {
+	bootstrap *controlpanel.Bootstrap
+	stderr    string
+	err       error
+}
+
+func loadBootstrapAsync(ctx context.Context, pool *db.Pool, stderr io.Writer) <-chan loadResult {
+	done := make(chan loadResult, 1)
+	go func() {
+		var out bytes.Buffer
+		if stderr == nil {
+			stderr = &out
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		b, err := controlpanel.LoadBootstrap(ctx, pool, config.BootstrapTokenOutputLog, "", logger, stderr)
+		done <- loadResult{bootstrap: b, stderr: out.String(), err: err}
+	}()
+	return done
+}
+
+// waitForLockWaiterOrDone waits until a backend of this test database waits
+// for a lock, or until done has a result. It returns that result, or nil
+// when a backend waits.
+func waitForLockWaiterOrDone(t *testing.T, raw *pgxpool.Pool, done <-chan loadResult) *loadResult {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case res := <-done:
+			return &res
+		default:
+		}
+		var n int
+		err := raw.QueryRow(context.Background(), `
+			SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n)
+		if err == nil && n > 0 {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("LoadBootstrap neither ended nor waited for a lock")
+	return nil
+}
+
+var tokenLine = regexp.MustCompile(`GG Scale bootstrap token: (\S+)`)
+
+func TestLoadBootstrap_should_write_no_token_when_another_host_commits_the_first_admin_meanwhile(t *testing.T) {
+	pool, raw := startTwoFactorDB(t)
+	ctx := context.Background()
+
+	// Arrange: another host is in its setup transaction. It holds the
+	// first-admin lock and has inserted its admin, not committed yet.
+	other, err := raw.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+	q := sqlcgen.New(other)
+	require.NoError(t, q.LockFirstControlPanelAdmin(ctx))
+	_, err = q.CreateFirstControlPanelAdmin(ctx, sqlcgen.CreateFirstControlPanelAdminParams{
+		Email: "first-admin@example.com", PasswordHash: []byte("not-a-real-hash"),
+	})
+	require.NoError(t, err)
+	done := loadBootstrapAsync(ctx, pool, nil)
+	early := waitForLockWaiterOrDone(t, raw, done)
+
+	// Act: the other host commits.
+	require.NoError(t, other.Commit(ctx))
+	var res loadResult
+	if early != nil {
+		res = *early
+	} else {
+		res = <-done
+	}
+	require.NoError(t, res.err)
+
+	// Assert
+	assert.Empty(t, res.stderr)
+}
+
+func TestLoadBootstrap_should_release_the_lock_after_the_token_is_out(t *testing.T) {
+	pool, _ := startTwoFactorDB(t)
+	res := <-loadBootstrapAsync(context.Background(), pool, nil)
+	require.NoError(t, res.err)
+	m := tokenLine.FindStringSubmatch(res.stderr)
+	require.Len(t, m, 2, res.stderr)
+	host := newSetupHostWith(t, pool, res.bootstrap)
+
+	status, err := postSetup(host.URL, m[1], "first-admin@example.com")
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusSeeOther, status)
+}
+
+// blockingWriter never returns, like a stderr pipe that nobody reads.
+type blockingWriter struct{ release chan struct{} }
+
+func (w blockingWriter) Write(p []byte) (int, error) {
+	<-w.release
+	return len(p), nil
+}
+
+func TestLoadBootstrap_should_free_the_lock_when_the_token_write_blocks(t *testing.T) {
+	pool, raw := startTwoFactorDB(t)
+	stuck := blockingWriter{release: make(chan struct{})}
+	t.Cleanup(func() { close(stuck.release) })
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	res := <-loadBootstrapAsync(ctx, pool, stuck)
+	require.Error(t, res.err)
+
+	var got bool
+	require.NoError(t, raw.QueryRow(context.Background(),
+		`SELECT pg_try_advisory_xact_lock(hashtextextended('control_panel_first_admin', 0))`).Scan(&got))
+
+	assert.True(t, got)
 }

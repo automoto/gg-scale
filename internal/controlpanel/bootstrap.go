@@ -113,34 +113,61 @@ func emitBootstrapToken(token, output, tokenFile string, logger *slog.Logger, w 
 // table. When no users exist it sends a one-time token to the selected output
 // (tokenFile for "file", stderr for "log"), then returns a pending Bootstrap.
 // When a user exists it sends nothing.
+//
+// The count and the token write run in one transaction that holds the
+// first-admin lock of createFirstAdmin, so no host can commit the first admin
+// between them. ctx bounds the whole step: when it ends, also during a write
+// that blocks, LoadBootstrap returns an error and the rollback frees the lock.
 func LoadBootstrap(ctx context.Context, pool *db.Pool, output, tokenFile string, logger *slog.Logger, stderr io.Writer) (*Bootstrap, error) {
 	if pool == nil {
 		return DisabledBootstrap(), nil
 	}
-	var count int64
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var err error
-		count, err = sqlcgen.New(tx).CountControlPanelUsers(ctx)
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("control panel bootstrap count users: %w", err)
-	}
-	if count > 0 {
-		return DisabledBootstrap(), nil
-	}
-
-	token, err := randomToken()
-	if err != nil {
-		return nil, err
-	}
 	if logger == nil {
 		logger = slog.Default()
-	}
-	if err := emitBootstrapToken(token, output, tokenFile, logger, stderr); err != nil {
-		return nil, err
 	}
 	if output != config.BootstrapTokenOutputFile {
 		tokenFile = ""
 	}
-	return NewBootstrap(token, tokenFile), nil
+	bootstrap := DisabledBootstrap()
+	err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		if err := q.LockFirstControlPanelAdmin(ctx); err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		count, err := q.CountControlPanelUsers(ctx)
+		if err != nil {
+			return fmt.Errorf("count users: %w", err)
+		}
+		if count > 0 {
+			return nil
+		}
+		token, err := randomToken()
+		if err != nil {
+			return err
+		}
+		if err := emitWithin(ctx, func() error {
+			return emitBootstrapToken(token, output, tokenFile, logger, stderr)
+		}); err != nil {
+			return err
+		}
+		bootstrap = NewBootstrap(token, tokenFile)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("control panel bootstrap: %w", err)
+	}
+	return bootstrap, nil
+}
+
+// emitWithin runs emit and stops waiting for it when ctx ends. A write that
+// blocks then stays in its goroutine; the caller fails the start.
+func emitWithin(ctx context.Context, emit func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- emit() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("write the bootstrap token: %w", ctx.Err())
+	}
 }
