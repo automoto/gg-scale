@@ -336,7 +336,7 @@ func fleetsTable(pool *db.Pool, keys Keys) table[int64] {
 			return q.ConvertFleetConfigs(ctx, sqlcgen.ConvertFleetConfigsParams{Ids: ids, OldConfigs: olds, NewConfigs: news})
 		},
 		convert: func(r row[int64]) ([]byte, bool, error) {
-			return fleet.ConvertConfig(keys.LegacyCredential, keys.Credential, r.projectID, r.backend, r.stored)
+			return fleet.ConvertConfig(keys.LegacyCredential, keys.Credential, r.projectID, r.id, r.backend, r.stored)
 		},
 		idText: int64Text,
 	}

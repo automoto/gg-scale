@@ -5,9 +5,10 @@
 
 -- name: CreateFleet :one
 INSERT INTO fleets (
-    tenant_id, project_id, name, backend, config
+    id, tenant_id, project_id, name, backend, config
 )
 VALUES (
+    sqlc.arg(id),
     current_setting('app.tenant_id', true)::bigint,
     sqlc.arg(project_id),
     sqlc.arg(name),
@@ -15,6 +16,11 @@ VALUES (
     sqlc.arg(config)
 )
 RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at;
+
+-- name: NextFleetID :one
+-- Takes the id of a new fleet before the insert, so that the config values
+-- can be sealed for the row. A failed create leaves a gap in the sequence.
+SELECT nextval('public.fleets_id_seq')::bigint AS id;
 
 -- name: GetFleetByID :one
 SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at

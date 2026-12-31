@@ -28,28 +28,28 @@ func testCipher(t *testing.T) *secretseal.Cipher {
 }
 
 func TestEncodeFleetConfig_should_not_store_a_plain_plugin_value(t *testing.T) {
-	raw, err := fleet.EncodeFleetConfigForTest(testCipher(t), 0, "plugin:x", map[string]string{"api_token": sealMarker})
+	raw, err := fleet.EncodeFleetConfigForTest(testCipher(t), 0, 0, "plugin:x", map[string]string{"api_token": sealMarker})
 
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), sealMarker)
 }
 
 func TestEncodeFleetConfig_should_keep_plugin_keys_plain(t *testing.T) {
-	raw, err := fleet.EncodeFleetConfigForTest(testCipher(t), 0, "plugin", map[string]string{"api_token": sealMarker})
+	raw, err := fleet.EncodeFleetConfigForTest(testCipher(t), 0, 0, "plugin", map[string]string{"api_token": sealMarker})
 
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"api_token"`)
 }
 
 func TestEncodeFleetConfig_should_keep_agones_values_plain(t *testing.T) {
-	raw, err := fleet.EncodeFleetConfigForTest(testCipher(t), 0, fleet.AgonesBackend, map[string]string{"fleet_name": sealMarker})
+	raw, err := fleet.EncodeFleetConfigForTest(testCipher(t), 0, 0, fleet.AgonesBackend, map[string]string{"fleet_name": sealMarker})
 
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), sealMarker)
 }
 
 func TestEncodeFleetConfig_should_store_plain_when_no_cipher(t *testing.T) {
-	raw, err := fleet.EncodeFleetConfigForTest(nil, 0, "plugin:x", map[string]string{"api_token": sealMarker})
+	raw, err := fleet.EncodeFleetConfigForTest(nil, 0, 0, "plugin:x", map[string]string{"api_token": sealMarker})
 
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"api_token":"`+sealMarker+`"}`, string(raw))
@@ -58,7 +58,7 @@ func TestEncodeFleetConfig_should_store_plain_when_no_cipher(t *testing.T) {
 // sealedValue returns a value as the store writes it for a plugin config.
 func sealedValue(t *testing.T, c *secretseal.Cipher, plain string) string {
 	t.Helper()
-	raw, err := fleet.EncodeFleetConfigForTest(c, 0, "plugin:x", map[string]string{"v": plain})
+	raw, err := fleet.EncodeFleetConfigForTest(c, 0, 0, "plugin:x", map[string]string{"v": plain})
 	require.NoError(t, err)
 	var m map[string]string
 	require.NoError(t, json.Unmarshal(raw, &m))
@@ -109,11 +109,11 @@ func TestFleetRowToModel_should_blank_a_sealed_agones_value(t *testing.T) {
 func TestFleetRowToModel_should_blank_an_agones_value_in_the_data_format(t *testing.T) {
 	// Arrange
 	data := testDataCipher(t)
-	sealed, err := fleet.EncodeFleetConfigForTest(data, 2, "plugin:x", map[string]string{"fleet_name": sealMarker})
+	sealed, err := fleet.EncodeFleetConfigForTest(data, 2, 1, "plugin:x", map[string]string{"fleet_name": sealMarker})
 	require.NoError(t, err)
 
-	// Act
-	f, err := fleet.FleetRowToModelForTest(data, sqlcgen.Fleet{ProjectID: 2, Backend: fleet.AgonesBackend, Config: sealed})
+	// Act: the value would open under this row, as a plugin value.
+	f, err := fleet.FleetRowToModelForTest(data, sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: fleet.AgonesBackend, Config: sealed})
 
 	// Assert
 	require.NoError(t, err)
@@ -221,7 +221,7 @@ func (b *recordingBackend) Allocate(_ context.Context, req fleet.AllocationReque
 
 func TestManagerAllocate_should_give_the_plugin_the_plain_value_of_a_sealed_row(t *testing.T) {
 	c := testCipher(t)
-	sealed, err := fleet.EncodeFleetConfigForTest(c, 0, "plugin:x", map[string]string{"api_token": sealMarker})
+	sealed, err := fleet.EncodeFleetConfigForTest(c, 0, 0, "plugin:x", map[string]string{"api_token": sealMarker})
 	require.NoError(t, err)
 	backend := &recordingBackend{fakeBackend: &fakeBackend{name: "plugin:x"}}
 	store := rowFleetStore{cipher: c, row: sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: "plugin:x", Config: sealed}}
@@ -248,7 +248,7 @@ func TestManagerAllocate_should_refuse_a_plugin_value_that_does_not_open(t *test
 func TestManagerAllocate_should_give_the_plugin_a_frame_typed_as_a_value_unchanged(t *testing.T) {
 	c := testCipher(t)
 	frame := sealedValue(t, c, sealMarker)
-	stored, err := fleet.EncodeFleetConfigForTest(c, 0, "plugin:x", map[string]string{"api_token": frame})
+	stored, err := fleet.EncodeFleetConfigForTest(c, 0, 0, "plugin:x", map[string]string{"api_token": frame})
 	require.NoError(t, err)
 	backend := &recordingBackend{fakeBackend: &fakeBackend{name: "plugin:x"}}
 	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: "plugin:x", Config: stored}

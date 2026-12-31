@@ -190,8 +190,8 @@ func configKeys(cfg map[string]string) []string {
 
 // CreateFleet inserts a fleet and its audit row in one transaction. It does
 // no authorization. The values of a plugin config are sealed with the
-// cipher of the store; with a nil cipher they are stored plain. The audit
-// payload has config keys, never values.
+// cipher of the store for the id of the new row; with a nil cipher they are
+// stored plain. The audit payload has config keys, never values.
 func (s *PostgresFleetStore) CreateFleet(ctx context.Context, tenantID int64, in FleetCreate, actor projectadmin.Actor) (*Fleet, error) {
 	if s == nil {
 		return nil, errNoFleetStore
@@ -208,14 +208,22 @@ func (s *PostgresFleetStore) CreateFleet(ctx context.Context, tenantID int64, in
 	if err := s.checkServerSetKeys(in.Backend, in.Config); err != nil {
 		return nil, err
 	}
-	cfg, err := encodeFleetConfig(s.cipher, in.ProjectID, in.Backend, in.Config)
-	if err != nil {
-		return nil, err
-	}
 	var out *Fleet
-	err = s.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
-		row, qerr := sqlcgen.New(tx).CreateFleet(ctx, sqlcgen.CreateFleetParams{
-			ProjectID: in.ProjectID, Name: in.Name, Backend: in.Backend, Config: cfg,
+	err := s.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		// The values are sealed for the id of the row, so the id is taken
+		// before the insert. The insert is in the same transaction: no row
+		// is stored with a value sealed for another id.
+		id, qerr := q.NextFleetID(ctx)
+		if qerr != nil {
+			return qerr
+		}
+		cfg, qerr := encodeFleetConfig(s.cipher, in.ProjectID, id, in.Backend, in.Config)
+		if qerr != nil {
+			return qerr
+		}
+		row, qerr := q.CreateFleet(ctx, sqlcgen.CreateFleetParams{
+			ID: id, ProjectID: in.ProjectID, Name: in.Name, Backend: in.Backend, Config: cfg,
 		})
 		if qerr != nil {
 			return translateName(qerr)
@@ -283,7 +291,7 @@ func (s *PostgresFleetStore) UpdateFleet(ctx context.Context, tenantID, projectI
 				return err
 			}
 		}
-		newCfg, qerr := encodeFleetConfig(s.cipher, cur.ProjectID, cur.Backend, config)
+		newCfg, qerr := encodeFleetConfig(s.cipher, cur.ProjectID, cur.ID, cur.Backend, config)
 		if qerr != nil {
 			return qerr
 		}
