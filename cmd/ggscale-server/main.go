@@ -411,10 +411,9 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		// The step holds the first-admin lock; DB_STATEMENT_TIMEOUT bounds it.
-		bootCtx, cancelBoot := context.WithTimeout(ctx, cfg.DBStatementTimeout)
-		controlPanelBootstrap, err = controlpanel.LoadBootstrap(bootCtx, appPool, tokenOutput, cfg.ControlPanelBootstrapTokenFile, logger, os.Stderr)
-		cancelBoot()
+		controlPanelBootstrap, err = loadBootstrapWithin(ctx, cfg.DBStatementTimeout, func(stepCtx context.Context) (*controlpanel.Bootstrap, error) {
+			return controlpanel.LoadBootstrap(stepCtx, appPool, tokenOutput, cfg.ControlPanelBootstrapTokenFile, logger, os.Stderr)
+		})
 		if err != nil {
 			return err
 		}
