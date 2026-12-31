@@ -104,8 +104,22 @@ type Connection struct {
 	UpdatedAt       time.Time
 	DeletedAt       *time.Time
 
-	// sealed is the stored credentials column.
-	sealed []byte
+	// sealed is the stored credentials column. It is behind a pointer so
+	// that fmt and slog print an address, not the sealed bytes.
+	sealed *sealedColumn
+}
+
+// sealedColumn holds the stored credentials column of a connection.
+type sealedColumn struct {
+	raw []byte
+}
+
+// bytes returns the stored column, or nil when the connection has none.
+func (s *sealedColumn) bytes() []byte {
+	if s == nil {
+		return nil
+	}
+	return s.raw
 }
 
 // ConnectionCreate is the input of ConnectionStore.Create.
@@ -206,7 +220,7 @@ func (s *ConnectionStore) Open(c *Connection) error {
 	if c == nil {
 		return ErrConnectionNotFound
 	}
-	secrets, err := openCredentials(s.cipher, c.ProjectID, c.ID, c.sealed)
+	secrets, err := openCredentials(s.cipher, c.ProjectID, c.ID, c.sealed.bytes())
 	if err != nil {
 		return err
 	}
@@ -235,7 +249,7 @@ func connectionRowToModel(row sqlcgen.FleetConnection) (*Connection, error) {
 		SecretKeys:    slices.Sorted(maps.Keys(credentials)),
 		CreatedAt:     row.CreatedAt.Time,
 		UpdatedAt:     row.UpdatedAt.Time,
-		sealed:        row.Credentials,
+		sealed:        &sealedColumn{raw: row.Credentials},
 	}
 	if row.HealthClass != nil {
 		c.HealthClass = *row.HealthClass

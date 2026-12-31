@@ -11,4 +11,6 @@ var (
 	ConnectionADForTest    = connectionAD
 	SealCredentialsForTest = sealCredentials
 	OpenCredentialsForTest = openCredentials
+
+	ConnectionRowToModelForTest = connectionRowToModel
 )

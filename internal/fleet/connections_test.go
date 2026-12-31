@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/secretseal"
 )
@@ -196,6 +197,34 @@ func TestSecrets_should_write_only_the_keys(t *testing.T) {
 			assert.Equal(t, []bool{false, true}, []bool{strings.Contains(out, connMarker), strings.Contains(out, "token")})
 		})
 	}
+}
+
+func TestConnection_read_from_a_row_should_not_print_the_sealed_column(t *testing.T) {
+	// Arrange
+	stored, err := fleet.SealCredentialsForTest(testDataCipher(t), 2, 7, fleet.Secrets{"token": connMarker})
+	require.NoError(t, err)
+	conn, err := fleet.ConnectionRowToModelForTest(sqlcgen.FleetConnection{ID: 7, ProjectID: 2, Plugin: "agones", Settings: []byte("{}"), Credentials: stored})
+	require.NoError(t, err)
+	var logged bytes.Buffer
+	slog.New(slog.NewTextHandler(&logged, nil)).Info("conn", "conn", conn, "value", *conn)
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("conn", "conn", conn, "value", *conn)
+	marshalled, err := json.Marshal(conn)
+	require.NoError(t, err)
+	out := strings.Join([]string{
+		fmt.Sprintf("%v", conn), fmt.Sprintf("%+v", conn), fmt.Sprintf("%#v", conn),
+		fmt.Sprintf("%v", *conn), fmt.Sprintf("%+v", *conn), fmt.Sprintf("%#v", *conn),
+		logged.String(), string(marshalled),
+	}, "\n")
+
+	// Act
+	leaks := []bool{
+		strings.Contains(out, fmt.Sprint(stored)),
+		strings.Contains(out, fmt.Sprintf("%x", stored)),
+		strings.Contains(out, "ggseal2:"),
+	}
+
+	// Assert
+	assert.Equal(t, []bool{false, false, false}, leaks)
 }
 
 func b64(frame []byte) string { return base64.StdEncoding.EncodeToString(frame) }
