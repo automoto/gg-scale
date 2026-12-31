@@ -1,10 +1,12 @@
 -- name: CreatePendingAllocation :one
+-- connection_id NULL starts the server on the platform default backend.
 INSERT INTO game_server_allocations (
-    tenant_id, project_id, fleet_id, backend, region, status, metadata
+    tenant_id, project_id, fleet_id, backend, region, status, metadata, connection_id
 )
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3, $4, 'pending', $5
+    sqlc.arg(project_id), sqlc.arg(fleet_id), sqlc.arg(backend), sqlc.arg(region), 'pending', sqlc.arg(metadata),
+    sqlc.narg(connection_id)
 )
 RETURNING id, requested_at;
 
@@ -61,8 +63,9 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND COALESCE(backend_ref, '') = '';
 
 -- name: GetAllocation :one
+-- A stop uses connection_id of the row, not the connection of the fleet now.
 SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
-       status::text AS status, metadata, requested_at, ready_at, released_at
+       status::text AS status, metadata, requested_at, ready_at, released_at, connection_id
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1;
@@ -70,9 +73,10 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- name: ListAllocationsForProject :many
 -- Control panel fleet list: optionally include terminal rows (shutdown/failed)
 -- and paginate. include_terminal=false keeps the page focused on live
--- allocations; the UI toggles it via a query param.
+-- allocations; the UI toggles it via a query param. The columns are those of
+-- GetAllocation, so a row converts to its row type.
 SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
-       status::text AS status, metadata, requested_at, ready_at, released_at
+       status::text AS status, metadata, requested_at, ready_at, released_at, connection_id
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -150,19 +154,24 @@ LIMIT sqlc.arg(row_limit);
 -- name: ListAllocationsToCheck :many
 -- Rows whose server can be gone. A start takes less than a minute, so a row
 -- that is pending for 15 minutes belongs to a server process that stopped.
+-- Only rows of the platform default backend: the servers of a project
+-- connection are listed on that connection.
 SELECT id, status::text AS status, backend_ref
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND backend = sqlc.arg(backend)
+  AND connection_id IS NULL
   AND released_at IS NULL
   AND (status <> 'pending' OR requested_at < now() - interval '15 minutes');
 
 -- name: ListEndedAllocationLabels :many
 -- Those of the given labels whose row has ended: their servers must not run.
+-- Only rows of the platform default backend, as ListAllocationsToCheck.
 SELECT id, (metadata->>'ggscale.dev/resolution-id')::text AS label
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND backend = sqlc.arg(backend)
+  AND connection_id IS NULL
   AND released_at IS NOT NULL
   AND metadata->>'ggscale.dev/resolution-id' = ANY(sqlc.arg(labels)::text[]);
 

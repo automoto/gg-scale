@@ -72,6 +72,22 @@ func configJSON(t *testing.T, key, value string) []byte {
 	return b
 }
 
+func TestFleetRowToModel_should_read_the_connection_id(t *testing.T) {
+	id := int64(12)
+
+	f, err := fleet.FleetRowToModelForTest(nil, sqlcgen.Fleet{Backend: "plugin:x", Config: []byte("{}"), ConnectionID: &id})
+
+	require.NoError(t, err)
+	assert.Equal(t, &id, f.ConnectionID)
+}
+
+func TestFleetRowToModel_should_read_no_connection_as_the_platform_default(t *testing.T) {
+	f, err := fleet.FleetRowToModelForTest(nil, sqlcgen.Fleet{Backend: "plugin:x", Config: []byte("{}")})
+
+	require.NoError(t, err)
+	assert.Nil(t, f.ConnectionID)
+}
+
 func TestFleetRowToModel_reads_a_plugin_config(t *testing.T) {
 	c := testCipher(t)
 	tests := []struct {

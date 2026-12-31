@@ -38,6 +38,9 @@ type Fleet struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	DeletedAt *time.Time
+	// ConnectionID is the project fleet connection that the fleet uses. nil
+	// means the platform default backend.
+	ConnectionID *int64
 
 	// configErr is ErrConfigNotOpened when a sealed plugin config value did
 	// not open, or when an Agones config has a sealed value (see blankSealed);
@@ -199,14 +202,15 @@ func fleetRowToModel(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, erro
 		return nil, err
 	}
 	f := &Fleet{
-		ID:        row.ID,
-		TenantID:  row.TenantID,
-		ProjectID: row.ProjectID,
-		Name:      row.Name,
-		Backend:   row.Backend,
-		Config:    cfg,
-		CreatedAt: row.CreatedAt.Time,
-		UpdatedAt: row.UpdatedAt.Time,
+		ID:           row.ID,
+		TenantID:     row.TenantID,
+		ProjectID:    row.ProjectID,
+		Name:         row.Name,
+		Backend:      row.Backend,
+		Config:       cfg,
+		CreatedAt:    row.CreatedAt.Time,
+		UpdatedAt:    row.UpdatedAt.Time,
+		ConnectionID: row.ConnectionID,
 	}
 	if row.DeletedAt.Valid {
 		t := row.DeletedAt.Time

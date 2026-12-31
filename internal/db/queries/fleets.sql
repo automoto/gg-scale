@@ -2,6 +2,10 @@
 -- Lookup is by project-scoped name (the public identifier used by the SDK,
 -- matchmaker API, and control panel URLs). Soft delete keeps historical
 -- allocations referenceable in the UI.
+--
+-- connection_id: NULL means the platform default backend (FLEET_BACKEND);
+-- otherwise the fleet_connections row of the same project that the fleet
+-- uses. Each read names it, so the rows keep the fleets table type.
 
 -- name: CreateFleet :one
 INSERT INTO fleets (
@@ -15,7 +19,7 @@ VALUES (
     sqlc.arg(backend),
     sqlc.arg(config)
 )
-RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at;
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id;
 
 -- name: NextFleetID :one
 -- Takes the id of a new fleet before the insert, so that the config values
@@ -23,7 +27,7 @@ RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_
 SELECT nextval('public.fleets_id_seq')::bigint AS id;
 
 -- name: GetFleetByID :one
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1;
@@ -32,7 +36,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- Resolves a project-scoped name to a fleet row. Soft-deleted rows are
 -- excluded so a retired fleet doesn't collide with a freshly created one
 -- under the same name.
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -42,7 +46,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- name: ListFleetsForProject :many
 -- Control panel list. Soft-deleted rows are excluded; include_deleted is reserved
 -- for a future "archive" view but not wired through the UI yet.
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -51,7 +55,7 @@ ORDER BY name;
 
 -- name: ListDeletedFleetsForProject :many
 -- Deleted fleets of a project, newest deletion first, for the restore list.
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -61,7 +65,7 @@ ORDER BY deleted_at DESC, id DESC;
 -- name: GetProjectFleet :one
 -- A live or deleted fleet of one project. A row of another project is not found.
 -- The lock makes a second change wait, so that it does not write back old fields.
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -77,7 +81,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL
-RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at;
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id;
 
 -- name: SoftDeleteProjectFleet :one
 UPDATE fleets
@@ -87,7 +91,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL
-RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at;
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id;
 
 -- name: RestoreProjectFleet :one
 -- Clears deleted_at. It fails with a unique violation when a live fleet of the
@@ -99,4 +103,4 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
   AND deleted_at IS NOT NULL
-RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at;
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id;
