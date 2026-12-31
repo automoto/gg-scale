@@ -83,6 +83,31 @@ func TestFleetWrite_should_return_422_for_a_bad_config_without_echoing_it(t *tes
 	assert.Equal(t, []any{422, 422, false}, []any{missing.status, backend.status, strings.Contains(missing.raw, "SECRETNS")}, missing.raw)
 }
 
+// A fleet stored with the backend name of an earlier release ("agones") has
+// no feature grant, so each write is refused before the store and the row
+// stays as it is.
+func TestFleetWrite_should_refuse_each_write_of_a_fleet_with_the_old_agones_name(t *testing.T) {
+	f := newFleetFixture(t)
+	tok := f.scopedToken(managementtoken.ScopeFleetWrite)
+	fid := f.scalar(`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
+		SELECT tenant_id, id, 'arena', 'agones', '{"fleet_name":"arena-fleet"}' FROM projects WHERE id = $1 RETURNING id`, f.projectA)
+	path := fleetsPath + "/" + id(fid)
+
+	config := f.do(tok, http.MethodPut, path, `{"config":{"fleet_name":"other"}}`)
+	rename := f.do(tok, http.MethodPut, path, `{"name":"arena2"}`)
+	del := f.do(tok, http.MethodDelete, path, "")
+
+	var name, backend, cfg string
+	var live bool
+	err := f.owner.QueryRow(t.Context(), `SELECT name, backend, config::text, deleted_at IS NULL FROM fleets WHERE id = $1`, fid).
+		Scan(&name, &backend, &cfg, &live)
+	assert.NoError(t, err)
+	assert.Equal(t,
+		[]any{422, 422, 422, "arena", "agones", `{"fleet_name": "arena-fleet"}`, true},
+		[]any{config.status, rename.status, del.status, name, backend, cfg, live},
+		config.raw+rename.raw+del.raw)
+}
+
 func TestFleetWrite_create_should_return_409_for_a_name_in_use(t *testing.T) {
 	f := newFleetFixture(t)
 	f.fleet(f.projectA, "alpha")
