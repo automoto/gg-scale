@@ -51,11 +51,23 @@ func TestGuide_should_restore_the_data_key_row_from_a_backup(t *testing.T) {
 			inContainer(t, "pg_restore", "-U", "ggscale", "-d", "ggscale_restore", "/tmp/backup.dump")
 			_, err = owner.Exec(ctx, c.damage)
 			require.NoError(t, err)
+			// The live table belongs to an owner that is not a superuser,
+			// so the write below shows that the owner alone is enough.
+			_, err = owner.Exec(ctx, `DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'repair_owner') THEN
+					CREATE ROLE repair_owner LOGIN NOSUPERUSER NOBYPASSRLS;
+				END IF; END $$`)
+			require.NoError(t, err)
+			_, err = owner.Exec(ctx, `ALTER TABLE server_secrets OWNER TO repair_owner`)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, _ = owner.Exec(context.Background(), `ALTER TABLE server_secrets OWNER TO ggscale`)
+			})
 
 			// Act: the steps of the guide.
 			inContainer(t, "psql", "-U", "ggscale", "-d", "ggscale_restore", "-v", "ON_ERROR_STOP=1",
 				"-c", `\copy (SELECT name, value_enc FROM server_secrets WHERE name = 'data_enc_key') TO '/tmp/data_enc_key.csv' WITH (FORMAT csv)`)
-			inContainer(t, "psql", "-U", "ggscale", "-d", "ggscale_test", "-v", "ON_ERROR_STOP=1",
+			inContainer(t, "psql", "-U", "repair_owner", "-d", "ggscale_test", "-v", "ON_ERROR_STOP=1",
 				"-c", `CREATE TEMP TABLE restored (name text, value_enc bytea)`,
 				"-c", `\copy restored FROM '/tmp/data_enc_key.csv' WITH (FORMAT csv)`,
 				"-c", c.write)
