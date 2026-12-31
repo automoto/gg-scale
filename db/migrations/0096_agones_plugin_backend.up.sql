@@ -6,9 +6,9 @@
 -- 1. Rename the Agones fleets. The fleets table holds templates, so it is
 --    small. game_server_allocations can be large: 0097 renames it in batches.
 -- 2. Give fleet_plugin_backend, at the same scope, to each tenant and project
---    with an enabled fleet_agones_backend grant. The old rows stay, and the
---    old name stays valid in the CHECK constraints, so the previous release
---    can still read them. An existing plugin grant row is not changed: no
+--    with an enabled fleet_agones_backend grant. The old rows stay (the old
+--    name stays valid in the CHECK constraints), so the down migration
+--    removes only the copies. An existing plugin grant row is not changed: no
 --    code writes one that is off, so an off row is a deny by an operator.
 --    The reason marks the rows that this migration wrote, so the down
 --    migration removes only them.

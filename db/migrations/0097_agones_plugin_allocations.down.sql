@@ -1,6 +1,8 @@
 -- Rename the plugin:agones allocations back to agones, in the same batches as
 -- the up migration. This also renames the rows that the new release wrote, so
--- that the previous release (FLEET_BACKEND=agones) can stop their servers.
+-- that no allocation keeps the name plugin:agones. This is not a rollback
+-- to the previous release: only a restore of a database backup goes back
+-- (see 0096).
 DO $$
 DECLARE
     batch CONSTANT bigint := 10000;
