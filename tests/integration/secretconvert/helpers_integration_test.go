@@ -238,6 +238,15 @@ func (d *testDB) setSteamKey(t *testing.T, projectID int64, stored []byte) {
 	require.NoError(t, err)
 }
 
+// skipFleetIDs moves the fleet sequence past the ids of the projects of a
+// new database, so that no fleet id equals its project id and a test sees a
+// value sealed for the wrong one of the two.
+func (d *testDB) skipFleetIDs(t *testing.T) {
+	t.Helper()
+	_, err := d.owner.Exec(context.Background(), `SELECT setval('public.fleets_id_seq', 1000)`)
+	require.NoError(t, err)
+}
+
 func (d *testDB) seedFleet(t *testing.T, tenantID, projectID int64, backend, value string) int64 {
 	t.Helper()
 	var id int64

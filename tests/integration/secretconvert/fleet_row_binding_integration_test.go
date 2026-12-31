@@ -40,6 +40,7 @@ func TestLoad_should_seal_each_fleet_value_for_its_own_fleet(t *testing.T) {
 	// Arrange
 	d := newTestDB(t)
 	tenantID, projectID := d.seedTenant(t, "fleets")
+	d.skipFleetIDs(t)
 	plainFleet := d.seedFleet(t, tenantID, projectID, "plugin:x", fleetToken)
 	legacyFleet := d.seedFleet(t, tenantID, projectID, "plugin:x", legacyFleetValue(t, envCredential, fleetToken))
 	settings := secretconvert.Settings{CredentialEncKey: hexKey(envCredential)}

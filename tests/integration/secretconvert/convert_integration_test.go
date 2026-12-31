@@ -188,6 +188,7 @@ func TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrot
 	// that text again under the legacy key.
 	d := newTestDB(t)
 	tenantID, projectID := d.seedTenant(t, "old-host")
+	d.skipFleetIDs(t)
 	id := d.seedFleet(t, tenantID, projectID, "plugin:x", fleetToken)
 	settings := secretconvert.Settings{CredentialEncKey: hexKey(envCredential)}
 	_, _, err := d.load(t, d.app, settings)

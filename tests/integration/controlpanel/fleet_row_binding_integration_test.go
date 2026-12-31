@@ -110,12 +110,15 @@ func TestFleetEdit_should_not_open_a_value_copied_from_another_fleet_of_the_proj
 	saveA, _ := tfPostForm(t, admin, fleetURL(idA), keepValue("a2"))
 
 	// Assert
+	savedA, err := store.GetByID(tenantCtx, idA)
+	require.NoError(t, err)
+	openedA, openErr := savedA.OpenedConfig(tenantCtx)
 	assert.Equal(t,
-		[]any{http.StatusOK, true, false, false, http.StatusUnprocessableEntity, true, http.StatusSeeOther},
+		[]any{http.StatusOK, true, false, false, http.StatusUnprocessableEntity, true, http.StatusSeeOther, nil, "tok-OF-FLEET-A"},
 		[]any{
 			page.StatusCode, strings.Contains(pageBody, "api_token"),
 			strings.Contains(pageBody, "tok-OF-FLEET-A"), strings.Contains(pageBody, "ggseal2:"),
 			saveB.StatusCode, strings.Contains(saveBody, "cannot be opened"),
-			saveA.StatusCode,
+			saveA.StatusCode, openErr, openedA["api_token"],
 		})
 }
