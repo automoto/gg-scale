@@ -854,6 +854,19 @@ func (q *Queries) LockEnabledPlatformAdmins(ctx context.Context) ([]int64, error
 	return items, nil
 }
 
+const lockFirstControlPanelAdmin = `-- name: LockFirstControlPanelAdmin :exec
+SELECT pg_advisory_xact_lock(hashtextextended('control_panel_first_admin', 0))
+`
+
+// Transaction-scoped advisory lock that serializes first-run setup. Take it
+// before CreateFirstControlPanelAdmin in the same transaction: under READ
+// COMMITTED its NOT EXISTS does not see the row of a setup that has not
+// committed yet. Released on commit/rollback.
+func (q *Queries) LockFirstControlPanelAdmin(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockFirstControlPanelAdmin)
+	return err
+}
+
 const markControlPanelUserVerified = `-- name: MarkControlPanelUserVerified :exec
 UPDATE control_panel_users
 SET email_verified_at               = now(),

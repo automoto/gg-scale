@@ -44,17 +44,56 @@ type setupInput struct {
 	Password string
 }
 
-func (h *Handler) setupTokenPage(w http.ResponseWriter, r *http.Request) {
+// setupOffered reports whether this host still offers first-run setup. While
+// it does, it reads whether a control panel user exists: another host can
+// have made the first admin. Then it stops the offer here too. A host with no
+// offer makes no query. With no database (unit tests) the read is skipped.
+func (h *Handler) setupOffered(ctx context.Context) (bool, error) {
 	if h.bootstrap == nil || !h.bootstrap.Pending() {
+		return false, nil
+	}
+	if h.pool == nil {
+		return true, nil
+	}
+	var count int64
+	if err := h.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		var err error
+		count, err = sqlcgen.New(tx).CountControlPanelUsers(ctx)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if count > 0 {
+		h.bootstrap.complete()
+		return false, nil
+	}
+	return true, nil
+}
+
+// requireSetupOffer writes the answer of a host with no setup offer, or a
+// server error, and returns false in both cases.
+func (h *Handler) requireSetupOffer(w http.ResponseWriter, r *http.Request) bool {
+	offered, err := h.setupOffered(r.Context())
+	if err != nil {
+		webutil.InternalError(w, "control panel setup: count users", err)
+		return false
+	}
+	if !offered {
 		http.Error(w, msgSetupUnavailable, http.StatusGone)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) setupTokenPage(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSetupOffer(w, r) {
 		return
 	}
 	webutil.Render(r, w, SetupTokenPage(SetupTokenView{TokenFilePath: h.bootstrap.TokenFilePath()}))
 }
 
 func (h *Handler) verifySetupToken(w http.ResponseWriter, r *http.Request) {
-	if h.bootstrap == nil || !h.bootstrap.Pending() {
-		http.Error(w, msgSetupUnavailable, http.StatusGone)
+	if !h.requireSetupOffer(w, r) {
 		return
 	}
 	if !webutil.ParseForm(w, r) {
@@ -73,6 +112,9 @@ func (h *Handler) verifySetupToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) completeSetup(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSetupOffer(w, r) {
+		return
+	}
 	if !webutil.ParseForm(w, r) {
 		return
 	}
@@ -226,8 +268,14 @@ func (h *Handler) createFirstAdmin(r *http.Request, in setupInput) (controlPanel
 
 	var created sqlcgen.CreateFirstControlPanelAdminRow
 	err = h.pool.BootstrapQ(r.Context(), func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		// Two setups at the same time (two hosts, or one token used two
+		// times) both see an empty table without this lock.
+		if lerr := q.LockFirstControlPanelAdmin(r.Context()); lerr != nil {
+			return fmt.Errorf("setup lock: %w", lerr)
+		}
 		var qerr error
-		created, qerr = sqlcgen.New(tx).CreateFirstControlPanelAdmin(r.Context(), sqlcgen.CreateFirstControlPanelAdminParams{
+		created, qerr = q.CreateFirstControlPanelAdmin(r.Context(), sqlcgen.CreateFirstControlPanelAdminParams{
 			Email:        in.Email,
 			PasswordHash: hash,
 		})
@@ -244,6 +292,10 @@ func (h *Handler) createFirstAdmin(r *http.Request, in setupInput) (controlPanel
 		}
 		return nil
 	})
+	if errors.Is(err, errBootstrapUnavailable) {
+		// Another host or request made the first admin: stop the offer here too.
+		h.bootstrap.complete()
+	}
 	if err != nil {
 		return controlPanelUser{}, err
 	}

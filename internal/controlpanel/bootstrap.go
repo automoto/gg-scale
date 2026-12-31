@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/automoto/gg-scale/internal/config"
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 )
@@ -25,9 +26,9 @@ type Bootstrap struct {
 }
 
 // NewBootstrap returns a pending bootstrap guard for token. tokenFilePath is
-// the on-disk location where the token was written (empty if it was emitted
-// to stderr); it is exposed so the setup UI can tell the operator where to
-// read the token from.
+// the on-disk location where the token was written. It is empty when the
+// output is "log" (the token went to stderr). The setup page uses it to tell
+// the operator where to read the token.
 func NewBootstrap(token, tokenFilePath string) *Bootstrap {
 	return &Bootstrap{
 		pending:       true,
@@ -52,7 +53,7 @@ func (b *Bootstrap) Pending() bool {
 }
 
 // TokenFilePath returns the on-disk path the bootstrap token was written to,
-// or "" if it was emitted to stderr or the bootstrap is nil.
+// or "" if the output is "log" or the bootstrap is nil.
 func (b *Bootstrap) TokenFilePath() string {
 	if b == nil {
 		return ""
@@ -82,10 +83,15 @@ func (b *Bootstrap) complete() {
 	b.pending = false
 }
 
-// emitBootstrapToken writes the token to tokenFile (owner-only) or to w, and
-// logs the delivery location — never the token value itself.
-func emitBootstrapToken(token, tokenFile string, logger *slog.Logger, w io.Writer) error {
-	if tokenFile != "" {
+// emitBootstrapToken sends the token to the selected output: for "file" it
+// writes tokenFile (owner-only), for "log" it prints the token to w. The log
+// record never holds the token value.
+func emitBootstrapToken(token, output, tokenFile string, logger *slog.Logger, w io.Writer) error {
+	switch output {
+	case config.BootstrapTokenOutputFile:
+		if tokenFile == "" {
+			return fmt.Errorf("control panel bootstrap token: the file output needs CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE")
+		}
 		if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
 			return fmt.Errorf("write control panel bootstrap token file: %w", err)
 		}
@@ -93,41 +99,76 @@ func emitBootstrapToken(token, tokenFile string, logger *slog.Logger, w io.Write
 			"path", "/v1/control-panel/setup",
 			"token_file", tokenFile)
 		return nil
+	case config.BootstrapTokenOutputLog:
+		logger.Warn("control panel bootstrap token printed to stderr; each person who can read these logs can create the first admin",
+			"path", "/v1/control-panel/setup",
+			"hint", "set CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT=file and CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE to keep the token out of the logs")
+		_, _ = fmt.Fprintf(w, "\n  GG Scale bootstrap token: %s\n\n", token)
+		return nil
 	}
-	logger.Warn("control panel bootstrap token written to stderr — set CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE to avoid this",
-		"path", "/v1/control-panel/setup")
-	_, _ = fmt.Fprintf(w, "\n  GG Scale bootstrap token: %s\n\n", token)
-	return nil
+	return fmt.Errorf("control panel bootstrap token: CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT %q must be file or log", output)
 }
 
 // LoadBootstrap builds a first-run bootstrap guard from the control panel users
-// table. When no users exist it emits a one-time token to tokenFile (if set)
-// or stderr, then returns a pending Bootstrap.
-func LoadBootstrap(ctx context.Context, pool *db.Pool, tokenFile string, logger *slog.Logger) (*Bootstrap, error) {
+// table. When no users exist it sends a one-time token to the selected output
+// (tokenFile for "file", stderr for "log"), then returns a pending Bootstrap.
+// When a user exists it sends nothing.
+//
+// The count and the token write run in one transaction that holds the
+// first-admin lock of createFirstAdmin, so no host can commit the first admin
+// between them. ctx bounds the whole step: when it ends, also during a write
+// that blocks, LoadBootstrap returns an error. The rollback on the ended ctx
+// fails, pgx closes the connection, and Postgres then frees the lock.
+func LoadBootstrap(ctx context.Context, pool *db.Pool, output, tokenFile string, logger *slog.Logger, stderr io.Writer) (*Bootstrap, error) {
 	if pool == nil {
 		return DisabledBootstrap(), nil
-	}
-	var count int64
-	if err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		var err error
-		count, err = sqlcgen.New(tx).CountControlPanelUsers(ctx)
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("control panel bootstrap count users: %w", err)
-	}
-	if count > 0 {
-		return DisabledBootstrap(), nil
-	}
-
-	token, err := randomToken()
-	if err != nil {
-		return nil, err
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if err := emitBootstrapToken(token, tokenFile, logger, os.Stderr); err != nil {
-		return nil, err
+	if output != config.BootstrapTokenOutputFile {
+		tokenFile = ""
 	}
-	return NewBootstrap(token, tokenFile), nil
+	bootstrap := DisabledBootstrap()
+	err := pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		if err := q.LockFirstControlPanelAdmin(ctx); err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		count, err := q.CountControlPanelUsers(ctx)
+		if err != nil {
+			return fmt.Errorf("count users: %w", err)
+		}
+		if count > 0 {
+			return nil
+		}
+		token, err := randomToken()
+		if err != nil {
+			return err
+		}
+		if err := emitWithin(ctx, func() error {
+			return emitBootstrapToken(token, output, tokenFile, logger, stderr)
+		}); err != nil {
+			return err
+		}
+		bootstrap = NewBootstrap(token, tokenFile)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("control panel bootstrap: %w", err)
+	}
+	return bootstrap, nil
+}
+
+// emitWithin runs emit and stops waiting for it when ctx ends. A write that
+// blocks then stays in its goroutine; the caller fails the start.
+func emitWithin(ctx context.Context, emit func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- emit() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("write the bootstrap token: %w", ctx.Err())
+	}
 }

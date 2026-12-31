@@ -375,7 +375,12 @@ type Config struct {
 	ControlPanelDisabled bool `env:"CONTROL_PANEL_DISABLED" envDefault:"false"`
 	// ControlPanelEnabled controls whether /v1/control-panel is mounted.
 	ControlPanelEnabled bool `env:"-"`
-	// ControlPanelBootstrapTokenFile optionally writes the first-run token to a file.
+	// ControlPanelBootstrapTokenOutput selects where the first-run token goes:
+	// "file" or "log". Empty means "file" when a token file path is set, and
+	// "log" when it is not. Use BootstrapTokenOutput to read the result.
+	ControlPanelBootstrapTokenOutput string `env:"CONTROL_PANEL_BOOTSTRAP_TOKEN_OUTPUT"`
+	// ControlPanelBootstrapTokenFile is the file for the first-run token when
+	// the output is "file".
 	ControlPanelBootstrapTokenFile string `env:"CONTROL_PANEL_BOOTSTRAP_TOKEN_FILE"`
 	// ControlPanelCookieSecure sets the Secure flag on the control panel session cookie.
 	ControlPanelCookieSecure bool `env:"CONTROL_PANEL_COOKIE_SECURE" envDefault:"false"`

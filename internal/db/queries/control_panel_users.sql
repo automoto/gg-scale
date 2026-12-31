@@ -1,6 +1,13 @@
 -- name: CountControlPanelUsers :one
 SELECT count(*)::bigint FROM control_panel_users;
 
+-- name: LockFirstControlPanelAdmin :exec
+-- Transaction-scoped advisory lock that serializes first-run setup. Take it
+-- before CreateFirstControlPanelAdmin in the same transaction: under READ
+-- COMMITTED its NOT EXISTS does not see the row of a setup that has not
+-- committed yet. Released on commit/rollback.
+SELECT pg_advisory_xact_lock(hashtextextended('control_panel_first_admin', 0));
+
 -- name: CreateFirstControlPanelAdmin :one
 INSERT INTO control_panel_users (email, password_hash, is_platform_admin)
 SELECT sqlc.arg(email), sqlc.arg(password_hash), true
