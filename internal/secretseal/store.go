@@ -54,6 +54,14 @@ var (
 	// ErrPlainAfterConversion means that a row has a plain value and no sealed
 	// copy after the conversion marker was written.
 	ErrPlainAfterConversion = errors.New("an operator must remove or correct the row by hand: it has a plain value and no sealed copy after the conversion")
+	// ErrPlainDataKey means that the data key row has a plain value and no
+	// sealed copy. The server never writes this row plain, so a writer
+	// outside the server chose the key.
+	ErrPlainDataKey = errors.New("the server never writes this row plain, so a writer outside the server chose this key: find out who wrote it, then delete the row as the migration role before the next start")
+	// ErrDataKeyMissing means that the conversion marker exists and the data
+	// key row does not. A new data key would leave each value sealed under
+	// the lost one unreadable.
+	ErrDataKeyMissing = errors.New("restore the row from a backup: the conversion marker exists and the data key row does not, and a new data key would leave each sealed value unreadable")
 )
 
 // Store reads and writes server_secrets rows. With a root key, each value is
