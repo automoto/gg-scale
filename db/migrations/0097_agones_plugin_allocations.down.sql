@@ -1,9 +1,9 @@
 -- Rename the plugin:agones allocations back to agones, in the same batches as
 -- the up migration. This also renames the rows that the new release wrote, so
 -- that no allocation keeps the name plugin:agones. This down migration exists
--- for development and for the migration tests. It is not a way back to a
--- release from before the server encryption key: that release refuses to
--- start, because of the release floor.
+-- for development and for the migration tests. It is not a way back to an
+-- earlier release: the release floor that 0096 raised to 98 stays, so a
+-- release that bundles fewer migrations refuses to start.
 DO $$
 DECLARE
     batch CONSTANT bigint := 10000;

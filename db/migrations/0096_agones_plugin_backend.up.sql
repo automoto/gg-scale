@@ -16,6 +16,13 @@
 --    so an approval gives the new grant. If the tenant already has a pending
 --    request for fleet_plugin_backend, the old one is denied instead (one
 --    pending request per feature).
+-- 4. Raise the release floor to 98, the release that has the Agones rule of
+--    the secret conversion (0098). A build without that rule treats the
+--    config of a plugin:agones fleet as secret: it seals the plain values at
+--    its start and on each edit, and a sealed-looking value that a tenant
+--    typed stops its start. The floor is raised here, with the rename in the
+--    same transaction, so such a build cannot start at any version from this
+--    one on, also at a clean 96 or 97 after a recovery with migrate force.
 --
 -- No backend column has a CHECK constraint. Each statement is safe to run
 -- again and does nothing when no row matches.
@@ -45,3 +52,5 @@ WHERE old.status = 'pending' AND old.kind = 'feature' AND old.feature = 'fleet_a
 UPDATE tenant_change_requests
 SET feature = 'fleet_plugin_backend'
 WHERE status = 'pending' AND kind = 'feature' AND feature = 'fleet_agones_backend';
+
+UPDATE schema_compat SET min_bundled_version = GREATEST(min_bundled_version, 98);

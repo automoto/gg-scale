@@ -2,8 +2,9 @@
 -- migration wrote. A converted change request keeps fleet_plugin_backend: the
 -- up migration kept no record of which requests it changed. This down
 -- migration exists for development and for the migration tests. It is not a
--- way back to a release from before the server encryption key: that release
--- refuses to start, because of the release floor.
+-- way back to an earlier release: the release floor stays at 98 (this file
+-- does not lower it), so a release that bundles fewer migrations refuses to
+-- start.
 SET LOCAL row_security = off;
 
 UPDATE fleets SET backend = 'agones', updated_at = now() WHERE backend = 'plugin:agones';

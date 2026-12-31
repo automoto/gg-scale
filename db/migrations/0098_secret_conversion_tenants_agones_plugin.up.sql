@@ -9,9 +9,10 @@
 -- the rename of the Agones fleets gives) stays plain and is never converted.
 -- So does a row with the old name 'agones' that a host of an older release
 -- or manual SQL wrote after the rename. The server keeps the same rule in
--- fleet.ConfigIsSecret. CREATE OR REPLACE
--- keeps the owner and the grants of the function; the owner must stay the
--- role of the migrations, which bypasses row level security.
+-- fleet.ConfigIsSecret. CREATE OR REPLACE keeps the owner and the grants of
+-- the function; the owner must stay the role of the migrations, which
+-- bypasses row level security. The release floor for this rule is raised in
+-- 0096, with the rename, not here.
 --
 -- Only the owner of the function (or a superuser) can replace it. If the
 -- role that runs this migration does not own it, Postgres says "must be owner
@@ -42,9 +43,3 @@ $$;
 
 REVOKE ALL ON FUNCTION public.secret_conversion_tenants(bigint, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.secret_conversion_tenants(bigint, integer) TO ggscale_app;
-
--- A build without this rule in Go seals the plain config of an Agones plugin
--- fleet at its start and on each edit, and a sealed-looking value that a
--- tenant typed stops its start. Hosts with the rule then blank those values
--- and refuse allocations. So such a build must not start against this schema.
-UPDATE schema_compat SET min_bundled_version = GREATEST(min_bundled_version, 98);

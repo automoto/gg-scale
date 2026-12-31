@@ -227,12 +227,12 @@ func releaseFloor(t *testing.T, conn *sql.DB) int {
 	return floor
 }
 
-func TestUp_should_raise_the_release_floor_to_the_agones_conversion_rule(t *testing.T) {
+func TestUp_should_raise_the_release_floor_to_the_agones_conversion_rule_with_the_rename(t *testing.T) {
 	// Arrange
 	dsn := startPostgres(t)
 
-	// Act
-	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+	// Act: the schema just after the rename of the Agones fleets.
+	migrateBefore(t, dsn, "0097")
 
 	// Assert
 	assert.GreaterOrEqual(t, releaseFloor(t, openDB(t, dsn)), 98)
@@ -240,7 +240,8 @@ func TestUp_should_raise_the_release_floor_to_the_agones_conversion_rule(t *test
 
 // A release with the secret conversion but without the Agones plugin rule
 // seals the plain config of a plugin:agones fleet, so it must refuse to start
-// against the migrated schema.
+// against the migrated schema. The rename of the Agones fleets raises the
+// floor.
 func TestUp_should_refuse_a_release_without_the_agones_conversion_rule(t *testing.T) {
 	// Arrange
 	dsn := startPostgres(t)
@@ -254,6 +255,65 @@ func TestUp_should_refuse_a_release_without_the_agones_conversion_rule(t *testin
 
 	// Assert
 	assert.ErrorContains(t, err, "this release stops at 95")
+}
+
+// The floor must hold from the rename on: at a clean version between the
+// rename and the last migration of this release (after a recovery with
+// migrate force, or a stop between two files) such a build must not start.
+func TestUp_should_refuse_a_release_without_the_agones_conversion_rule_at_each_version_after_the_rename(t *testing.T) {
+	for _, before := range []string{"0097", "0098"} {
+		t.Run(before, func(t *testing.T) {
+			// Arrange
+			dsn := startPostgres(t)
+			migrateBefore(t, dsn, before)
+			old, err := migrate.New(dsn, migrationsUpTo(t, 95))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = old.Close() })
+
+			// Act
+			err = old.Up()
+
+			// Assert
+			assert.ErrorContains(t, err, "this release stops at 95")
+		})
+	}
+}
+
+func TestUp_should_migrate_this_release_from_each_version_before_the_rename(t *testing.T) {
+	for _, before := range []string{"0093", "0096"} {
+		t.Run(before, func(t *testing.T) {
+			// Arrange
+			dsn := startPostgres(t)
+			migrateBefore(t, dsn, before)
+
+			// Act
+			err := migrateAll(dsn, migrationsDir(t))
+
+			// Assert
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// The recovery in the header of the 0097 up file: after a stop in the
+// middle, the version stays dirty at 97; migrate force 96, then start again.
+func TestUp_should_recover_as_the_text_says_after_a_stop_in_the_allocation_rename(t *testing.T) {
+	// Arrange
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0097")
+	conn := openDB(t, dsn)
+	_, err := conn.Exec(`UPDATE schema_migrations SET version = 97, dirty = true`)
+	require.NoError(t, err)
+	r, err := migrate.New(dsn, migrationsDir(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+
+	// Act
+	require.NoError(t, r.Force(96))
+	err = r.Up()
+
+	// Assert
+	assert.NoError(t, err)
 }
 
 // The recovery in the header of the 0098 up file: a migration role that does
@@ -297,6 +357,8 @@ func TestDown_should_keep_the_release_floor_of_the_agones_conversion_rule(t *tes
 
 	// Act
 	execMigrationFile(t, conn, "0098_secret_conversion_tenants_agones_plugin.down.sql")
+	execMigrationFile(t, conn, "0097_agones_plugin_allocations.down.sql")
+	execMigrationFile(t, conn, "0096_agones_plugin_backend.down.sql")
 
 	// Assert
 	assert.GreaterOrEqual(t, releaseFloor(t, conn), 98)
