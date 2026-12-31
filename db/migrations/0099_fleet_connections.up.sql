@@ -1,0 +1,107 @@
+-- A project can have its own fleet backend connections: a plugin name, the
+-- plain settings, and the sealed credentials.
+--
+-- 1. The table fleet_connections, with forced row level security as on the
+--    other tenant tables. The app role gets no DELETE: a delete is soft
+--    (deleted_at, credentials set to {}), so that an allocation keeps the
+--    row of its connection and a stop can still reach its server.
+-- 2. fleets.connection_id and game_server_allocations.connection_id. NULL
+--    means the platform default (FLEET_BACKEND), so each row of an earlier
+--    release keeps its meaning. A delete of a connection never sets them to
+--    NULL: that would move a running server to the platform default.
+-- 3. The feature fleet_connections in both CHECK lists, and the Casbin rows
+--    of project:*:fleet_connection (the same rows as rbac.defaultPolicyCSV).
+-- 4. The release floor goes to 101.
+--
+-- id has no default. The server takes it with nextval before it seals the
+-- credentials, because each sealed value is bound to the id of its row; an
+-- insert with no id fails instead of storing values sealed for another id.
+--
+-- The composite foreign keys refuse a fleet or an allocation of one project
+-- that names a connection of another project. They are NO ACTION, so a
+-- project or tenant delete that cascades to all three tables in one
+-- statement is checked at the end of that statement.
+--
+-- game_server_allocations can be large, so its foreign key is NOT VALID: each
+-- existing row has NULL, which a foreign key never checks, and new rows are
+-- checked. A VALIDATE would scan the table for no gain. fleets is small, so
+-- its foreign key is checked at once.
+--
+-- No role guard and no row_security = off: no statement here reads or
+-- writes a tenant row. The new CHECK lists accept every value of the old
+-- ones, and a foreign key on a new column that is NULL in each row has
+-- nothing to check.
+--
+-- The release floor goes to 101, the last migration of this change, in this
+-- first file: a host of an earlier release ignores fleets.connection_id and
+-- would start the server of a fleet that uses a project connection on the
+-- platform default cluster. So such a host must not start at any version
+-- from this one on. The two index files that follow change no behavior.
+
+CREATE TABLE fleet_connections (
+    id bigint NOT NULL,
+    tenant_id bigint NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 64),
+    plugin text NOT NULL CHECK (plugin ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
+    settings jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(settings) = 'object'),
+    credentials jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(credentials) = 'object'),
+    version bigint NOT NULL DEFAULT 1 CHECK (version > 0),
+    locked_version bigint NOT NULL DEFAULT 1 CHECK (locked_version > 0),
+    health_class text CHECK (health_class IN ('ok', 'address_refused', 'unreachable', 'tls', 'credentials', 'permissions', 'timeout', 'plugin', 'unknown')),
+    health_checked_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz,
+    PRIMARY KEY (id),
+    UNIQUE (id, project_id)
+);
+
+CREATE SEQUENCE fleet_connections_id_seq OWNED BY fleet_connections.id;
+
+CREATE UNIQUE INDEX fleet_connections_project_name_live_uidx ON fleet_connections (project_id, name) WHERE deleted_at IS NULL;
+CREATE INDEX fleet_connections_tenant_idx ON fleet_connections (tenant_id);
+
+ALTER TABLE fleet_connections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet_connections FORCE ROW LEVEL SECURITY;
+CREATE POLICY fleet_connections_isolation ON fleet_connections
+    USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint);
+
+GRANT SELECT, INSERT, UPDATE ON fleet_connections TO ggscale_app;
+GRANT SELECT, USAGE ON SEQUENCE fleet_connections_id_seq TO ggscale_app;
+
+ALTER TABLE fleets ADD COLUMN connection_id bigint;
+ALTER TABLE fleets ADD CONSTRAINT fleets_connection_fkey
+    FOREIGN KEY (connection_id, project_id) REFERENCES fleet_connections (id, project_id);
+
+ALTER TABLE game_server_allocations ADD COLUMN connection_id bigint;
+ALTER TABLE game_server_allocations ADD CONSTRAINT game_server_allocations_connection_fkey
+    FOREIGN KEY (connection_id, project_id) REFERENCES fleet_connections (id, project_id) NOT VALID;
+
+ALTER TABLE feature_grants DROP CONSTRAINT feature_grants_feature_check;
+ALTER TABLE feature_grants ADD CONSTRAINT feature_grants_feature_check
+    CHECK (feature = ANY (ARRAY['p2p_relay'::text, 'dedicated_servers'::text, 'fleet_agones_backend'::text, 'fleet_plugin_backend'::text, 'matchmaker'::text, 'fleet_connections'::text]));
+
+ALTER TABLE tenant_change_requests DROP CONSTRAINT tenant_change_requests_feature_check;
+ALTER TABLE tenant_change_requests ADD CONSTRAINT tenant_change_requests_feature_check
+    CHECK (
+        (kind <> 'quota_override' AND feature = ANY (ARRAY[
+            'p2p_relay', 'dedicated_servers',
+            'fleet_agones_backend', 'fleet_plugin_backend', 'matchmaker',
+            'fleet_connections']))
+        OR
+        (kind = 'quota_override' AND feature = ANY (ARRAY[
+            'projects', 'players', 'storage', 'relay_sessions', 'open_sessions']))
+    );
+
+-- The tenant owner creates, changes, tests and deletes a connection. A fleet
+-- operator reads it and moves a fleet to it (a fleet change). The platform
+-- admin can do all that a tenant owner can.
+INSERT INTO casbin_rule (ptype, v0, v1, v2, v3) VALUES
+    ('p', 'role:platform_admin', '*', 'project:*:fleet_connection', '*'),
+    ('p', 'role:tenant_owner', '*', 'project:*:fleet_connection', '*'),
+    ('p', 'role:fleet_operator', '*', 'project:*:fleet_connection', 'read')
+ON CONFLICT DO NOTHING;
+
+UPDATE schema_compat SET min_bundled_version = GREATEST(min_bundled_version, 101);

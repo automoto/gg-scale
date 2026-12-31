@@ -37,6 +37,10 @@ const (
 	ScopeFleetRead         = "fleet:read"
 	ScopeFleetWrite        = "fleet:write"
 	ScopeAllocationsWrite  = "allocations:write"
+	// ScopeFleetConnectionsRead lists the fleet connections of the project,
+	// reads their health and runs their test. It is not in Scopes until its
+	// routes exist, so no token page offers it yet.
+	ScopeFleetConnectionsRead = "fleet_connections:read"
 )
 
 // Scope classes.

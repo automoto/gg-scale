@@ -12,6 +12,7 @@ p, role:platform_admin, *, project, read
 p, role:platform_admin, *, project:*:players, *
 p, role:platform_admin, *, project:*:config, *
 p, role:platform_admin, *, project:*:fleet, *
+p, role:platform_admin, *, project:*:fleet_connection, *
 p, role:platform_admin, *, project:*:allocation, *
 p, role:platform_admin, *, project:*:matchmaker, *
 p, role:platform_admin, *, project:*:relay, *
@@ -29,6 +30,7 @@ p, role:tenant_owner, *, project, manage
 p, role:tenant_owner, *, project:*:players, *
 p, role:tenant_owner, *, project:*:config, *
 p, role:tenant_owner, *, project:*:fleet, *
+p, role:tenant_owner, *, project:*:fleet_connection, *
 p, role:tenant_owner, *, project:*:allocation, *
 p, role:tenant_owner, *, project:*:matchmaker, *
 p, role:tenant_owner, *, project:*:relay, *
@@ -69,6 +71,7 @@ p, role:analyst, *, project:*:matchmaker, read
 
 p, role:fleet_operator, *, project:*:fleet, read
 p, role:fleet_operator, *, project:*:fleet, manage
+p, role:fleet_operator, *, project:*:fleet_connection, read
 p, role:fleet_operator, *, project:*:allocation, read
 p, role:fleet_operator, *, project:*:allocation, allocate
 p, role:fleet_operator, *, project:*:allocation, deallocate

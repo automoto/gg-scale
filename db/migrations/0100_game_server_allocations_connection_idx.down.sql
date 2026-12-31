@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS game_server_allocations_connection_live_idx;
