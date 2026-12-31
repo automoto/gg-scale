@@ -1,0 +1,118 @@
+package fleet
+
+import (
+	"context"
+	"errors"
+)
+
+// FieldType is the kind of value of one connection field that a plugin asks
+// for. It decides where the value is stored and how the host checks it.
+type FieldType int
+
+const (
+	// FieldText is plain text, stored in the settings.
+	FieldText FieldType = iota + 1
+	// FieldSecret is sealed in the credentials and never shown again.
+	FieldSecret
+	// FieldURL is a plain https URL; the address policy applies at save
+	// time and at connect time.
+	FieldURL
+	// FieldCertificate is a plain PEM certificate.
+	FieldCertificate
+	// FieldChoice is one of the options of the field.
+	FieldChoice
+	// FieldKeyPair is a key id, plain in the settings, with a secret key
+	// sealed in the credentials under the same field key.
+	FieldKeyPair
+)
+
+// String names the type.
+func (t FieldType) String() string {
+	switch t {
+	case FieldText:
+		return "text"
+	case FieldSecret:
+		return "secret"
+	case FieldURL:
+		return "url"
+	case FieldCertificate:
+		return "certificate"
+	case FieldChoice:
+		return "choice"
+	case FieldKeyPair:
+		return "key_pair"
+	default:
+		return "unknown"
+	}
+}
+
+// ConnectionField is one field of the connection form that a plugin asks for.
+// Label and Help are text from an operator-installed binary: render them
+// escaped.
+type ConnectionField struct {
+	Key               string
+	Label             string
+	Help              string
+	Type              FieldType
+	Required          bool
+	LockedWhileActive bool
+	// Options are the allowed values of a FieldChoice.
+	Options []string
+	// MaxLength is the longest value in bytes; 0 means the type default.
+	MaxLength int
+}
+
+// TestResult is the answer of a connection test.
+type TestResult struct {
+	Reachable          bool
+	CredentialsOK      bool
+	MissingPermissions []string
+}
+
+// ConnectionBackend is a Backend that can serve project connections. A plugin
+// implements it to give its field list and to test and forget a connection;
+// the host side implements it only for a plugin that speaks plugin protocol
+// version 2 and gave a valid field list.
+type ConnectionBackend interface {
+	Fields() []ConnectionField
+	// TestConnection checks a connection without a cached client. The
+	// connection can have id 0 before its first save.
+	TestConnection(ctx context.Context, conn *Connection) (TestResult, error)
+	// ForgetConnection drops the cached client of a connection.
+	ForgetConnection(ctx context.Context, id int64) error
+}
+
+// ConnectionError is the error of a call with a project connection. Its text
+// is fixed: a text that the plugin or the backend chose never reaches a caller.
+type ConnectionError struct {
+	class string
+	text  string
+}
+
+// Error returns the fixed text.
+func (e *ConnectionError) Error() string { return e.text }
+
+// Class is the health class of the error.
+func (e *ConnectionError) Class() string { return e.class }
+
+// The errors of a call with a project connection. Each class is a value of
+// fleet_connections.health_class.
+var (
+	ErrConnectionAddressRefused = &ConnectionError{"address_refused", "The address of the backend is not allowed on this server."}
+	ErrConnectionUnreachable    = &ConnectionError{"unreachable", "The backend does not answer."}
+	ErrConnectionCredentials    = &ConnectionError{"credentials", "The backend refused the credentials."}
+	ErrConnectionPermissions    = &ConnectionError{"permissions", "The credentials do not have the permissions that a game server start needs."}
+	ErrConnectionTLS            = &ConnectionError{"tls", "The TLS check failed: check the CA certificate."}
+	ErrConnectionTimeout        = &ConnectionError{"timeout", "The backend did not answer in time."}
+	ErrConnectionPlugin         = &ConnectionError{"plugin", "The fleet plugin reported an error. The server log has the details."}
+)
+
+// ConnectionErrorClass returns the health class of a connection error, or ""
+// for another error.
+func ConnectionErrorClass(err error) string {
+	var ce *ConnectionError
+	if errors.As(err, &ce) {
+		return ce.class
+	}
+	return ""
+}
