@@ -48,7 +48,8 @@ func TestFleetWrite_should_not_open_a_sealed_value_put_in_an_agones_config(t *te
 	created := f.do(tok, http.MethodPost, fleetsPath, `{"name":"a","backend":"plugin:agones","config":{"fleet_name":"`+frame+`"}}`)
 	read := f.do(tok, http.MethodGet, fleetsPath+"/"+id(int64(created.body["id"].(float64))), "")
 
-	assert.Equal(t, []any{200, frame, 200, frame, false, false},
+	// The value is not opened and not sent on: the API shows it blank.
+	assert.Equal(t, []any{200, "", 200, "", false, false},
 		[]any{created.status, created.body["config"].(map[string]any)["fleet_name"],
 			read.status, read.body["config"].(map[string]any)["fleet_name"],
 			strings.Contains(created.raw, fleetSealMarker), strings.Contains(read.raw, fleetSealMarker)},
