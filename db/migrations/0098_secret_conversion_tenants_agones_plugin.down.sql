@@ -1,6 +1,8 @@
 -- Puts back the function as it was before: it skips the fleets with the
 -- backend 'agones'. CREATE OR REPLACE keeps the owner and the grants. This
--- file does not touch the release floor (0096 raised it).
+-- file does not touch the release floor (0096 raised it to 98). After this
+-- file the version is 97, so a release that stops at 95 or before refuses to
+-- start.
 CREATE OR REPLACE FUNCTION public.secret_conversion_tenants(after_id bigint, max_rows integer) RETURNS SETOF bigint
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path = pg_catalog, public, pg_temp
