@@ -535,9 +535,10 @@ func (c *grpcClient) Watch(ctx context.Context, conn *fleet.Connection, id fleet
 			if errors.Is(err, io.EOF) {
 				return
 			}
-			// A refusal or a failure is a last update, not a clean end.
+			// On a connection, a refusal or a failure is a last update, not a
+			// clean end. The platform default keeps its earlier form.
 			if err != nil {
-				if ctx.Err() != nil {
+				if conn == nil || ctx.Err() != nil {
 					return
 				}
 				select {

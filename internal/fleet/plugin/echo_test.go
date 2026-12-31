@@ -156,6 +156,21 @@ func TestGRPCClient_watch_should_deliver_a_failed_stream_as_a_last_update(t *tes
 	}
 }
 
+// The platform default keeps its earlier form: a failed stream ends with no
+// update.
+func TestGRPCClient_watch_without_a_connection_should_end_a_failed_stream_with_no_update(t *testing.T) {
+	impl := &connectionImpl{}
+	impl.watchFn = func() (<-chan fleet.StatusUpdate, error) { return nil, errors.New("watch failed") }
+	c, cleanup := dialBufconn(t, impl)
+	defer cleanup()
+
+	ch, err := c.Watch(context.Background(), nil, 1, "ref")
+	require.NoError(t, err)
+	_, open := <-ch
+
+	assert.False(t, open, "the stream sent an update")
+}
+
 func TestGRPCServer_should_name_the_connection_in_each_answer(t *testing.T) {
 	impl := &connectionImpl{fields: []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}}
 	impl.statusFn = func() (fleet.Status, error) { return fleet.StatusReady, nil }
