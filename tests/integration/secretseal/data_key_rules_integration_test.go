@@ -24,7 +24,7 @@ import (
 var plantedKey = bytes.Repeat([]byte{0x41}, 32)
 
 // execAsApp runs one statement with the rights of ggscale_app only, as a
-// writer that has the database password of the server and no root key.
+// writer with the rights of that role and no root key.
 func execAsApp(t *testing.T, pool *db.Pool, sql string, args ...any) {
 	t.Helper()
 	ctx := context.Background()

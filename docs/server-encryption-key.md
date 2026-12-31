@@ -176,8 +176,9 @@ could write to the database. If it stays, the start does this with it:
 - Any other name: the start encrypts the value and keeps it. No part of the
   server reads it.
 
-Delete such a row as the migration role. The server role cannot delete rows
-of this table.
+Delete such a row as the owner of the table, normally the migration role
+(see "The rights of the server role on server_secrets"). The server role
+cannot delete rows of this table.
 
 ```sql
 DELETE FROM server_secrets WHERE name = '<row>';
@@ -238,15 +239,26 @@ again.
 
 The server role (`ggscale_app`) can read each row of `server_secrets` and
 insert a new row. It cannot delete a row. A row level security policy lets it
-change a row only to an encrypted copy with no plain value. So the server role
-cannot write a plain value of its choice (for example a new JWT signing key on
-a database with no root key), and it cannot clear both copies of a row. The
-table owner and the migration role are not under this policy.
+change a row only to an encrypted copy with no plain value. So a writer with
+the rights of `ggscale_app` cannot write a plain value of its choice (for
+example a new JWT signing key on a database with no root key), and it cannot
+clear both copies of a row.
 
-A role that is not the owner and has no `BYPASSRLS` reads no row of
-`server_secrets`. A backup or read-only role that must read this table needs
-`BYPASSRLS`, or run the backup as the owner. Without it, `pg_dump` stops with
-an error on this table.
+The policy binds the role `ggscale_app`. It does not bind a login that can
+leave that role with `RESET ROLE`, for example the superuser login of a
+development setup. In production the start refuses a server login that can
+take the role of the table owner.
+
+Run the repair statements of this guide (`DELETE`, `INSERT`, `UPDATE` on
+`server_secrets`) as the owner of the table, which is the role that ran the
+migrations (`DB_MIGRATE_URL`) in a normal setup, or as a superuser. The
+policy does not bind these roles. A role that has `BYPASSRLS` and no rights
+on the table gets `permission denied`.
+
+A role that is not the owner, is not `ggscale_app` or a member of it, and has
+no `BYPASSRLS` reads no row of `server_secrets`. A backup or read-only role of
+that kind needs `BYPASSRLS`, or run the backup as the owner. Without it,
+`pg_dump` stops with an error on this table.
 
 ## Rows that do not convert
 
@@ -434,8 +446,8 @@ a writer outside this release makes such a row: for example a manual insert,
 or a host of the previous release whose start ran at the same time as the
 migration. The error names the row and says that an operator must remove or
 correct it by hand. Find where it came from. If you do not trust the value,
-delete the row as the migration role (the server role cannot delete rows of
-this table). The next start makes a new value:
+delete the row as the owner of the table (the server role cannot delete rows
+of this table). The next start makes a new value:
 
 ```sql
 DELETE FROM server_secrets WHERE name = '<row>' AND value_enc IS NULL;
@@ -460,8 +472,9 @@ Before the first conversion (no `server_secrets_converted` row), the error is:
 server secrets: row data_enc_key: the server never writes this row plain, so a writer outside the server chose this key: find out who wrote it, then delete the row as the migration role before the next start
 ```
 
-No value is encrypted under a data key yet. Delete the row as the migration
-role. The next start makes a new data key:
+No value is encrypted under a data key yet. Delete the row as the owner of
+the table (see "The rights of the server role on server_secrets"). The next
+start makes a new data key:
 
 ```sql
 DELETE FROM server_secrets WHERE name = 'data_enc_key' AND value_enc IS NULL;
@@ -474,8 +487,14 @@ server secrets: row data_enc_key: the server never writes this row plain, so a w
 ```
 
 Someone replaced the encrypted data key. Do not delete the row: the next start
-would then stop with the error of a missing data key row. Restore the row
-from a backup, as in "The data key row is missing" below.
+would then stop with the error of a missing data key row. Put the encrypted
+copy from a backup back into the row, as in "Restore the data key row from a
+backup" below. In step 3, write the row with this statement:
+
+```sql
+UPDATE server_secrets AS s SET value = NULL, value_enc = r.value_enc
+FROM restored AS r WHERE s.name = r.name AND s.name = 'data_enc_key';
+```
 
 A row with a plain value and an encrypted copy does not stop the start: the
 encrypted copy wins, and the start clears the plain value.
@@ -494,7 +513,47 @@ row was lost after the conversion, for example by a manual delete or a restore
 of part of the table. The server does not make a new data key here, because
 no TOTP secret, Steam key, or fleet config value would open with it.
 
-Restore the `data_enc_key` row from the most recent backup, as the migration
-role, with its `value_enc` as it is in the backup. The backup must be from
-after the first start with a key, and its root key must be one that
-`SERVER_ENC_KEY` or `SERVER_ENC_KEY_PREVIOUS` opens. Then start again.
+Restore the row as in "Restore the data key row from a backup" below. In
+step 3, write the row with this statement:
+
+```sql
+INSERT INTO server_secrets (name, value_enc)
+SELECT name, value_enc FROM restored WHERE name = 'data_enc_key';
+```
+
+### Restore the data key row from a backup
+
+Use the most recent backup from after the first start with a key. Its root
+key must be one that `SERVER_ENC_KEY` or `SERVER_ENC_KEY_PREVIOUS` opens. Run
+steps 1 and 2 as a superuser, and step 3 as the owner of `server_secrets` or
+as a superuser. The encrypted copy goes through a file, so it is not on a
+command line or in the shell history.
+
+1. Restore the backup (a custom format dump of `pg_dump -Fc`) into a scratch
+   database:
+
+   ```sh
+   createdb ggscale_restore
+   pg_restore -d ggscale_restore <backup file>
+   ```
+
+2. Copy the row out of the scratch database into a file:
+
+   ```sh
+   psql -d ggscale_restore -v ON_ERROR_STOP=1 -c "\copy (SELECT name, value_enc FROM server_secrets WHERE name = 'data_enc_key') TO 'data_enc_key.csv' WITH (FORMAT csv)"
+   ```
+
+3. Connect to the live database, load the file into a temporary table, and
+   write the row with the statement of your case (above):
+
+   ```sql
+   CREATE TEMP TABLE restored (name text, value_enc bytea);
+   \copy restored FROM 'data_enc_key.csv' WITH (FORMAT csv)
+   ```
+
+4. Start the server. Then delete `data_enc_key.csv` and drop the scratch
+   database (`dropdb ggscale_restore`). The file holds only the encrypted
+   copy, which opens only with the root key, but do not keep it.
+
+The test `TestGuide_should_restore_the_data_key_row_from_a_backup` runs these
+steps. It runs step 3 as a table owner that is not a superuser.

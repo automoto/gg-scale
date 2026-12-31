@@ -41,14 +41,22 @@ func exitTestDSN(t *testing.T) string {
 	return u.String()
 }
 
-// runWithAddr starts the server and reports whether run() returned in time.
+// runWithAddr starts the server on a new database and reports whether run()
+// returned in time.
 func runWithAddr(t *testing.T, addr string, after func()) (returned bool, err error) {
+	t.Helper()
+	return runWithDSN(t, addr, exitTestDSN(t), after)
+}
+
+// runWithDSN starts the server on the database dsn and reports whether run()
+// returned in time.
+func runWithDSN(t *testing.T, addr, dsn string, after func()) (returned bool, err error) {
 	t.Helper()
 	migrations, err := filepath.Abs(filepath.Join("..", "..", "db", "migrations"))
 	require.NoError(t, err)
 	for k, v := range map[string]string{
 		"ENV": "dev", "ALLOW_INSECURE_DEV_BIND": "true", "LOG_LEVEL": "error",
-		"DATABASE_URL": exitTestDSN(t), "MIGRATIONS_DIR": migrations,
+		"DATABASE_URL": dsn, "MIGRATIONS_DIR": migrations,
 		"HTTP_ADDR": addr, "MAIL_PROVIDER": "noop", "DRAIN_TIMEOUT": "1s",
 	} {
 		t.Setenv(k, v)

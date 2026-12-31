@@ -7,9 +7,9 @@
 -- overwritten, and no old value (a plain Steam key or fleet config value) is
 -- a parameter that a Postgres log can write. A fleet config is hashed as its
 -- jsonb text, the bytes that the read returns. The new configs are sent as
--- text and cast to jsonb here: a jsonb[] argument fails with the simple
--- protocol (pgbouncer). The unnest calls in one select list give the rows of
--- the three arrays in step.
+-- text and cast to jsonb here, so that this statement also works with the
+-- simple protocol of pgx, where a jsonb[] argument fails. The unnest calls
+-- in one select list give the rows of the three arrays in step.
 
 -- name: ListControlPanelTOTPToConvert :many
 SELECT control_panel_user_id, secret_enc
