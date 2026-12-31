@@ -13,7 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/automoto/gg-scale/internal/fleet"
@@ -87,7 +89,7 @@ func TestAllocRoundTripPreservesFields(t *testing.T) {
 	in := &fleet.Allocation{
 		ID: 42, TenantID: 1, ProjectID: 2,
 		Backend: "ovh", BackendRef: "instance-xyz",
-		Region: "eu-1", Address: "10.0.0.5:7777",
+		Region: "eu-1", Address: "10.0.0.5:7777", Protocol: "udp",
 		Status:   fleet.StatusReady,
 		Metadata: map[string]string{"flavor": "eco"},
 	}
@@ -109,20 +111,121 @@ func TestErrToStatusMapsSentinels(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := errFromStatus(errToStatus(tc.err))
+			got := errFromStatus(context.Background(), errToStatus(tc.err))
 
 			assert.True(t, errors.Is(got, tc.want), "expected %v, got %v", tc.want, got)
 		})
 	}
 }
 
+func TestErrFromStatus_should_return_the_context_error_when_the_caller_context_is_done(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	tests := []struct {
+		name string
+		ctx  context.Context
+		code codes.Code
+		want error
+	}{
+		{"should_map_canceled", canceled, codes.Canceled, context.Canceled},
+		{"should_map_deadline_exceeded", expired, codes.DeadlineExceeded, context.DeadlineExceeded},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := errFromStatus(tc.ctx, status.Error(tc.code, "call ended"))
+
+			assert.ErrorIs(t, got, tc.want)
+		})
+	}
+}
+
+func TestErrFromStatus_should_not_return_a_context_error_when_the_caller_context_is_live(t *testing.T) {
+	tests := []struct {
+		name string
+		code codes.Code
+		want error
+	}{
+		{"should_not_map_canceled", codes.Canceled, context.Canceled},
+		{"should_not_map_deadline_exceeded", codes.DeadlineExceeded, context.DeadlineExceeded},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := errFromStatus(context.Background(), status.Error(tc.code, "the plugin says so"))
+
+			assert.False(t, errors.Is(got, tc.want), "got %v", got)
+		})
+	}
+}
+
+func TestErrFromStatus_should_keep_the_message_of_a_context_error(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	got := errFromStatus(ctx, status.Error(codes.Canceled, "plugin call stopped"))
+
+	assert.ErrorContains(t, got, "plugin call stopped")
+}
+
+func TestClient_should_return_a_deadline_error_when_the_call_times_out(t *testing.T) {
+	impl := &fakeBackend{allocate: func(fleet.AllocationRequest) (*fleet.Allocation, error) {
+		time.Sleep(200 * time.Millisecond)
+		return &fleet.Allocation{}, nil
+	}}
+	c, cleanup := dialBufconn(t, impl)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err := c.Allocate(ctx, fleet.AllocationRequest{TenantID: 1})
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// passedDeadline is a context whose deadline has passed while its own timer
+// has not fired yet, so Err is still nil.
+type passedDeadline struct{ context.Context }
+
+func (passedDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+
+func TestErrFromStatus_should_return_a_deadline_error_when_the_deadline_passed_before_the_context_timer(t *testing.T) {
+	// gRPC ends the call with its own timer for the same deadline, which can
+	// fire before the timer of the context.
+	err := errFromStatus(passedDeadline{context.Background()}, status.Error(codes.DeadlineExceeded, "context deadline exceeded"))
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// A plugin can end a call with DeadlineExceeded or Canceled of its own (for
+// example a call to its cluster that timed out). While the deadline of the
+// caller is far away, that is a plugin error, not a context error of the
+// caller.
+func TestErrFromStatus_should_not_return_a_context_error_when_the_caller_deadline_has_not_passed(t *testing.T) {
+	for _, code := range []codes.Code{codes.DeadlineExceeded, codes.Canceled} {
+		t.Run(code.String(), func(t *testing.T) {
+			// Arrange
+			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			defer cancel()
+
+			// Act
+			err := errFromStatus(ctx, status.Error(code, "cluster call timed out"))
+
+			// Assert
+			assert.Equal(t,
+				[]bool{true, false, false},
+				[]bool{err != nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled)})
+		})
+	}
+}
+
 func TestErrToStatusNilStaysNil(t *testing.T) {
 	assert.NoError(t, errToStatus(nil))
-	assert.NoError(t, errFromStatus(nil))
+	assert.NoError(t, errFromStatus(context.Background(), nil))
 }
 
 func TestErrToStatusGenericPreservesMessage(t *testing.T) {
-	got := errFromStatus(errToStatus(errors.New("boom")))
+	got := errFromStatus(context.Background(), errToStatus(errors.New("boom")))
 
 	require.Error(t, got)
 	assert.Contains(t, got.Error(), "boom")

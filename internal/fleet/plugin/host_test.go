@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,6 +55,24 @@ func TestValidPluginName(t *testing.T) {
 	}
 }
 
+func TestCommandEnv_should_drop_an_extra_value_whose_name_looks_like_a_secret(t *testing.T) {
+	cfg := LaunchConfig{Env: []string{"PLUGIN_TOKEN=t"}}
+
+	assert.NotContains(t, cfg.CommandEnv(), "PLUGIN_TOKEN=t")
+}
+
+func TestCommandEnv_should_pass_a_secret_value_that_the_host_names(t *testing.T) {
+	cfg := LaunchConfig{SecretEnv: []string{"K3S_SA_TOKEN=t"}}
+
+	assert.Contains(t, cfg.CommandEnv(), "K3S_SA_TOKEN=t")
+}
+
+func TestCommandEnv_should_not_pass_the_environment_of_the_host(t *testing.T) {
+	t.Setenv("JWT_SIGNING_KEY", "host-key")
+
+	assert.NotContains(t, LaunchConfig{}.CommandEnv(), "JWT_SIGNING_KEY=host-key")
+}
+
 func TestLaunchRejectsInvalidPluginName(t *testing.T) {
 	_, err := Launch(LaunchConfig{Dir: t.TempDir(), Name: "../escape"})
 
@@ -92,4 +111,24 @@ func TestPluginCloseIsNilSafe(t *testing.T) {
 	var p *Plugin
 
 	assert.NoError(t, p.Close())
+}
+
+func TestStartError_should_print_only_the_cause(t *testing.T) {
+	err := startFailure("agones", "AGONES_PROJECT_ISOLATION must be set", errors.New("Unrecognized remote plugin message"))
+
+	assert.Equal(t, `fleet plugin "agones" stopped at start: AGONES_PROJECT_ISOLATION must be set`, err.Error())
+}
+
+func TestStartError_should_keep_the_connect_error_reachable(t *testing.T) {
+	connect := errors.New("Unrecognized remote plugin message")
+
+	err := startFailure("agones", "cause", connect)
+
+	assert.ErrorIs(t, err, connect)
+}
+
+func TestStartError_should_keep_the_connect_text_when_there_is_no_cause(t *testing.T) {
+	err := startFailure("agones", "", errors.New("Unrecognized remote plugin message"))
+
+	assert.Equal(t, `fleet plugin "agones": connect: Unrecognized remote plugin message`, err.Error())
 }

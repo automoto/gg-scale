@@ -30,6 +30,9 @@ type SupervisorConfig struct {
 	// let a flapping plugin restart forever; default 30 (~5 min at 10s
 	// PingInterval).
 	HealthResetThreshold int
+
+	// Logger receives the records of plugin deaths. Default slog.Default().
+	Logger *slog.Logger
 }
 
 // Supervisor wraps Plugin lifecycle: detects subprocess exit, restarts up to
@@ -76,6 +79,9 @@ func NewSupervisor(cfg SupervisorConfig) (*Supervisor, error) {
 	if cfg.HealthResetThreshold == 0 {
 		cfg.HealthResetThreshold = 30
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
 	p, err := Launch(cfg.Launch)
 	if err != nil {
 		return nil, err
@@ -106,7 +112,7 @@ func (s *Supervisor) watch() {
 			if p == nil || !p.client.Exited() {
 				continue
 			}
-			s.handleExit()
+			s.handleExit(p)
 		}
 	}
 }
@@ -174,10 +180,26 @@ func (s *Supervisor) pingLoop() {
 	}
 }
 
-func (s *Supervisor) handleExit() {
+// handleExit restarts the plugin after dead stopped. It logs the last
+// stderr lines of dead, so the operator can see why it stopped.
+func (s *Supervisor) handleExit(dead *Plugin) {
+	// During a shutdown the plugin can stop first (a signal to the whole
+	// process group): that is no failure, and no new plugin must start.
+	if s.stopping() {
+		return
+	}
+	name := s.cfg.Launch.Name
+	// swap closes dead. Kill waits for the reader of the process stderr
+	// (start errors, panics); what went through the gRPC stdio stream after
+	// Serve can still miss its last bytes.
 	s.swap(nil)
+	stderr := dead.stderr.Lines()
+	s.cfg.Logger.Error("fleet plugin: plugin stopped", "plugin", name, "stderr", stderr)
+	var lastErr error
 	for {
-		if int(s.restartCount.Load()) >= s.cfg.MaxRestarts {
+		if n := int(s.restartCount.Load()); n >= s.cfg.MaxRestarts {
+			s.cfg.Logger.Error("fleet plugin: stopped restarting the plugin",
+				"plugin", name, "restarts", n, "stderr", stderr, "err", lastErr)
 			s.shutdown() // permanent give-up; stop both goroutines
 			return
 		}
@@ -195,11 +217,28 @@ func (s *Supervisor) handleExit() {
 		s.totalRestarts.Add(1)
 		p, err := Launch(s.cfg.Launch)
 		if err != nil {
-			slog.Warn("fleet plugin: restart launch failed", "err", err, "restarts", s.restartCount.Load())
+			s.cfg.Logger.Warn("fleet plugin: restart launch failed", "plugin", name, "err", err, "restarts", s.restartCount.Load())
+			lastErr = err
 			continue
 		}
 		s.swap(p)
 		return
+	}
+}
+
+// stopping reports whether Close or a give-up has begun.
+func (s *Supervisor) stopping() bool {
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
+		return true
+	}
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
 	}
 }
 

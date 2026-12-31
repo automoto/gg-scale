@@ -220,6 +220,74 @@ func TestPostgresFleetStore_isolated_per_tenant(t *testing.T) {
 	assert.Empty(t, out)
 }
 
+// insertLegacyAgonesFleet stores a fleet with the backend name of an earlier
+// release, as a host of that release or manual SQL writes it after the
+// rename of the Agones fleets.
+func insertLegacyAgonesFleet(t *testing.T, pool *db.Pool, tenantID, projectID int64) int64 {
+	t.Helper()
+	ctx := db.WithTenant(context.Background(), tenantID)
+	var id int64
+	require.NoError(t, pool.Q(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO fleets (tenant_id, project_id, name, backend, config)
+			VALUES ($1, $2, 'arena', 'agones', '{"fleet_name":"arena-fleet","namespace":"games"}') RETURNING id`,
+			tenantID, projectID).Scan(&id)
+	}))
+	return id
+}
+
+func TestUpdateFleet_should_refuse_a_config_edit_of_a_fleet_with_the_old_agones_name(t *testing.T) {
+	// Arrange
+	pool, tenantID, projectID := startMigratedDB(t)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	store := fleet.NewPostgresFleetStore(pool, nil)
+	id := insertLegacyAgonesFleet(t, pool, tenantID, projectID)
+	name := "arena"
+
+	// Act
+	_, err := store.UpdateFleet(ctx, tenantID, projectID, id, &name, map[string]string{}, actor)
+
+	// Assert
+	got, getErr := store.GetByID(ctx, id)
+	require.NoError(t, getErr)
+	assert.Equal(t,
+		[]any{true, map[string]string{"fleet_name": "arena-fleet", "namespace": "games"}},
+		[]any{errors.Is(err, fleet.ErrLegacyAgonesBackend), got.Config})
+}
+
+func TestUpdateFleet_should_rename_a_fleet_with_the_old_agones_name_and_keep_its_config(t *testing.T) {
+	// Arrange
+	pool, tenantID, projectID := startMigratedDB(t)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	store := fleet.NewPostgresFleetStore(pool, nil)
+	id := insertLegacyAgonesFleet(t, pool, tenantID, projectID)
+	name := "arena-2"
+
+	// Act
+	_, err := store.UpdateFleet(ctx, tenantID, projectID, id, &name, nil, actor)
+
+	// Assert
+	require.NoError(t, err)
+	got, getErr := store.GetByID(ctx, id)
+	require.NoError(t, getErr)
+	assert.Equal(t,
+		[]any{"arena-2", "agones", map[string]string{"fleet_name": "arena-fleet", "namespace": "games"}},
+		[]any{got.Name, got.Backend, got.Config})
+}
+
+func TestDeleteFleet_should_delete_a_fleet_with_the_old_agones_name(t *testing.T) {
+	// Arrange
+	pool, tenantID, projectID := startMigratedDB(t)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	store := fleet.NewPostgresFleetStore(pool, nil)
+	id := insertLegacyAgonesFleet(t, pool, tenantID, projectID)
+
+	// Act
+	err := store.DeleteFleet(ctx, tenantID, projectID, id, actor)
+
+	// Assert
+	assert.NoError(t, err)
+}
+
 func TestUpdateFleet_should_keep_a_config_that_was_saved_during_a_rename(t *testing.T) {
 	pool, tenantID, projectID := startMigratedDB(t)
 	ctx := db.WithTenant(context.Background(), tenantID)

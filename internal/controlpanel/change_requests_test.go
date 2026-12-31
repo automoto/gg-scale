@@ -186,17 +186,20 @@ func TestAgonesGrantWarning(t *testing.T) {
 		name      string
 		kind      string
 		target    string
+		backend   string
 		isolation bool
 		want      bool
 	}{
-		{"should_warn_for_the_agones_grant_when_isolation_is_off", changeKindFeature, "fleet_agones_backend", false, true},
-		{"should_not_warn_when_isolation_is_on", changeKindFeature, "fleet_agones_backend", true, false},
-		{"should_not_warn_for_another_feature", changeKindFeature, "dedicated_servers", false, false},
-		{"should_not_warn_for_a_tier_upgrade", changeKindTierUpgrade, "tier_1", false, false},
+		{"should_warn_for_the_plugin_grant_when_agones_runs_without_isolation", changeKindFeature, "fleet_plugin_backend", "plugin:agones", false, true},
+		{"should_not_warn_when_isolation_is_on", changeKindFeature, "fleet_plugin_backend", "plugin:agones", true, false},
+		{"should_not_warn_for_the_plugin_grant_of_another_plugin", changeKindFeature, "fleet_plugin_backend", "plugin:ovh", false, false},
+		{"should_not_warn_for_the_old_agones_grant", changeKindFeature, "fleet_agones_backend", "plugin:agones", false, false},
+		{"should_not_warn_for_another_feature", changeKindFeature, "dedicated_servers", "plugin:agones", false, false},
+		{"should_not_warn_for_a_tier_upgrade", changeKindTierUpgrade, "tier_1", "plugin:agones", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := agonesGrantWarning(PendingChangeRequestView{Kind: tc.kind, Target: tc.target}, tc.isolation)
+			got := agonesGrantWarning(PendingChangeRequestView{Kind: tc.kind, Target: tc.target}, tc.backend, tc.isolation)
 
 			assert.Equal(t, tc.want, got != "")
 		})
@@ -205,8 +208,12 @@ func TestAgonesGrantWarning(t *testing.T) {
 
 func TestChangeRequestsPage_should_show_the_warning_of_a_request(t *testing.T) {
 	html := renderToString(t, ChangeRequestsPage(ChangeRequestsView{
-		Requests: []PendingChangeRequestView{{ID: 1, Kind: changeKindFeature, Target: "fleet_agones_backend", Warning: agonesIsolationOffWarning}},
+		Requests: []PendingChangeRequestView{{ID: 1, Kind: changeKindFeature, Target: "fleet_plugin_backend", Warning: agonesIsolationOffWarning}},
 	}))
 
 	assert.Contains(t, html, "Agones project isolation is off.")
+}
+
+func TestAgonesIsolationOffWarning_should_name_the_plugin_grant(t *testing.T) {
+	assert.Contains(t, agonesIsolationOffWarning, "fleet_plugin_backend grant")
 }

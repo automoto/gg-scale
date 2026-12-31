@@ -24,10 +24,10 @@ import (
 // Fleet by id; the matchmaker API and SDK identify a Fleet by its
 // project-scoped Name.
 //
-// Config is the per-backend payload, flattened to a string map. For agones
-// the keys are "namespace" (optional override), "fleet_name", and any
-// selector labels passed under "selector.<key>" entries. Plugin templates
-// are free-form and pass through verbatim to the plugin RPC.
+// Config is the per-backend payload, flattened to a string map. For the
+// Agones plugin the keys are "namespace" (optional override), "fleet_name",
+// and any selector labels passed under "selector.<key>" entries. Plugin
+// templates are free-form and pass through verbatim to the plugin RPC.
 type Fleet struct {
 	ID        int64
 	TenantID  int64
@@ -40,7 +40,8 @@ type Fleet struct {
 	DeletedAt *time.Time
 
 	// configErr is ErrConfigNotOpened when a sealed plugin config value did
-	// not open; Config then has an empty value for that key.
+	// not open, or when an Agones config has a sealed value (see blankSealed);
+	// Config then has an empty value for that key.
 	configErr error
 }
 
@@ -50,7 +51,7 @@ type Fleet struct {
 // not open.
 func (f *Fleet) OpenedConfig(ctx context.Context) (map[string]string, error) {
 	if f.configErr != nil {
-		slog.ErrorContext(ctx, "fleet: a sealed plugin config value does not open; check SERVER_ENC_KEY, or CREDENTIAL_ENC_KEY when SERVER_ENC_KEY is not set", "fleet_id", f.ID)
+		slog.ErrorContext(ctx, "fleet: a sealed config value does not open; check SERVER_ENC_KEY (or CREDENTIAL_ENC_KEY when SERVER_ENC_KEY is not set), or enter the fleet config again", "fleet_id", f.ID)
 		return nil, f.configErr
 	}
 	return f.Config, nil
@@ -91,7 +92,8 @@ type PostgresFleetStore struct {
 	pool   *db.Pool
 	cipher *secretseal.Cipher
 	// AgonesProjectIsolation (AGONES_PROJECT_ISOLATION) makes CreateFleet
-	// and UpdateFleet refuse the agones config keys that the server sets.
+	// and UpdateFleet refuse the Agones plugin config keys that the server
+	// sets.
 	AgonesProjectIsolation bool
 }
 
@@ -212,8 +214,27 @@ func fleetRowToModel(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, erro
 	}
 	if ConfigIsSecret(row.Backend) {
 		f.configErr = openConfig(cipher, row.ProjectID, row.ID, cfg)
+	} else {
+		f.configErr = blankSealed(cfg)
 	}
 	return f, nil
+}
+
+// blankSealed empties each value of an Agones config that has a sealed
+// prefix, in place, and returns ErrConfigNotOpened when it found one. This
+// release never seals an Agones config, so such a value was written by an
+// older release or typed by a tenant. The value is not opened: the API
+// returns an Agones config, so opening it would decrypt any frame that a
+// caller puts in it.
+func blankSealed(cfg map[string]string) error {
+	var err error
+	for k, v := range cfg {
+		if strings.HasPrefix(v, sealedValuePrefix) || strings.HasPrefix(v, dataValuePrefix) {
+			cfg[k] = ""
+			err = ErrConfigNotOpened
+		}
+	}
+	return err
 }
 
 // sealedValuePrefix marks a config value sealed under a legacy key. The
@@ -235,11 +256,19 @@ func configAD(projectID, fleetID int64, key string) []byte {
 	return secretseal.RowAD(configPurpose, strconv.FormatInt(projectID, 10), strconv.FormatInt(fleetID, 10), key)
 }
 
+// legacyAgonesBackend is the stored backend name of an Agones fleet before
+// the rename to AgonesBackend. It is only for a row that a host of an older
+// release (or manual SQL) wrote after the rename: its config is an Agones
+// config, so it stays plain. The server never writes this name.
+const legacyAgonesBackend = "agones"
+
 // ConfigIsSecret reports whether the config values of a backend are sealed
-// at rest and kept out of the dashboard. Only agones config is known and has
-// no secret; a plugin config is free-form.
+// at rest and kept out of the dashboard. Only the Agones plugin config is
+// known and has no secret; another plugin config is free-form. The SQL rule
+// in secret_conversion_tenants and ListFleetConfigsToConvert names the same
+// two backends.
 func ConfigIsSecret(backend string) bool {
-	return backend != "agones"
+	return backend != AgonesBackend && backend != legacyAgonesBackend
 }
 
 // encodeFleetConfig returns the stored JSON of a config. With a cipher, each
@@ -284,7 +313,7 @@ func sealValue(cipher *secretseal.Cipher, projectID, fleetID int64, key, value s
 // sealed under the data key for this project, fleet and key is valid. A
 // value that does not open is set to empty, so its sealed text never reaches
 // a caller, and ErrConfigNotOpened is returned. Only a plugin config is
-// opened: an agones config is returned by the API, so opening it would
+// opened: an Agones plugin config is returned by the API, so opening it would
 // decrypt any frame that a caller puts in it.
 func openConfig(cipher *secretseal.Cipher, projectID, fleetID int64, cfg map[string]string) error {
 	var err error
@@ -339,8 +368,8 @@ func openSealed(cipher *secretseal.Cipher, encoded string, ad []byte) (string, e
 }
 
 // ConvertConfig returns a stored config in the format of the data key.
-// changed is false when it already is, and for an agones config, which stays
-// plain. A value sealed under a legacy key must open with legacy; a value
+// changed is false when it already is, and for an Agones plugin config, which
+// stays plain. A value sealed under a legacy key must open with legacy; a value
 // with no prefix is plain. A value that does not open is an error and is
 // never taken as plain.
 func ConvertConfig(legacy, data *secretseal.Cipher, projectID, fleetID int64, backend string, raw []byte) (converted []byte, changed bool, err error) {

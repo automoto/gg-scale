@@ -77,6 +77,41 @@ Run `make help` for the full list.
 | `make test-e2e` | End-to-end suite against the running `make up` stack. |
 | `make check` | Lint and unit tests, the same gate as CI. |
 
+## Dedicated servers with Agones
+
+The Agones backend runs as a plugin, a separate process named `ggscale-fleet-agones`. To use it, set `FEATURE_FLEET_ENABLED=true` and `FLEET_BACKEND=plugin:agones`.
+
+- The official server image already has the plugin, in the default `FLEET_PLUGIN_DIR` (`/etc/ggscale/plugins`). If you run the server without the image, build the plugin with `make build-agones-plugin` and set `FLEET_PLUGIN_DIR=bin`. The group and others must not be able to write to that directory or to the binary.
+- The old value `FLEET_BACKEND=agones` stops the server at start.
+- The plugin name `agones` is reserved. Only that plugin gets the `AGONES_*` and `K3S_*` settings.
+- A tenant needs the `fleet_plugin_backend` grant to use the cluster. Keep `AGONES_PROJECT_ISOLATION=true` when more than one Game Project shares it.
+- The plugin can use the in-cluster config and a proxy. The server passes `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, `KUBECONFIG` and the proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, also in lowercase) to this plugin and to no other.
+- The server puts the token from `K3S_SA_TOKEN` or `K3S_SA_TOKEN_FILE` in the environment of the plugin process.
+- Exec credential plugins in a kubeconfig are not supported. Use a ServiceAccount token, or a kubeconfig with a static token or a client certificate.
+
+`.env.example` lists all the cluster settings.
+
+### Upgrade from the built-in Agones backend
+
+Earlier releases ran Agones inside the server, with `FLEET_BACKEND=agones`. To upgrade:
+
+- Put the plugin binary `ggscale-fleet-agones` in `FLEET_PLUGIN_DIR` before the first start of the new release. The server applies the migrations before it loads the plugin. If the binary is not there, the server applies the migrations and then does not start. The official image already has the binary.
+- Change `FLEET_BACKEND=agones` to `FLEET_BACKEND=plugin:agones`. The server refuses the old value.
+- Give `AGONES_PROJECT_ISOLATION` a value, `true` or `false`. If it has no value, the server does not start.
+- The migrations rename the stored Agones fleets and servers to `plugin:agones`. They copy each enabled `fleet_agones_backend` grant to `fleet_plugin_backend`, at the same scope. They do not copy a disabled grant.
+- The migrations do not change a `fleet_plugin_backend` grant that already exists. If such a grant is off at the same scope (tenant or project) as an enabled `fleet_agones_backend` grant, it stays off, and that tenant or project cannot use its Agones fleets until an operator turns it on. The server reads a project grant before the tenant grant, so a project with its own `fleet_plugin_backend` grant that is on can still use its fleets.
+- There is no rollback. To go back, restore the backup from before the upgrade. The upgrade also needs the full stop of the [server encryption key upgrade](docs/server-encryption-key.md#upgrade-to-this-release): stop every host of the old release before the first host of the new release starts.
+
+If a host of the old release still runs after the migrations, it can write a fleet or a server with the old backend name `agones`. Manual SQL can do the same. The new release does not use such a row. It does not start a server on that fleet or stop a server with that name, and the control panel and the management API refuse to change or delete it. To fix the rows, run this block as the migration role, which bypasses row level security. The block turns row level security off for its transaction, as the migrations do. A role without the bypass, such as the server role, gets an error and changes nothing.
+
+```sql
+BEGIN;
+SET LOCAL row_security = off;
+UPDATE fleets SET backend = 'plugin:agones', updated_at = now() WHERE backend = 'agones';
+UPDATE game_server_allocations SET backend = 'plugin:agones' WHERE backend = 'agones';
+COMMIT;
+```
+
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). GG Scale is licensed under the [GNU GPL v3](LICENSE). See [NOTICE](NOTICE).

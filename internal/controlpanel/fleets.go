@@ -377,7 +377,7 @@ func fleetFormError(prefix string, err error) (string, int) {
 // Returns field-level errors for required-field violations.
 func parseFleetConfigForm(backend string, form url.Values) (map[string]string, map[string]string) {
 	switch backend {
-	case "agones":
+	case fleet.AgonesBackend:
 		return parseAgonesFleetConfig(form)
 	default:
 		// plugin:<name> — free-form key/value pairs.
@@ -401,17 +401,17 @@ func parseAgonesFleetConfig(form url.Values) (map[string]string, map[string]stri
 	for k, v := range pairs {
 		cfg["selector."+k] = v
 	}
-	if err := fleet.ValidateConfig("agones", cfg); err != nil {
+	if err := fleet.ValidateConfig(fleet.AgonesBackend, cfg); err != nil {
 		errs["fleet_name"] = err.Error()
 	}
 	return cfg, errs
 }
 
-// checkAgonesServerSetKeys adds a field error for each agones config key
+// checkAgonesServerSetKeys adds a field error for each Agones plugin config key
 // that the server sets when Agones project isolation is on. The fleet store
 // refuses the same keys; this check shows the error at the field.
 func (h *Handler) checkAgonesServerSetKeys(backend string, cfg, errs map[string]string) {
-	if backend != "agones" || !h.agonesProjectIsolation() {
+	if backend != fleet.AgonesBackend || !h.agonesProjectIsolation() {
 		return
 	}
 	for k := range cfg {
@@ -426,7 +426,7 @@ func (h *Handler) checkAgonesServerSetKeys(backend string, cfg, errs map[string]
 	}
 }
 
-// agonesProjectIsolation reports whether the fleet store refuses the agones
+// agonesProjectIsolation reports whether the fleet store refuses the Agones plugin
 // keys that the server sets (AGONES_PROJECT_ISOLATION).
 func (h *Handler) agonesProjectIsolation() bool {
 	if h.fleet == nil {
@@ -486,7 +486,7 @@ func summarizeFleetConfig(backend string, cfg map[string]string) string {
 	return strings.Join(slices.Sorted(maps.Keys(cfg)), " ")
 }
 
-// fleetFormConfig returns the config that a fleet form shows: an agones
+// fleetFormConfig returns the config that a fleet form shows: an Agones plugin
 // config as it is, and the keys of a plugin config with empty values.
 func fleetFormConfig(backend string, cfg map[string]string) map[string]string {
 	if !fleet.ConfigIsSecret(backend) {

@@ -49,6 +49,54 @@ func (panelPlugin) Watch(context.Context, fleet.AllocationID, string) (<-chan fl
 
 func (panelPlugin) HealthCheck(context.Context) error { return nil }
 
+// A fleet with the backend name of an earlier release ("agones") shows the
+// Agones form. A save of that form must not store an empty config: the
+// backend has no feature grant, so the save is refused before the store, and
+// the stored config stays.
+func TestFleetEdit_should_keep_the_config_of_a_fleet_with_the_old_agones_name(t *testing.T) {
+	// Arrange
+	pool, raw := startTwoFactorDB(t)
+	ctx := context.Background()
+	userID := createPlatformAdminUser(t, raw, "fleet-admin@example.com")
+	var tenantID, fleetID int64
+	require.NoError(t, raw.QueryRow(ctx, `INSERT INTO tenants (name) VALUES ('fleet-test') RETURNING id`).Scan(&tenantID))
+	projectID := createLeaderboardProject(t, raw, tenantID, "game")
+	_, err := raw.Exec(ctx, `INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES
+		($1, 'dedicated_servers', true), ($1, 'fleet_plugin_backend', true)`, tenantID)
+	require.NoError(t, err)
+	require.NoError(t, raw.QueryRow(ctx, `INSERT INTO fleets (tenant_id, project_id, name, backend, config)
+		VALUES ($1, $2, 'arena', 'agones', '{"fleet_name":"arena-fleet"}') RETURNING id`, tenantID, projectID).Scan(&fleetID))
+	store := fleet.NewPostgresFleetStore(pool, nil)
+	authorizer, err := rbac.NewAuthorizer(pool)
+	require.NoError(t, err)
+	t.Cleanup(authorizer.Close)
+	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
+	require.NoError(t, err)
+	root := chi.NewRouter()
+	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
+		Pool: pool, Config: controlpanel.Config{Mount: true, FleetEnabled: true}, Mailer: noopMailer, RBAC: authorizer,
+		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{}),
+		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
+	}))
+	srv := httptest.NewServer(root)
+	t.Cleanup(srv.Close)
+	admin, csrf := loginAsAdmin(t, srv, raw, userID, "fleet-admin@example.com")
+	fleetURL := srv.URL + pathControlPanel + "/tenants/" + strconv.FormatInt(tenantID, 10) +
+		"/projects/" + strconv.FormatInt(projectID, 10) + "/fleets/" + strconv.FormatInt(fleetID, 10)
+
+	// Act: the fields of the Agones form.
+	save, saveBody := tfPostForm(t, admin, fleetURL, url.Values{
+		"_csrf": {csrf}, "name": {"arena"}, "fleet_name": {"arena-fleet"},
+	})
+
+	// Assert
+	var stored string
+	require.NoError(t, raw.QueryRow(ctx, `SELECT config::text FROM fleets WHERE id = $1`, fleetID).Scan(&stored))
+	assert.Equal(t,
+		[]any{http.StatusForbidden, "forbidden", `{"fleet_name": "arena-fleet"}`},
+		[]any{save.StatusCode, strings.TrimSpace(saveBody), stored})
+}
+
 // Two fleets of one project have the same config key. The stored value of
 // fleet a, copied into fleet b by SQL, does not open there: the edit page of
 // fleet b shows the key with no value, and a save that keeps the value is

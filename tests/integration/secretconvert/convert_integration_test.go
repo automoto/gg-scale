@@ -150,7 +150,7 @@ func TestLoad_should_not_change_an_agones_fleet(t *testing.T) {
 	// Arrange
 	d := newTestDB(t)
 	tenantID, projectID := d.seedTenant(t, "agones")
-	id := d.seedFleet(t, tenantID, projectID, "agones", "plain-name")
+	id := d.seedFleet(t, tenantID, projectID, fleet.AgonesBackend, "plain-name")
 	before := d.fleetConfig(t, id)
 
 	// Act

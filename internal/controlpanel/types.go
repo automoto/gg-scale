@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/sso"
 )
@@ -116,7 +117,7 @@ type ServerSettingsSnapshot struct {
 	FleetAllocationMaxCapacity        int
 	FleetMaxLiveAllocationsPerProject int
 	// AgonesProjectIsolation mirrors AGONES_PROJECT_ISOLATION. When it is
-	// off and the backend is agones, the page shows a warning.
+	// off and the backend is plugin:agones, the page shows a warning.
 	AgonesProjectIsolation bool
 }
 
@@ -1060,20 +1061,23 @@ func approximateTotalLabel(total int64, hasNext bool) string {
 	return stringFromInt(total)
 }
 
-// fleetBackendKind buckets a fleet.backend value ("agones"|"plugin:<n>") into
-// one of two groups so the create-form switch stays exhaustive without
-// duplicating the prefix check at every call site. Agones is the default.
+// fleetBackendKind buckets a fleet.backend value into one of two groups so
+// the create-form switch stays exhaustive without duplicating the check at
+// every call site: "agones" for the Agones plugin (plugin:agones), with its
+// known fields, and "plugin" for each other plugin, with free-form fields.
+// Agones is the default.
 func fleetBackendKind(backend string) string {
-	if strings.HasPrefix(backend, "plugin") {
+	if strings.HasPrefix(backend, "plugin") && backend != fleet.AgonesBackend {
 		return "plugin"
 	}
 	return "agones"
 }
 
-// fleetPluginOption is the backend value the plugin choice stores: the
-// configured plugin:<name>, or the bare "plugin" when none is configured.
+// fleetPluginOption is the backend value the free-form plugin choice stores:
+// the configured plugin:<name>, or the bare "plugin" when none is configured
+// or the configured plugin is the Agones plugin, which has its own choice.
 func fleetPluginOption(configured string) string {
-	if strings.HasPrefix(configured, "plugin:") {
+	if strings.HasPrefix(configured, "plugin:") && configured != fleet.AgonesBackend {
 		return configured
 	}
 	return "plugin"

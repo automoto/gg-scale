@@ -25,13 +25,13 @@ func TestValidateConfig(t *testing.T) {
 		cfg     map[string]string
 		wantErr bool
 	}{
-		{"should_accept_agones_with_fleet_name_and_selector", "agones", map[string]string{"fleet_name": "gs", "selector.zone": "eu"}, false},
-		{"should_refuse_agones_without_fleet_name", "agones", map[string]string{"namespace": "n"}, true},
-		{"should_refuse_unknown_agones_key", "agones", map[string]string{"fleet_name": "gs", "other": "v"}, true},
+		{"should_accept_agones_with_fleet_name_and_selector", fleet.AgonesBackend, map[string]string{"fleet_name": "gs", "selector.zone": "eu"}, false},
+		{"should_refuse_agones_without_fleet_name", fleet.AgonesBackend, map[string]string{"namespace": "n"}, true},
+		{"should_refuse_unknown_agones_key", fleet.AgonesBackend, map[string]string{"fleet_name": "gs", "other": "v"}, true},
 		{"should_accept_free_form_plugin_config", "plugin:demo", map[string]string{"api_key": "v"}, false},
 		{"should_refuse_a_long_value", "plugin:demo", map[string]string{"k": long}, true},
 		{"should_refuse_too_many_keys", "plugin:demo", manyKeys, true},
-		{"should_refuse_too_many_selector_keys", "agones", manySelectors, true},
+		{"should_refuse_too_many_selector_keys", fleet.AgonesBackend, manySelectors, true},
 		{"should_refuse_a_nul_in_a_value", "plugin:demo", map[string]string{"k": "a\x00b"}, true},
 		{"should_refuse_a_nul_in_a_key", "plugin:demo", map[string]string{"k\x00": "v"}, true},
 		{"should_refuse_invalid_utf8_in_a_value", "plugin:demo", map[string]string{"k": "\xff"}, true},
@@ -52,7 +52,7 @@ func TestValidateConfig_should_accept_what_the_dashboard_form_allows(t *testing.
 		cfg["selector."+strings.Repeat("k", fleet.MaxConfigKeyOrVal-len(strconv.Itoa(i)))+strconv.Itoa(i)] = "v"
 	}
 
-	assert.NoError(t, fleet.ValidateConfig("agones", cfg))
+	assert.NoError(t, fleet.ValidateConfig(fleet.AgonesBackend, cfg))
 }
 
 func TestAgonesServerSetKey(t *testing.T) {
@@ -85,7 +85,7 @@ func TestCreateFleet_should_refuse_a_server_set_agones_key_when_isolation_is_on(
 			store.AgonesProjectIsolation = true
 
 			_, err := store.CreateFleet(t.Context(), 1, fleet.FleetCreate{
-				ProjectID: 2, Name: "a", Backend: "agones", Config: map[string]string{"fleet_name": "gs", key: "SECRETVALUE"},
+				ProjectID: 2, Name: "a", Backend: fleet.AgonesBackend, Config: map[string]string{"fleet_name": "gs", key: "SECRETVALUE"},
 			}, projectadmin.Actor{UserID: 1})
 
 			assert.Equal(t, []any{true, false}, []any{errors.Is(err, fleet.ErrAgonesServerSetKey), strings.Contains(err.Error(), "SECRETVALUE")})
@@ -167,7 +167,8 @@ func TestValidateBackend(t *testing.T) {
 		backend string
 		wantErr bool
 	}{
-		{"should_accept_agones", "agones", false},
+		{"should_accept_the_agones_plugin", fleet.AgonesBackend, false},
+		{"should_refuse_the_old_agones_name", "agones", true},
 		{"should_accept_bare_plugin", "plugin", false},
 		{"should_accept_named_plugin", "plugin:example", false},
 		{"should_accept_name_with_dash_underscore_digit", "plugin:my_plug-1", false},
@@ -189,4 +190,10 @@ func TestValidateBackend(t *testing.T) {
 			assert.Equal(t, tc.wantErr, errors.As(err, &invalid))
 		})
 	}
+}
+
+func TestValidateBackend_should_name_the_agones_plugin_in_its_message(t *testing.T) {
+	err := fleet.ValidateBackendForTest("agones")
+
+	assert.ErrorContains(t, err, fleet.AgonesBackend)
 }

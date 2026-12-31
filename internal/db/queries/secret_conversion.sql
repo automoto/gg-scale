@@ -72,10 +72,12 @@ WHERE p.id = v.id AND sha256(p.steam_web_api_key) = v.old_sha256
 RETURNING p.id;
 
 -- name: ListFleetConfigsToConvert :many
+-- The Agones config stays plain, under the backend name of the plugin and
+-- under the old name: the same rule as fleet.ConfigIsSecret.
 SELECT id, project_id, backend, config
 FROM fleets
 WHERE id > @after_id
-  AND backend <> 'agones'
+  AND backend NOT IN ('agones', 'plugin:agones')
   AND jsonb_typeof(config) = 'object'
   AND EXISTS (SELECT 1 FROM jsonb_each_text(config) AS e WHERE e.value NOT LIKE 'ggseal2:%')
 ORDER BY id

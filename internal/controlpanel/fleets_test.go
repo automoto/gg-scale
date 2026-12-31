@@ -14,7 +14,7 @@ import (
 
 func TestFleetsListPage_renders_empty_state_when_no_fleets(t *testing.T) {
 	html := renderToString(t, FleetsListPage(FleetsListView{
-		TenantID: 1, ProjectID: 2, BackendConfigured: "agones", Enabled: true,
+		TenantID: 1, ProjectID: 2, BackendConfigured: "plugin:agones", Enabled: true,
 	}))
 	assert.Contains(t, html, "Create your first fleet")
 	assert.NotContains(t, html, "<table")
@@ -29,9 +29,9 @@ func TestFleetsListPage_renders_disabled_state_when_no_backend(t *testing.T) {
 
 func TestFleetsListPage_lists_fleets_with_backend_mismatch_marker(t *testing.T) {
 	html := renderToString(t, FleetsListPage(FleetsListView{
-		TenantID: 1, ProjectID: 2, BackendConfigured: "agones", Enabled: true,
+		TenantID: 1, ProjectID: 2, BackendConfigured: "plugin:agones", Enabled: true,
 		Fleets: []FleetRowView{
-			{ID: 1, Name: "primary", Backend: "agones", BackendMatches: true, Summary: "doomerang"},
+			{ID: 1, Name: "primary", Backend: "plugin:agones", BackendMatches: true, Summary: "doomerang"},
 			{ID: 2, Name: "stale", Backend: "plugin:ovh", BackendMatches: false, Summary: "flavor=b2-7"},
 		},
 	}))
@@ -43,7 +43,7 @@ func TestFleetsListPage_lists_fleets_with_backend_mismatch_marker(t *testing.T) 
 
 func TestNewFleetPage_renders_agones_fields_by_default(t *testing.T) {
 	html := renderToString(t, NewFleetPage(NewFleetView{
-		TenantID: 1, ProjectID: 2, BackendConfigured: "agones", Backend: "",
+		TenantID: 1, ProjectID: 2, BackendConfigured: "plugin:agones", Backend: "",
 	}))
 	assert.Contains(t, html, `name="fleet_name"`)
 	assert.Contains(t, html, `name="namespace"`)
@@ -53,7 +53,7 @@ func TestNewFleetPage_renders_agones_fields_by_default(t *testing.T) {
 
 func TestNewFleetPage_renders_agones_fields_when_selected(t *testing.T) {
 	html := renderToString(t, NewFleetPage(NewFleetView{
-		TenantID: 1, ProjectID: 2, BackendConfigured: "agones", Backend: "agones",
+		TenantID: 1, ProjectID: 2, BackendConfigured: "plugin:agones", Backend: "plugin:agones",
 	}))
 	assert.Contains(t, html, `name="fleet_name"`)
 	assert.Contains(t, html, `name="namespace"`)
@@ -72,7 +72,7 @@ func TestNewFleetPage_renders_plugin_fields_when_selected(t *testing.T) {
 
 func TestNewFleetPage_shows_field_errors(t *testing.T) {
 	html := renderToString(t, NewFleetPage(NewFleetView{
-		TenantID: 1, ProjectID: 2, Backend: "agones",
+		TenantID: 1, ProjectID: 2, Backend: "plugin:agones",
 		FieldErrors: map[string]string{"fleet_name": "Fleet name is required."},
 	}))
 	assert.Contains(t, html, "Fleet name is required.")
@@ -81,7 +81,7 @@ func TestNewFleetPage_shows_field_errors(t *testing.T) {
 func TestEditFleetPage_warns_when_backend_does_not_match_configured(t *testing.T) {
 	html := renderToString(t, EditFleetPage(EditFleetView{
 		TenantID: 1, ProjectID: 2, FleetID: 5,
-		Name: "stale", Backend: "agones", BackendConfigured: "plugin:ovh",
+		Name: "stale", Backend: "plugin:agones", BackendConfigured: "plugin:ovh",
 		Config: map[string]string{"fleet_name": "doomerang"},
 	}))
 	assert.Contains(t, html, "does not match configured backend")
@@ -91,7 +91,7 @@ func TestEditFleetPage_warns_when_backend_does_not_match_configured(t *testing.T
 func TestEditFleetPage_renders_delete_form(t *testing.T) {
 	html := renderToString(t, EditFleetPage(EditFleetView{
 		TenantID: 1, ProjectID: 2, FleetID: 5, Name: "primary",
-		Backend: "agones", BackendConfigured: "agones",
+		Backend: "plugin:agones", BackendConfigured: "plugin:agones",
 		Config: map[string]string{"fleet_name": "doomerang"},
 	}))
 	assert.Contains(t, html, "/delete")
@@ -99,12 +99,12 @@ func TestEditFleetPage_renders_delete_form(t *testing.T) {
 }
 
 func TestParseFleetConfigForm_agones_requires_fleet_name(t *testing.T) {
-	_, errs := parseFleetConfigForm("agones", url.Values{})
+	_, errs := parseFleetConfigForm("plugin:agones", url.Values{})
 	assert.Contains(t, errs, "fleet_name")
 }
 
 func TestParseFleetConfigForm_agones_merges_selector_pairs(t *testing.T) {
-	cfg, errs := parseFleetConfigForm("agones", url.Values{
+	cfg, errs := parseFleetConfigForm("plugin:agones", url.Values{
 		"fleet_name":       {"doomerang"},
 		"namespace":        {"games"},
 		"selector_key[]":   {"tier", "build"},
@@ -118,7 +118,7 @@ func TestParseFleetConfigForm_agones_merges_selector_pairs(t *testing.T) {
 }
 
 func TestParseFleetConfigForm_agones_drops_empty_keys(t *testing.T) {
-	cfg, _ := parseFleetConfigForm("agones", url.Values{
+	cfg, _ := parseFleetConfigForm("plugin:agones", url.Values{
 		"fleet_name":       {"doomerang"},
 		"selector_key[]":   {"", "build", "  "},
 		"selector_value[]": {"orphan", "v1", "trim"},
@@ -142,7 +142,7 @@ func TestParseFleetConfigForm_plugin_passes_arbitrary_kv(t *testing.T) {
 func TestSummarizeFleetConfig_per_backend(t *testing.T) {
 	assert.Equal(t,
 		"doomerang",
-		summarizeFleetConfig("agones", map[string]string{"fleet_name": "doomerang"}),
+		summarizeFleetConfig("plugin:agones", map[string]string{"fleet_name": "doomerang"}),
 	)
 	assert.Equal(t,
 		"api_token flavor",
@@ -188,7 +188,7 @@ func TestNewFleetPage_should_not_show_a_typed_plugin_value_again(t *testing.T) {
 
 func TestFleetFormConfig_should_hide_plugin_values_only(t *testing.T) {
 	assert.Equal(t, map[string]string{"api_token": ""}, fleetFormConfig("plugin:x", map[string]string{"api_token": pluginSecretMarker}))
-	assert.Equal(t, map[string]string{"fleet_name": "gs"}, fleetFormConfig("agones", map[string]string{"fleet_name": "gs"}))
+	assert.Equal(t, map[string]string{"fleet_name": "gs"}, fleetFormConfig("plugin:agones", map[string]string{"fleet_name": "gs"}))
 }
 
 func TestKeepStoredPluginValues(t *testing.T) {
@@ -219,10 +219,34 @@ func TestKeepStoredPluginValues(t *testing.T) {
 }
 
 func TestFleetBackendKind_buckets_plugin_variants(t *testing.T) {
-	assert.Equal(t, "agones", fleetBackendKind("agones"))
+	assert.Equal(t, "agones", fleetBackendKind("plugin:agones"))
 	assert.Equal(t, "plugin", fleetBackendKind("plugin"))
 	assert.Equal(t, "plugin", fleetBackendKind("plugin:ovh"))
 	assert.Equal(t, "agones", fleetBackendKind(""))
+}
+
+func TestFleetPluginOption_should_not_offer_the_agones_plugin_as_a_free_form_plugin(t *testing.T) {
+	cases := []struct {
+		configured string
+		want       string
+	}{
+		{"plugin:ovh", "plugin:ovh"},
+		{"plugin:agones", "plugin"},
+		{"", "plugin"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.configured, func(t *testing.T) {
+			assert.Equal(t, tc.want, fleetPluginOption(tc.configured))
+		})
+	}
+}
+
+func TestNewFleetPage_should_store_the_agones_choice_as_the_agones_plugin(t *testing.T) {
+	html := renderToString(t, NewFleetPage(NewFleetView{
+		TenantID: 1, ProjectID: 2, BackendConfigured: "plugin:agones", Backend: "plugin:agones",
+	}))
+
+	assert.Contains(t, html, `<option value="plugin:agones" selected>agones</option>`)
 }
 
 func TestFleetSelectorLabels_strips_prefix(t *testing.T) {
@@ -237,12 +261,12 @@ func TestFleetSelectorLabels_strips_prefix(t *testing.T) {
 func TestEditToNewFleetView_projects_fields(t *testing.T) {
 	got := editToNewFleetView(EditFleetView{
 		TenantID: 1, ProjectID: 2, FleetID: 99,
-		Name: "n", Backend: "agones", Config: map[string]string{"fleet_name": "doomerang"},
+		Name: "n", Backend: "plugin:agones", Config: map[string]string{"fleet_name": "doomerang"},
 		FieldErrors: map[string]string{"name": "required"},
 	})
 	assert.Equal(t, int64(1), got.TenantID)
 	assert.Equal(t, int64(2), got.ProjectID)
-	assert.Equal(t, "agones", got.Backend)
+	assert.Equal(t, "plugin:agones", got.Backend)
 	assert.Equal(t, "doomerang", got.Config["fleet_name"])
 	assert.Contains(t, got.FieldErrors, "name")
 }
@@ -260,8 +284,8 @@ func TestNewFleetAllocationPage_renders_fleet_dropdown_with_mismatch_marker(t *t
 	html := renderToString(t, NewFleetAllocationPage(NewAllocationView{
 		TenantID: 1, ProjectID: 2, Enabled: true,
 		Fleets: []FleetOption{
-			{ID: 1, Name: "primary", Backend: "agones", BackendMatches: true},
-			{ID: 2, Name: "stale", Backend: "plugin:ovh", BackendMatches: false, BackendConfigured: "agones"},
+			{ID: 1, Name: "primary", Backend: "plugin:agones", BackendMatches: true},
+			{ID: 2, Name: "stale", Backend: "plugin:ovh", BackendMatches: false, BackendConfigured: "plugin:agones"},
 		},
 	}))
 	assert.Contains(t, html, `name="fleet"`)
@@ -272,8 +296,8 @@ func TestNewFleetAllocationPage_renders_fleet_dropdown_with_mismatch_marker(t *t
 
 func TestFleetsListPage_lists_deleted_fleets_with_a_restore_form(t *testing.T) {
 	html := renderToString(t, FleetsListPage(FleetsListView{
-		TenantID: 1, ProjectID: 2, BackendConfigured: "agones", Enabled: true, CSRFToken: "tok",
-		DeletedFleets: []FleetRowView{{ID: 7, Name: "old-one", Backend: "agones"}},
+		TenantID: 1, ProjectID: 2, BackendConfigured: "plugin:agones", Enabled: true, CSRFToken: "tok",
+		DeletedFleets: []FleetRowView{{ID: 7, Name: "old-one", Backend: "plugin:agones"}},
 	}))
 	assert.Contains(t, html, "old-one")
 	assert.Contains(t, html, `action="/v1/control-panel/tenants/1/projects/2/fleets/7/restore"`)
@@ -302,7 +326,7 @@ func TestParseFleetConfigForm_should_refuse_a_key_in_two_rows(t *testing.T) {
 		field   string
 	}{
 		{"plugin", "plugin:x", url.Values{"config_key[]": {"api_token", " api_token"}, "config_value[]": {"next", ""}}, "config_key"},
-		{"agones_selector", "agones", url.Values{"fleet_name": {"gs"}, "selector_key[]": {"zone", "zone"}, "selector_value[]": {"eu", "us"}}, "selector_key"},
+		{"agones_selector", "plugin:agones", url.Values{"fleet_name": {"gs"}, "selector_key[]": {"zone", "zone"}, "selector_value[]": {"eu", "us"}}, "selector_key"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -340,7 +364,7 @@ func TestEditFleetPage_namespace_note(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			html := renderToString(t, EditFleetPage(EditFleetView{
-				TenantID: 1, ProjectID: 2, FleetID: 3, Name: "f", Backend: "agones",
+				TenantID: 1, ProjectID: 2, FleetID: 3, Name: "f", Backend: "plugin:agones",
 				Config: map[string]string{"fleet_name": "gs", "namespace": "legacy"}, AgonesProjectIsolation: tc.isolation,
 			}))
 

@@ -88,7 +88,7 @@ type isolationCase func(w *isolationWorld) isolationCall
 
 type isolationFleetBackend struct{ fleet.Backend }
 
-func (isolationFleetBackend) Name() string { return "agones" }
+func (isolationFleetBackend) Name() string { return "plugin:agones" }
 
 func (isolationFleetBackend) Deallocate(context.Context, fleet.AllocationID, string) error {
 	return nil
@@ -133,7 +133,7 @@ func (w *isolationWorld) side(authz *rbac.Authorizer, name string, tenantID int6
 	s := isolationSide{key: name, mgmt: "ggm_" + name, tenantID: tenantID}
 	if tenantID == 0 {
 		s.tenantID, s.projectID = seedTenantWithAPIKey(w.t, w.c.bootstrapPool, 0, name)
-		for _, feature := range []string{"dedicated_servers", "fleet_agones_backend", "p2p_relay"} {
+		for _, feature := range []string{"dedicated_servers", "fleet_plugin_backend", "p2p_relay"} {
 			w.exec(`INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES ($1, $2, true)`, s.tenantID, feature)
 		}
 	} else {
@@ -534,14 +534,14 @@ func (w *isolationWorld) apiKey() int64 {
 func (w *isolationWorld) fleet() int64 {
 	w.t.Helper()
 	return w.scalar(`INSERT INTO fleets (tenant_id, project_id, name, backend, config)
-		VALUES ($1, $2, 'owner-fleet-' || gen_random_uuid(), 'agones', '{"fleet_name":"gs"}') RETURNING id`,
+		VALUES ($1, $2, 'owner-fleet-' || gen_random_uuid(), 'plugin:agones', '{"fleet_name":"gs"}') RETURNING id`,
 		w.owner.tenantID, w.owner.projectID)
 }
 
 func (w *isolationWorld) allocation() int64 {
 	w.t.Helper()
 	id := w.scalar(`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, backend_ref, region, address, status)
-		VALUES ($1, $2, $3, 'agones', 'gs-1', 'owner-region', '203.0.113.5:7777', 'ready') RETURNING id`,
+		VALUES ($1, $2, $3, 'plugin:agones', 'gs-1', 'owner-region', '203.0.113.5:7777', 'ready') RETURNING id`,
 		w.owner.tenantID, w.owner.projectID, w.fleet())
 	w.exec(`INSERT INTO fleet_allocation_events (tenant_id, allocation_id, status) VALUES ($1, $2, 'ready')`, w.owner.tenantID, id)
 	return id

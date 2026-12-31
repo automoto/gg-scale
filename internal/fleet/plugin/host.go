@@ -28,7 +28,18 @@ var validPluginName = fleet.PluginNamePattern
 type LaunchConfig struct {
 	Dir  string   // default /etc/ggscale/plugins
 	Name string   // suffix after ggscale-fleet-; matches FLEET_BACKEND=plugin:<name>
-	Env  []string // extra env appended to os.Environ() for the subprocess
+	Env  []string // extra env for the subprocess; a name that looks like a secret is dropped
+	// SecretEnv is passed to the subprocess as it is. The host puts only the
+	// values here that the plugin needs, for example its cluster token.
+	SecretEnv []string
+}
+
+// CommandEnv is the whole environment of the subprocess: the safe host
+// variables, Env without the names that look like secrets, and SecretEnv.
+// No other host variable (DB credentials, JWT keys, SMTP passwords, …)
+// reaches the plugin.
+func (c LaunchConfig) CommandEnv() []string {
+	return append(webutil.ScrubEnv(c.Env), c.SecretEnv...)
 }
 
 // BinaryPath is the absolute path the host expects for the named plugin.
@@ -48,6 +59,7 @@ type Plugin struct {
 	fleet.Backend
 	client   *goplugin.Client
 	manifest *Manifest
+	stderr   *stderrTail // last stderr bytes, to show why the plugin stopped
 }
 
 // Manifest returns the parsed sidecar manifest, or nil if none was present.
@@ -117,10 +129,8 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 	// #nosec G204 -- bin is composed from cfg.Dir (operator config) and a
 	// regex-validated plugin name; no untrusted input flows in.
 	cmd := exec.Command(binPath)
-	// Strip host secrets (DB credentials, JWT keys, SMTP passwords, …)
-	// from the child env. The plugin only sees the safe-allowlist host
-	// vars plus whatever the operator explicitly supplied in cfg.Env.
-	cmd.Env = webutil.ScrubEnv(cfg.Env)
+	cmd.Env = cfg.CommandEnv()
+	stderr := &stderrTail{}
 	client := goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig:  Handshake,
 		Plugins:          Plugins(nil),
@@ -128,11 +138,17 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 		AllowedProtocols: []goplugin.Protocol{goplugin.ProtocolGRPC},
 		AutoMTLS:         true,
 		Logger:           hclog.NewNullLogger(),
+		// Stderr is the stderr of the process (start errors, panics);
+		// SyncStderr gets what the plugin writes to os.Stderr after Serve.
+		Stderr:     stderr,
+		SyncStderr: stderr,
 	})
 	rpc, err := client.Client()
 	if err != nil {
+		// Kill waits for the reader of the process stderr, so after it the
+		// tail has all that the plugin wrote before Serve: its start errors.
 		client.Kill()
-		return nil, fmt.Errorf("fleet plugin %q: connect: %w", cfg.Name, err)
+		return nil, startFailure(cfg.Name, stderr.LastLine(), err)
 	}
 	raw, err := rpc.Dispense(PluginName)
 	if err != nil {
@@ -144,10 +160,32 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 		client.Kill()
 		return nil, fmt.Errorf("fleet plugin %q: unexpected impl type %T", cfg.Name, raw)
 	}
-	return &Plugin{Backend: backend, client: client, manifest: manifest}, nil
+	return &Plugin{Backend: backend, client: client, manifest: manifest, stderr: stderr}, nil
 }
 
 var _ io.Closer = (*Plugin)(nil)
+
+// startError is a plugin that stopped at start with a cause line on its
+// stderr. It prints only the cause: the go-plugin text ("not compiled for this
+// architecture") would point the operator the wrong way. Unwrap gives it.
+type startError struct {
+	name, cause string
+	err         error
+}
+
+func (e *startError) Error() string {
+	return fmt.Sprintf("fleet plugin %q stopped at start: %s", e.name, e.cause)
+}
+
+func (e *startError) Unwrap() error { return e.err }
+
+// startFailure returns the start error, with the cause line when there is one.
+func startFailure(name, cause string, err error) error {
+	if cause == "" {
+		return fmt.Errorf("fleet plugin %q: connect: %w", name, err)
+	}
+	return &startError{name: name, cause: cause, err: err}
+}
 
 func verifyPluginPath(binPath string) error {
 	dir := filepath.Dir(binPath)

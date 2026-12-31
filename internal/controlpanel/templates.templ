@@ -242,7 +242,7 @@ templ statusBadge(status string) {
 templ noFleetBackend() {
 	<div class="empty-state">
 		<p>No fleet backend configured.</p>
-		<p class="card-subtitle">Set <code>FLEET_BACKEND</code> (e.g. <code>agones</code>, <code>plugin:ovh</code>) and restart.</p>
+		<p class="card-subtitle">Set <code>FLEET_BACKEND</code> (e.g. <code>plugin:agones</code>, <code>plugin:ovh</code>) and restart. The plugin binary <code>ggscale-fleet-&lt;name&gt;</code> must be in <code>FLEET_PLUGIN_DIR</code>.</p>
 	</div>
 }
 
@@ -2297,7 +2297,7 @@ templ PlatformPluginsPage(vm PlatformPluginsView) {
 		</div>
 		<section class="card">
 			if vm.Snapshot == nil {
-				<p>No plugin backend configured (FLEET_BACKEND is not <code>plugin:&lt;name&gt;</code>).</p>
+				<p>No fleet backend configured. Set <code>FLEET_BACKEND</code> to <code>plugin:&lt;name&gt;</code>, for example <code>plugin:agones</code>, and restart.</p>
 			} else {
 				<dl class="kv">
 					<dt>Name</dt><dd>{ vm.Snapshot.Name }</dd>
@@ -2678,7 +2678,7 @@ templ NewFleetPage(vm NewFleetView) {
 						hx-target="#fleet-backend-fields"
 						hx-include="this"
 						hx-swap="innerHTML">
-						<option value="agones" selected?={ vm.Backend == "agones" || vm.Backend == "" }>agones</option>
+						<option value={ fleet.AgonesBackend } selected?={ fleetBackendKind(vm.Backend) == "agones" }>agones</option>
 						<option value={ fleetPluginOption(vm.BackendConfigured) } selected?={ fleetBackendKind(vm.Backend) == "plugin" }>plugin</option>
 					</select>
 					@fieldError(vm.FieldErrors, "backend")
@@ -3464,7 +3464,7 @@ templ ServerSettingsPage(vm ServerSettingsView) {
 				<dt>Agones project isolation</dt>
 				<dd>@boolBadge(vm.Snapshot.AgonesProjectIsolation)</dd>
 			</dl>
-			if vm.Snapshot.FeatureFleetEnabled && vm.Snapshot.FleetBackend == "agones" && !vm.Snapshot.AgonesProjectIsolation {
+			if vm.Snapshot.FeatureFleetEnabled && vm.Snapshot.FleetBackend == fleet.AgonesBackend && !vm.Snapshot.AgonesProjectIsolation {
 				<p role="alert">{ agonesIsolationOffWarning }</p>
 			}
 		</section>

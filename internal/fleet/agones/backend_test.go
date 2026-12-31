@@ -91,7 +91,7 @@ func reqWithFleet(fleetName string, selectors map[string]string) fleet.Allocatio
 		TenantID:  1,
 		ProjectID: 2,
 		FleetID:   42,
-		Backend:   "agones",
+		Backend:   fleet.AgonesBackend,
 		Config:    cfg,
 		Region:    "us-east-1",
 		Capacity:  4,
@@ -486,4 +486,11 @@ func TestListServers_should_give_no_list_without_project_isolation(t *testing.T)
 	_, err = backend.ListServers(t.Context())
 
 	assert.ErrorIs(t, err, fleet.ErrUnsupported)
+}
+
+func TestBackend_Name_should_be_the_agones_plugin_name(t *testing.T) {
+	be, err := agonesbackend.New(agonesbackend.Config{API: &fakeAPI{}, Namespace: "ggscale"})
+	require.NoError(t, err)
+
+	assert.Equal(t, fleet.AgonesBackend, be.Name())
 }

@@ -72,6 +72,9 @@ message Allocation {
   AllocationStatus status = 8;
   map<string, string> metadata = 9;
   int64 fleet_id = 10;
+  // protocol is the wire protocol of the server, for example "udp". It is
+  // empty when the plugin does not know it; an older plugin never sets it.
+  string protocol = 11;
 }
 
 message NameRequest {}

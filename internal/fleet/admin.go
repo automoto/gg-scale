@@ -57,13 +57,22 @@ func (e InvalidError) Error() string { return string(e) }
 // refused until the config is entered again.
 const ErrConfigNotOpened = InvalidError("A saved plugin config value cannot be opened. Enter the plugin config again.")
 
+// ErrLegacyAgonesBackend refuses a config edit of a fleet stored with the
+// backend name of an earlier release ("agones"). The form and the checks of
+// such a row do not match its Agones config, so an edit could erase it. In
+// the store, a rename without a config and a delete still work. The control
+// panel and the management API refuse each write of such a row before the
+// store, because the old name has no feature grant.
+const ErrLegacyAgonesBackend = InvalidError("This fleet has the backend name of an earlier release (agones), so its config cannot be changed. An operator must rename the backend to plugin:agones first.")
+
 // ValidateConfig checks a fleet config. Its messages never carry a value.
-// An agones config needs fleet_name and may have namespace and selector.*
-// keys: at most MaxConfigKeys selector keys, not counting the two fixed keys.
+// An Agones plugin config needs fleet_name and may have namespace and
+// selector.* keys: at most MaxConfigKeys selector keys, not counting the two
+// fixed keys.
 // A plugin config is free-form, with at most MaxConfigKeys keys. A key
 // (without the selector prefix) or value is at most MaxConfigKeyOrVal bytes.
 func ValidateConfig(backend string, cfg map[string]string) error {
-	agones := backend == "agones"
+	agones := backend == AgonesBackend
 	keys := 0
 	for k, v := range cfg {
 		name, fixed := k, false
@@ -118,7 +127,7 @@ func AgonesServerSetKey(key string) bool {
 // checkServerSetKeys refuses the keys of AgonesServerSetKey in an agones
 // config when Agones project isolation is on.
 func (s *PostgresFleetStore) checkServerSetKeys(backend string, cfg map[string]string) error {
-	if !s.AgonesProjectIsolation || backend != "agones" {
+	if !s.AgonesProjectIsolation || backend != AgonesBackend {
 		return nil
 	}
 	for k := range cfg {
@@ -139,28 +148,37 @@ func validateName(name string) error {
 	return nil
 }
 
+// AgonesBackend is the backend name of the Agones plugin
+// (ggscale-fleet-agones). Its config has known keys and no secret.
+const AgonesBackend = "plugin:agones"
+
 // PluginNamePattern is the set of plugin names: lowercase letters, digits,
 // "_" and "-", at most 64 characters, starting with a letter or digit. It
 // matches the plugin binary name ggscale-fleet-<name> in FLEET_PLUGIN_DIR.
 var PluginNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// validateBackend accepts agones, the bare name plugin (kept for older
-// fleets) and plugin:<name> with a name that PluginNamePattern allows.
+// validateBackend accepts the bare name plugin (kept for older fleets) and
+// plugin:<name> with a name that PluginNamePattern allows, for example
+// plugin:agones.
 func validateBackend(backend string) error {
-	if backend == "agones" || backend == "plugin" {
+	if backend == "plugin" {
 		return nil
 	}
 	if name, ok := strings.CutPrefix(backend, "plugin:"); ok && PluginNamePattern.MatchString(name) {
 		return nil
 	}
-	return InvalidError("Backend must be agones or plugin:<name> (name: lowercase letters, digits, _ and -, at most 64 characters).")
+	return InvalidError("Backend must be plugin:<name>, for example " + AgonesBackend + " (name: lowercase letters, digits, _ and -, at most 64 characters).")
 }
 
 // BackendMatches reports whether a fleet stored with backend stored can run on
 // a manager whose backend is named running. A stored bare "plugin" matches any
-// "plugin:<name>" manager.
+// "plugin:<name>" manager except the Agones plugin: an Agones fleet is always
+// stored as AgonesBackend, with a config of known keys.
 func BackendMatches(stored, running string) bool {
-	return stored == running || (stored == "plugin" && strings.HasPrefix(running, "plugin:"))
+	if stored == running {
+		return true
+	}
+	return stored == "plugin" && strings.HasPrefix(running, "plugin:") && running != AgonesBackend
 }
 
 func translateName(err error) error {
@@ -260,6 +278,9 @@ func (s *PostgresFleetStore) UpdateFleet(ctx context.Context, tenantID, projectI
 		newName := cur.Name
 		if name != nil {
 			newName = *name
+		}
+		if config != nil && cur.Backend == legacyAgonesBackend {
+			return ErrLegacyAgonesBackend
 		}
 		if config != nil {
 			if err := ValidateConfig(cur.Backend, config); err != nil {

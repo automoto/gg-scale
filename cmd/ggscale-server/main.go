@@ -982,9 +982,8 @@ func newDBPool(ctx context.Context, url string, maxConns, minConns int, cfg *con
 // startup failures (invalid backend name, cluster unreachable, plugin binary
 // missing, …) return a non-nil error and abort startup.
 //
-// The optional io.Closer is non-nil for plugin backends; the caller defers
-// Close() so the subprocess is reaped on shutdown. In-process backends
-// (agones) return a nil closer.
+// Each backend is a plugin, so the io.Closer is non-nil; the caller defers
+// Close() so the subprocess is reaped on shutdown.
 func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, logger *slog.Logger) (*fleet.Manager, io.Closer, error) {
 	if !cfg.FeatureFleetEnabled {
 		logger.Warn("fleet disabled: FEATURE_FLEET_ENABLED=false; fleet tickets stay queued")
@@ -1030,8 +1029,8 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, lo
 
 // pluginInfoFromCloser returns a snapshot closure for the control panel's
 // admin/plugins page when the fleet backend is a plugin supervisor. Returns
-// nil for non-plugin backends (agones), in which case the page renders
-// "no plugin backend configured".
+// nil when no fleet backend runs, in which case the page renders
+// "no fleet backend configured".
 func pluginInfoFromCloser(ctx context.Context, mgr *fleet.Manager, closer io.Closer) func() *controlpanel.PluginSnapshot {
 	sup, ok := closer.(*fleetplugin.Supervisor)
 	if !ok {

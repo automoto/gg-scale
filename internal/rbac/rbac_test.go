@@ -363,7 +363,8 @@ func TestBackendFeature_maps_backend_names(t *testing.T) {
 		want    rbac.Feature
 		ok      bool
 	}{
-		{"agones", rbac.FeatureFleetAgonesBackend, true},
+		{"plugin:agones", rbac.FeatureFleetPluginBackend, true},
+		{"agones", "", false},
 		{"plugin", rbac.FeatureFleetPluginBackend, true},
 		{"plugin:ovh", rbac.FeatureFleetPluginBackend, true},
 		{"pluginx", "", false},

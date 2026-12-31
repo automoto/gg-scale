@@ -311,7 +311,7 @@ func TestSweepFleet_should_stop_the_server_of_a_lost_start(t *testing.T) {
 func TestAllocate_should_not_count_the_servers_of_another_backend(t *testing.T) {
 	w := newFleetWorld(t)
 	w.row(t, "old", "ready", time.Hour)
-	_, err := w.raw.Exec(t.Context(), `UPDATE game_server_allocations SET backend = 'agones'`)
+	_, err := w.raw.Exec(t.Context(), `UPDATE game_server_allocations SET backend = 'plugin:other'`)
 	require.NoError(t, err)
 	m := fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{MaxLiveAllocations: 1})
 	require.NoError(t, jobs.SweepFleet(t.Context(), w.pool, m, 5*time.Minute)) // its server is gone from the cluster

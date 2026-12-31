@@ -85,7 +85,7 @@ func TestFleetAllocationTicket_cappedPerPlayerUnclaimed(t *testing.T) {
 		tenantID, projectID, string(rbac.FeatureDedicatedServers))
 	require.NoError(t, err)
 
-	backend := newStubBackend("agones")
+	backend := newStubBackend("plugin:agones")
 	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
 	var fleetID int64
 	require.NoError(t, c.bootstrapPool.QueryRow(ctx,
@@ -111,7 +111,7 @@ func TestFleetAllocationTicket_cappedPerPlayerUnclaimed(t *testing.T) {
 		var allocID int64
 		require.NoError(t, c.bootstrapPool.QueryRow(ctx,
 			`INSERT INTO game_server_allocations (tenant_id, project_id, backend, status, fleet_id)
-			 VALUES ($1, $2, 'agones', 'ready', $3) RETURNING id`,
+			 VALUES ($1, $2, 'plugin:agones', 'ready', $3) RETURNING id`,
 			tenantID, projectID, fleetID).Scan(&allocID))
 		_, serr := c.bootstrapPool.Exec(ctx,
 			`INSERT INTO matchmaker_matches (id, tenant_id, project_id, mode, allocation_id, roster, expires_at)
@@ -148,7 +148,7 @@ func TestFleetTicket_should_fail_as_expired_when_its_server_was_stopped(t *testi
 		t.Run(name, func(t *testing.T) {
 			c := startCluster(t)
 			tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "fleet-expired")
-			backend := newStubBackend("agones")
+			backend := newStubBackend("plugin:agones")
 			seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
 			_, err := c.bootstrapPool.Exec(t.Context(),
 				`UPDATE api_keys SET scopes = ARRAY['matchmaker', 'fleet']::text[] WHERE tenant_id = $1`, tenantID)
@@ -158,7 +158,7 @@ func TestFleetTicket_should_fail_as_expired_when_its_server_was_stopped(t *testi
 			var allocID int64
 			require.NoError(t, c.bootstrapPool.QueryRow(t.Context(),
 				`INSERT INTO game_server_allocations (tenant_id, project_id, backend, status, fleet_id)
-				 SELECT $1, $2, 'agones', 'ready', id FROM fleets WHERE project_id = $2 RETURNING id`,
+				 SELECT $1, $2, 'plugin:agones', 'ready', id FROM fleets WHERE project_id = $2 RETURNING id`,
 				tenantID, projectID).Scan(&allocID))
 			_, err = c.bootstrapPool.Exec(t.Context(),
 				`INSERT INTO matchmaker_matches (id, tenant_id, project_id, mode, allocation_id, roster, expires_at)

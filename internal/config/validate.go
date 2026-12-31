@@ -142,11 +142,14 @@ func (c *Config) checkFeatureSwitches() error {
 	if c.RelaySharedSecretNext != "" && c.RelaySharedSecret == "" {
 		return fmt.Errorf("RELAY_SHARED_SECRET_NEXT set without RELAY_SHARED_SECRET; the active signing secret must be set")
 	}
+	if c.FleetBackend == "agones" {
+		return fmt.Errorf("FLEET_BACKEND=agones is no longer supported: set FLEET_BACKEND=%s and put the plugin binary ggscale-fleet-agones in FLEET_PLUGIN_DIR (%s), or remove FLEET_BACKEND if you do not use fleets. The official server image has the plugin; `make build-agones-plugin` builds it", AgonesFleetBackend, c.FleetPluginDir)
+	}
 	if !c.FeatureFleetEnabled && c.FleetBackend != "" {
 		return fmt.Errorf("FLEET_BACKEND=%q set while FEATURE_FLEET_ENABLED is false; enable the feature or unset FLEET_BACKEND", c.FleetBackend)
 	}
-	if c.FeatureFleetEnabled && c.FleetBackend == "agones" && !c.AgonesProjectIsolationSet {
-		return fmt.Errorf("AGONES_PROJECT_ISOLATION must be set when FLEET_BACKEND=agones: true needs the ggscale.dev/project label on each Fleet, false keeps the old shared behavior (see .env.example)")
+	if c.FeatureFleetEnabled && c.FleetBackend == AgonesFleetBackend && !c.AgonesProjectIsolationSet {
+		return fmt.Errorf("AGONES_PROJECT_ISOLATION must be set when FLEET_BACKEND=%s: true needs the ggscale.dev/project label on each Fleet, false keeps the old shared behavior (see .env.example)", AgonesFleetBackend)
 	}
 	if !c.EntitlementAPIEnabled && c.EntitlementAPIToken != "" {
 		return fmt.Errorf("ENTITLEMENT_API_TOKEN set while ENTITLEMENT_API_ENABLED is false; enable the API or clear the token")
@@ -451,10 +454,14 @@ func (c *Config) checkProductionPosture() error {
 	return nil
 }
 
+// AgonesFleetBackend is the FLEET_BACKEND value of the Agones plugin. It
+// matches fleet.AgonesBackend.
+const AgonesFleetBackend = "plugin:agones"
+
 // checkAgonesAuth validates the Agones/k3s credential combination. The three
 // k3s vars are all-or-nothing and mutually exclusive with a kubeconfig.
 func (c *Config) checkAgonesAuth() error {
-	if c.FleetBackend != "agones" {
+	if c.FleetBackend != AgonesFleetBackend {
 		return nil
 	}
 	anyK3s := c.K3sAPIURL != "" || c.K3sSAToken != "" || c.K3sCACertB64 != ""
@@ -464,8 +471,12 @@ func (c *Config) checkAgonesAuth() error {
 		return fmt.Errorf("K3S_API_URL, K3S_SA_TOKEN, K3S_CA_CERT_B64 must all be set together (or all unset)")
 	case allK3s && c.AgonesKubeconfig != "":
 		return fmt.Errorf("AGONES_KUBECONFIG and K3S_* env vars are mutually exclusive; unset one")
+	case allK3s && urlHasUserInfo(c.K3sAPIURL):
+		// The value is not shown: it holds a user and maybe a password.
+		return fmt.Errorf("K3S_API_URL must not hold a user or a password: put the token in K3S_SA_TOKEN")
 	case c.IsProduction() && allK3s && !strings.HasPrefix(c.K3sAPIURL, "https://"):
-		return fmt.Errorf("K3S_API_URL must use HTTPS in production (got %q)", c.K3sAPIURL)
+		// The value is not shown: a URL can hold a user and a password.
+		return fmt.Errorf("K3S_API_URL must use HTTPS in production")
 	}
 	return nil
 }
@@ -491,11 +502,11 @@ func (c *Config) warnSharedProbeToken() {
 
 // warnAgonesProjectIsolation flags an Agones fleet backend that runs
 // without project isolation. One server has one cluster, so a Game Project
-// with the agones grant can then allocate (and delete) the GameServers of
-// another Game Project.
+// with the plugin backend grant can then allocate (and delete) the
+// GameServers of another Game Project.
 func (c *Config) warnAgonesProjectIsolation() {
-	if c.FeatureFleetEnabled && c.FleetBackend == "agones" && !c.AgonesProjectIsolation {
-		slog.Warn("Agones project isolation is off; do not give fleet_agones_backend to more than one Game Project on one Agones cluster",
+	if c.FeatureFleetEnabled && c.FleetBackend == AgonesFleetBackend && !c.AgonesProjectIsolation {
+		slog.Warn("Agones project isolation is off; do not give fleet_plugin_backend to more than one Game Project on one Agones cluster",
 			"hint", "set AGONES_PROJECT_ISOLATION=true and label the GameServer template of each Agones Fleet with ggscale.dev/project=<project id>")
 	}
 }
@@ -756,4 +767,10 @@ func checkExactHexKey(name, key string, wantBytes int) error {
 		return fmt.Errorf("%s: need %d bytes of hex, got %d", name, wantBytes, len(raw))
 	}
 	return nil
+}
+
+// urlHasUserInfo reports whether raw is a URL with a user part.
+func urlHasUserInfo(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.User != nil
 }

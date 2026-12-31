@@ -310,27 +310,27 @@ var projectOps = []projectOp{
 	},
 	{
 		tool:        "get_fleet",
-		description: "Get one fleet of this Game Project. The settings are shown for the agones backend only.",
+		description: "Get one fleet of this Game Project. The settings are shown for the plugin:agones backend only.",
 		scope:       managementtoken.ScopeFleetRead,
 		fleet:       true,
 		op: huma.Operation{
 			Method: http.MethodGet, Path: "/v1/project/fleets/{fleet_id}", OperationID: "getProjectFleet",
 			Summary:     "Get a fleet",
-			Description: "Returns one fleet. The settings (config) are returned for the agones backend only; a plugin backend config may hold secrets. A fleet of another Game Project answers 404.",
+			Description: "Returns one fleet. The settings (config) are returned for the plugin:agones backend only; the config of another plugin may hold secrets. A fleet of another Game Project answers 404.",
 		},
 		handler: projectHandler(getFleet),
 	},
 	{
 		tool: "create_fleet",
-		description: "Create a fleet (dedicated server template) in this Game Project. backend is agones or plugin:<name>. " +
-			"An agones config needs fleet_name and may have namespace and selector.<label> keys. " +
-			"The result shows the config for the agones backend only. Answers 409 when the name is in use.",
+		description: "Create a fleet (dedicated server template) in this Game Project. backend is plugin:<name>, for example plugin:agones. " +
+			"A plugin:agones config needs fleet_name and may have namespace and selector.<label> keys. " +
+			"The result shows the config for the plugin:agones backend only. Answers 409 when the name is in use.",
 		scope: managementtoken.ScopeFleetWrite,
 		fleet: true,
 		op: huma.Operation{
 			Method: http.MethodPost, Path: "/v1/project/fleets", OperationID: "createProjectFleet",
 			Summary: "Create a fleet",
-			Description: "Creates a fleet and returns it. The config is returned for the agones backend only; a plugin backend config " +
+			Description: "Creates a fleet and returns it. The config is returned for the plugin:agones backend only; the config of another plugin " +
 				"may hold secrets and is never returned or logged. Answers 409 when a live fleet has the name, 422 for a bad config.",
 		},
 		handler: projectHandler(createFleet),
@@ -345,7 +345,7 @@ var projectOps = []projectOp{
 			Method: http.MethodPut, Path: "/v1/project/fleets/{fleet_id}", OperationID: "updateProjectFleet",
 			Summary: "Update a fleet",
 			Description: "Changes the name or config of one fleet and returns it. A field that is left out stays as it is. " +
-				"The config is returned for the agones backend only. Answers 404 for a deleted fleet or a fleet of another Game Project.",
+				"The config is returned for the plugin:agones backend only. Answers 404 for a deleted fleet or a fleet of another Game Project.",
 		},
 		handler: projectHandler(updateFleet),
 	},

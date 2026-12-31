@@ -59,9 +59,11 @@ func (b *noopBackend) HealthCheck(_ context.Context) error { return nil }
 
 // Ping satisfies the optional pinger contract used by the host's supervisor.
 // GGSCALE_EXAMPLE_FAIL_PING=1 makes every probe fail — used by the
-// supervisor's exhaust-budget integration test.
+// supervisor's exhaust-budget integration test. It also writes the failure to
+// stderr, where the host keeps the last lines.
 func (b *noopBackend) Ping(_ context.Context) error {
 	if os.Getenv("GGSCALE_EXAMPLE_FAIL_PING") == "1" {
+		fmt.Fprintln(os.Stderr, "example: ping intentionally failing")
 		return errors.New("example: ping intentionally failing")
 	}
 	return nil

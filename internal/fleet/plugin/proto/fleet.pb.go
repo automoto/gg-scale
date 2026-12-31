@@ -209,17 +209,20 @@ func (x *AllocationRequest) GetConfig() map[string]string {
 // Allocation mirrors fleet.Allocation. BackendRef is the plugin's opaque
 // identifier — the host stores it but never inspects it.
 type Allocation struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	TenantId      int64                  `protobuf:"varint,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	ProjectId     int64                  `protobuf:"varint,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	Backend       string                 `protobuf:"bytes,4,opt,name=backend,proto3" json:"backend,omitempty"`
-	BackendRef    string                 `protobuf:"bytes,5,opt,name=backend_ref,json=backendRef,proto3" json:"backend_ref,omitempty"`
-	Region        string                 `protobuf:"bytes,6,opt,name=region,proto3" json:"region,omitempty"`
-	Address       string                 `protobuf:"bytes,7,opt,name=address,proto3" json:"address,omitempty"`
-	Status        AllocationStatus       `protobuf:"varint,8,opt,name=status,proto3,enum=ggscale.fleet.v1.AllocationStatus" json:"status,omitempty"`
-	Metadata      map[string]string      `protobuf:"bytes,9,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	FleetId       int64                  `protobuf:"varint,10,opt,name=fleet_id,json=fleetId,proto3" json:"fleet_id,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Id         int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	TenantId   int64                  `protobuf:"varint,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	ProjectId  int64                  `protobuf:"varint,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Backend    string                 `protobuf:"bytes,4,opt,name=backend,proto3" json:"backend,omitempty"`
+	BackendRef string                 `protobuf:"bytes,5,opt,name=backend_ref,json=backendRef,proto3" json:"backend_ref,omitempty"`
+	Region     string                 `protobuf:"bytes,6,opt,name=region,proto3" json:"region,omitempty"`
+	Address    string                 `protobuf:"bytes,7,opt,name=address,proto3" json:"address,omitempty"`
+	Status     AllocationStatus       `protobuf:"varint,8,opt,name=status,proto3,enum=ggscale.fleet.v1.AllocationStatus" json:"status,omitempty"`
+	Metadata   map[string]string      `protobuf:"bytes,9,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	FleetId    int64                  `protobuf:"varint,10,opt,name=fleet_id,json=fleetId,proto3" json:"fleet_id,omitempty"`
+	// protocol is the wire protocol of the server, for example "udp". It is
+	// empty when the plugin does not know it; an older plugin never sets it.
+	Protocol      string `protobuf:"bytes,11,opt,name=protocol,proto3" json:"protocol,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -322,6 +325,13 @@ func (x *Allocation) GetFleetId() int64 {
 		return x.FleetId
 	}
 	return 0
+}
+
+func (x *Allocation) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
 }
 
 type NameRequest struct {
@@ -1195,7 +1205,7 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +
 	"\vConfigEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa1\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbd\x03\n" +
 	"\n" +
 	"Allocation\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1b\n" +
@@ -1210,7 +1220,8 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\x06status\x18\b \x01(\x0e2\".ggscale.fleet.v1.AllocationStatusR\x06status\x12F\n" +
 	"\bmetadata\x18\t \x03(\v2*.ggscale.fleet.v1.Allocation.MetadataEntryR\bmetadata\x12\x19\n" +
 	"\bfleet_id\x18\n" +
-	" \x01(\x03R\afleetId\x1a;\n" +
+	" \x01(\x03R\afleetId\x12\x1a\n" +
+	"\bprotocol\x18\v \x01(\tR\bprotocol\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\r\n" +

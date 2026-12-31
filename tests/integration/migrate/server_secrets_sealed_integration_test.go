@@ -56,7 +56,7 @@ func TestUp_should_refuse_a_release_that_does_not_bundle_the_sealed_server_secre
 	err = old.Up()
 
 	// Assert
-	assert.ErrorContains(t, err, "bundles migration 93 or later")
+	assert.ErrorContains(t, err, "this release stops at 92")
 }
 
 // The startup conversion lists the projects and fleets of all tenants through

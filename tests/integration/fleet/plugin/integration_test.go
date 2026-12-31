@@ -4,9 +4,12 @@ package plugin_test
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -167,4 +170,105 @@ func TestSupervisor_CloseDuringRestartIsNoOrphan(t *testing.T) {
 		// After Close, the supervisor reports no live plugin.
 		assert.Zero(t, sup.Pid())
 	}
+}
+
+// The example plugin sets no protocol: its allocation still works, with an
+// empty protocol, as with a plugin built before the protocol field.
+func TestExamplePlugin_should_allocate_with_an_empty_protocol(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+	sup, err := fleetplugin.NewSupervisor(fleetplugin.SupervisorConfig{
+		Launch: fleetplugin.LaunchConfig{Dir: buildExamplePlugin(t), Name: "example"},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sup.Close() })
+
+	a, err := sup.Allocate(t.Context(), fleet.AllocationRequest{TenantID: 1, Region: "eu"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"127.0.0.1:7777", ""}, []string{a.Address, a.Protocol})
+}
+
+// recordHandler keeps the log records that a test logger writes.
+type recordHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *recordHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *recordHandler) WithAttrs([]slog.Attr) slog.Handler       { return h }
+func (h *recordHandler) WithGroup(string) slog.Handler            { return h }
+func (h *recordHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.records = append(h.records, r.Clone())
+	return nil
+}
+
+// find returns the attributes of the first record with the message, or nil.
+func (h *recordHandler) find(level slog.Level, msg string) map[string]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.records {
+		if r.Level != level || r.Message != msg {
+			continue
+		}
+		attrs := map[string]string{}
+		r.Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value.String()
+			return true
+		})
+		return attrs
+	}
+	return nil
+}
+
+func failingPingSupervisor(t *testing.T, logs *recordHandler) *fleetplugin.Supervisor {
+	t.Helper()
+	sup, err := fleetplugin.NewSupervisor(fleetplugin.SupervisorConfig{
+		Launch: fleetplugin.LaunchConfig{
+			Dir:  buildExamplePlugin(t),
+			Name: "example",
+			Env:  []string{"GGSCALE_EXAMPLE_FAIL_PING=1"},
+		},
+		MaxRestarts:       2,
+		PollInterval:      30 * time.Millisecond,
+		PingInterval:      30 * time.Millisecond,
+		PingFailureBudget: 2,
+		Logger:            slog.New(logs),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sup.Close() })
+	return sup
+}
+
+func TestSupervisor_should_log_an_error_when_it_stops_restarting(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+	logs := &recordHandler{}
+	failingPingSupervisor(t, logs)
+
+	require.Eventually(t, func() bool {
+		return logs.find(slog.LevelError, "fleet plugin: stopped restarting the plugin") != nil
+	}, 10*time.Second, 50*time.Millisecond)
+
+	attrs := logs.find(slog.LevelError, "fleet plugin: stopped restarting the plugin")
+	assert.Equal(t, []any{"example", true},
+		[]any{attrs["plugin"], strings.Contains(attrs["stderr"], "example: ping intentionally failing")})
+}
+
+func TestSupervisor_should_log_the_stderr_of_a_plugin_that_stopped(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+	logs := &recordHandler{}
+	failingPingSupervisor(t, logs)
+
+	require.Eventually(t, func() bool {
+		return logs.find(slog.LevelError, "fleet plugin: plugin stopped") != nil
+	}, 10*time.Second, 50*time.Millisecond)
+
+	assert.Contains(t, logs.find(slog.LevelError, "fleet plugin: plugin stopped")["stderr"], "example: ping intentionally failing")
 }

@@ -232,7 +232,7 @@ func TestConvertConfig(t *testing.T) {
 	t.Run("should_keep_an_agones_config", func(t *testing.T) {
 		raw := configJSON(t, "fleet_name", sealMarker)
 
-		got, changed, err := fleet.ConvertConfig(legacy, data, ownProject, ownFleet, "agones", raw)
+		got, changed, err := fleet.ConvertConfig(legacy, data, ownProject, ownFleet, fleet.AgonesBackend, raw)
 
 		require.NoError(t, err)
 		assert.Equal(t, []any{false, raw}, []any{changed, got})
@@ -338,17 +338,19 @@ func TestConvertConfig_should_keep_the_cause_of_a_value_that_does_not_open(t *te
 }
 
 func TestConvertConfig_should_keep_an_agones_value_that_looks_sealed(t *testing.T) {
-	for _, value := range []string{"ggseal1:typed-by-a-tenant", "ggseal2:typed-by-a-tenant"} {
-		t.Run(value, func(t *testing.T) {
-			// Arrange
-			raw := configJSON(t, "fleet_name", value)
+	for _, backend := range []string{fleet.AgonesBackend, "agones"} {
+		for _, value := range []string{"plain-name", "ggseal1:typed-by-a-tenant", "ggseal2:typed-by-a-tenant"} {
+			t.Run(backend+"/"+value, func(t *testing.T) {
+				// Arrange
+				raw := configJSON(t, "fleet_name", value)
 
-			// Act
-			got, changed, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), ownProject, ownFleet, "agones", raw)
+				// Act
+				got, changed, err := fleet.ConvertConfig(testCipher(t), testDataCipher(t), ownProject, ownFleet, backend, raw)
 
-			// Assert
-			require.NoError(t, err)
-			assert.Equal(t, []any{false, raw}, []any{changed, got})
-		})
+				// Assert
+				require.NoError(t, err)
+				assert.Equal(t, []any{false, raw}, []any{changed, got})
+			})
+		}
 	}
 }

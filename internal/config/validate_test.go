@@ -31,7 +31,7 @@ func baseProd() *config.Config {
 		EmailVerifySigningKey:          "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
 		ServerEncKey:                   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		MetricsAuthToken:               "1234567890abcdef1234567890abcdef",
-		FleetBackend:                   "agones",
+		FleetBackend:                   "plugin:agones",
 		FeatureFleetEnabled:            true,
 		AgonesProjectIsolationSet:      true,
 	}
@@ -377,7 +377,7 @@ func TestValidateRejectsRelayMalformedSTUNURL(t *testing.T) {
 func TestValidateRejectsFleetBackendWhileFeatureOff(t *testing.T) {
 	c := baseProd()
 	c.FeatureFleetEnabled = false
-	c.FleetBackend = "agones"
+	c.FleetBackend = "plugin:agones"
 	err := c.Validate()
 	assert.ErrorContains(t, err, "FEATURE_FLEET_ENABLED")
 }
@@ -389,6 +389,85 @@ func TestValidate_should_refuse_agones_when_project_isolation_is_not_set(t *test
 	err := c.Validate()
 
 	assert.ErrorContains(t, err, "AGONES_PROJECT_ISOLATION must be set")
+}
+
+func TestValidate_should_not_need_project_isolation_for_another_plugin(t *testing.T) {
+	c := baseProd()
+	c.FleetBackend = "plugin:example"
+	c.AgonesProjectIsolationSet = false
+
+	assert.NoError(t, c.Validate())
+}
+
+func TestValidate_should_refuse_the_old_agones_backend(t *testing.T) {
+	cases := []struct {
+		name string
+		want string
+	}{
+		{"should_name_the_new_value", "FLEET_BACKEND=plugin:agones"},
+		{"should_name_the_plugin_binary", "ggscale-fleet-agones"},
+		{"should_name_the_plugin_dir", "FLEET_PLUGIN_DIR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := baseProd()
+			c.FleetBackend = "agones"
+
+			err := c.Validate()
+
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestValidate_should_refuse_the_old_agones_backend_also_when_fleets_are_off(t *testing.T) {
+	c := baseProd()
+	c.FeatureFleetEnabled = false
+	c.FleetBackend = "agones"
+
+	err := c.Validate()
+
+	assert.ErrorContains(t, err, "FLEET_BACKEND=plugin:agones")
+}
+
+func TestValidate_agones_cluster_settings(t *testing.T) {
+	cases := []struct {
+		name    string
+		backend string
+		url     string
+		kubecfg string
+		want    string
+	}{
+		{"should_refuse_http_k3s_url_in_production", "plugin:agones", "http://k3s.example.com", "", "K3S_API_URL must use HTTPS"},
+		{"should_refuse_k3s_values_with_a_kubeconfig", "plugin:agones", "https://k3s.example.com", "/etc/kube/config", "mutually exclusive"},
+		{"should_accept_https_k3s_url", "plugin:agones", "https://k3s.example.com", "", ""},
+		{"should_not_check_another_plugin", "plugin:example", "http://k3s.example.com", "/etc/kube/config", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := baseProd()
+			c.FleetBackend = tc.backend
+			c.K3sAPIURL, c.K3sSAToken, c.K3sCACertB64 = tc.url, "token", "Y2E="
+			c.AgonesKubeconfig = tc.kubecfg
+
+			err := c.Validate()
+
+			if tc.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestValidate_should_refuse_a_part_of_the_k3s_values_for_agones(t *testing.T) {
+	c := baseProd()
+	c.K3sAPIURL = "https://k3s.example.com"
+
+	err := c.Validate()
+
+	assert.ErrorContains(t, err, "must all be set together")
 }
 
 func TestValidateAllowsDevWithoutCORS(t *testing.T) {
@@ -542,8 +621,8 @@ func TestValidate_agones_project_isolation_warning(t *testing.T) {
 		isolation bool
 		want      bool
 	}{
-		{"should_warn_when_agones_runs_without_isolation", "agones", false, true},
-		{"should_not_warn_when_isolation_is_on", "agones", true, false},
+		{"should_warn_when_agones_runs_without_isolation", "plugin:agones", false, true},
+		{"should_not_warn_when_isolation_is_on", "plugin:agones", true, false},
 		{"should_not_warn_for_a_plugin_backend", "plugin:demo", false, false},
 	}
 	for _, tc := range cases {
@@ -559,4 +638,33 @@ func TestValidate_agones_project_isolation_warning(t *testing.T) {
 			assert.Equal(t, tc.want, strings.Contains(logs.String(), "Agones project isolation is off"))
 		})
 	}
+}
+
+func TestValidate_should_not_show_the_user_info_of_an_http_k3s_url(t *testing.T) {
+	c := baseProd()
+	c.K3sAPIURL, c.K3sSAToken, c.K3sCACertB64 = "http://alice:s3cretpw@k3s.example.com", "token", "Y2E="
+
+	err := c.Validate()
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "s3cretpw")
+}
+
+func TestValidate_should_tell_how_to_turn_fleets_off_for_the_old_agones_backend(t *testing.T) {
+	c := baseProd()
+	c.FleetBackend = "agones"
+
+	err := c.Validate()
+
+	assert.ErrorContains(t, err, "or remove FLEET_BACKEND if you do not use fleets")
+}
+
+func TestValidate_should_refuse_a_k3s_url_with_user_info_without_showing_it(t *testing.T) {
+	c := baseProd()
+	c.K3sAPIURL, c.K3sSAToken, c.K3sCACertB64 = "https://alice:s3cretpw@k3s.example.com", "token", "Y2E="
+
+	err := c.Validate()
+
+	require.Error(t, err)
+	assert.Equal(t, []bool{false, false}, []bool{strings.Contains(err.Error(), "alice"), strings.Contains(err.Error(), "s3cretpw")})
 }

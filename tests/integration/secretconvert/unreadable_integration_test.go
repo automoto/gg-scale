@@ -188,8 +188,8 @@ func TestLoad_should_not_change_an_agones_value_that_looks_sealed(t *testing.T) 
 	// Arrange: a tenant can type any text in an Agones config.
 	d := newTestDB(t)
 	tenantID, projectID := d.seedTenant(t, "typed")
-	one := d.seedFleet(t, tenantID, projectID, "agones", "ggseal1:typed")
-	two := d.seedFleet(t, tenantID, projectID, "agones", "ggseal2:typed")
+	one := d.seedFleet(t, tenantID, projectID, fleet.AgonesBackend, "ggseal1:typed")
+	two := d.seedFleet(t, tenantID, projectID, fleet.AgonesBackend, "ggseal2:typed")
 	before := []string{d.fleetConfig(t, one), d.fleetConfig(t, two)}
 
 	// Act

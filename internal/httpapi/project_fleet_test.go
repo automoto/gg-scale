@@ -142,12 +142,13 @@ func TestNewProjectFleet_should_show_only_the_agones_config(t *testing.T) {
 	cfg := map[string]string{"k": "v"}
 
 	got := []map[string]string{
+		newProjectFleet(&fleet.Fleet{Backend: fleet.AgonesBackend, Config: cfg}, true).Config,
 		newProjectFleet(&fleet.Fleet{Backend: "agones", Config: cfg}, true).Config,
 		newProjectFleet(&fleet.Fleet{Backend: "plugin", Config: cfg}, true).Config,
-		newProjectFleet(&fleet.Fleet{Backend: "agones", Config: cfg}, false).Config,
+		newProjectFleet(&fleet.Fleet{Backend: fleet.AgonesBackend, Config: cfg}, false).Config,
 	}
 
-	assert.Equal(t, []map[string]string{cfg, nil, nil}, got)
+	assert.Equal(t, []map[string]string{cfg, nil, nil, nil}, got)
 }
 
 func TestAllocateServer_should_return_422_for_bad_fleet_text_before_the_lookup(t *testing.T) {

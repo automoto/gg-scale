@@ -56,7 +56,7 @@ func TestAllocationWrite_should_return_403_when_the_creator_lacks_the_allocation
 func TestAllocationWrite_should_return_403_when_the_backend_grant_is_off(t *testing.T) {
 	f := newFleetFixture(t)
 	f.fleet(f.projectA, "alpha")
-	f.exec(`UPDATE feature_grants SET enabled = false WHERE feature = 'fleet_agones_backend'`)
+	f.exec(`UPDATE feature_grants SET enabled = false WHERE feature = 'fleet_plugin_backend'`)
 	tok := f.scopedToken(managementtoken.ScopeAllocationsWrite)
 
 	got := f.do(tok, http.MethodPost, allocationsPath, `{"fleet":"alpha","region":"eu"}`)
@@ -74,7 +74,7 @@ func TestAllocationWrite_should_allocate_and_audit_with_the_token(t *testing.T) 
 	allocID := int64(got.body["id"].(float64))
 	service, count := f.audit("fleet.allocate.manual", allocID)
 	assert.Equal(t,
-		[]any{200, float64(fid), "agones", "gs-new", "eu", "198.51.100.1:7777", "ready", 1, "management_token:" + id(tokenID), false},
+		[]any{200, float64(fid), "plugin:agones", "gs-new", "eu", "198.51.100.1:7777", "ready", 1, "management_token:" + id(tokenID), false},
 		[]any{got.status, got.body["fleet_id"], got.body["backend"], got.body["backend_ref"], got.body["region"], got.body["address"],
 			got.body["status"], count, service, strings.Contains(got.raw, "labels")}, got.raw)
 }
@@ -260,7 +260,7 @@ func TestAllocationWrite_should_deallocate_a_pending_row_with_no_backend_ref(t *
 	f := newFleetFixtureWithOptions(t, nil, fakeBackend{}, false, fleet.ManagerOptions{MaxCapacity: 5, MaxLiveAllocations: 1})
 	fid := f.fleet(f.projectA, "alpha")
 	stuck := f.scalar(`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status)
-		SELECT tenant_id, id, $2, 'agones', 'eu', 'pending' FROM projects WHERE id = $1 RETURNING id`, f.projectA, fid)
+		SELECT tenant_id, id, $2, 'plugin:agones', 'eu', 'pending' FROM projects WHERE id = $1 RETURNING id`, f.projectA, fid)
 	tok := f.scopedToken(managementtoken.ScopeAllocationsWrite)
 
 	atCap := f.do(tok, http.MethodPost, allocationsPath, `{"fleet":"alpha","region":"eu"}`)

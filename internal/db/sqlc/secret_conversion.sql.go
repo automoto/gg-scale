@@ -328,7 +328,7 @@ const listFleetConfigsToConvert = `-- name: ListFleetConfigsToConvert :many
 SELECT id, project_id, backend, config
 FROM fleets
 WHERE id > $1
-  AND backend <> 'agones'
+  AND backend NOT IN ('agones', 'plugin:agones')
   AND jsonb_typeof(config) = 'object'
   AND EXISTS (SELECT 1 FROM jsonb_each_text(config) AS e WHERE e.value NOT LIKE 'ggseal2:%')
 ORDER BY id
@@ -347,6 +347,8 @@ type ListFleetConfigsToConvertRow struct {
 	Config    []byte
 }
 
+// The Agones config stays plain, under the backend name of the plugin and
+// under the old name: the same rule as fleet.ConfigIsSecret.
 func (q *Queries) ListFleetConfigsToConvert(ctx context.Context, arg ListFleetConfigsToConvertParams) ([]ListFleetConfigsToConvertRow, error) {
 	rows, err := q.db.Query(ctx, listFleetConfigsToConvert, arg.AfterID, arg.BatchSize)
 	if err != nil {

@@ -16,9 +16,10 @@ The server has one root key: `SERVER_ENC_KEY`, or a file in
 - The data key is 32 random bytes that the server makes one time and keeps in
   `server_secrets`. It encrypts the row data: the TOTP secrets of control
   panel users and player accounts, the Steam Web API keys of projects, and the
-  values of plugin fleet configs. The data key never changes. A rotation of the
-  root key does not change the data key or the row data (see "What a rotation
-  does not change" below).
+  values of plugin fleet configs. The config of an Agones fleet (backend
+  `plugin:agones`) has cluster settings and no secrets, so it stays plain.
+  The data key never changes. A rotation of the root key does not change the
+  data key or the row data (see "What a rotation does not change" below).
 - The CSRF token of a control panel session is computed from the session row
   with a server key. No CSRF secret is used from the database.
 
@@ -298,6 +299,12 @@ convert, the report of rows that do not convert lists the fleet. Set
 only value of the fleet, the start does not list it. Then an allocation on
 that fleet, or a save that keeps the stored value, fails with "A saved plugin
 config value cannot be opened" until the tenant enters the config again.
+
+These two cases do not apply to an Agones fleet (backend `plugin:agones`). Its
+config stays plain, so the start never lists it. If one of its values starts
+with `ggseal1:` or `ggseal2:`, an allocation on that fleet, or a save that
+keeps the stored value, fails with the same message until the tenant enters
+the config again.
 
 If the rows cannot be opened, set `SECRET_CONVERSION_SKIP_UNREADABLE=true`. The
 start then leaves these rows as they are, logs a warning with the count and the

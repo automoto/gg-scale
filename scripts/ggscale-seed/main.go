@@ -809,10 +809,10 @@ func (s *seeder) seedProject(ctx context.Context, tenantID int64, p projectSeed)
 		name := fleetNames[(int(p.id)+i)%len(fleetNames)]
 		backend := "docker"
 		if s.rng.IntN(3) == 0 {
-			backend = "agones"
+			backend = "plugin:agones"
 		}
 		config := `{"image":"traefik/whoami:latest","port":"8080","memory":"536870912"}`
-		if backend == "agones" {
+		if backend == "plugin:agones" {
 			config = `{"fleet_name":"simple-game-server","namespace":"default"}`
 		}
 		var fid int64

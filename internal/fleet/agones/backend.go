@@ -2,6 +2,9 @@
 // Kubernetes cluster. Game servers are managed as Agones GameServer CRDs;
 // allocation goes through the GameServerAllocation CR (single-cluster
 // path — multi-cluster allocator-service support is a follow-on).
+//
+// Only the plugin binary ggscale-fleet-agones uses this package. The server
+// binary must not link it.
 package agones
 
 import (
@@ -115,9 +118,13 @@ func restConfigFromEnvVars(apiURL, saToken, caCertB64 string) (*rest.Config, err
 	if apiURL == "" {
 		return nil, errors.New("agones: K3S_API_URL is required")
 	}
+	// The error never shows the value: a URL can hold a user and a password.
 	u, err := url.Parse(apiURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("agones: K3S_API_URL %q is not a valid URL", apiURL)
+		return nil, errors.New("agones: K3S_API_URL is not a valid URL: it needs a scheme and a host, for example https://k3s.example.com:6443")
+	}
+	if u.User != nil {
+		return nil, errors.New("agones: K3S_API_URL must not hold a user or a password: put the token in K3S_SA_TOKEN")
 	}
 	if saToken == "" {
 		return nil, errors.New("agones: K3S_SA_TOKEN is required")
@@ -139,8 +146,9 @@ func restConfigFromEnvVars(apiURL, saToken, caCertB64 string) (*rest.Config, err
 	}, nil
 }
 
-// Name is the identifier persisted on every allocation row.
-func (b *Backend) Name() string { return "agones" }
+// Name is the backend name of the Agones plugin. The server stores the name
+// of its plugin supervisor on each row, which is the same value.
+func (b *Backend) Name() string { return fleet.AgonesBackend }
 
 // Template carries the per-allocation knobs the agones backend reads off
 // AllocationRequest.Config: the Agones Fleet to allocate from, optional
@@ -348,22 +356,27 @@ func translateState(s agonesv1.GameServerState) fleet.Status {
 }
 
 func loadRESTConfig(kubeconfigPath string) (*rest.Config, error) {
+	var inClusterErr error
 	if kubeconfigPath == "" {
 		c, err := rest.InClusterConfig()
 		if err == nil {
 			return c, nil
 		}
 		// Fall through — operator may run ggscale outside the cluster.
+		inClusterErr = err
 	}
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfigPath != "" {
 		rules.ExplicitPath = kubeconfigPath
 	}
 	cc, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
-	if err != nil {
-		return nil, fmt.Errorf("agones: kubeconfig: %w", err)
+	if err == nil {
+		return cc, nil
 	}
-	return cc, nil
+	if inClusterErr != nil && !errors.Is(inClusterErr, rest.ErrNotInCluster) {
+		return nil, fmt.Errorf("agones: in-cluster config: %v; kubeconfig: %w", inClusterErr, err)
+	}
+	return nil, fmt.Errorf("agones: kubeconfig: %w", err)
 }
 
 // clientsetAdapter narrows the production Agones clientset to the API

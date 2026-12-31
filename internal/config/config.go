@@ -131,9 +131,9 @@ type Config struct {
 	// Default 30s.
 	CORSOriginCacheTTL time.Duration `env:"CORS_ORIGIN_CACHE_TTL" envDefault:"30s"`
 
-	// FleetBackend selects the fleet allocator: agones | plugin:<name>. Empty
-	// by default so fleets stay off until an operator opts in; only consulted
-	// when FeatureFleetEnabled is true.
+	// FleetBackend selects the fleet plugin: plugin:<name>, for example
+	// plugin:agones. Empty by default so fleets stay off until an operator
+	// opts in; only consulted when FeatureFleetEnabled is true.
 	FleetBackend string `env:"FLEET_BACKEND"`
 	// FleetRegion is the region label persisted on every allocation and used
 	// by Agones GameServerSelector / region-aware backends. Default "local".
@@ -156,8 +156,10 @@ type Config struct {
 	// stays. 0 keeps it.
 	FleetAllocationRetention time.Duration `env:"FLEET_ALLOCATION_RETENTION" envDefault:"720h"`
 
-	// Agones fleet-backend host-wide tunables. Per-template values (fleet
-	// name, selector labels) live on the fleet template, not in env vars.
+	// Agones plugin host-wide tunables. The server passes them, and the K3S_*
+	// values below, to the plugin (FLEET_BACKEND=plugin:agones) in its
+	// environment. Per-template values (fleet name, selector labels) live on
+	// the fleet template, not in env vars.
 	AgonesNamespace  string `env:"AGONES_NAMESPACE" envDefault:"default"`
 	AgonesKubeconfig string `env:"AGONES_KUBECONFIG"`
 	// AgonesProjectIsolation pins every Agones allocation to

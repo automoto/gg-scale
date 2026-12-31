@@ -224,7 +224,7 @@ func TestControlPanelConfirmFormsUseDataAttributes(t *testing.T) {
 			name: "edit fleet",
 			page: EditFleetPage(EditFleetView{
 				TenantID: 1, ProjectID: 2, FleetID: 5, Name: "primary",
-				Backend: "agones", BackendConfigured: "agones",
+				Backend: "plugin:agones", BackendConfigured: "plugin:agones",
 				Config: map[string]string{"fleet_name": "doomerang"},
 			}),
 		},
@@ -798,10 +798,10 @@ func TestServerSettingsPage_agones_project_isolation(t *testing.T) {
 		wantBadge   string
 		wantWarning bool
 	}{
-		{"should_warn_when_agones_runs_without_isolation", true, "agones", false, "badge-revoked\">off", true},
-		{"should_not_warn_when_isolation_is_on", true, "agones", true, "badge-active\">on", false},
+		{"should_warn_when_agones_runs_without_isolation", true, "plugin:agones", false, "badge-revoked\">off", true},
+		{"should_not_warn_when_isolation_is_on", true, "plugin:agones", true, "badge-active\">on", false},
 		{"should_not_warn_for_a_plugin_backend", true, "plugin:demo", false, "badge-revoked\">off", false},
-		{"should_not_warn_when_the_fleet_switch_is_off", false, "agones", false, "badge-revoked\">off", false},
+		{"should_not_warn_when_the_fleet_switch_is_off", false, "plugin:agones", false, "badge-revoked\">off", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1280,13 +1280,13 @@ func TestProjectTables_should_stack_on_phones(t *testing.T) {
 		})},
 		{"fleets", FleetsListPage(FleetsListView{
 			TenantID: 1, ProjectID: 2, Enabled: true,
-			Fleets:        []FleetRowView{{ID: 1, Name: "ranked", Backend: "agones"}},
-			DeletedFleets: []FleetRowView{{ID: 2, Name: "old", Backend: "agones"}},
+			Fleets:        []FleetRowView{{ID: 1, Name: "ranked", Backend: "plugin:agones"}},
+			DeletedFleets: []FleetRowView{{ID: 2, Name: "old", Backend: "plugin:agones"}},
 		})},
 		{"allocations", FleetPage(FleetView{TenantID: 1, ProjectID: 2, Enabled: true, Allocations: []AllocationView{{ID: 1, Status: "ready"}}})},
 		{"allocation detail", FleetDetailPage(FleetDetailView{TenantID: 1, ProjectID: 2, Events: []EventView{{ID: 1, Status: "ready"}}})},
 		{"matchmaker", MatchmakerQueuePage(MatchmakerQueueView{TenantID: 1, ProjectID: 2, Buckets: []MatchmakerBucketView{{Mode: "fleet", Region: "eu"}}})},
-		{"fleet backends", FleetBackendsPage(FleetBackendsView{TenantID: 1, Enabled: true, Backends: []BackendRowView{{Name: "agones", AllocationCount: 3}}})},
+		{"fleet backends", FleetBackendsPage(FleetBackendsView{TenantID: 1, Enabled: true, Backends: []BackendRowView{{Name: "plugin:agones", AllocationCount: 3}}})},
 	}
 	for _, p := range pages {
 		name := strings.ReplaceAll(p.name, " ", "_")
