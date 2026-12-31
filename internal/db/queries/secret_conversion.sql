@@ -45,7 +45,7 @@ WHERE t.player_account_id = v.id AND t.secret_enc = v.old_enc
 RETURNING t.player_account_id;
 
 -- name: ListSecretConversionTenants :many
-SELECT tenant_id::bigint FROM secret_conversion_tenants(@after_id::bigint, @batch_size::integer) AS tenant_id;
+SELECT tenant_id::bigint FROM public.secret_conversion_tenants(@after_id::bigint, @batch_size::integer) AS tenant_id;
 
 -- name: ListProjectSteamKeysToConvert :many
 SELECT id, steam_web_api_key

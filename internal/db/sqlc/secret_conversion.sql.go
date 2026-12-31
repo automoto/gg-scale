@@ -447,7 +447,7 @@ func (q *Queries) ListProjectSteamKeysToConvert(ctx context.Context, arg ListPro
 }
 
 const listSecretConversionTenants = `-- name: ListSecretConversionTenants :many
-SELECT tenant_id::bigint FROM secret_conversion_tenants($1::bigint, $2::integer) AS tenant_id
+SELECT tenant_id::bigint FROM public.secret_conversion_tenants($1::bigint, $2::integer) AS tenant_id
 `
 
 type ListSecretConversionTenantsParams struct {
