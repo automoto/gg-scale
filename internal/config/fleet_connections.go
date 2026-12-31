@@ -150,4 +150,22 @@ func (c *Config) warnFleetConnectionCIDRs() {
 	slog.Warn("FLEET_CONNECTION_ALLOWED_CIDRS opens these networks to the fleet connections of every tenant with the fleet_connections grant",
 		"cidrs", c.FleetConnectionAllowedCIDRs,
 		"hint", "list only the networks of the clusters that tenants own; link-local and cloud metadata addresses stay refused")
+	for _, raw := range c.FleetConnectionAllowedCIDRs {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			continue
+		}
+		switch {
+		case p.Addr().IsLoopback():
+			slog.Warn("FLEET_CONNECTION_ALLOWED_CIDRS opens the services of this host (loopback) to every tenant with the fleet_connections grant",
+				"entry", raw)
+		case sharedAddressRange.Contains(p.Addr()):
+			slog.Warn("FLEET_CONNECTION_ALLOWED_CIDRS opens part of 100.64.0.0/10, which is also the address range of Tailscale, to every tenant with the fleet_connections grant",
+				"entry", raw)
+		}
+	}
 }
+
+// sharedAddressRange is the shared address space of carrier-grade NAT. A
+// Tailscale network uses it too.
+var sharedAddressRange = netip.MustParsePrefix("100.64.0.0/10")

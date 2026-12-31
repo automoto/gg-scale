@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -362,6 +363,37 @@ func TestValidate_should_warn_when_the_connection_allow_list_is_set(t *testing.T
 
 	// Assert
 	assert.Equal(t, []any{nil, true}, []any{err, bytes.Contains(logs.Bytes(), []byte("FLEET_CONNECTION_ALLOWED_CIDRS"))})
+}
+
+// Loopback opens the services of the host itself, and 100.64.0.0/10 is also
+// the address range of Tailscale. Each such entry gets its own warning line.
+func TestValidate_should_warn_once_for_each_loopback_or_shared_range_entry(t *testing.T) {
+	tests := map[string]struct {
+		cidrs []string
+		want  int
+	}{
+		"loopback v4":       {cidrs: []string{"127.0.0.0/8"}, want: 1},
+		"loopback v6":       {cidrs: []string{"::1/128"}, want: 1},
+		"inside loopback":   {cidrs: []string{"127.0.0.1/32"}, want: 1},
+		"shared range":      {cidrs: []string{"100.64.0.0/10"}, want: 1},
+		"inside shared":     {cidrs: []string{"100.100.0.0/16"}, want: 1},
+		"each entry":        {cidrs: []string{"127.0.0.0/8", "10.0.0.0/8", "100.64.0.0/16", "::1/128"}, want: 3},
+		"plain private net": {cidrs: []string{"10.20.0.0/16", "fd00::/8"}, want: 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := baseProd()
+			c.FleetConnectionAllowedCIDRs = tt.cidrs
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			require.NoError(t, c.Validate())
+
+			assert.Equal(t, tt.want, strings.Count(logs.String(), "entry="), logs.String())
+		})
+	}
 }
 
 func TestValidate_should_keep_a_platform_default_config_without_project_plugins_valid(t *testing.T) {
