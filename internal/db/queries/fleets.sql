@@ -3,11 +3,17 @@
 -- matchmaker API, and control panel URLs). Soft delete keeps historical
 -- allocations referenceable in the UI.
 
+-- name: NextFleetID :one
+-- Takes the id of a new fleet before the insert, so that the config values
+-- can be sealed for the row. A failed create leaves a gap in the sequence.
+SELECT nextval('public.fleets_id_seq')::bigint AS id;
+
 -- name: CreateFleet :one
 INSERT INTO fleets (
-    tenant_id, project_id, name, backend, config
+    id, tenant_id, project_id, name, backend, config
 )
 VALUES (
+    sqlc.arg(id),
     current_setting('app.tenant_id', true)::bigint,
     sqlc.arg(project_id),
     sqlc.arg(name),

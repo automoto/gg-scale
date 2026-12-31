@@ -571,7 +571,8 @@ guard. Tests:
   fleet config value as plain text and seals that text again when a fleet is
   renamed or edited. `fleet.ConvertConfig` repairs it at the next start: it
   keeps the inner value when it opens under the row data of that value (the
-  project and the config key), and seals any other text as text.
+  project, the fleet and the config key), and seals any other text as text,
+  also the value of another fleet of the same project.
   `TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again`
   and `TestConvertConfig_should_repair_only_a_value_of_its_own_row_that_an_old_host_sealed_again`
   replay it.
