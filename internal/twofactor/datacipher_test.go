@@ -59,6 +59,19 @@ func TestDataCipher_should_refuse_a_secret_of_another_user(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestDataCipher_should_refuse_a_secret_of_another_player_account(t *testing.T) {
+	// Arrange
+	c := newDataCipher(t)
+	sealed, err := c.EncryptFor([]byte("secret"), PlayerAccountSecretAD(uuid.MustParse("00000000-0000-0000-0000-000000000007")))
+	require.NoError(t, err)
+
+	// Act
+	_, err = c.DecryptFor(sealed, PlayerAccountSecretAD(uuid.MustParse("00000000-0000-0000-0000-000000000008")))
+
+	// Assert
+	assert.Error(t, err)
+}
+
 func TestDataCipher_should_refuse_a_player_secret_as_a_control_panel_secret(t *testing.T) {
 	// Arrange
 	c := newDataCipher(t)
@@ -137,6 +150,19 @@ func TestConvertSecret(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, []any{false, dataFrame}, []any{changed, got})
+	})
+	t.Run("should_refuse_a_data_frame_of_another_row", func(t *testing.T) {
+		_, _, err := ConvertSecret(legacy, data, dataFrame, ControlPanelSecretAD(8))
+
+		assert.Error(t, err)
+	})
+	t.Run("should_refuse_a_data_frame_of_another_data_key", func(t *testing.T) {
+		other, err := NewDataCipher(bytes.Repeat([]byte{0x45}, 32))
+		require.NoError(t, err)
+
+		_, _, err = ConvertSecret(legacy, other, dataFrame, ad)
+
+		assert.Error(t, err)
 	})
 	t.Run("should_refuse_a_legacy_secret_with_no_legacy_key", func(t *testing.T) {
 		_, _, err := ConvertSecret(nil, data, legacyFrame, ad)
