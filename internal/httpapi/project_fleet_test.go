@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -35,6 +36,33 @@ func registeredTools(d Deps) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func TestFleetWriteError_should_answer_each_connection_error_with_a_fixed_text(t *testing.T) {
+	tests := []struct {
+		err    error
+		status int
+		text   string
+	}{
+		{fleet.ErrConnectionBusy, 409, "the fleet has no free game server now"},
+		{fleet.ErrConnectionChanged, 409, "the fleet has no free game server now"},
+		{fleet.ErrConnectionGone, 409, "the backend of the fleet was deleted"},
+		{fleet.ErrFeatureRevoked, 403, "This fleet backend is not enabled for this Account Tenant."},
+		{fleet.ErrNoPlatformDefault, 409, "the fleet has no backend"},
+		{fleet.ErrPluginTooOld, 503, "the fleet backend is not available"},
+		{fleet.ErrPluginNotAllowed, 503, "the fleet backend is not available"},
+		{fleet.ErrCredentialsNotOpened, 503, "the fleet backend is not available"},
+		{fleet.ErrConnectionUnreachable, 502, fleet.ErrConnectionUnreachable.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.err.Error(), func(t *testing.T) {
+			err := fleetWriteError(errors.Join(errors.New("name-marker"), tt.err))
+
+			var status huma.StatusError
+			require.ErrorAs(t, err, &status)
+			assert.Equal(t, []any{tt.status, false, true}, []any{status.GetStatus(), strings.Contains(err.Error(), "name-marker"), strings.Contains(err.Error(), tt.text)})
+		})
+	}
 }
 
 func TestProjectFleetOps_should_not_be_registered_when_the_fleet_switch_is_off(t *testing.T) {

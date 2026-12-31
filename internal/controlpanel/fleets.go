@@ -362,12 +362,18 @@ func fleetFormError(prefix string, err error) (string, int) {
 		return prefix + ": a fleet with that name already exists.", http.StatusConflict
 	case errors.Is(err, fleet.ErrLiveAllocationLimit):
 		return prefix + ": " + fleet.ErrLiveAllocationLimit.Error() + ".", http.StatusConflict
-	case errors.Is(err, fleet.ErrCapacity):
+	case errors.Is(err, fleet.ErrCapacity), errors.Is(err, fleet.ErrConnectionBusy), errors.Is(err, fleet.ErrConnectionChanged):
 		return prefix + ": the fleet has no free game server now.", http.StatusConflict
 	case errors.Is(err, fleet.ErrFleetBackendMismatch):
 		return prefix + ": the fleet backend does not match the server backend.", http.StatusConflict
 	case errors.Is(err, fleet.ErrStartedByOtherBackend):
 		return prefix + ": another fleet backend started this server, so it cannot be stopped here. Set FLEET_BACKEND to that backend first.", http.StatusConflict
+	}
+	if text, status, ok := fleet.ConnectionErrorText(err); ok {
+		if !strings.HasSuffix(text, ".") {
+			text += "."
+		}
+		return prefix + ": " + text, status
 	}
 	return prefix + ".", http.StatusInternalServerError
 }

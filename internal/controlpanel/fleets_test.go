@@ -379,6 +379,31 @@ func TestFleetFormError_should_answer_409_with_the_setting_at_the_live_allocatio
 	assert.Equal(t, []any{409, true}, []any{status, strings.Contains(msg, "FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT")}, msg)
 }
 
+func TestFleetFormError_should_answer_each_connection_error_with_a_fixed_text(t *testing.T) {
+	tests := []struct {
+		err    error
+		status int
+		text   string
+	}{
+		{fleet.ErrConnectionBusy, 409, "Allocate failed: the fleet has no free game server now."},
+		{fleet.ErrConnectionChanged, 409, "Allocate failed: the fleet has no free game server now."},
+		{fleet.ErrConnectionGone, 409, "Allocate failed: the backend of the fleet was deleted."},
+		{fleet.ErrFeatureRevoked, 403, "Allocate failed: This fleet backend is not enabled for this Account Tenant."},
+		{fleet.ErrNoPlatformDefault, 409, "Allocate failed: the fleet has no backend."},
+		{fleet.ErrPluginTooOld, 503, "Allocate failed: the fleet backend is not available."},
+		{fleet.ErrPluginNotAllowed, 503, "Allocate failed: the fleet backend is not available."},
+		{fleet.ErrCredentialsNotOpened, 503, "Allocate failed: the fleet backend is not available."},
+		{fleet.ErrConnectionUnreachable, 502, "Allocate failed: " + fleet.ErrConnectionUnreachable.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.err.Error(), func(t *testing.T) {
+			msg, status := fleetFormError("Allocate failed", fmt.Errorf("wrap name-marker: %w", tt.err))
+
+			assert.Equal(t, []any{tt.status, tt.text}, []any{status, msg})
+		})
+	}
+}
+
 func TestFleetFormError_should_answer_409_with_a_fixed_text_for_a_backend_mismatch(t *testing.T) {
 	msg, status := fleetFormError("Allocate failed", fmt.Errorf("%w: fleet %q wants %q", fleet.ErrFleetBackendMismatch, "name-marker", "plugin:x"))
 

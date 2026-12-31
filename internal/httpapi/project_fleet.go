@@ -134,10 +134,13 @@ func fleetWriteError(err error) error {
 		return huma.Error409Conflict("a fleet with that name already exists in this Game Project")
 	case errors.Is(err, fleet.ErrLiveAllocationLimit):
 		return huma.Error409Conflict(fleet.ErrLiveAllocationLimit.Error())
-	case errors.Is(err, fleet.ErrCapacity):
+	case errors.Is(err, fleet.ErrCapacity), errors.Is(err, fleet.ErrConnectionBusy), errors.Is(err, fleet.ErrConnectionChanged):
 		return huma.Error409Conflict("the fleet has no free game server now")
 	case errors.As(err, &invalid):
 		return huma.Error422UnprocessableEntity(invalid.Error())
+	}
+	if text, status, ok := fleet.ConnectionErrorText(err); ok {
+		return huma.NewError(status, text)
 	}
 	return err
 }
