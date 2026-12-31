@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -253,6 +254,39 @@ func TestUp_should_refuse_a_release_without_the_agones_conversion_rule(t *testin
 
 	// Assert
 	assert.ErrorContains(t, err, "this release stops at 95")
+}
+
+// The recovery in the header of the 0098 up file: a migration role that does
+// not own secret_conversion_tenants cannot replace it.
+func TestUp_should_recover_as_the_text_says_when_the_migration_role_does_not_own_the_function(t *testing.T) {
+	// Arrange: the schema at 97, then another role with BYPASSRLS runs the rest.
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0098")
+	conn := openDB(t, dsn)
+	_, err := conn.Exec(`
+		CREATE ROLE other_migrator LOGIN PASSWORD 'pw' NOSUPERUSER BYPASSRLS;
+		GRANT CREATE ON SCHEMA public TO other_migrator;
+		GRANT ALL ON TABLE schema_migrations, schema_compat TO other_migrator;`)
+	require.NoError(t, err)
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	u.User = url.UserPassword("other_migrator", "pw")
+	limited, err := migrate.New(u.String(), migrationsDir(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = limited.Close() })
+	upErr := limited.Up()
+	version, dirty := schemaVersion(t, conn)
+
+	// Act: the steps of the text.
+	_, err = conn.Exec(`ALTER FUNCTION public.secret_conversion_tenants(bigint, integer) OWNER TO other_migrator`)
+	require.NoError(t, err)
+	require.NoError(t, limited.Force(97))
+	again := limited.Up()
+
+	// Assert
+	assert.Equal(t,
+		[]any{true, uint(98), true, nil},
+		[]any{upErr != nil && strings.Contains(upErr.Error(), "must be owner of function secret_conversion_tenants"), version, dirty, again})
 }
 
 func TestDown_should_keep_the_release_floor_of_the_agones_conversion_rule(t *testing.T) {
