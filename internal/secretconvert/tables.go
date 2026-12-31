@@ -2,6 +2,7 @@ package secretconvert
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strconv"
@@ -150,13 +151,19 @@ func (t table[K]) convertAndWrite(ctx context.Context, q *sqlcgen.Queries, rows 
 	return len(ids), lost, nil
 }
 
-func split[K comparable](changes []change[K]) (ids []K, olds, news [][]byte) {
+// split gives the arguments of a write: the ids, a SHA-256 of each value that
+// was read, and the new values. The write compares the digest, so no old
+// value (a plain Steam key or fleet config value) is a statement argument.
+// A fleet config digest is of the jsonb text that the read returned, the
+// same bytes that the statement hashes.
+func split[K comparable](changes []change[K]) (ids []K, oldDigests, news [][]byte) {
 	for _, c := range changes {
+		digest := sha256.Sum256(c.old)
 		ids = append(ids, c.id)
-		olds = append(olds, c.old)
+		oldDigests = append(oldDigests, digest[:])
 		news = append(news, c.new)
 	}
-	return ids, olds, news
+	return ids, oldDigests, news
 }
 
 // bootstrapTx runs fn with no tenant: the TOTP tables have no row level
@@ -200,7 +207,7 @@ func convertControlPanelTOTP(ctx context.Context, pool *db.Pool, keys Keys, batc
 		},
 		write: func(ctx context.Context, q *sqlcgen.Queries, cs []change[int64]) ([]int64, error) {
 			ids, olds, news := split(cs)
-			return q.ConvertControlPanelTOTPSecrets(ctx, sqlcgen.ConvertControlPanelTOTPSecretsParams{Ids: ids, OldEncs: olds, NewEncs: news})
+			return q.ConvertControlPanelTOTPSecrets(ctx, sqlcgen.ConvertControlPanelTOTPSecretsParams{Ids: ids, OldSha256s: olds, NewEncs: news})
 		},
 		convert: func(r row[int64]) ([]byte, bool, error) {
 			return twofactor.ConvertSecret(keys.LegacyTwoFactor, keys.TwoFactor, r.stored, twofactor.ControlPanelSecretAD(r.id))
@@ -232,7 +239,7 @@ func convertPlayerAccountTOTP(ctx context.Context, pool *db.Pool, keys Keys, bat
 		},
 		write: func(ctx context.Context, q *sqlcgen.Queries, cs []change[pgtype.UUID]) ([]pgtype.UUID, error) {
 			ids, olds, news := split(cs)
-			return q.ConvertPlayerAccountTOTPSecrets(ctx, sqlcgen.ConvertPlayerAccountTOTPSecretsParams{Ids: ids, OldEncs: olds, NewEncs: news})
+			return q.ConvertPlayerAccountTOTPSecrets(ctx, sqlcgen.ConvertPlayerAccountTOTPSecretsParams{Ids: ids, OldSha256s: olds, NewEncs: news})
 		},
 		convert: func(r row[pgtype.UUID]) ([]byte, bool, error) {
 			return twofactor.ConvertSecret(keys.LegacyTwoFactor, keys.TwoFactor, r.stored, twofactor.PlayerAccountSecretAD(uuid.UUID(r.id.Bytes)))
@@ -299,7 +306,7 @@ func projectsTable(pool *db.Pool, keys Keys) table[int64] {
 		},
 		write: func(ctx context.Context, q *sqlcgen.Queries, cs []change[int64]) ([]int64, error) {
 			ids, olds, news := split(cs)
-			return q.ConvertProjectSteamKeys(ctx, sqlcgen.ConvertProjectSteamKeysParams{Ids: ids, OldKeys: olds, NewKeys: news})
+			return q.ConvertProjectSteamKeys(ctx, sqlcgen.ConvertProjectSteamKeysParams{Ids: ids, OldSha256s: olds, NewKeys: news})
 		},
 		convert: func(r row[int64]) ([]byte, bool, error) {
 			if len(r.stored) == 0 {
@@ -333,7 +340,7 @@ func fleetsTable(pool *db.Pool, keys Keys) table[int64] {
 		},
 		write: func(ctx context.Context, q *sqlcgen.Queries, cs []change[int64]) ([]int64, error) {
 			ids, olds, news := split(cs)
-			return q.ConvertFleetConfigs(ctx, sqlcgen.ConvertFleetConfigsParams{Ids: ids, OldConfigs: olds, NewConfigs: news})
+			return q.ConvertFleetConfigs(ctx, sqlcgen.ConvertFleetConfigsParams{Ids: ids, OldSha256s: olds, NewConfigs: news})
 		},
 		convert: func(r row[int64]) ([]byte, bool, error) {
 			return fleet.ConvertConfig(keys.LegacyCredential, keys.Credential, r.projectID, r.id, r.backend, r.stored)

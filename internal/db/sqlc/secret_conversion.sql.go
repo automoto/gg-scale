@@ -14,19 +14,19 @@ import (
 const convertControlPanelTOTPSecrets = `-- name: ConvertControlPanelTOTPSecrets :many
 UPDATE control_panel_user_totp AS t
 SET secret_enc = v.new_enc
-FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::bytea[]) AS old_enc, unnest($3::bytea[]) AS new_enc) AS v
-WHERE t.control_panel_user_id = v.id AND t.secret_enc = v.old_enc
+FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::bytea[]) AS old_sha256, unnest($3::bytea[]) AS new_enc) AS v
+WHERE t.control_panel_user_id = v.id AND sha256(t.secret_enc) = v.old_sha256
 RETURNING t.control_panel_user_id
 `
 
 type ConvertControlPanelTOTPSecretsParams struct {
-	Ids     []int64
-	OldEncs [][]byte
-	NewEncs [][]byte
+	Ids        []int64
+	OldSha256s [][]byte
+	NewEncs    [][]byte
 }
 
 func (q *Queries) ConvertControlPanelTOTPSecrets(ctx context.Context, arg ConvertControlPanelTOTPSecretsParams) ([]int64, error) {
-	rows, err := q.db.Query(ctx, convertControlPanelTOTPSecrets, arg.Ids, arg.OldEncs, arg.NewEncs)
+	rows, err := q.db.Query(ctx, convertControlPanelTOTPSecrets, arg.Ids, arg.OldSha256s, arg.NewEncs)
 	if err != nil {
 		return nil, err
 	}
@@ -48,19 +48,19 @@ func (q *Queries) ConvertControlPanelTOTPSecrets(ctx context.Context, arg Conver
 const convertFleetConfigs = `-- name: ConvertFleetConfigs :many
 UPDATE fleets AS f
 SET config = v.new_config
-FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::jsonb[]) AS old_config, unnest($3::jsonb[]) AS new_config) AS v
-WHERE f.id = v.id AND f.config = v.old_config
+FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::bytea[]) AS old_sha256, unnest($3::jsonb[]) AS new_config) AS v
+WHERE f.id = v.id AND sha256(convert_to(f.config::text, 'UTF8')) = v.old_sha256
 RETURNING f.id
 `
 
 type ConvertFleetConfigsParams struct {
 	Ids        []int64
-	OldConfigs [][]byte
+	OldSha256s [][]byte
 	NewConfigs [][]byte
 }
 
 func (q *Queries) ConvertFleetConfigs(ctx context.Context, arg ConvertFleetConfigsParams) ([]int64, error) {
-	rows, err := q.db.Query(ctx, convertFleetConfigs, arg.Ids, arg.OldConfigs, arg.NewConfigs)
+	rows, err := q.db.Query(ctx, convertFleetConfigs, arg.Ids, arg.OldSha256s, arg.NewConfigs)
 	if err != nil {
 		return nil, err
 	}
@@ -82,19 +82,19 @@ func (q *Queries) ConvertFleetConfigs(ctx context.Context, arg ConvertFleetConfi
 const convertPlayerAccountTOTPSecrets = `-- name: ConvertPlayerAccountTOTPSecrets :many
 UPDATE player_account_totp AS t
 SET secret_enc = v.new_enc
-FROM (SELECT unnest($1::uuid[]) AS id, unnest($2::bytea[]) AS old_enc, unnest($3::bytea[]) AS new_enc) AS v
-WHERE t.player_account_id = v.id AND t.secret_enc = v.old_enc
+FROM (SELECT unnest($1::uuid[]) AS id, unnest($2::bytea[]) AS old_sha256, unnest($3::bytea[]) AS new_enc) AS v
+WHERE t.player_account_id = v.id AND sha256(t.secret_enc) = v.old_sha256
 RETURNING t.player_account_id
 `
 
 type ConvertPlayerAccountTOTPSecretsParams struct {
-	Ids     []pgtype.UUID
-	OldEncs [][]byte
-	NewEncs [][]byte
+	Ids        []pgtype.UUID
+	OldSha256s [][]byte
+	NewEncs    [][]byte
 }
 
 func (q *Queries) ConvertPlayerAccountTOTPSecrets(ctx context.Context, arg ConvertPlayerAccountTOTPSecretsParams) ([]pgtype.UUID, error) {
-	rows, err := q.db.Query(ctx, convertPlayerAccountTOTPSecrets, arg.Ids, arg.OldEncs, arg.NewEncs)
+	rows, err := q.db.Query(ctx, convertPlayerAccountTOTPSecrets, arg.Ids, arg.OldSha256s, arg.NewEncs)
 	if err != nil {
 		return nil, err
 	}
@@ -116,19 +116,19 @@ func (q *Queries) ConvertPlayerAccountTOTPSecrets(ctx context.Context, arg Conve
 const convertProjectSteamKeys = `-- name: ConvertProjectSteamKeys :many
 UPDATE projects AS p
 SET steam_web_api_key = v.new_key
-FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::bytea[]) AS old_key, unnest($3::bytea[]) AS new_key) AS v
-WHERE p.id = v.id AND p.steam_web_api_key = v.old_key
+FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::bytea[]) AS old_sha256, unnest($3::bytea[]) AS new_key) AS v
+WHERE p.id = v.id AND sha256(p.steam_web_api_key) = v.old_sha256
 RETURNING p.id
 `
 
 type ConvertProjectSteamKeysParams struct {
-	Ids     []int64
-	OldKeys [][]byte
-	NewKeys [][]byte
+	Ids        []int64
+	OldSha256s [][]byte
+	NewKeys    [][]byte
 }
 
 func (q *Queries) ConvertProjectSteamKeys(ctx context.Context, arg ConvertProjectSteamKeysParams) ([]int64, error) {
-	rows, err := q.db.Query(ctx, convertProjectSteamKeys, arg.Ids, arg.OldKeys, arg.NewKeys)
+	rows, err := q.db.Query(ctx, convertProjectSteamKeys, arg.Ids, arg.OldSha256s, arg.NewKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -296,9 +296,12 @@ type ListControlPanelTOTPToConvertRow struct {
 // query selects the next batch of rows that are not in the data format yet,
 // in key order after the last key of the batch before (keyset pagination).
 // The data format starts with the byte 2; a legacy frame starts with 1 and a
-// plain Steam key with a hex character. Each write compares the bytes that
-// were read, so a row that a request changed in between is not overwritten. The
-// unnest calls in one select list give the rows of the three arrays in step.
+// plain Steam key with a hex character. Each write compares a SHA-256 of the
+// bytes that were read, so a row that a request changed in between is not
+// overwritten, and no old value (a plain Steam key or fleet config value) is
+// a parameter that a Postgres log can write. A fleet config is hashed as its
+// jsonb text, the bytes that the read returns. The unnest calls in one select
+// list give the rows of the three arrays in step.
 func (q *Queries) ListControlPanelTOTPToConvert(ctx context.Context, arg ListControlPanelTOTPToConvertParams) ([]ListControlPanelTOTPToConvertRow, error) {
 	rows, err := q.db.Query(ctx, listControlPanelTOTPToConvert, arg.AfterID, arg.BatchSize)
 	if err != nil {

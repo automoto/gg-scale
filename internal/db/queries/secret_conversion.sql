@@ -2,9 +2,12 @@
 -- query selects the next batch of rows that are not in the data format yet,
 -- in key order after the last key of the batch before (keyset pagination).
 -- The data format starts with the byte 2; a legacy frame starts with 1 and a
--- plain Steam key with a hex character. Each write compares the bytes that
--- were read, so a row that a request changed in between is not overwritten. The
--- unnest calls in one select list give the rows of the three arrays in step.
+-- plain Steam key with a hex character. Each write compares a SHA-256 of the
+-- bytes that were read, so a row that a request changed in between is not
+-- overwritten, and no old value (a plain Steam key or fleet config value) is
+-- a parameter that a Postgres log can write. A fleet config is hashed as its
+-- jsonb text, the bytes that the read returns. The unnest calls in one select
+-- list give the rows of the three arrays in step.
 
 -- name: ListControlPanelTOTPToConvert :many
 SELECT control_panel_user_id, secret_enc
@@ -21,8 +24,8 @@ WHERE control_panel_user_id = ANY(@ids::bigint[]);
 -- name: ConvertControlPanelTOTPSecrets :many
 UPDATE control_panel_user_totp AS t
 SET secret_enc = v.new_enc
-FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_encs::bytea[]) AS old_enc, unnest(@new_encs::bytea[]) AS new_enc) AS v
-WHERE t.control_panel_user_id = v.id AND t.secret_enc = v.old_enc
+FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_sha256s::bytea[]) AS old_sha256, unnest(@new_encs::bytea[]) AS new_enc) AS v
+WHERE t.control_panel_user_id = v.id AND sha256(t.secret_enc) = v.old_sha256
 RETURNING t.control_panel_user_id;
 
 -- name: ListPlayerAccountTOTPToConvert :many
@@ -40,8 +43,8 @@ WHERE player_account_id = ANY(@ids::uuid[]);
 -- name: ConvertPlayerAccountTOTPSecrets :many
 UPDATE player_account_totp AS t
 SET secret_enc = v.new_enc
-FROM (SELECT unnest(@ids::uuid[]) AS id, unnest(@old_encs::bytea[]) AS old_enc, unnest(@new_encs::bytea[]) AS new_enc) AS v
-WHERE t.player_account_id = v.id AND t.secret_enc = v.old_enc
+FROM (SELECT unnest(@ids::uuid[]) AS id, unnest(@old_sha256s::bytea[]) AS old_sha256, unnest(@new_encs::bytea[]) AS new_enc) AS v
+WHERE t.player_account_id = v.id AND sha256(t.secret_enc) = v.old_sha256
 RETURNING t.player_account_id;
 
 -- name: ListSecretConversionTenants :many
@@ -62,8 +65,8 @@ SELECT id, steam_web_api_key FROM projects WHERE id = ANY(@ids::bigint[]);
 -- name: ConvertProjectSteamKeys :many
 UPDATE projects AS p
 SET steam_web_api_key = v.new_key
-FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_keys::bytea[]) AS old_key, unnest(@new_keys::bytea[]) AS new_key) AS v
-WHERE p.id = v.id AND p.steam_web_api_key = v.old_key
+FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_sha256s::bytea[]) AS old_sha256, unnest(@new_keys::bytea[]) AS new_key) AS v
+WHERE p.id = v.id AND sha256(p.steam_web_api_key) = v.old_sha256
 RETURNING p.id;
 
 -- name: ListFleetConfigsToConvert :many
@@ -82,6 +85,6 @@ SELECT id, project_id, backend, config FROM fleets WHERE id = ANY(@ids::bigint[]
 -- name: ConvertFleetConfigs :many
 UPDATE fleets AS f
 SET config = v.new_config
-FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_configs::jsonb[]) AS old_config, unnest(@new_configs::jsonb[]) AS new_config) AS v
-WHERE f.id = v.id AND f.config = v.old_config
+FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@old_sha256s::bytea[]) AS old_sha256, unnest(@new_configs::jsonb[]) AS new_config) AS v
+WHERE f.id = v.id AND sha256(convert_to(f.config::text, 'UTF8')) = v.old_sha256
 RETURNING f.id;
