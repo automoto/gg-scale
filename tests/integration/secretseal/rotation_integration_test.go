@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -185,13 +186,22 @@ func TestOpenStore_should_rotate_once_when_two_hosts_with_the_same_new_key_start
 	assert.Equal(t, []any{true, before}, []any{allTrue(rowsUnder(t, owner, rootKeyB)), after})
 }
 
-// Two hosts hold the same previous key and a different new key (an operator
-// mistake). Both read the key check row under the old key before either
-// writes. The first write wins; the second host's compare changes no row, it
-// reads the row again, cannot open it, and stops before any other write.
-func TestOpenStore_should_stop_the_second_host_when_hosts_rotate_to_different_keys(t *testing.T) {
-	// Arrange: a transaction holds the key check row, so both writes wait.
-	pool, owner, _ := sealedUnderA(t)
+func anyTrue(m map[string]bool) bool {
+	for _, ok := range m {
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+// raceToReseal starts the winner, then the loser, while a transaction holds
+// the key check row. Both read the row under the old key before either
+// writes. The winner waits first, so its write runs first; the loser's
+// compare changes no row, it reads the row again, cannot open it, and stops
+// before any other write.
+func raceToReseal(t *testing.T, pool *db.Pool, owner *pgxpool.Pool, winner, loser *secretseal.Cipher) (error, error) {
+	t.Helper()
 	ctx := context.Background()
 	holder, err := owner.Begin(ctx)
 	require.NoError(t, err)
@@ -199,33 +209,144 @@ func TestOpenStore_should_stop_the_second_host_when_hosts_rotate_to_different_ke
 	t.Cleanup(func() { _ = holder.Rollback(ctx) })
 	_, err = holder.Exec(ctx, `SELECT 1 FROM server_secrets WHERE name = $1 FOR UPDATE`, secretseal.KeyCheckSecretName)
 	require.NoError(t, err)
-	errB := make(chan error, 1)
-	errA := make(chan error, 1)
+	errWinner := make(chan error, 1)
+	errLoser := make(chan error, 1)
 	go func() {
-		_, err := secretseal.OpenStore(ctx, pool, keyring(t, rootKeyB, rootKeyA))
-		errA <- err
+		_, err := secretseal.OpenStore(ctx, pool, winner)
+		errWinner <- err
 	}()
 	waitForLockWaits(t, owner, 1)
 	go func() {
-		_, err := secretseal.OpenStore(ctx, pool, keyring(t, rootKeyC, rootKeyA))
-		errB <- err
+		_, err := secretseal.OpenStore(ctx, pool, loser)
+		errLoser <- err
 	}()
 	waitForLockWaits(t, owner, 2)
+	require.NoError(t, holder.Commit(ctx))
+	return <-errWinner, <-errLoser
+}
+
+// loserAfterWinner starts the loser after the winner's start committed. The
+// loser stops at the key check row and writes nothing.
+func loserAfterWinner(t *testing.T, pool *db.Pool, owner *pgxpool.Pool, winner, loser *secretseal.Cipher) (error, error) {
+	t.Helper()
+	ctx := context.Background()
+	_, errWinner := secretseal.OpenStore(ctx, pool, winner)
+	stored := snapshot(t, owner)
+	_, errLoser := secretseal.OpenStore(ctx, pool, loser)
+	require.Equal(t, stored, snapshot(t, owner), "the host that lost wrote a row")
+	return errWinner, errLoser
+}
+
+// winnerStopsAfterKeyCheck seals only the key check row under the winner's
+// key, as a winner that stopped after that write leaves it. The loser starts
+// later, stops, and writes nothing. The winner's next start finishes.
+func winnerStopsAfterKeyCheck(t *testing.T, pool *db.Pool, owner *pgxpool.Pool, winner, loser *secretseal.Cipher) (error, error) {
+	t.Helper()
+	ctx := context.Background()
+	row, found := readRow(t, owner, secretseal.KeyCheckSecretName)
+	require.True(t, found)
+	resealed, err := winner.EncryptWithAD(openRow(t, rootKeyA, row), secretseal.ServerSecretAD(row.Name))
+	require.NoError(t, err)
+	_, err = owner.Exec(ctx, `UPDATE server_secrets SET value_enc = $2 WHERE name = $1`, row.Name, resealed)
+	require.NoError(t, err)
+	stored := snapshot(t, owner)
+	_, errLoser := secretseal.OpenStore(ctx, pool, loser)
+	require.Equal(t, stored, snapshot(t, owner), "the host that lost wrote a row")
+	_, errWinner := secretseal.OpenStore(ctx, pool, winner)
+	return errWinner, errLoser
+}
+
+// Two hosts hold the same previous key and a different new key (an operator
+// mistake). In each order, one host stops at the key check row, and the store
+// opens with the key of the other host.
+func TestOpenStore_should_stop_the_host_that_loses_when_hosts_rotate_to_different_keys(t *testing.T) {
+	hostA, hostB := rootKeyB, rootKeyC
+	tests := []struct {
+		name          string
+		winner, loser []byte
+		run           func(*testing.T, *db.Pool, *pgxpool.Pool, *secretseal.Cipher, *secretseal.Cipher) (error, error)
+	}{
+		{"host A wins the race", hostA, hostB, raceToReseal},
+		{"host B wins the race", hostB, hostA, raceToReseal},
+		{"the loser reads after the winner committed", hostA, hostB, loserAfterWinner},
+		{"the winner stops after the key check row", hostB, hostA, winnerStopsAfterKeyCheck},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			pool, owner, before := sealedUnderA(t)
+
+			// Act
+			errWinner, errLoser := tt.run(t, pool, owner,
+				keyring(t, tt.winner, rootKeyA), keyring(t, tt.loser, rootKeyA))
+
+			// Assert
+			require.NoError(t, errWinner)
+			assert.Equal(t,
+				[]any{true, true, false, before},
+				[]any{
+					errorIsWrongRootKey(errLoser),
+					allTrue(rowsUnder(t, owner, tt.winner)),
+					anyTrue(rowsUnder(t, owner, tt.loser)),
+					loadAll(t, openStore(t, pool, keyring(t, tt.winner))),
+				})
+		})
+	}
+}
+
+// The previous key opens a frame only with the row name that it was sealed
+// for, as the new key does. A copy in another row stops the start, and the
+// start does not seal that copy again.
+func TestOpenStore_should_stop_on_a_frame_of_another_row_under_the_previous_key_at_a_rotation(t *testing.T) {
+	// Arrange
+	pool, owner, _ := sealedUnderA(t)
+	jwt, found := readRow(t, owner, "jwt_signing_key")
+	require.True(t, found)
+	const copied = "copied_row"
+	seedRow(t, owner, copied, nil, jwt.ValueEnc)
 
 	// Act
-	require.NoError(t, holder.Commit(ctx))
-	gotA, gotB := <-errA, <-errB
+	_, err := secretseal.OpenStore(context.Background(), pool, keyring(t, rootKeyB, rootKeyA))
 
 	// Assert
-	require.NoError(t, gotA)
-	underC := rowsUnder(t, owner, rootKeyC)
-	anyUnderC := false
-	for _, ok := range underC {
-		anyUnderC = anyUnderC || ok
-	}
+	row, _ := readRow(t, owner, copied)
 	assert.Equal(t,
-		[]any{true, true, false},
-		[]any{errorIsWrongRootKey(gotB), allTrue(rowsUnder(t, owner, rootKeyB)), anyUnderC})
+		[]any{true, jwt.ValueEnc},
+		[]any{errors.Is(err, secretseal.ErrCannotOpen), row.ValueEnc})
+}
+
+// Crossed keys: host A has new key A and previous key B, host B has new key B
+// and previous key A (an operator mistake). Each start opens both keys and
+// seals each row under its own new key. No row is lost while both keys stay,
+// but the rows can end mixed, and the line that says the previous key opens
+// no row can be wrong at once.
+func TestOpenStore_should_keep_rows_open_but_mixed_when_hosts_rotate_with_crossed_keys(t *testing.T) {
+	// Arrange
+	pool, owner, before := sealedUnderA(t)
+	ctx := context.Background()
+	logs := captureLog(t)
+	storeB := openStore(t, pool, keyring(t, rootKeyB, rootKeyA))
+	bSaidRemovable := logRecord(t, logs, "SERVER_ENC_KEY_PREVIOUS opens no row") != nil
+
+	// Act: host A starts after host B, then host B writes a new row.
+	storeA := openStore(t, pool, keyring(t, rootKeyA, rootKeyB))
+	_, errBAlone := secretseal.OpenStore(ctx, pool, keyring(t, rootKeyB))
+	const added = "added_row"
+	_, err := storeB.Ensure(ctx, added, []byte("a value of host B"))
+	require.NoError(t, err)
+
+	// Assert
+	underA, underB := rowsUnder(t, owner, rootKeyA), rowsUnder(t, owner, rootKeyB)
+	assert.Equal(t,
+		[]any{true, true, true, true, before, before},
+		[]any{
+			bSaidRemovable,
+			errors.Is(errBAlone, secretseal.ErrWrongRootKey),
+			underA["jwt_signing_key"],
+			underB[added],
+			loadAll(t, storeA),
+			loadAll(t, storeB),
+		})
 }
 
 func errorIsWrongRootKey(err error) bool {
