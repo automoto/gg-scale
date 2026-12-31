@@ -1,0 +1,248 @@
+# Server encryption key
+
+This guide is for operators. It covers the self-hoster with one host and the
+operator with several hosts. It is written for the wiki
+([docs.ggscale.com](https://docs.ggscale.com/wiki/Home/)).
+
+## What the server encrypts
+
+The server has one root key: `SERVER_ENC_KEY`, or a file in
+`SERVER_ENC_KEY_FILE`. It is 32 bytes, written as 64 hex characters.
+
+- The root key encrypts each row of the `server_secrets` table: the JWT
+  signing key, the email verification key, the CSRF key of the control panel,
+  the billing and entitlement keys, and the data key. Each value is bound to
+  its row name. The plain `value` column is set to `NULL`.
+- The data key is 32 random bytes that the server makes one time and keeps in
+  `server_secrets`. It encrypts the row data: the TOTP secrets of control
+  panel users and player accounts, the Steam Web API keys of projects, and the
+  values of plugin fleet configs. The data key never changes. A rotation of the
+  root key does not touch the row data.
+- The CSRF token of a control panel session is computed from the session row
+  with a server key. No CSRF secret is used from the database.
+
+With `ENV=production`, the server does not start without `SERVER_ENC_KEY`.
+Outside production, a server with no key works as before: it keeps its keys in
+plain text in `server_secrets`. A key that you set outside production encrypts
+in the same way as in production.
+
+## Make a key and keep it safe
+
+Make the key on a trusted machine:
+
+```sh
+(umask 077; openssl rand -hex 32 > server_enc_key)
+```
+
+Give it to the server as `SERVER_ENC_KEY_FILE=/run/secrets/server_enc_key`,
+or as the value of `SERVER_ENC_KEY`.
+
+- Keep the key in a secret store or a password manager, apart from the
+  database backups. A backup and the key together give all secrets.
+- If you lose the key, you lose the data. The server cannot open
+  `server_secrets` or the row data. Users with two-factor sign-in cannot sign
+  in, Steam sign-in fails, and plugin fleets cannot allocate servers.
+- The root key must differ from `TWO_FACTOR_ENC_KEY`, `CREDENTIAL_ENC_KEY`,
+  and `SERVER_ENC_KEY_PREVIOUS`. The server refuses equal keys.
+
+## Upgrade to this release
+
+This release needs a full stop. A rolling upgrade is not supported. Rollback is
+not supported: the only way back is a restore of the database backup, with the
+old release.
+
+1. Back up the database.
+2. Set `SERVER_ENC_KEY` (or `SERVER_ENC_KEY_FILE`) on every host. Use the same
+   key on every host.
+3. Keep `TWO_FACTOR_ENC_KEY` and `CREDENTIAL_ENC_KEY` set, if you set them
+   before.
+4. Stop all hosts of the old release.
+5. Start the new release. The first host applies the migrations and converts
+   the secrets before it serves requests. Then start the other hosts.
+
+A self-hoster with one host sets the key and restarts the server.
+
+The first start writes a key check row, encrypts each `server_secrets` row
+and clears its plain value, then encrypts the row data again under the data
+key. Each write compares the bytes that it read, so a value that a request
+wrote during the conversion is kept. The time of this step grows with the
+number of TOTP secrets, Steam keys, and fleet config values. It converts
+`SECRET_CONVERSION_BATCH_SIZE` rows (default 500) in each transaction and logs
+its progress.
+
+### An old host that still runs
+
+An old host that you did not stop cannot start again: the migration refuses a
+release that does not know the new schema. While it runs, it cannot open the
+converted rows:
+
+- Two-factor sign-in fails on the old host.
+- Steam sign-in on the old host sends a value that Valve refuses.
+- A control panel form that one release made fails with a CSRF error on the
+  other release. The old host still checks its own tokens. It never accepts a
+  form with no token.
+
+The new host does not corrupt data in this case. Stop the old host as soon as
+you can.
+
+### The legacy keys
+
+`TWO_FACTOR_ENC_KEY` and `CREDENTIAL_ENC_KEY` only decrypt now. The conversion
+needs them to open the rows that the old release wrote. Keep them set until a
+start has run with no report of rows that do not convert. A later release
+removes them, and it will refuse to start while a row in the old format
+exists.
+
+## The migration role
+
+Set `DB_MIGRATE_URL` to a role that is a superuser or has `BYPASSRLS`. The
+conversion lists the projects and fleets of all tenants with a database
+function that runs as that role. Without one of these attributes, row level
+security hides those rows.
+
+If the role has neither attribute, the migration stops with this error, and
+nothing is changed:
+
+```text
+the role <role> that runs the migrations is not a superuser and has no BYPASSRLS; nothing was changed. A superuser must run: ALTER ROLE <role> BYPASSRLS; then run "ggscale-server migrate force 92" and start again
+```
+
+To recover, run this as a superuser:
+
+```sql
+ALTER ROLE <role> BYPASSRLS;
+```
+
+Then mark the failed migration as not applied, and start the server again:
+
+```sh
+ggscale-server migrate force 92
+```
+
+## Rows that do not convert
+
+A row that no key opens cannot be converted. The old release could not use it
+either: for example a value under a legacy key that is lost. The start converts
+every other row. Then it stops and logs one error for each table, with:
+
+- the table and the count of rows,
+- the first 20 row IDs,
+- the causes, for example `message authentication failed` or `the value is not
+  a sealed frame`,
+- the setting to check: `TWO_FACTOR_ENC_KEY` for `control_panel_user_totp` and
+  `player_account_totp`, `CREDENTIAL_ENC_KEY` for `projects` and `fleets`.
+
+The report never holds a value or text that a tenant typed.
+
+First check the legacy key settings. They must be the same keys that the old
+release used. To see a row:
+
+```sql
+SELECT control_panel_user_id, created_at FROM control_panel_user_totp WHERE control_panel_user_id IN (<ids>);
+SELECT player_account_id, created_at FROM player_account_totp WHERE player_account_id IN (<ids>);
+SELECT id, tenant_id, name FROM projects WHERE id IN (<ids>);
+SELECT id, tenant_id, name, backend FROM fleets WHERE id IN (<ids>);
+```
+
+A plugin fleet config value from an old release that starts with the text
+`ggseal1:` is one known case. A tenant could type such a value before the
+values were encrypted.
+
+If the rows cannot be opened, set `SECRET_CONVERSION_SKIP_UNREADABLE=true`. The
+start then leaves these rows as they are, logs a warning with the count and the
+IDs at each start, and serves requests. The feature of a skipped row fails
+until someone enters the value again: the user sets up two-factor sign-in
+again, the tenant enters the Steam key or the plugin config again. A skipped
+row never gives a plain value, and the server never sends its bytes to a third
+party.
+
+The setting never skips a `server_secrets` row. A `server_secrets` row that the
+root key does not open always stops the start.
+
+## Backups
+
+A backup that you make after the conversion gives no usable secret without the
+root key.
+
+A backup from before the conversion still holds the plain keys. If the old
+release kept `two_factor_enc_key` or `credential_enc_key` in the database,
+that backup also opens the TOTP secrets and Steam keys, and the TOTP secrets
+are still in use. The same is true for each WAL archive from before the
+conversion. Delete these backups and archives, or protect them as you protect
+the root key. Only a new two-factor setup changes a TOTP secret. The server
+does not force users to do this.
+
+The database can keep the cleared plain values in its files for some time:
+
+- The old row versions stay in the table file of `server_secrets` until a
+  vacuum removes them. The table is small, so autovacuum can take a long time
+  to run on it.
+- The WAL files keep the old values until Postgres recycles them.
+
+After the first start of this release, run this as the owner of the table, or
+as a superuser:
+
+```sql
+VACUUM server_secrets;
+```
+
+A test on Postgres 17 showed that the plain value was in the table file after
+the `UPDATE`, and that `VACUUM` removed it from the page. `VACUUM FULL
+server_secrets` also removes it: it writes the table to a new file and deletes
+the old file. `VACUUM FULL` locks the table, but the table is small. Then make a
+new base backup, so that your point-in-time recovery does not need the old WAL.
+
+## Rotate the root key
+
+A rotation takes two deploys.
+
+### Deploy 1: a full stop
+
+1. Make a new key.
+2. Stop all hosts.
+3. On every host, set the new key as `SERVER_ENC_KEY` and the old key as
+   `SERVER_ENC_KEY_PREVIOUS`. Use the same new key on every host.
+4. Start the hosts.
+
+The first start encrypts each `server_secrets` row again under the new key and
+logs the count. The row data does not change. Each write compares the bytes
+that it read. If two hosts have different new keys, the first host that writes
+wins, and the second host stops with an error before it changes any other row.
+The store then opens with the key of the first host.
+
+A host that has only the old key cannot start after deploy 1.
+
+### Deploy 2: host by host
+
+Remove `SERVER_ENC_KEY_PREVIOUS` from each host. You do not need to stop all
+hosts. When no row needs the previous key, each start logs
+`SERVER_ENC_KEY_PREVIOUS opens no row now; remove it at the next deploy`.
+
+## Start errors
+
+### No key, and the database has encrypted rows
+
+The start stops with `the row is sealed under a root key and SERVER_ENC_KEY is
+not set`. Set the key. Do not delete the rows: the server would make new keys,
+and the row data under the data key would be lost.
+
+### The key does not open the database
+
+The start stops with `SERVER_ENC_KEY does not open this database: it was
+sealed under another root key`. Use the key of the last start, or give that key
+as `SERVER_ENC_KEY_PREVIOUS` for a rotation.
+
+### A plain row after the conversion
+
+After the first conversion, a `server_secrets` row with a plain value and no
+encrypted copy stops the start. Only a writer outside the server makes such a
+row, for example an old host or a manual insert. Find where it came from. If
+you do not trust the value, delete the row. The next start makes a new value:
+
+```sql
+DELETE FROM server_secrets WHERE name = '<row>' AND value_enc IS NULL;
+```
+
+Never delete the `data_enc_key` row, because the row data would be lost. A new
+JWT signing key ends the sessions of all players. A new CSRF key makes open
+control panel forms fail one time.
