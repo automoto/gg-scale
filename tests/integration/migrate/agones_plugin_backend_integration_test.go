@@ -249,6 +249,83 @@ func appPool(t *testing.T, dsn string) *db.Pool {
 	return db.NewPool(raw)
 }
 
+// leftoverRenameSQL are the statements that the README gives operators for
+// the rows with the old name that a host of an earlier release wrote after
+// the rename.
+var leftoverRenameSQL = []string{
+	`UPDATE fleets SET backend = 'plugin:agones', updated_at = now() WHERE backend = 'agones'`,
+	`UPDATE game_server_allocations SET backend = 'plugin:agones' WHERE backend = 'agones'`,
+}
+
+// renameLeftoverRowsAs runs leftoverRenameSQL as a new role with the given
+// row level security attribute and returns the rows that each statement
+// changed.
+func renameLeftoverRowsAs(t *testing.T, conn *sql.DB, role, rls string) []int64 {
+	t.Helper()
+	ctx := context.Background()
+	_, err := conn.Exec(`CREATE ROLE ` + role + ` NOSUPERUSER ` + rls + `;
+		GRANT SELECT, UPDATE ON TABLE fleets, game_server_allocations TO ` + role)
+	require.NoError(t, err)
+	c, err := conn.Conn(ctx)
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	_, err = c.ExecContext(ctx, `SET ROLE `+role)
+	require.NoError(t, err)
+	defer func() { _, _ = c.ExecContext(ctx, `RESET ROLE`) }()
+	var changed []int64
+	for _, stmt := range leftoverRenameSQL {
+		res, err := c.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+		n, err := res.RowsAffected()
+		require.NoError(t, err)
+		changed = append(changed, n)
+	}
+	return changed
+}
+
+// leftoverAgonesRows gives a migrated database one fleet and two
+// allocations with the old name, as a host of an earlier release writes
+// them after the rename.
+func leftoverAgonesRows(t *testing.T) (*sql.DB, agonesRows) {
+	t.Helper()
+	dsn, conn, r := beforeAgonesPlugin(t)
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+	_, err := conn.Exec(`UPDATE fleets SET backend = 'agones' WHERE id = $1`, r.fleetID)
+	require.NoError(t, err)
+	_, err = conn.Exec(`UPDATE game_server_allocations SET backend = 'agones' WHERE id IN ($1, $2)`, r.liveAllocID, r.endedAllocID)
+	require.NoError(t, err)
+	return conn, r
+}
+
+func TestLeftoverRename_should_rename_the_old_agones_rows_as_a_role_that_bypasses_row_level_security(t *testing.T) {
+	// Arrange
+	conn, r := leftoverAgonesRows(t)
+
+	// Act
+	changed := renameLeftoverRowsAs(t, conn, "leftover_migrator", "BYPASSRLS")
+
+	// Assert
+	assert.Equal(t,
+		[]any{[]int64{1, 2}, "plugin:agones", "plugin:agones", "plugin:agones", "plugin:ovh"},
+		[]any{changed, backendOf(t, conn, "fleets", r.fleetID),
+			backendOf(t, conn, "game_server_allocations", r.liveAllocID),
+			backendOf(t, conn, "game_server_allocations", r.endedAllocID),
+			backendOf(t, conn, "game_server_allocations", r.otherAllocID)})
+}
+
+// The README says to run the statements as the migration role: a role that
+// row level security applies to changes no row, with no error.
+func TestLeftoverRename_should_change_no_row_as_a_role_without_the_row_level_security_bypass(t *testing.T) {
+	// Arrange
+	conn, _ := leftoverAgonesRows(t)
+
+	// Act
+	changed := renameLeftoverRowsAs(t, conn, "leftover_app", "NOBYPASSRLS")
+
+	// Assert
+	assert.Equal(t, []int64{0, 0}, changed)
+}
+
 func TestAgonesPluginMigration_should_work_on_a_database_with_no_agones_rows(t *testing.T) {
 	// Arrange
 	dsn := startPostgres(t)

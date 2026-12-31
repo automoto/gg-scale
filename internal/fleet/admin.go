@@ -57,6 +57,14 @@ func (e InvalidError) Error() string { return string(e) }
 // refused until the config is entered again.
 const ErrConfigNotOpened = InvalidError("A saved plugin config value cannot be opened. Enter the plugin config again.")
 
+// ErrLegacyAgonesBackend refuses a config edit of a fleet stored with the
+// backend name of an earlier release ("agones"). The form and the checks of
+// such a row do not match its Agones config, so an edit could erase it. In
+// the store, a rename without a config and a delete still work. The control
+// panel and the management API refuse each write of such a row before the
+// store, because the old name has no feature grant.
+const ErrLegacyAgonesBackend = InvalidError("This fleet has the backend name of an earlier release (agones), so its config cannot be changed. An operator must rename the backend to plugin:agones first.")
+
 // ValidateConfig checks a fleet config. Its messages never carry a value.
 // An Agones plugin config needs fleet_name and may have namespace and
 // selector.* keys: at most MaxConfigKeys selector keys, not counting the two
@@ -270,6 +278,9 @@ func (s *PostgresFleetStore) UpdateFleet(ctx context.Context, tenantID, projectI
 		newName := cur.Name
 		if name != nil {
 			newName = *name
+		}
+		if config != nil && cur.Backend == legacyAgonesBackend {
+			return ErrLegacyAgonesBackend
 		}
 		if config != nil {
 			if err := ValidateConfig(cur.Backend, config); err != nil {
