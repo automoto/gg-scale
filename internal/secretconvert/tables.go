@@ -316,7 +316,7 @@ func fleetsTable(pool *db.Pool, keys Keys) table[int64] {
 		name: tableFleets,
 		inTx: tenantTx(pool),
 		list: func(ctx context.Context, q *sqlcgen.Queries, after int64, n int32) ([]row[int64], error) {
-			rs, err := q.ListFleetConfigsToConvert(ctx, sqlcgen.ListFleetConfigsToConvertParams{AfterID: after, BatchSize: n})
+			rs, err := q.ListFleetConfigsToConvert(ctx, sqlcgen.ListFleetConfigsToConvertParams{AfterID: after, PlainBackend: fleet.AgonesBackend, BatchSize: n})
 			out := make([]row[int64], 0, len(rs))
 			for _, r := range rs {
 				out = append(out, row[int64]{id: r.ID, stored: r.Config, projectID: r.ProjectID, backend: r.Backend})

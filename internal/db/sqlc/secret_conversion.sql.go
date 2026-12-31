@@ -323,16 +323,17 @@ const listFleetConfigsToConvert = `-- name: ListFleetConfigsToConvert :many
 SELECT id, project_id, backend, config
 FROM fleets
 WHERE id > $1
-  AND backend <> 'agones'
+  AND backend <> $2::text
   AND jsonb_typeof(config) = 'object'
   AND EXISTS (SELECT 1 FROM jsonb_each_text(config) AS e WHERE e.value NOT LIKE 'ggseal2:%')
 ORDER BY id
-LIMIT $2
+LIMIT $3
 `
 
 type ListFleetConfigsToConvertParams struct {
-	AfterID   int64
-	BatchSize int32
+	AfterID      int64
+	PlainBackend string
+	BatchSize    int32
 }
 
 type ListFleetConfigsToConvertRow struct {
@@ -342,8 +343,9 @@ type ListFleetConfigsToConvertRow struct {
 	Config    []byte
 }
 
+// plain_backend is the backend whose config stays plain (the Agones plugin).
 func (q *Queries) ListFleetConfigsToConvert(ctx context.Context, arg ListFleetConfigsToConvertParams) ([]ListFleetConfigsToConvertRow, error) {
-	rows, err := q.db.Query(ctx, listFleetConfigsToConvert, arg.AfterID, arg.BatchSize)
+	rows, err := q.db.Query(ctx, listFleetConfigsToConvert, arg.AfterID, arg.PlainBackend, arg.BatchSize)
 	if err != nil {
 		return nil, err
 	}

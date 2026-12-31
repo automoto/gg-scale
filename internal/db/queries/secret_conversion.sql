@@ -67,10 +67,11 @@ WHERE p.id = v.id AND p.steam_web_api_key = v.old_key
 RETURNING p.id;
 
 -- name: ListFleetConfigsToConvert :many
+-- plain_backend is the backend whose config stays plain (the Agones plugin).
 SELECT id, project_id, backend, config
 FROM fleets
 WHERE id > @after_id
-  AND backend <> 'agones'
+  AND backend <> @plain_backend::text
   AND jsonb_typeof(config) = 'object'
   AND EXISTS (SELECT 1 FROM jsonb_each_text(config) AS e WHERE e.value NOT LIKE 'ggseal2:%')
 ORDER BY id
