@@ -194,9 +194,9 @@ case. Releases before v0.9.91 kept plugin fleet config values as plain text,
 so a tenant could type such a value. If the same fleet also has a value to
 convert, the report of rows that do not convert lists the fleet. Set
 `SECRET_CONVERSION_SKIP_UNREADABLE=true`, or correct the row. If this is the
-only value of the fleet, the start does not list it. Then an allocation or a
-save of that fleet fails with "A saved plugin config value cannot be opened"
-until the tenant enters the config again.
+only value of the fleet, the start does not list it. Then an allocation on
+that fleet, or a save that keeps the stored value, fails with "A saved plugin
+config value cannot be opened" until the tenant enters the config again.
 
 If the rows cannot be opened, set `SECRET_CONVERSION_SKIP_UNREADABLE=true`. The
 start then leaves these rows as they are, logs a warning with the count and the
