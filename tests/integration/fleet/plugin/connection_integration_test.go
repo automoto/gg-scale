@@ -216,7 +216,7 @@ func oldHostClient(t *testing.T) *goplugin.Client {
 	cmd := exec.Command(filepath.Join(buildExamplePlugin(t), "ggscale-fleet-example")) // #nosec G204 -- test binary
 	client := goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig:  fleetplugin.Handshake,
-		Plugins:          fleetplugin.PluginSet(nil, fleetplugin.ProtocolV1),
+		Plugins:          fleetplugin.Set(nil, fleetplugin.ProtocolV1),
 		Cmd:              cmd,
 		AllowedProtocols: []goplugin.Protocol{goplugin.ProtocolGRPC},
 		AutoMTLS:         true,

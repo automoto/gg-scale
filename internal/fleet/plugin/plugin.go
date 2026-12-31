@@ -41,10 +41,10 @@ func supportedVersion(v int) bool {
 	return v == ProtocolV1 || v == ProtocolV2
 }
 
-// PluginSet returns the plugin set of one protocol version. The plugin side
-// passes its real fleet.Backend in impl; the host passes nil and receives a
-// gRPC client wrapper at Dispense time.
-func PluginSet(impl fleet.Backend, version int) goplugin.PluginSet {
+// Set returns the plugin set of one protocol version. The plugin side passes
+// its real fleet.Backend in impl; the host passes nil and receives a gRPC
+// client wrapper at Dispense time.
+func Set(impl fleet.Backend, version int) goplugin.PluginSet {
 	return goplugin.PluginSet{PluginName: &FleetPlugin{Impl: impl, Version: version}}
 }
 
@@ -56,7 +56,7 @@ func VersionedPlugins(impl fleet.Backend, versions ...int) map[int]goplugin.Plug
 	}
 	out := make(map[int]goplugin.PluginSet, len(versions))
 	for _, v := range versions {
-		out[v] = PluginSet(impl, v)
+		out[v] = Set(impl, v)
 	}
 	return out
 }
