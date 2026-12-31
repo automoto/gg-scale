@@ -78,12 +78,23 @@ converted rows:
 
 - Two-factor sign-in fails on the old host.
 - Steam sign-in on the old host sends a value that Valve refuses.
+- A plugin fleet on the old host gives the encrypted text to the plugin in
+  place of the config value.
 - A control panel form that one release made fails with a CSRF error on the
   other release. The old host still checks its own tokens. It never accepts a
   form with no token.
 
-The new host does not corrupt data in this case. Stop the old host as soon as
-you can.
+The old host also writes values in the old format: a new two-factor setup, a
+new Steam key, a new fleet config. The new hosts cannot use these values until
+the next start of a new host converts them.
+
+One action on the old host damages data. When a user renames or edits a plugin
+fleet on the old host, the old host encrypts the encrypted text again as if it
+were the value. The next start keeps that text, and the plugin gets it in place
+of the value. After the upgrade, enter the config of each plugin fleet that was
+changed on an old host again.
+
+Stop the old host as soon as you can.
 
 ### The legacy keys
 
@@ -119,6 +130,18 @@ Then mark the failed migration as not applied, and start the server again:
 ggscale-server migrate force 92
 ```
 
+The start does the same check on the owner of the conversion function, for
+example after a change of the role. Then the start stops with this error,
+after it encrypted the `server_secrets` rows and before it changes any row
+data:
+
+```text
+secret conversion: the role <role> that owns secret_conversion_tenants (the role of the migrations) is not a superuser and has no BYPASSRLS, so row level security hides the projects and fleets that must be converted; no row data was written. A superuser must run: ALTER ROLE <role> BYPASSRLS; then start again
+```
+
+Here you do not need `migrate force`. Run the `ALTER ROLE` command and start
+again.
+
 ## Rows that do not convert
 
 A row that no key opens cannot be converted. The old release could not use it
@@ -135,7 +158,9 @@ every other row. Then it stops and logs one error for each table, with:
 The report never holds a value or text that a tenant typed.
 
 First check the legacy key settings. They must be the same keys that the old
-release used. To see a row:
+release used. To see a row, run these queries as the migration role
+(`DB_MIGRATE_URL`). Row level security hides projects and fleets from the
+server role.
 
 ```sql
 SELECT control_panel_user_id, created_at FROM control_panel_user_totp WHERE control_panel_user_id IN (<ids>);
@@ -236,8 +261,11 @@ as `SERVER_ENC_KEY_PREVIOUS` for a rotation.
 
 After the first conversion, a `server_secrets` row with a plain value and no
 encrypted copy stops the start. Only a writer outside the server makes such a
-row, for example an old host or a manual insert. Find where it came from. If
-you do not trust the value, delete the row. The next start makes a new value:
+row, for example an old host or a manual insert. The error names the row and
+says that an operator must remove or correct it by hand. Find where it came
+from. If you do not trust the value, delete the row as the migration role (the
+server role cannot delete rows of this table). The next start makes a new
+value:
 
 ```sql
 DELETE FROM server_secrets WHERE name = '<row>' AND value_enc IS NULL;
