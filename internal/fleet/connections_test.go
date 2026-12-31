@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -228,6 +230,49 @@ func TestConnection_read_from_a_row_should_not_print_the_sealed_column(t *testin
 }
 
 func b64(frame []byte) string { return base64.StdEncoding.EncodeToString(frame) }
+
+// A deleted connection has no credentials. Open must say so, so that no
+// call goes to a plugin with empty credentials, where a plugin could fall
+// back to the credentials of its platform cluster.
+func TestConnectionStore_Open_should_refuse_a_deleted_connection(t *testing.T) {
+	store, err := fleet.NewConnectionStore(nil, testDataCipher(t))
+	require.NoError(t, err)
+	deleted := pgtype.Timestamptz{Time: time.Now(), Valid: true}
+	conn, err := fleet.ConnectionRowToModelForTest(sqlcgen.FleetConnection{ID: 7, ProjectID: 2, Plugin: "agones", Settings: []byte("{}"), Credentials: []byte("{}"), DeletedAt: deleted})
+	require.NoError(t, err)
+
+	err = store.Open(conn)
+
+	assert.Equal(t, []any{true, true, fleet.Secrets(nil)},
+		[]any{errors.Is(err, fleet.ErrConnectionDeleted), errors.Is(err, fleet.ErrConnectionNotFound), conn.Secrets})
+}
+
+// Only the full associated data opens a value: a fallback open with weaker
+// or other associated data must not exist.
+func TestOpenCredentials_should_refuse_a_value_sealed_under_weaker_associated_data(t *testing.T) {
+	const purpose = "fleet_connections.credentials"
+	cases := map[string][]byte{
+		"no field":         secretseal.RowAD(purpose, "2", "7"),
+		"no connection id": secretseal.RowAD(purpose, "2", "token"),
+		"no project id":    secretseal.RowAD(purpose, "7", "token"),
+		"purpose only":     secretseal.RowAD(purpose),
+		"another purpose":  secretseal.RowAD("fleets.config", "2", "7", "token"),
+		"empty connection": secretseal.RowAD(purpose, "2", "", "token"),
+	}
+	c := testDataCipher(t)
+	for name, ad := range cases {
+		t.Run(name, func(t *testing.T) {
+			frame, err := c.EncryptWithAD([]byte(connMarker), ad)
+			require.NoError(t, err)
+			raw, err := json.Marshal(map[string]string{"token": "ggseal2:" + b64(frame)})
+			require.NoError(t, err)
+
+			got, err := fleet.OpenCredentialsForTest(c, 2, 7, raw)
+
+			assert.Equal(t, []any{true, fleet.Secrets(nil)}, []any{errors.Is(err, fleet.ErrCredentialsNotOpened), got})
+		})
+	}
+}
 
 func TestSecrets_Keys_should_be_sorted(t *testing.T) {
 	assert.Equal(t, []string{"a", "b"}, fleet.Secrets{"b": "1", "a": "2"}.Keys())

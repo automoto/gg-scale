@@ -51,6 +51,9 @@ var (
 	// ErrConnectionNotFound is a connection that is not live in the project,
 	// or not visible to the tenant.
 	ErrConnectionNotFound = errors.New("fleet: connection not found")
+	// ErrConnectionDeleted is a deleted connection: its credentials are
+	// gone, so no call may use it. It is also ErrConnectionNotFound.
+	ErrConnectionDeleted = fmt.Errorf("fleet: the connection is deleted and has no credentials: %w", ErrConnectionNotFound)
 )
 
 // Secrets holds the opened credential values of a connection, by field key.
@@ -225,10 +228,15 @@ func (s *ConnectionStore) Get(ctx context.Context, projectID, id int64) (*Connec
 
 // Open fills c.Secrets from the credentials that c was read with. A value
 // that does not open for the project, connection and field of c is
-// ErrCredentialsNotOpened, and c.Secrets stays nil.
+// ErrCredentialsNotOpened, and c.Secrets stays nil. A deleted connection is
+// ErrConnectionDeleted: a call with its empty credentials could reach a plugin
+// that falls back to the credentials of its platform cluster.
 func (s *ConnectionStore) Open(c *Connection) error {
 	if c == nil {
 		return ErrConnectionNotFound
+	}
+	if c.DeletedAt != nil {
+		return ErrConnectionDeleted
 	}
 	secrets, err := openCredentials(s.cipher, c.ProjectID, c.ID, c.sealed.bytes())
 	if err != nil {
