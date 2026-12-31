@@ -398,7 +398,7 @@ func (c *grpcClient) connection(conn *fleet.Connection) (*fleetpb.Connection, er
 		return nil, fleet.ErrPluginTooOld
 	}
 	if c.fieldsErr != nil {
-		return nil, c.fieldsErr
+		return nil, ErrCannotServeConnections
 	}
 	if missingSecret(c.fields, conn.Secrets) {
 		return nil, ErrMissingSecret

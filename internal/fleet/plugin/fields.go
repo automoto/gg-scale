@@ -32,6 +32,18 @@ var permissionName = regexp.MustCompile(`^[A-Za-z0-9 ._:/*-]{1,128}$`)
 // it cannot serve a project connection. It still serves the platform default.
 var ErrNoConnectionFields = errors.New("fleet plugin: the plugin gave no connection fields, so it cannot serve a project connection")
 
+// ErrCannotServeConnections is the one error that a caller of a connection
+// call, or of ConnectionFields, gets when the field list of the plugin was
+// refused or empty. The plugin chose the text of the cause, so the cause goes
+// only to the launch log, in a short form.
+var ErrCannotServeConnections = fmt.Errorf("fleet plugin: the plugin cannot serve a project connection: %w", fleet.ErrPluginNotAllowed)
+
+// shortText is a text of the plugin in the short form that an error or a log
+// line quotes.
+func shortText(s string) string {
+	return scrubText(s, nil)
+}
+
 // ErrMissingSecret means that a connection lacks a value for a required
 // secret or key pair field. The host does not send such a connection, and a
 // plugin refuses it: a plugin could serve it with other credentials, such as
@@ -61,7 +73,7 @@ func validateFields(fields []fleet.ConnectionField) error {
 	seen := make(map[string]bool, len(fields))
 	for _, f := range fields {
 		if !fleet.ValidConnectionFieldKey(f.Key) {
-			return fmt.Errorf("fleet plugin: connection field key %q is not of the form ^[a-z][a-z0-9_]{0,63}$", f.Key)
+			return fmt.Errorf("fleet plugin: connection field key %q is not of the form ^[a-z][a-z0-9_]{0,63}$", shortText(f.Key))
 		}
 		if seen[f.Key] {
 			return fmt.Errorf("fleet plugin: connection field %q is in the list twice", f.Key)

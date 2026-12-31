@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/automoto/gg-scale/internal/fleet"
 	fleetpb "github.com/automoto/gg-scale/internal/fleet/plugin/proto"
@@ -80,13 +83,48 @@ func TestGetManifest_should_round_trip_each_field_type(t *testing.T) {
 	assert.Equal(t, eachFieldType(), got)
 }
 
-// manifestServer answers GetManifest with a fixed list.
+// manifestServer answers GetManifest with a fixed list, or with err.
 type manifestServer struct {
 	fleetpb.UnimplementedFleetBackendServer
 	fields []*fleetpb.ConnectionField
+	err    error
+}
+
+const fieldsMarker = "FIELDSMARKER-https://10.9.8.7/internal"
+
+// A plugin chooses the text of a failed GetManifest and the keys of its
+// field list. Neither reaches a caller of a connection call; the launch log
+// keeps a short form.
+func TestGRPCClient_should_keep_the_text_of_a_refused_field_list_from_each_caller(t *testing.T) {
+	longKey := "K" + strings.Repeat("x", 5000) + fieldsMarker
+	tests := map[string]*manifestServer{
+		"manifest error text": {err: status.Error(codes.Internal, fieldsMarker)},
+		"long bad key":        {fields: []*fleetpb.ConnectionField{{Key: longKey, Label: "L", Type: fleetpb.FieldType_FIELD_TYPE_TEXT}}},
+	}
+	for name, srv := range tests {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			var logs strings.Builder
+			c := dialServer(t, srv)
+			c.logger = slog.New(slog.NewTextHandler(&logs, nil))
+			c.fields, c.fieldsErr = loadFields(LaunchConfig{Name: "example"}, c)
+
+			// Act
+			_, allocErr := c.Allocate(context.Background(), markerConnection(), fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+			_, fieldsErr := c.ConnectionFields()
+
+			// Assert
+			text := allocErr.Error() + fieldsErr.Error()
+			assert.Equal(t, []any{false, true, true}, []any{strings.Contains(text, fieldsMarker), errors.Is(allocErr, fleet.ErrPluginNotAllowed), errors.Is(fieldsErr, fleet.ErrPluginNotAllowed)}, text)
+			assert.Less(t, logs.Len(), 1024, "the launch log keeps a short form")
+		})
+	}
 }
 
 func (s *manifestServer) GetManifest(context.Context, *fleetpb.GetManifestRequest) (*fleetpb.GetManifestResponse, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
 	return &fleetpb.GetManifestResponse{Fields: s.fields}, nil
 }
 
@@ -125,7 +163,7 @@ func TestGRPCClient_with_a_refused_field_list_should_refuse_a_connection_before_
 
 	_, err := c.Allocate(context.Background(), markerConnection(), fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
 
-	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, ErrNoConnectionFields), fake.sent})
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, ErrCannotServeConnections), fake.sent})
 }
 
 func TestGRPCClient_with_a_refused_field_list_should_serve_the_platform_default(t *testing.T) {

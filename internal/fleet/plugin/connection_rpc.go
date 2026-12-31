@@ -206,14 +206,15 @@ func (c *grpcClient) Fields() []fleet.ConnectionField {
 	return slices.Clone(c.fields)
 }
 
-// ConnectionFields returns the checked connection fields of the plugin, or
-// the reason why it cannot serve a project connection.
+// ConnectionFields returns the checked connection fields of the plugin, or a
+// fixed error when it cannot serve a project connection. The cause is in the
+// launch log only.
 func (c *grpcClient) ConnectionFields() ([]fleet.ConnectionField, error) {
 	if c.version < ProtocolV2 {
 		return nil, fleet.ErrPluginTooOld
 	}
 	if c.fieldsErr != nil {
-		return nil, c.fieldsErr
+		return nil, ErrCannotServeConnections
 	}
 	return slices.Clone(c.fields), nil
 }
