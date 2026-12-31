@@ -22,7 +22,7 @@ is a small model to start from.
 | `two_factor_setup.qnt` | `internal/controlpanel/twofactor.go`, `internal/players/twofactor.go`, `internal/db/queries/control_panel_totp.sql`, `player_totp.sql` | Setup, confirm, disable and new backup codes of two-factor sign-in, for the owner and a second person who has only the session. |
 | `sign_in_epoch.qnt` | `internal/controlpanel/login.go`, `auth.go`, `twofactor.go`, `password_reset.go`, `account.go`, `users_admin.go`, `internal/players/account.go`, `twofactor.go`, `account_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `control_panel_totp.sql`, `player_accounts.sql`, `player_totp.sql` | A sign-in to the control panel or the player website while a password reset, a password change, a disable or the start of two-factor sign-in runs. |
 | `email_code_attempts.qnt` | `internal/controlpanel/verify.go`, `internal/players/account.go`, `internal/httpapi/auth.go`, `auth_password_reset.go`, `internal/db/queries/control_panel_users.sql`, `player_accounts.sql`, `email_challenges.sql`, `auth.sql` | The attempt counters of one email code (control panel, player website, game API, password reset), with requests at the same time, the end of a lock and a request for a new code. |
-| `first_run_setup.qnt` | `internal/controlpanel/bootstrap.go`, `login.go`, `internal/db/queries/control_panel_users.sql` | First-run setup of the control panel: two setup requests on two app hosts, each host with its own bootstrap token, as interleaved READ COMMITTED transactions. |
+| `first_run_setup.qnt` | `internal/controlpanel/bootstrap.go`, `login.go`, `internal/db/queries/control_panel_users.sql` | First-run setup of the control panel: the start of two app hosts, each with its own bootstrap token, the setup page, and two setup requests, as interleaved READ COMMITTED transactions. |
 | `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `auth_password_reset.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
 
 ## Run
@@ -617,7 +617,9 @@ and finds no violation of these properties in the current code:
   it on and off (findings 6 and 7).
 - First-run setup: two setup requests on two app hosts make at most one
   platform admin, and a host that finds an admin stops the offer of setup.
-  The modules reach a completed setup and a refused request (finding 22).
+  No host serves a setup page or writes its token after an admin exists.
+  The modules reach a completed setup, a refused request and a served setup
+  page (finding 22).
 
 ### 21. Fixed: a sign-in that was open during a password reset got a session
 
@@ -661,16 +663,46 @@ commit of the first, and its insert then sees the row and returns no row.
 A second part (`COMPLETE_ON_NO_ROW`): when the insert returns no row,
 `createFirstAdmin` calls `Bootstrap.complete()`, so that a host that finds
 an admin stops the offer of setup (`refusedHostStopsOffer`).
-`noHostOffersSetupAfterSetup` still fails: another host offers setup until
-its first request. This is not a way in, because the insert refuses a second
-admin. First-run setup is done with one app host.
 
-`first_run_setup_before` is the code before both parts.
+Two more faults were in the same flow, and both are fixed:
+
+- A host served the setup page and the admin form after another host made
+  the first admin, until a setup request failed on it
+  (`noSetupServedAfterAdmin`, TLC). Fix (`CHECK_USERS_ON_OFFER`):
+  `setupOffered` runs on each setup route (`GET /setup`, `POST /setup/token`,
+  `POST /setup`) while the host offers setup. It counts the users, and when
+  one exists it calls `Bootstrap.complete()` and the route answers 410. A
+  host with no offer makes no query.
+- `LoadBootstrap` counted the users and wrote the token in two steps, with
+  no lock. A host that started during the setup of another host counted no
+  user, the other host committed its admin, and the first host then wrote a
+  token (`noTokenAfterAdmin`, TLC). Fix (`START_TAKES_LOCK`): the count and
+  the token write run in one transaction that holds the same lock. The start
+  is bounded by `DB_STATEMENT_TIMEOUT`; when that time ends, also during a
+  write that blocks, the start fails and the rollback frees the lock.
+
+`noHostOffersSetupAfterSetup` still fails in `first_run_setup_current`: the
+flag of the offer stays set in the memory of another host until its next
+setup request. This is not a way in: that request reads the users first,
+stops the offer and gets 410 (`noSetupServedAfterAdmin`), and the insert
+refuses a second admin. First-run setup is done with one app host.
+
+`first_run_setup_before` is the code before all four parts.
 
 Tests in `tests/integration/controlpanel/first_run_setup_integration_test.go`:
-`TestFirstRunSetup_should_make_one_platform_admin_when_two_hosts_set_up_at_once`
-(it holds the first transaction open between its insert and its commit),
-`TestFirstRunSetup_should_stop_offering_setup_on_a_host_that_finds_an_admin`.
+
+- `TestFirstRunSetup_should_make_one_platform_admin_when_two_hosts_set_up_at_once`
+  (it holds the first transaction open between its insert and its commit).
+- `TestFirstRunSetup_should_stop_offering_setup_on_a_host_that_finds_an_admin`.
+- `TestFirstRunSetup_should_stop_the_offer_on_another_host_once_an_admin_exists`
+  (one subtest for each setup route; the token page and the token check
+  failed with 200).
+- `TestLoadBootstrap_should_write_no_token_when_another_host_commits_the_first_admin_meanwhile`
+  (a raw transaction holds the lock and has inserted an admin; the token was
+  printed).
+- `TestLoadBootstrap_should_free_the_lock_when_the_token_write_blocks` (the
+  start did not end).
+
 Each failed on the code before the fix.
 
 ## Limits
