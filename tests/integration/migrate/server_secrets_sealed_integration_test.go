@@ -103,9 +103,10 @@ func TestUp_should_refuse_a_migration_role_that_row_level_security_hides_rows_fr
 	assert.Equal(t, []any{false, 0, 93, true}, []any{hasColumn, floor, version, dirty})
 }
 
-// The stored CSRF secrets of control panel sessions are cleared: the token is
-// computed from the session row.
-func TestUp_should_clear_the_stored_csrf_secrets_of_control_panel_sessions(t *testing.T) {
+// The stored CSRF secrets of control panel sessions are replaced with new
+// random values: the token is computed from the session row, and a host of
+// the previous release that still runs keeps a non-empty secret to compare.
+func TestUp_should_replace_the_stored_csrf_secrets_of_control_panel_sessions(t *testing.T) {
 	// Arrange
 	ctx := context.Background()
 	dsn := startPostgres(t)
@@ -129,10 +130,13 @@ func TestUp_should_clear_the_stored_csrf_secrets_of_control_panel_sessions(t *te
 	require.NoError(t, all.Up())
 
 	// Assert
-	var stored int
+	var replaced, distinct int
 	var nullable string
-	require.NoError(t, owner.QueryRow(ctx, `SELECT count(*) FROM control_panel_sessions WHERE csrf_secret IS NOT NULL`).Scan(&stored))
+	require.NoError(t, owner.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE length(csrf_secret) >= 32 AND csrf_secret NOT IN ('secret-a', 'secret-b')),
+		       count(DISTINCT csrf_secret)
+		FROM control_panel_sessions`).Scan(&replaced, &distinct))
 	require.NoError(t, owner.QueryRow(ctx,
 		`SELECT is_nullable FROM information_schema.columns WHERE table_name = 'control_panel_sessions' AND column_name = 'csrf_secret'`).Scan(&nullable))
-	assert.Equal(t, []any{0, "YES"}, []any{stored, nullable})
+	assert.Equal(t, []any{2, 2, "NO"}, []any{replaced, distinct, nullable})
 }

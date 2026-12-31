@@ -5,7 +5,9 @@
 package controlpanel_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -173,18 +175,55 @@ func TestCSRFToken_should_stay_valid_after_the_session_is_extended(t *testing.T)
 	assert.Equal(t, []any{true, http.StatusUnprocessableEntity}, []any{after.After(before), status})
 }
 
-func TestCSRFToken_should_store_no_secret_for_a_new_session(t *testing.T) {
+// storedSecret reads the csrf_secret column that only a host of the previous
+// release reads, and the computed token of the same session.
+func storedSecret(t *testing.T, raw *pgxpool.Pool, base string, c *http.Client, userID int64) (stored []byte, token string) {
+	t.Helper()
+	require.NoError(t, raw.QueryRow(context.Background(),
+		`SELECT csrf_secret FROM control_panel_sessions WHERE control_panel_user_id = $1`, userID).Scan(&stored))
+	return stored, pageCSRF(t, c, base)
+}
+
+// No code of this release reads csrf_secret. A host of the previous release
+// that still runs uses it as the token, so each new session must still get
+// its own random value, not one that the computed token gives away.
+func TestCSRFToken_should_leave_a_random_stored_secret_for_a_new_session(t *testing.T) {
 	// Arrange
 	pool, raw := startTwoFactorDB(t)
 	base := csrfPanel(t, pool, testCSRFKey)
-	_, id := signedIn(t, raw, base, "stored@example.com")
+	a, idA := signedIn(t, raw, base, "stored-a@example.com")
+	b, idB := signedIn(t, raw, base, "stored-b@example.com")
 
 	// Act
-	var stored []byte
-	require.NoError(t, raw.QueryRow(context.Background(), `SELECT csrf_secret FROM control_panel_sessions WHERE control_panel_user_id = $1`, id).Scan(&stored))
+	storedA, tokenA := storedSecret(t, raw, base, a, idA)
+	storedB, _ := storedSecret(t, raw, base, b, idB)
 
 	// Assert
-	assert.Nil(t, stored)
+	decodedA, err := base64.RawURLEncoding.DecodeString(tokenA)
+	require.NoError(t, err)
+	assert.Equal(t,
+		[]bool{true, false, false, false},
+		[]bool{len(storedA) >= 32, bytes.Equal(storedA, storedB), bytes.Equal(storedA, decodedA), base64.RawURLEncoding.EncodeToString(storedA) == tokenA})
+}
+
+// The previous release takes base64url(csrf_secret) as the token and compares
+// it with the submitted one. An empty stored value would let a request with
+// no token pass on such a host.
+func TestCSRFToken_should_never_leave_an_empty_stored_secret(t *testing.T) {
+	// Arrange
+	pool, raw := startTwoFactorDB(t)
+	base := csrfPanel(t, pool, testCSRFKey)
+	signedIn(t, raw, base, "empty-a@example.com")
+	signedIn(t, raw, base, "empty-b@example.com")
+
+	// Act
+	var emptyRows, rows int
+	require.NoError(t, raw.QueryRow(context.Background(), `
+		SELECT count(*) FILTER (WHERE csrf_secret IS NULL OR length(csrf_secret) = 0), count(*)
+		FROM control_panel_sessions`).Scan(&emptyRows, &rows))
+
+	// Assert
+	assert.Equal(t, []int{0, 2}, []int{emptyRows, rows})
 }
 
 func TestLoadCSRFKey_should_give_the_same_key_at_each_start_with_and_without_a_root_key(t *testing.T) {
