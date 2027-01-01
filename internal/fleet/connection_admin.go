@@ -962,6 +962,8 @@ func mergeConnectionValues(fields []ConnectionField, cur *Connection, ch Connect
 
 // retypeSecretReason is the fixed reason of the field error for a secret
 // that a change must type again.
+//
+// #nosec G101 -- This is the text of a field error, not a credential value.
 const retypeSecretReason = "Enter this secret again, because a setting of the connection changed."
 
 // settingChanged reports whether a setting value of fields has another value
