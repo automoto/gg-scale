@@ -39,6 +39,20 @@ type connBackend struct {
 	// allocate answers a start; nil answers a ready server.
 	allocate func(ctx context.Context, conn *fleet.Connection) (*fleet.Allocation, error)
 	stopErr  error
+	// list is the answer of a server list.
+	list []fleet.RunningServer
+	// updates are sent on a watch; watchOpen keeps the stream open until
+	// its context ends.
+	updates   []fleet.StatusUpdate
+	watchOpen bool
+}
+
+func (b *connBackend) callNames() []string {
+	var out []string
+	for _, c := range b.recorded() {
+		out = append(out, c.call)
+	}
+	return out
 }
 
 func (b *connBackend) record(call string, conn *fleet.Connection) {
@@ -77,10 +91,20 @@ func (b *connBackend) Status(_ context.Context, conn *fleet.Connection, _ fleet.
 	return fleet.StatusReady, nil
 }
 
-func (b *connBackend) Watch(_ context.Context, conn *fleet.Connection, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
+func (b *connBackend) Watch(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
 	b.record("watch", conn)
-	ch := make(chan fleet.StatusUpdate)
-	close(ch)
+	ch := make(chan fleet.StatusUpdate, len(b.updates))
+	for _, u := range b.updates {
+		ch <- u
+	}
+	if !b.watchOpen {
+		close(ch)
+		return ch, nil
+	}
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
 	return ch, nil
 }
 
@@ -96,7 +120,7 @@ func (b *connBackend) CleanupResolution(_ context.Context, conn *fleet.Connectio
 
 func (b *connBackend) ListServers(_ context.Context, conn *fleet.Connection) ([]fleet.RunningServer, error) {
 	b.record("list", conn)
-	return nil, nil
+	return b.list, nil
 }
 
 func (b *connBackend) ConnectionFields() ([]fleet.ConnectionField, error) {
@@ -851,6 +875,75 @@ func TestStopRefusalText_should_name_the_true_cause(t *testing.T) {
 	}
 }
 
+// The host never stores or shows an answer that a hostile cluster can shape:
+// a long reference, an address with a line break or a bad port, an unknown
+// protocol. The start fails in the plugin class, and the row stays as a
+// start that may run, with no reference, for the cleanup job.
+func TestAllocate_should_refuse_a_bad_answer_of_the_plugin(t *testing.T) {
+	long := strings.Repeat("r", 1048576)
+	cases := map[string]fleet.Allocation{
+		"reference of 1 MB":      {BackendRef: long, Address: "203.0.113.9:7777"},
+		"line break in address":  {BackendRef: "ns/gs-1", Address: "203.0.113.9:7777\nX-Evil: 1"},
+		"negative port":          {BackendRef: "ns/gs-1", Address: "203.0.113.9:-5"},
+		"port above 65535":       {BackendRef: "ns/gs-1", Address: "203.0.113.9:70000"},
+		"port 0":                 {BackendRef: "ns/gs-1", Address: "203.0.113.9:0"},
+		"space in a name":        {BackendRef: "ns/gs-1", Address: "game server.example.com:7777"},
+		"name of 254 bytes":      {BackendRef: "ns/gs-1", Address: strings.Repeat("a", 254) + ":7777"},
+		"unknown protocol":       {BackendRef: "ns/gs-1", Address: "203.0.113.9:7777", Protocol: "sctp"},
+		"control in a reference": {BackendRef: "ns/gs-1\x1b[2J", Address: "203.0.113.9:7777"},
+	}
+	for name, answer := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			w.opts.Retries = 0
+			w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+				a := answer
+				a.Status = fleet.StatusReady
+				return &a, nil
+			}
+
+			_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+			assert.Equal(t, []bool{true, true}, []bool{errors.Is(err, fleet.ErrConnectionPlugin), w.store.markFailedMayRun}, "%v", err)
+		})
+	}
+}
+
+func TestAllocate_should_accept_a_good_answer(t *testing.T) {
+	cases := map[string]fleet.Allocation{
+		"ip and port":     {BackendRef: "ns/gs-1", Address: "203.0.113.9:7777", Protocol: "udp"},
+		"ipv6 and port":   {BackendRef: "ns/gs-1", Address: "[2001:db8::1]:7777", Protocol: "tcp"},
+		"name and port":   {BackendRef: "ns/gs-1", Address: "gs-1.example.com:7777", Protocol: "tcpudp"},
+		"ip with no port": {BackendRef: "ns/gs-1", Address: "203.0.113.9"},
+	}
+	for name, answer := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+				a := answer
+				a.Status = fleet.StatusReady
+				return &a, nil
+			}
+
+			_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// A listed server with a bad reference is not used: the job would compare
+// or stop with it.
+func TestConnectionServers_should_drop_a_server_with_a_bad_reference(t *testing.T) {
+	w := newConnWorld()
+	w.backend.list = []fleet.RunningServer{{BackendRef: "ns/gs-1"}, {BackendRef: strings.Repeat("r", 4096)}, {BackendRef: "ns/gs\n2"}}
+
+	got, err := w.manager().ConnectionServers(t.Context(), 2, 7)
+
+	require.NoError(t, err)
+	assert.Equal(t, []fleet.RunningServer{{BackendRef: "ns/gs-1"}}, got)
+}
+
 // A call slot is given back after a failed call: with a limit of 1, the next
 // call on the connection is not refused as busy.
 func TestLimiter_should_give_the_slot_back_after_a_failed_call(t *testing.T) {
@@ -884,6 +977,231 @@ func TestLimiter_should_give_the_slot_back_after_a_failed_call(t *testing.T) {
 
 		assert.NoError(t, err)
 	})
+}
+
+// While another call holds the only slot of a connection, each kind of
+// plugin call on it waits for the slot and is refused as busy when its
+// context ends. A slow cluster then holds only its own calls.
+func TestLimiter_should_hold_each_call_kind_of_a_connection(t *testing.T) {
+	cases := map[string]func(t *testing.T, w *connWorld, mgr *fleet.Manager, id fleet.AllocationID, ctx context.Context) error{
+		"start": func(t *testing.T, _ *connWorld, mgr *fleet.Manager, _ fleet.AllocationID, ctx context.Context) error {
+			_, err := mgr.Allocate(ctx, connReq(connFleetID))
+			return err
+		},
+		"stop": func(t *testing.T, _ *connWorld, mgr *fleet.Manager, id fleet.AllocationID, ctx context.Context) error {
+			return mgr.Deallocate(ctx, id)
+		},
+		"stop of a listed server": func(t *testing.T, _ *connWorld, mgr *fleet.Manager, id fleet.AllocationID, ctx context.Context) error {
+			return mgr.StopRowServer(ctx, id, "ns/gs-1")
+		},
+		"status": func(t *testing.T, _ *connWorld, mgr *fleet.Manager, id fleet.AllocationID, ctx context.Context) error {
+			_, err := mgr.ServerStatus(ctx, id)
+			return err
+		},
+		"list": func(t *testing.T, _ *connWorld, mgr *fleet.Manager, _ fleet.AllocationID, ctx context.Context) error {
+			_, err := mgr.ConnectionServers(ctx, 2, 7)
+			return err
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			w.opts.MaxConnectionCallsInFlight = 1
+			mgr := w.manager()
+			id := startOnConnection(t, w, mgr, nil)
+			release := fleet.HoldConnectionSlotForTest(t, mgr, 7)
+			defer release()
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+
+			err := call(t, w, mgr, id, ctx)
+
+			assert.ErrorIs(t, err, fleet.ErrConnectionBusy)
+		})
+	}
+}
+
+// A row with no reference is stopped by its label: that call takes a slot
+// too.
+func TestLimiter_should_hold_the_stop_by_label(t *testing.T) {
+	w := newConnWorld()
+	w.opts.MaxConnectionCallsInFlight = 1
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return &fleet.Allocation{Address: "203.0.113.9:7777", Status: fleet.StatusReady}, nil
+	}
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, map[string]string{fleet.ResolutionLabel: "mm_label"})
+	release := fleet.HoldConnectionSlotForTest(t, mgr, 7)
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	err := mgr.Deallocate(ctx, id)
+
+	assert.ErrorIs(t, err, fleet.ErrConnectionBusy)
+}
+
+// The cleanup of a failed try runs inside the slot of the start: it does
+// not take a second one, so with a limit of 1 it is not refused as busy.
+func TestLimiter_should_run_the_cleanup_of_a_try_in_the_slot_of_the_start(t *testing.T) {
+	w := newConnWorld()
+	w.opts.MaxConnectionCallsInFlight = 1
+	w.opts.Retries = 1
+	tries := 0
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		tries++
+		if tries == 1 {
+			return nil, fleet.ErrConnectionUnreachable
+		}
+		return &fleet.Allocation{BackendRef: "ns/gs-2", Address: "203.0.113.9:7777", Status: fleet.StatusReady}, nil
+	}
+	mgr := w.manager()
+
+	_, err := mgr.Allocate(t.Context(), connReq(connFleetID))
+
+	require.NoError(t, err)
+	assert.Contains(t, w.backend.callNames(), "cleanup")
+}
+
+// A watch is open for long. It takes a slot of its own kind, so an open
+// watch never holds a stop, and the watches of one connection are limited.
+func TestLimiter_should_limit_the_watches_of_a_connection_apart_from_the_calls(t *testing.T) {
+	w := newConnWorld()
+	w.opts.MaxConnectionCallsInFlight = 1
+	w.backend.watchOpen = true
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	first, err := mgr.Watch(t.Context(), id)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	stopCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	_, second := mgr.Watch(t.Context(), id)
+	status, statusErr := mgr.ServerStatus(stopCtx, id)
+
+	assert.Equal(t, []any{true, fleet.StatusReady, nil}, []any{errors.Is(second, fleet.ErrConnectionBusy), status, statusErr})
+}
+
+// A watch update keeps its status, but an address that the host does not
+// accept is not passed on.
+func TestWatch_should_drop_an_address_that_the_host_does_not_accept(t *testing.T) {
+	w := newConnWorld()
+	w.backend.updates = []fleet.StatusUpdate{
+		{Status: fleet.StatusReady, Address: "203.0.113.9:7777"},
+		{Status: fleet.StatusReady, Address: "203.0.113.9:7777\r\nX: 1"},
+	}
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+
+	ch, err := mgr.Watch(t.Context(), id)
+	require.NoError(t, err)
+	var got []fleet.StatusUpdate
+	for u := range ch {
+		got = append(got, u)
+	}
+
+	assert.Equal(t, []fleet.StatusUpdate{{Status: fleet.StatusReady, Address: "203.0.113.9:7777"}, {Status: fleet.StatusReady}}, got)
+}
+
+// The slot of a watch is given back when the stream ends.
+func TestLimiter_should_give_the_watch_slot_back_when_the_stream_ends(t *testing.T) {
+	w := newConnWorld()
+	w.opts.MaxConnectionCallsInFlight = 1
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	first, err := mgr.Watch(t.Context(), id)
+	require.NoError(t, err)
+	for range first {
+	}
+
+	_, err = mgr.Watch(t.Context(), id)
+
+	assert.NoError(t, err)
+}
+
+// The test, the health probe and the forget call of a connection take a
+// slot of the same limit as the calls of the manager.
+func TestLimiter_should_hold_the_test_and_the_forget_of_a_connection(t *testing.T) {
+	cases := map[string]func(a *fleet.ConnectionAdmin, cb *slotConnBackend, c *fleet.Connection) error{
+		"test": func(a *fleet.ConnectionAdmin, cb *slotConnBackend, c *fleet.Connection) error {
+			_, err := fleet.RunTestForTest(t.Context(), a, cb, c)
+			return err
+		},
+		"forget": func(a *fleet.ConnectionAdmin, cb *slotConnBackend, c *fleet.Connection) error {
+			fleet.ForgetForTest(t.Context(), a, cb, c.ID)
+			if cb.forgets > 0 {
+				return nil
+			}
+			return fleet.ErrConnectionBusy
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			w.opts.MaxConnectionCallsInFlight = 1
+			admin := fleet.NewConnectionAdmin(nil, fleet.ConnectionAdminOptions{ForgetTimeout: 50 * time.Millisecond})
+			w.opts.ConnectionAdmin = admin
+			mgr := w.manager()
+			release := fleet.HoldConnectionSlotForTest(t, mgr, 7)
+			defer release()
+			cb := &slotConnBackend{}
+
+			err := call(admin, cb, &fleet.Connection{ID: 7, ProjectID: 2})
+
+			assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrConnectionBusy), cb.tests})
+		})
+	}
+}
+
+// The test of values that are not saved yet has no connection id: it takes
+// a slot of its project, so the tests of one project are limited too.
+func TestLimiter_should_hold_the_test_of_an_unsaved_connection_by_project(t *testing.T) {
+	admin := fleet.NewConnectionAdmin(nil, fleet.ConnectionAdminOptions{MaxCallsInFlight: 1})
+	cb := &slotConnBackend{block: make(chan struct{}), started: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = fleet.RunTestForTest(t.Context(), admin, cb, &fleet.Connection{ProjectID: 2})
+	}()
+	<-cb.started
+	other := &slotConnBackend{}
+
+	_, busy := fleet.RunTestForTest(t.Context(), admin, other, &fleet.Connection{ProjectID: 2})
+	_, otherProject := fleet.RunTestForTest(t.Context(), admin, other, &fleet.Connection{ProjectID: 3})
+	close(cb.block)
+	<-done
+
+	assert.Equal(t, []bool{true, false}, []bool{errors.Is(busy, fleet.ErrConnectionBusy), errors.Is(otherProject, fleet.ErrConnectionBusy)})
+}
+
+// slotConnBackend is the test and forget side of a plugin.
+type slotConnBackend struct {
+	mu      sync.Mutex
+	tests   int
+	forgets int
+	block   chan struct{}
+	started chan struct{}
+}
+
+func (b *slotConnBackend) Fields() []fleet.ConnectionField { return nil }
+
+func (b *slotConnBackend) TestConnection(ctx context.Context, _ *fleet.Connection) (fleet.TestResult, error) {
+	b.mu.Lock()
+	b.tests++
+	b.mu.Unlock()
+	if b.block != nil {
+		close(b.started)
+		<-b.block
+	}
+	return fleet.TestResult{Reachable: true, CredentialsOK: true}, nil
+}
+
+func (b *slotConnBackend) ForgetConnection(context.Context, int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.forgets++
+	return nil
 }
 
 // The limiter keeps an entry only while a call uses the connection, so the

@@ -129,6 +129,9 @@ type Manager struct {
 	backend Backend
 	opts    ManagerOptions
 	limiter *connLimiter
+	// watches limits the open watch streams of each connection apart from
+	// the calls, so an open stream never holds a stop.
+	watches *connLimiter
 }
 
 // NewManager wires a Manager around the provided allocation store, fleet
@@ -143,7 +146,17 @@ func NewManager(store Store, fleets FleetStore, backend Backend, opts ManagerOpt
 	if cfg.Clock == nil {
 		cfg.Clock = defaultBackoff
 	}
-	return &Manager{store: store, fleets: fleets, backend: backend, opts: cfg, limiter: newConnLimiter(cfg.MaxConnectionCallsInFlight)}
+	m := &Manager{
+		store: store, fleets: fleets, backend: backend, opts: cfg,
+		limiter: newConnLimiter(cfg.MaxConnectionCallsInFlight),
+		watches: newConnLimiter(cfg.MaxConnectionCallsInFlight),
+	}
+	// The test, probe and forget calls of the connection admin count in the
+	// same limit of each connection as the calls of the manager.
+	if cfg.ConnectionAdmin != nil {
+		cfg.ConnectionAdmin.limiter = m.limiter
+	}
+	return m
 }
 
 // ErrFleetRequired is returned by Allocate when the request omits FleetID.
@@ -270,6 +283,13 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 		if errors.Is(err, ErrConnectionNotUsed) {
 			return nil, m.endNotUsed(ctx, t, id, alloc, err)
 		}
+		// A server can exist, but its answer is not stored: the row stays as
+		// a start that may run, with no reference, and the cleanup job ends
+		// the server by its label. No more try.
+		if errors.Is(err, errBadAnswer) {
+			lastErr, leftRef, mayRun = err, "", true
+			break
+		}
 		// After an earlier try, the row stays: a lost start can still make a
 		// server, and the cleanup job stops only servers that have a row.
 		if attempt == 0 && errors.Is(err, ErrCapacity) {
@@ -364,6 +384,14 @@ func (m *Manager) backendAllocate(ctx context.Context, t target, id AllocationID
 	}
 	if alloc == nil {
 		return nil, errors.New("fleet: the backend returned no allocation")
+	}
+	if err := checkAnswer(alloc); err != nil {
+		slog.Error("fleet: the backend returned an answer that this server does not accept; the row stays for the cleanup job",
+			"allocation_id", int64(id), "backend", t.name, "reason", err.Error())
+		if t.conn != nil {
+			return nil, fmt.Errorf("%w: %w", ErrConnectionPlugin, err)
+		}
+		return nil, err
 	}
 	if alloc.Address != "" && (alloc.Status == StatusReady || alloc.Status == StatusAllocated) {
 		return alloc, nil
@@ -590,7 +618,9 @@ func (m *Manager) release(ctx context.Context, t target, id AllocationID, a *All
 // Watch pipes the backend's StatusUpdate stream to the caller. It does not
 // re-emit historical state — the caller should pair Watch with a Get for a
 // consistent initial snapshot. It watches on the connection of the row. A
-// stream is open for long, so it takes no call slot and no call timeout.
+// stream is open for long, so it takes a watch slot of the connection, not a
+// call slot, and no call timeout. An address that checkAddress refuses is
+// not passed on; the status of the update is.
 func (m *Manager) Watch(ctx context.Context, id AllocationID) (<-chan StatusUpdate, error) {
 	a, err := m.store.Get(ctx, id)
 	if err != nil {
@@ -600,8 +630,37 @@ func (m *Manager) Watch(ctx context.Context, id AllocationID) (<-chan StatusUpda
 	if err != nil {
 		return nil, err
 	}
-	ch, err := t.backend.Watch(ctx, t.conn, id, a.BackendRef)
-	return ch, t.safe(err)
+	release := func() {}
+	if t.conn != nil {
+		var ok bool
+		if release, ok = m.watches.tryAcquire(t.conn.ID); !ok {
+			return nil, fmt.Errorf("fleet: watch allocation %d: %w", id, ErrConnectionBusy)
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	in, err := t.backend.Watch(ctx, t.conn, id, a.BackendRef)
+	if err != nil {
+		cancel()
+		release()
+		return nil, t.safe(err)
+	}
+	out := make(chan StatusUpdate)
+	go func() {
+		defer release()
+		defer cancel()
+		defer close(out)
+		for u := range in {
+			if checkAddress(u.Address) != nil {
+				u.Address = ""
+			}
+			select {
+			case out <- u:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
 }
 
 // Get returns the persisted view of an allocation.

@@ -93,6 +93,10 @@ type ConnectionAdminOptions struct {
 	Resolver netguard.Resolver
 	// Now is the clock of the test limit. nil is time.Now.
 	Now func() time.Time
+	// MaxCallsInFlight is FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT: the test and
+	// forget calls that run at one time on each connection. A manager that
+	// gets this admin shares its own limit with it. Zero means no limit.
+	MaxCallsInFlight int
 }
 
 // ConnectionAdmin creates, changes, tests and deletes the fleet connections
@@ -104,6 +108,9 @@ type ConnectionAdmin struct {
 	store *ConnectionStore
 	opts  ConnectionAdminOptions
 	tests *testLimiter
+	// limiter holds the test and forget calls of each connection. NewManager
+	// sets the limiter of the manager here.
+	limiter *connLimiter
 }
 
 // NewConnectionAdmin returns the connection writes of store.
@@ -111,7 +118,21 @@ func NewConnectionAdmin(store *ConnectionStore, opts ConnectionAdminOptions) *Co
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &ConnectionAdmin{store: store, opts: opts, tests: newTestLimiter(opts.TestsPerMinute, opts.Now)}
+	return &ConnectionAdmin{
+		store: store, opts: opts,
+		tests:   newTestLimiter(opts.TestsPerMinute, opts.Now),
+		limiter: newConnLimiter(opts.MaxCallsInFlight),
+	}
+}
+
+// slotKey is the limiter key of a test. Values that are not saved yet have
+// no connection id: their test takes a slot of the project, under a negative
+// key that no connection id can be.
+func slotKey(c *Connection) int64 {
+	if c.ID == 0 {
+		return -c.ProjectID
+	}
+	return c.ID
 }
 
 // Plugins returns the names of the project plugins that serve connections,
@@ -422,6 +443,9 @@ func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, pro
 		return TestResult{}, ErrConnectionTestLimit
 	}
 	res, testErr := a.runTest(ctx, cb, c, a.opts.TestTimeout)
+	if errors.Is(testErr, ErrConnectionBusy) {
+		return res, testErr // no test ran: the health stays
+	}
 	if err := a.storeHealth(ctx, c, healthClass(res, testErr)); err != nil {
 		return res, err
 	}
@@ -443,6 +467,9 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 		return err
 	}
 	res, testErr := a.runTest(ctx, cb, c, timeout)
+	if errors.Is(testErr, ErrConnectionBusy) {
+		return nil // calls run on the connection now; the next sweep probes it
+	}
 	return a.storeHealth(ctx, c, healthClass(res, testErr))
 }
 
@@ -513,9 +540,15 @@ func (a *ConnectionAdmin) testValues(ctx context.Context, cb ConnectionBackend, 
 	return res, nil
 }
 
-// runTest runs one test with timeout. The error is a fixed error: a text of
-// the plugin never reaches the caller.
+// runTest runs one test with timeout, in a call slot of the connection. A
+// connection with no free slot is refused at once with ErrConnectionBusy.
+// The error is a fixed error: a text of the plugin never reaches the caller.
 func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *Connection, timeout time.Duration) (TestResult, error) {
+	release, ok := a.limiter.tryAcquire(slotKey(c))
+	if !ok {
+		return TestResult{}, ErrConnectionBusy
+	}
+	defer release()
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -539,6 +572,12 @@ func (a *ConnectionAdmin) forget(ctx context.Context, cb ConnectionBackend, id i
 		ctx, cancel = context.WithTimeout(ctx, a.opts.ForgetTimeout)
 		defer cancel()
 	}
+	release, err := a.limiter.acquire(ctx, id)
+	if err != nil {
+		slog.Warn("fleet: the plugin did not drop its client of a connection", "connection_id", id, "error", err)
+		return
+	}
+	defer release()
 	if err := cb.ForgetConnection(ctx, id); err != nil {
 		slog.Warn("fleet: the plugin did not drop its client of a connection", "connection_id", id, "error", fixedError(err))
 	}
