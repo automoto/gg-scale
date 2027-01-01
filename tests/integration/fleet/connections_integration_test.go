@@ -5,20 +5,16 @@ package fleet_test
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/fleet"
-	"github.com/automoto/gg-scale/internal/migrate"
 )
 
 const connectionMarker = "tok-CONNMARKER-91c2"
@@ -37,26 +33,7 @@ type connectionsDB struct {
 func startConnectionsDB(t *testing.T) connectionsDB {
 	t.Helper()
 	ctx := context.Background()
-	ctr, err := tcpostgres.Run(ctx, "postgres:17",
-		tcpostgres.WithDatabase("ggscale_test"),
-		tcpostgres.WithUsername("ggscale"),
-		tcpostgres.WithPassword("ggscale"),
-		tcpostgres.BasicWaitStrategies(),
-	)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = ctr.Terminate(shutdownCtx)
-	})
-	dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
-	require.NoError(t, err)
-	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "db", "migrations"))
-	require.NoError(t, err)
-	r, err := migrate.New(dsn, dir)
-	require.NoError(t, err)
-	require.NoError(t, r.Up())
-	require.NoError(t, r.Close())
+	dsn := fleetPostgres.Database(t)
 
 	owner, err := pgxpool.New(ctx, dsn)
 	require.NoError(t, err)

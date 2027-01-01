@@ -4,9 +4,6 @@ package fleet_test
 
 import (
 	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -27,11 +24,7 @@ func TestManager_allocates_on_the_example_plugin_for_stored_backend_names(t *tes
 	pool, tenantID, projectID := startMigratedDB(t)
 	ctx := db.WithTenant(context.Background(), tenantID)
 
-	dir := t.TempDir()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "ggscale-fleet-example"), "github.com/automoto/gg-scale/examples/ggscale-fleet-example")
-	cmd.Env = os.Environ()
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build example plugin: %s", out)
+	dir := examplePluginDir(t)
 	sup, err := fleetplugin.NewSupervisor(fleetplugin.SupervisorConfig{
 		Launch: fleetplugin.LaunchConfig{Dir: dir, Name: "example"},
 	})

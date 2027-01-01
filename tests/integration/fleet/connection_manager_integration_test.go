@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,11 +53,7 @@ func startExampleWorld(t *testing.T, env ...string) exampleWorld {
 			d.asOwner(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, $2, true, 'set by the test')`, tenant, feature)
 		}
 	}
-	dir := t.TempDir()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "ggscale-fleet-example"), "github.com/automoto/gg-scale/examples/ggscale-fleet-example")
-	cmd.Env = os.Environ()
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build example plugin: %s", out)
+	dir := examplePluginDir(t)
 	callLog := filepath.Join(t.TempDir(), "calls.jsonl")
 	sup, err := fleetplugin.NewSupervisor(fleetplugin.SupervisorConfig{Launch: fleetplugin.LaunchConfig{
 		Dir: dir, Name: "example", Env: append([]string{"GGSCALE_EXAMPLE_CALL_LOG=" + callLog}, env...),
