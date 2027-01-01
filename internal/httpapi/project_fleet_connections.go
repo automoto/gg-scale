@@ -57,9 +57,11 @@ var fleetConnectionOps = []projectOp{
 			Method: http.MethodPost, Path: "/v1/project/fleet-connections/{connection_id}/test", OperationID: "testProjectFleetConnection",
 			Summary: "Test a fleet connection",
 			Description: "Tests the stored values of one fleet connection against its backend and stores the result as its health. " +
-				"Answers 422 with the class of the failure for each test that reached the backend and did not pass, 429 when the Game " +
-				"Project used its tests of this minute (FLEET_CONNECTION_TESTS_PER_MINUTE), 503 when the connection has too many calls " +
-				"in progress or this server cannot open its stored values, and 404 for a connection of another Game Project. " +
+				"Answers 422 with the class of the failure for each test that reached the backend and did not pass, and also when this " +
+				"server refuses the test before any backend call (a stored address that it does not allow or cannot resolve, a missing " +
+				"secret). Answers 429 when the Game Project used its tests of this minute (FLEET_CONNECTION_TESTS_PER_MINUTE), 503 when " +
+				"no live plugin can serve the connection, the connection has too many calls in progress, or this server cannot open " +
+				"its stored values, and 404 for a connection of another Game Project. " +
 				"This operation is not an MCP tool.",
 		},
 		handler: projectHandler(testFleetConnection),

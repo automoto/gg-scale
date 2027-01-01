@@ -28,6 +28,11 @@ import (
 // ErrRefused marks an address or URL that the policy does not allow.
 var ErrRefused = errors.New("netguard: address not allowed")
 
+// ErrLookupFailed marks a URL whose host name did not resolve. It is also
+// ErrRefused, so a save refuses it, and a caller can tell it from an address
+// that the policy refuses.
+var ErrLookupFailed = fmt.Errorf("%w: the host name does not resolve", ErrRefused)
+
 // metadataAddrs are cloud instance metadata endpoints. Some are outside the
 // link-local range, so an allowed network can hold them; they are refused
 // before the allow-list.
@@ -220,8 +225,9 @@ type Resolver interface {
 // CheckURL checks the URL of a backend when it is saved: https only, no user
 // part, a host. An IP address is checked; a name is resolved with r
 // (net.DefaultResolver when nil) and each of its addresses is checked. A
-// name with no address, or with one address that the policy refuses, is
-// refused. The error names the class of the address, not the address.
+// name that does not resolve is ErrLookupFailed. A name with no address, or
+// with one address that the policy refuses, is refused. The error names the
+// class of the address, not the address.
 func CheckURL(ctx context.Context, raw string, p Policy, r Resolver) error {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -252,7 +258,7 @@ func CheckURL(ctx context.Context, raw string, p Policy, r Resolver) error {
 	}
 	addrs, err := r.LookupNetIP(ctx, "ip", host)
 	if err != nil {
-		return fmt.Errorf("%w: the host name does not resolve", ErrRefused)
+		return ErrLookupFailed
 	}
 	if len(addrs) == 0 {
 		return fmt.Errorf("%w: the host name has no address", ErrRefused)

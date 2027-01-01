@@ -84,8 +84,9 @@ type turnBook interface {
 	turns(ctx context.Context, lanes []lane) map[int64]turn
 	// attempted records that the first call of l starts.
 	attempted(ctx context.Context, l lane)
-	// finished records the end of a lane that reached the plugin: failed
-	// sets the failure of the part, otherwise it clears it.
+	// finished records the end of a lane that reached the plugin, or whose
+	// probe lookup failed: failed sets the failure of the part, otherwise it
+	// clears it.
 	finished(ctx context.Context, l lane, failed bool)
 }
 
@@ -202,7 +203,8 @@ func othersWait(tenants []int64, queues map[int64][]lane, tenant int64) bool {
 // records whether a plugin call failed (fleet.JobPluginCallFailed): a
 // failure also when the end of the part cut a call, because the write has
 // its own short time. A database step after a plugin call that worked is no
-// failure.
+// failure. A probe whose lookup of the stored address failed or was cut
+// (fleet.JobLookupFailed) made no plugin call, and is a failure too.
 func runLane(ctx context.Context, l lane, callTimeout time.Duration, share int, total *callBudget, book turnBook) error {
 	calls := 0
 	var failed, worked bool
@@ -228,6 +230,8 @@ func runLane(ctx context.Context, l lane, callTimeout time.Duration, share int, 
 		cctx, started := fleet.WithJobCall(cctx, callTimeout)
 		err := fn(cctx)
 		switch {
+		case fleet.JobLookupFailed(cctx):
+			failed = true // only a probe looks up a stored address
 		case !started():
 		case fleet.JobPluginCallFailed(cctx):
 			failed = true

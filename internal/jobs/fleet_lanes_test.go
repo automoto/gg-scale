@@ -387,6 +387,32 @@ func TestRunLanes_should_record_no_result_for_a_lane_that_reached_no_plugin(t *t
 	assert.False(t, turns.turnOf(10).failedAt.IsZero())
 }
 
+// A probe whose lookup of the stored address failed made no plugin call,
+// but its failure goes in the order of its part.
+func TestRunLanes_should_record_a_failed_lookup_with_no_plugin_call(t *testing.T) {
+	turns := newMemTurns()
+	lookup := lane{tenant: 1, conn: 10, run: func(call laneCall) error {
+		return call(func(ctx context.Context) error {
+			fleet.NoteLookupFailure(ctx)
+			return fleet.ErrConnectionUnreachable
+		})
+	}}
+
+	_ = runLanes(t.Context(), []lane{lookup}, laneSettings{workers: 1}, turns.part(partProbe))
+
+	assert.False(t, turns.turnOf(10).failedAt.IsZero())
+}
+
+// A failed lookup is no failed plugin call: a stop that ran under the same
+// context is no failed stop.
+func TestNoteLookupFailure_should_not_make_a_failed_plugin_call(t *testing.T) {
+	ctx, started := fleet.WithJobCall(t.Context(), time.Second)
+
+	fleet.NoteLookupFailure(ctx)
+
+	assert.Equal(t, []bool{false, false, false}, []bool{started(), fleet.JobPluginCallFailed(ctx), fleet.StopFailedAtPlugin(ctx, fleet.ErrConnectionUnreachable)})
+}
+
 // A lane that got no call (the calls of the part were made) keeps its
 // place: no attempt is recorded.
 func TestRunLanes_should_record_no_attempt_for_a_lane_with_no_call(t *testing.T) {

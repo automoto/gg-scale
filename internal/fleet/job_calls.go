@@ -9,12 +9,13 @@ import (
 
 // jobCall is what the fleet cleanup job (or the operator release) puts in
 // the context of one of its calls: the time limit of each plugin call made
-// under it, the count of the plugin calls that started under it, and whether
-// one of them failed.
+// under it, the count of the plugin calls that started under it, whether one
+// of them failed, and whether a lookup of a stored address failed.
 type jobCall struct {
-	timeout time.Duration
-	started atomic.Int32
-	failed  atomic.Bool
+	timeout      time.Duration
+	started      atomic.Int32
+	failed       atomic.Bool
+	lookupFailed atomic.Bool
 }
 
 type jobCallKey struct{}
@@ -133,6 +134,26 @@ func NotePluginCall(ctx context.Context) { notePluginCall(ctx) }
 // NotePluginFailure records a failed plugin call under ctx, for a caller
 // that calls a plugin with no Manager, such as a test of the job.
 func NotePluginFailure(ctx context.Context) { notePluginFailure(ctx) }
+
+// noteLookupFailure records under ctx that the lookup of a stored address
+// failed or was cut. It is no plugin call and no failed plugin call.
+func noteLookupFailure(ctx context.Context) {
+	if jc := jobCallOf(ctx); jc != nil {
+		jc.lookupFailed.Store(true)
+	}
+}
+
+// NoteLookupFailure records a failed lookup under ctx, for a test of the job.
+func NoteLookupFailure(ctx context.Context) { noteLookupFailure(ctx) }
+
+// JobLookupFailed reports whether the lookup of a stored address under ctx,
+// a context of WithJobCall, failed or was cut. The probe part of the job
+// counts it as a failure of the probe; the stop and reconcile parts never
+// set it.
+func JobLookupFailed(ctx context.Context) bool {
+	jc := jobCallOf(ctx)
+	return jc != nil && jc.lookupFailed.Load()
+}
 
 // JobPluginCallFailed reports whether a plugin call under ctx, a context of
 // WithJobCall, failed, timed out or was cut by the end of its context. A

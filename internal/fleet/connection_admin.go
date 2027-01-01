@@ -633,14 +633,15 @@ func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, pro
 	if err != nil {
 		return TestResult{}, err
 	}
-	// The address check runs before the test limit: a refused address uses
-	// no test of the project and calls no plugin.
-	if err := a.checkStoredAddress(ctx, fields, c); err != nil {
-		a.storeTestHealth(ctx, c, HealthClass(TestResult{}, err))
-		return TestResult{}, err
-	}
+	// The test limit comes before the address check, because the check can
+	// resolve a name: a refused address uses one test of the project and
+	// calls no plugin.
 	if !a.tests.allow(projectID) {
 		return TestResult{}, ErrConnectionTestLimit
+	}
+	if err := a.checkStoredAddress(ctx, fields, c, a.opts.TestTimeout); err != nil {
+		a.storeTestHealth(ctx, c, HealthClass(TestResult{}, err))
+		return TestResult{}, err
 	}
 	res, testErr := a.runTest(ctx, cb, c, a.opts.TestTimeout)
 	if errors.Is(testErr, ErrConnectionBusy) {
@@ -663,20 +664,33 @@ func (a *ConnectionAdmin) storeTestHealth(ctx context.Context, c *Connection, cl
 // address policy of this host, as the save does. The operator can make the
 // allow-list or the port list narrower after the save, and a plugin can have
 // no address check of its own, so the host calls no plugin with an address
-// that it refuses now. A name is resolved again; a name that does not resolve
-// is refused too. A plugin with no field list is refused, as at the save.
-func (a *ConnectionAdmin) checkStoredAddress(ctx context.Context, fields []ConnectionField, c *Connection) error {
-	if len(fields) == 0 {
-		return ErrPluginNotAllowed
+// that it refuses now. A name is resolved again, within the limit of one
+// plugin call (timeout, or the smaller limit of a job call). The error is
+// fixed: ErrConnectionTimeout for a lookup cut by its limit,
+// ErrConnectionUnreachable for a name that does not resolve, and
+// ErrConnectionAddressRefused for an address that the policy refuses.
+func (a *ConnectionAdmin) checkStoredAddress(ctx context.Context, fields []ConnectionField, c *Connection, timeout time.Duration) error {
+	if timeout = pluginCallTimeout(ctx, timeout); timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
 	for _, f := range fields {
 		v := c.Settings[f.Key]
 		if f.Type != FieldURL || v == "" {
 			continue
 		}
-		if err := netguard.CheckURL(ctx, v, a.opts.Policy, a.opts.Resolver); err != nil {
-			return ErrConnectionAddressRefused
+		err := netguard.CheckURL(ctx, v, a.opts.Policy, a.opts.Resolver)
+		if err == nil {
+			continue
 		}
+		switch {
+		case ctx.Err() != nil:
+			return ErrConnectionTimeout
+		case errors.Is(err, netguard.ErrLookupFailed):
+			return ErrConnectionUnreachable
+		}
+		return ErrConnectionAddressRefused
 	}
 	return nil
 }
@@ -757,8 +771,12 @@ func (a *ConnectionAdmin) testUnsaved(ctx context.Context, cb ConnectionBackend,
 // (JobPluginCallFailed), so the job counts the failure; a health write that
 // fails after a test that passed is no failure of the plugin. A busy
 // connection, a connection that is gone, and values that this host cannot
-// open return nil with no plugin call. A stored address that this host
-// refuses now is the error of the probe and its health, with no plugin call.
+// open return nil with no plugin call. A plugin that cannot answer now (down,
+// or with no field list) stores the health "plugin" and returns nil. A
+// stored address that this host refuses now, or whose lookup fails, is the
+// error of the probe and its health, with no plugin call; a failed or cut
+// lookup is recorded under ctx (JobLookupFailed), so the probe part counts
+// it.
 func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, projectID, id int64, timeout time.Duration) error {
 	c, cb, fields, err := a.openSaved(ctx, tenantID, projectID, id)
 	if err != nil {
@@ -771,7 +789,10 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 		return err
 	}
 	var res TestResult
-	testErr := a.checkStoredAddress(ctx, fields, c)
+	testErr := a.checkStoredAddress(ctx, fields, c, timeout)
+	if errors.Is(testErr, ErrConnectionTimeout) || errors.Is(testErr, ErrConnectionUnreachable) {
+		noteLookupFailure(ctx)
+	}
 	if testErr == nil {
 		res, testErr = a.runTest(ctx, cb, c, timeout)
 		if errors.Is(testErr, ErrConnectionBusy) {
@@ -807,7 +828,9 @@ func probeError(res TestResult, testErr error) error {
 
 // openSaved reads and opens a saved connection, and returns the plugin and
 // its field list. On an error after the read, it returns the connection too,
-// so a probe can store the health.
+// so a probe can store the health. An empty field list means that the plugin
+// cannot answer now (a supervisor with no live plugin gives none), so it is
+// ErrPluginNotAllowed, as for a plugin that is down.
 func (a *ConnectionAdmin) openSaved(ctx context.Context, tenantID, projectID, id int64) (*Connection, ConnectionBackend, []ConnectionField, error) {
 	c, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
 	if err != nil {
@@ -816,6 +839,9 @@ func (a *ConnectionAdmin) openSaved(ctx context.Context, tenantID, projectID, id
 	cb, fields, err := a.plugin(c.Plugin)
 	if err != nil {
 		return c, nil, nil, err
+	}
+	if len(fields) == 0 {
+		return c, nil, nil, ErrPluginNotAllowed
 	}
 	if err := a.store.Open(c); err != nil {
 		return c, nil, nil, err

@@ -258,6 +258,33 @@ func TestCheckURL_should_refuse_a_name_when_one_address_is_refused(t *testing.T)
 	assert.ErrorIs(t, err, netguard.ErrRefused)
 }
 
+// failingResolver fails each lookup, as a DNS outage does.
+type failingResolver struct{}
+
+func (failingResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return nil, errors.New("dns: server misbehaving")
+}
+
+// A name that does not resolve is still a refusal at the save, and the
+// caller can tell it from a refused address.
+func TestCheckURL_should_refuse_a_name_that_does_not_resolve_as_a_failed_lookup(t *testing.T) {
+	err := netguard.CheckURL(context.Background(), "https://cluster.example.com", netguard.Policy{}, failingResolver{})
+
+	assert.Equal(t, []bool{true, true}, []bool{errors.Is(err, netguard.ErrRefused), errors.Is(err, netguard.ErrLookupFailed)})
+}
+
+func TestCheckURL_should_keep_the_text_of_a_name_that_does_not_resolve(t *testing.T) {
+	err := netguard.CheckURL(context.Background(), "https://cluster.example.com", netguard.Policy{}, failingResolver{})
+
+	assert.EqualError(t, err, "netguard: address not allowed: the host name does not resolve")
+}
+
+func TestCheckURL_should_refuse_a_refused_address_as_no_failed_lookup(t *testing.T) {
+	err := netguard.CheckURL(context.Background(), "https://cluster.example.com", netguard.Policy{}, fakeResolver{netip.MustParseAddr("10.0.0.1")})
+
+	assert.NotErrorIs(t, err, netguard.ErrLookupFailed)
+}
+
 func TestCheckURL_should_refuse_a_name_with_no_address(t *testing.T) {
 	err := netguard.CheckURL(context.Background(), "https://cluster.example.com", netguard.Policy{}, fakeResolver{})
 
