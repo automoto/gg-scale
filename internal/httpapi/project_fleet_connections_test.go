@@ -166,10 +166,13 @@ func TestFleetConnectionError_should_answer_each_error_with_a_fixed_text(t *test
 		{"deleted", fleet.ErrConnectionDeleted, 404, projectNotFoundText},
 		{"project_not_found", fleet.ErrProjectNotFound, 404, projectNotFoundText},
 		{"feature_revoked", fleet.ErrFeatureRevoked, 403, "Fleet connections are not enabled for this Account Tenant."},
-		{"test_failed", fleet.ErrConnectionTestFailed, 422, "The connection test did not pass."},
-		{"test_limit", fleet.ErrConnectionTestLimit, 429, "Too many connection tests in this Game Project. Wait a minute and try again."},
-		{"busy", fleet.ErrConnectionBusy, 409, "The connection has too many calls in progress. Try again later."},
+		{"test_failed", fleet.ErrConnectionTestFailed, 422, writeText(fleet.ErrConnectionTestFailed)},
+		{"test_limit", fleet.ErrConnectionTestLimit, 429, writeText(fleet.ErrConnectionTestLimit)},
+		{"busy", fleet.ErrConnectionBusy, 503, writeText(fleet.ErrConnectionBusy)},
+		{"stale", fleet.ErrConnectionStale, 409, writeText(fleet.ErrConnectionStale)},
 		{"plugin_not_allowed", fleet.ErrPluginNotAllowed, 503, "the fleet backend is not available"},
+		{"plugin_too_old", fleet.ErrPluginTooOld, 503, "the fleet backend is not available"},
+		{"credentials_not_opened", fleet.ErrCredentialsNotOpened, 503, "the fleet backend is not available"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -189,38 +192,34 @@ func TestFleetConnectionError_should_return_another_error_unchanged(t *testing.T
 	assert.Equal(t, cause, fleetConnectionError(cause))
 }
 
-func TestFailedConnectionTest_should_name_the_class_of_a_test_that_did_not_pass(t *testing.T) {
+func writeText(err error) string {
+	text, _, _ := fleet.ConnectionWriteText(err)
+	return text
+}
+
+func TestConnectionTestError_should_answer_422_with_the_class_only(t *testing.T) {
 	tests := []struct {
 		name string
 		res  fleet.TestResult
 		err  error
-		want *fleet.ConnectionError
+		want string
 	}{
-		{"passed", fleet.TestResult{Reachable: true, CredentialsOK: true}, nil, nil},
-		{"unreachable", fleet.TestResult{}, nil, fleet.ErrConnectionUnreachable},
-		{"credentials", fleet.TestResult{Reachable: true}, nil, fleet.ErrConnectionCredentials},
-		{"permissions", fleet.TestResult{Reachable: true, CredentialsOK: true, MissingPermissions: []string{"x"}}, nil, fleet.ErrConnectionPermissions},
-		{"plugin_error", fleet.TestResult{}, fmt.Errorf("wrap: %w", fleet.ErrConnectionTLS), fleet.ErrConnectionTLS},
-		{"secret_missing", fleet.TestResult{}, fleet.ErrConnectionSecretMissing, fleet.ErrConnectionSecretMissing},
-		{"timeout", fleet.TestResult{}, context.DeadlineExceeded, fleet.ErrConnectionTimeout},
-		{"other_error", fleet.TestResult{}, fleet.ErrConnectionBusy, nil},
+		{"unreachable", fleet.TestResult{}, nil, "(unreachable)"},
+		{"credentials", fleet.TestResult{Reachable: true}, nil, "(credentials)"},
+		{"plugin_error", fleet.TestResult{}, fmt.Errorf("wrap: %w: marker", fleet.ErrConnectionTLS), "(tls)"},
+		{"timeout", fleet.TestResult{}, context.DeadlineExceeded, "(timeout)"},
+		{"request_name_from_the_plugin", fleet.TestResult{}, errors.New("marker: " + fleet.ErrFeatureRevoked.Error()), "(plugin)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := failedConnectionTest(tt.res, tt.err)
+			err := connectionTestError(tt.res, tt.err)
 
-			assert.Equal(t, tt.want, got)
+			var status huma.StatusError
+			require.ErrorAs(t, err, &status)
+			assert.Equal(t, []any{http.StatusUnprocessableEntity, true, false},
+				[]any{status.GetStatus(), strings.Contains(err.Error(), tt.want), strings.Contains(err.Error(), "marker")})
 		})
 	}
-}
-
-func TestConnectionTestError_should_answer_422_with_the_class_only(t *testing.T) {
-	err := connectionTestError(fleet.ErrConnectionCredentials)
-
-	var status huma.StatusError
-	require.ErrorAs(t, err, &status)
-	assert.Equal(t, []any{http.StatusUnprocessableEntity, true, true},
-		[]any{status.GetStatus(), strings.Contains(err.Error(), "credentials"), strings.Contains(err.Error(), fleet.ErrConnectionCredentials.Error())})
 }
 
 func TestConnectionSecrets_should_mark_each_secret_field_set_or_not(t *testing.T) {

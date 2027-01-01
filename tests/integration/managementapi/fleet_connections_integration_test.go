@@ -91,6 +91,12 @@ type connFixture struct {
 
 func newConnFixture(t *testing.T, testsPerMinute int) *connFixture {
 	t.Helper()
+	return newConnFixtureWith(t, testsPerMinute, nil)
+}
+
+// newConnFixtureWith lets wrap change the plugin that the server gets.
+func newConnFixtureWith(t *testing.T, testsPerMinute int, wrap func(*connPlugin) fleet.Backend) *connFixture {
+	t.Helper()
 	cf := &connFixture{plugin: &connPlugin{result: fleet.TestResult{Reachable: true, CredentialsOK: true}}}
 	f := newFixtureWith(t, func(d *httpapi.Deps) {
 		d.ControlPanel.FleetEnabled = true
@@ -101,7 +107,11 @@ func newConnFixture(t *testing.T, testsPerMinute int) *connFixture {
 		require.NoError(t, err)
 		cf.conns, err = fleet.NewConnectionStore(d.Pool, cipher)
 		require.NoError(t, err)
-		backends := map[string]fleet.Backend{"plugin:fakeconn": cf.plugin}
+		var be fleet.Backend = cf.plugin
+		if wrap != nil {
+			be = wrap(cf.plugin)
+		}
+		backends := map[string]fleet.Backend{"plugin:fakeconn": be}
 		admin := fleet.NewConnectionAdmin(cf.conns, fleet.ConnectionAdminOptions{
 			Plugins: backends, Grants: d.RBAC, TestsPerMinute: testsPerMinute, TestTimeout: 5 * time.Second,
 		})
@@ -364,9 +374,21 @@ func TestFleetConnectionAPI_should_map_each_error_to_its_status(t *testing.T) {
 
 		got := cf.do(cf.tokenFor(cf.projectA, scope), http.MethodPost, testPath(id), "")
 
-		assert.Equal(t, []any{http.StatusUnprocessableEntity, true, true},
-			[]any{got.status, strings.Contains(got.detail(), "unreachable"), strings.Contains(got.detail(), fleet.ErrConnectionUnreachable.Error())},
-			got.raw)
+		assert.Equal(t, []any{http.StatusUnprocessableEntity, "The connection test did not pass (unreachable)."},
+			[]any{got.status, got.detail()}, got.raw)
+	})
+
+	// A stored credential that this server cannot open (here copied from
+	// another connection) is no test: 503, and no plugin call.
+	t.Run("should_answer_503_for_a_credential_that_does_not_open", func(t *testing.T) {
+		cf := newConnFixture(t, 0)
+		a := cf.connection(cf.tenantA, cf.projectA, "a", "tok-a")
+		b := cf.connection(cf.tenantA, cf.projectA, "b", "tok-b")
+		cf.exec(`UPDATE fleet_connections SET credentials = (SELECT credentials FROM fleet_connections WHERE id = $1) WHERE id = $2`, a, b)
+
+		got := cf.do(cf.tokenFor(cf.projectA, scope), http.MethodPost, testPath(b), "")
+
+		assert.Equal(t, []any{http.StatusServiceUnavailable, 0}, []any{got.status, cf.plugin.calls()}, got.raw)
 	})
 
 	t.Run("should_answer_429_when_the_test_limit_is_used", func(t *testing.T) {
@@ -512,4 +534,103 @@ func TestFleets_write_should_not_change_the_connection_id(t *testing.T) {
 			cf.count(`SELECT count(*) FROM fleets WHERE id = $1 AND connection_id = $2 AND name = 'renamed'`, onConn, conn),
 			cf.count(`SELECT count(*) FROM fleets WHERE name = 'new' AND connection_id IS NOT NULL`)},
 		control.raw+moved.raw+cleared.raw+created.raw)
+}
+
+// Each error that a plugin test returns is a 422 with the class that the
+// test stores as the health, also an error with the name of a request error.
+func TestFleetConnectionAPI_test_should_answer_422_with_the_stored_class_for_each_plugin_error(t *testing.T) {
+	cases := map[string]struct {
+		err   error
+		class string
+	}{
+		"unsupported":       {fleet.ErrUnsupported, "plugin"},
+		"not_found":         {fleet.ErrNotFound, "plugin"},
+		"capacity":          {fleet.ErrCapacity, "plugin"},
+		"gone":              {fleet.ErrConnectionGone, "plugin"},
+		"changed":           {fleet.ErrConnectionChanged, "plugin"},
+		"too_old":           {fleet.ErrPluginTooOld, "plugin"},
+		"canceled":          {context.Canceled, "plugin"},
+		"feature_revoked":   {fleet.ErrFeatureRevoked, "plugin"},
+		"credentials":       {fleet.ErrCredentialsNotOpened, "credentials"},
+		"plain":             {errors.New("dial tcp 10.0.0.9:443: connection refused"), "plugin"},
+		"connection_class":  {fleet.ErrConnectionTLS, "tls"},
+		"deadline_exceeded": {context.DeadlineExceeded, "timeout"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cf := newConnFixture(t, 0)
+			id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
+			tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+			cf.plugin.set(fleet.TestResult{}, tc.err)
+
+			// Act
+			got := cf.do(tok, http.MethodPost, testPath(id), "")
+
+			// Assert
+			health := cf.do(tok, http.MethodGet, healthPath(id), "")
+			assert.Equal(t,
+				[]any{http.StatusUnprocessableEntity, "The connection test did not pass (" + tc.class + ").", tc.class},
+				[]any{got.status, got.detail(), health.body["health_class"]}, got.raw)
+		})
+	}
+}
+
+// downFields is the connection plugin while its field list cannot be read,
+// as while a plugin restarts.
+type downFields struct{ *connPlugin }
+
+func (downFields) ConnectionFields() ([]fleet.ConnectionField, error) {
+	return nil, errors.New("fleet plugin: no plugin is running")
+}
+
+// A stored setting whose field is now secret is not in the list, also while
+// the field list of the plugin cannot be read.
+func TestFleetConnectionAPI_list_should_hide_a_now_secret_setting(t *testing.T) {
+	cases := map[string]func(*connPlugin) fleet.Backend{
+		"field list up":   nil,
+		"field list down": func(p *connPlugin) fleet.Backend { return downFields{p} },
+	}
+	for name, wrap := range cases {
+		t.Run(name, func(t *testing.T) {
+			cf := newConnFixtureWith(t, 0, wrap)
+			_, err := cf.conns.Create(context.Background(), cf.tenantA, fleet.ConnectionCreate{
+				ProjectID: cf.projectA, Name: "old", Plugin: "fakeconn",
+				Settings: map[string]string{"endpoint": "https://k8s.example.test", "ca_key": "NOW-SECRET-VALUE"},
+				Secrets:  fleet.Secrets{"token": "t"},
+			})
+			require.NoError(t, err)
+			tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+
+			// Act
+			got := cf.do(tok, http.MethodGet, connectionsPath, "")
+
+			// Assert
+			assert.Equal(t, []any{http.StatusOK, false}, []any{got.status, strings.Contains(got.raw, "NOW-SECRET-VALUE")}, got.raw)
+		})
+	}
+}
+
+// A path id that is not a valid connection id answers a client error that
+// does not depend on any row, and calls no plugin.
+func TestFleetConnectionAPI_bad_ids_should_answer_a_client_error(t *testing.T) {
+	cf := newConnFixture(t, 0)
+	cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
+	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+	var bad []string
+
+	// Act
+	for _, id := range []string{"0", "-1", "9223372036854775807", "9223372036854775808", "abc", "1.5", "%20", "1e3"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			path := connectionsPath + "/" + id + "/health"
+			if method == http.MethodPost {
+				path = connectionsPath + "/" + id + "/test"
+			}
+			if s := cf.do(tok, method, path, "").status; s < 400 || s >= 500 {
+				bad = append(bad, fmt.Sprintf("%s %s: %d", method, id, s))
+			}
+		}
+	}
+
+	// Assert
+	assert.Equal(t, []any{[]string(nil), 0}, []any{bad, cf.plugin.calls()})
 }

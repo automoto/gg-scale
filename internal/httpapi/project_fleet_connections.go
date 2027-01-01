@@ -57,9 +57,10 @@ var fleetConnectionOps = []projectOp{
 			Method: http.MethodPost, Path: "/v1/project/fleet-connections/{connection_id}/test", OperationID: "testProjectFleetConnection",
 			Summary: "Test a fleet connection",
 			Description: "Tests the stored values of one fleet connection against its backend and stores the result as its health. " +
-				"Answers 422 with the class of the failure when the test does not pass, 429 when the Game Project used its tests of this " +
-				"minute (FLEET_CONNECTION_TESTS_PER_MINUTE), 409 when the connection has too many calls in progress, and 404 for a " +
-				"connection of another Game Project. This operation is not an MCP tool.",
+				"Answers 422 with the class of the failure for each test that reached the backend and did not pass, 429 when the Game " +
+				"Project used its tests of this minute (FLEET_CONNECTION_TESTS_PER_MINUTE), 503 when the connection has too many calls " +
+				"in progress or this server cannot open its stored values, and 404 for a connection of another Game Project. " +
+				"This operation is not an MCP tool.",
 		},
 		handler: projectHandler(testFleetConnection),
 	},
@@ -125,57 +126,36 @@ func errConnectionsNotEnabled() error {
 	return huma.Error403Forbidden("Fleet connections are not enabled for this Account Tenant.")
 }
 
-// fleetConnectionError maps the errors of the connection admin to client
-// errors with a fixed text: no plugin text, address or credential reaches
-// the client. A connection of another project or tenant is not found, as a
-// missing one. Other errors are returned unchanged and become a 500.
+// fleetConnectionError maps an error of the connection admin that came
+// before any plugin call to a client error with a fixed text: no plugin
+// text, address or credential reaches the client. A connection of another
+// project or tenant is not found, as a missing one. Other errors are
+// returned unchanged and become a 500.
 func fleetConnectionError(err error) error {
 	switch {
 	case errors.Is(err, fleet.ErrConnectionNotFound), errors.Is(err, fleet.ErrProjectNotFound):
 		return errProjectNotFound()
 	case errors.Is(err, fleet.ErrFeatureRevoked):
 		return errConnectionsNotEnabled()
-	case errors.Is(err, fleet.ErrConnectionTestFailed):
-		return huma.Error422UnprocessableEntity("The connection test did not pass.")
-	case errors.Is(err, fleet.ErrConnectionTestLimit):
+	case errors.Is(err, fleet.ErrPluginNotAllowed), errors.Is(err, fleet.ErrPluginTooOld), errors.Is(err, fleet.ErrCredentialsNotOpened):
+		text, status, _ := fleet.ConnectionErrorText(err)
+		return huma.NewError(status, text)
+	}
+	text, status, ok := fleet.ConnectionWriteText(err)
+	if !ok {
+		return err
+	}
+	if status == http.StatusTooManyRequests {
 		// The test limit counts the tests of the last minute.
-		return huma.ErrorWithHeaders(
-			huma.Error429TooManyRequests("Too many connection tests in this Game Project. Wait a minute and try again."),
-			http.Header{"Retry-After": {"60"}})
-	case errors.Is(err, fleet.ErrConnectionBusy):
-		return huma.Error409Conflict("The connection has too many calls in progress. Try again later.")
-	case errors.Is(err, fleet.ErrPluginNotAllowed):
-		return huma.Error503ServiceUnavailable("the fleet backend is not available")
+		return huma.ErrorWithHeaders(huma.NewError(status, text), http.Header{"Retry-After": {"60"}})
 	}
-	return err
+	return huma.NewError(status, text)
 }
 
-// failedConnectionTest returns the fixed error of a test that ran and did
-// not pass, or nil when it passed or did not run. The class is the one that
-// the test stores as the health.
-func failedConnectionTest(res fleet.TestResult, err error) *fleet.ConnectionError {
-	var ce *fleet.ConnectionError
-	switch {
-	case err == nil && res.Passed():
-		return nil
-	case err == nil && !res.Reachable:
-		return fleet.ErrConnectionUnreachable
-	case err == nil && !res.CredentialsOK:
-		return fleet.ErrConnectionCredentials
-	case err == nil:
-		return fleet.ErrConnectionPermissions
-	case errors.Is(err, context.DeadlineExceeded):
-		return fleet.ErrConnectionTimeout
-	case errors.As(err, &ce):
-		return ce
-	}
-	return nil
-}
-
-// connectionTestError is the 422 of a test that did not pass: the class and
-// its fixed text only.
-func connectionTestError(ce *fleet.ConnectionError) error {
-	return huma.Error422UnprocessableEntity(fmt.Sprintf("The connection test did not pass (%s). %s", ce.Class(), ce.Error()))
+// connectionTestError is the 422 of a test that ran and did not pass: its
+// fixed class only, the class that the test stores as the health.
+func connectionTestError(res fleet.TestResult, err error) error {
+	return huma.Error422UnprocessableEntity(fmt.Sprintf("The connection test did not pass (%s).", fleet.HealthClass(res, err)))
 }
 
 // connectionSecrets returns each secret or key pair field of fields with
@@ -261,18 +241,22 @@ func getFleetConnectionHealth(ctx context.Context, d Deps, p managementtoken.Pri
 
 // testFleetConnection runs the test of the stored values. The admin checks
 // the project and the grant again, with no cache, before the test limit and
-// the plugin call.
+// the plugin call. An error before the plugin call is a request error; each
+// test that reached the plugin and did not pass is a 422 with its class,
+// also for an error of the plugin that has the name of a request error.
 func testFleetConnection(ctx context.Context, d Deps, p managementtoken.Principal, in *projectConnectionInput) (projectConnectionTest, error) {
 	admin, err := fleetConnectionAdmin(d)
 	if err != nil {
 		return projectConnectionTest{}, err
 	}
+	// With a zero time limit, WithJobCall only counts the plugin calls.
+	ctx, called := fleet.WithJobCall(ctx, 0)
 	res, err := admin.TestSavedConnection(ctx, p.TenantID, p.ProjectID, in.ConnectionID)
-	if failed := failedConnectionTest(res, err); failed != nil {
-		return projectConnectionTest{}, connectionTestError(failed)
+	switch {
+	case err == nil && res.Passed():
+		return projectConnectionTest{ConnectionID: in.ConnectionID, Passed: true, HealthClass: "ok"}, nil
+	case called() && !res.Passed():
+		return projectConnectionTest{}, connectionTestError(res, err)
 	}
-	if err != nil {
-		return projectConnectionTest{}, fleetConnectionError(err)
-	}
-	return projectConnectionTest{ConnectionID: in.ConnectionID, Passed: true, HealthClass: "ok"}, nil
+	return projectConnectionTest{}, fleetConnectionError(err)
 }
