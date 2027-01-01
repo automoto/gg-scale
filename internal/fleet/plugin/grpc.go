@@ -504,7 +504,8 @@ func (c *grpcClient) Status(ctx context.Context, conn *fleet.Connection, id flee
 	}
 	resp, err := c.client.Status(ctx, &fleetpb.StatusRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
 	if err != nil {
-		return fleet.StatusFailed, c.callErr(ctx, conn, err, false)
+		// NotFound with the echo: the server is gone on the connection.
+		return fleet.StatusFailed, c.callErr(ctx, conn, err, true)
 	}
 	if err := c.checkEcho(conn, resp.GetEcho()); err != nil {
 		return fleet.StatusFailed, err

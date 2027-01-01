@@ -96,8 +96,9 @@ func (c *echoClient) CleanupResolution(context.Context, *fleetpb.CleanupResoluti
 }
 
 // NotFound and Unimplemented make a caller skip a stop or end a row. On a
-// call with a connection they count only with the echo, and NotFound only on
-// a stop.
+// call with a connection they count only with the echo. A state call that
+// answers NotFound with the echo says that the server is gone on the
+// connection, so the cleanup job can end its row.
 func TestGRPCClient_should_accept_not_found_or_unimplemented_only_with_the_echo(t *testing.T) {
 	marker := &fleetpb.ConnectionEcho{ConnectionId: 9, ConnectionVersion: 3}
 	other := &fleetpb.ConnectionEcho{ConnectionId: 9, ConnectionVersion: 2}
@@ -121,7 +122,8 @@ func TestGRPCClient_should_accept_not_found_or_unimplemented_only_with_the_echo(
 		{"cleanup not found with the echo", codes.NotFound, marker, cleanup, fleet.ErrNotFound},
 		{"cleanup unimplemented with the echo", codes.Unimplemented, marker, cleanup, fleet.ErrUnsupported},
 		{"cleanup unimplemented without an echo", codes.Unimplemented, nil, cleanup, fleet.ErrConnectionNotUsed},
-		{"status not found with the echo", codes.NotFound, marker, statusCall, fleet.ErrConnectionPlugin},
+		{"status not found with the echo", codes.NotFound, marker, statusCall, fleet.ErrNotFound},
+		{"status not found without an echo", codes.NotFound, nil, statusCall, fleet.ErrConnectionNotUsed},
 		{"status unimplemented with the echo", codes.Unimplemented, marker, statusCall, fleet.ErrUnsupported},
 	}
 	for _, tt := range tests {

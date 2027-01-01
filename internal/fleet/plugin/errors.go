@@ -110,8 +110,8 @@ func connErrorFor(s *status.Status) error {
 //
 // NotFound and Unimplemented make a caller skip a stop or end a row, so on a
 // call with a connection they count only when the status names the
-// connection (a ConnectionEcho detail), and NotFound only on a stop
-// (notFoundOK). Else the answer is of the plugin class.
+// connection (a ConnectionEcho detail), and NotFound only on a stop or a
+// state call (notFoundOK). Else the answer is of the plugin class.
 func (c *grpcClient) callErr(ctx context.Context, conn *fleet.Connection, err error, notFoundOK bool) error {
 	if err == nil || conn == nil {
 		return c.mapConnErr(ctx, conn, err)
