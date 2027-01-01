@@ -314,18 +314,18 @@ func TestAgonesPlugin_connection_test_should_name_a_missing_permission(t *testin
 }
 
 // The port list of the host reaches the plugin: an address on a port that
-// the host does not allow is refused before any request. The cluster is on
-// 6443, a port of the default list of the plugin, so a plugin that did not
-// get the host list would connect.
+// the host does not allow is refused before any request. The cluster is on a
+// free port that the system gives; the host list holds only 443, which is
+// never that port. (The test that names a missing permission shows the
+// other side: with its port in the host list, the plugin connects.)
 func TestAgonesPlugin_should_refuse_a_port_outside_the_host_port_list_before_any_request(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test; -short set")
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:6443")
-	if err != nil {
-		t.Skipf("port 6443 of the loopback address is not free: %v", err)
-	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
 	tenant := startTenantCluster(t, l)
+	require.NotEqual(t, uint16(443), tenant.port())
 	be := projectAgones(t, nil, []uint16{443}, "127.0.0.0/8")
 
 	err = be.HealthCheck(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
