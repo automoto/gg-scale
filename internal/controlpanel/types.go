@@ -1100,6 +1100,9 @@ type ConnectionFormView struct {
 	Error         string
 	// NameError is the field error of the name input.
 	NameError string
+	// AddressHelp shows that a change of an address field needs each
+	// secret again.
+	AddressHelp bool
 }
 
 // ConnectionFieldView is one field of the connection form, from the field
@@ -1201,6 +1204,8 @@ type OperatorReleaseView struct {
 	// Off means this server has no fleet backend.
 	Off  bool
 	Rows []OperatorReleaseRowView
+	// Cut means more rows wait than the list shows.
+	Cut bool
 }
 
 // OperatorReleaseRowView is one server that no backend of this server may
@@ -1215,6 +1220,7 @@ type OperatorReleaseRowView struct {
 	Backend      string
 	Status       string
 	Reason       string
+	StopFailures int64
 	RequestedAt  time.Time
 	Age          string
 }

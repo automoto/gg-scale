@@ -26,6 +26,9 @@ const (
 	textPluginChoice       = "Pick a plugin from the list."
 	textValuesPassed       = "The connection test passed. Nothing was saved."
 	textCheckFields        = "A value is not valid. See the marked field."
+	// textAddressNeedsSecrets is the help of the change form: a stored
+	// secret never goes to a new address.
+	textAddressNeedsSecrets = "A change of an address (a URL or a certificate) needs each secret again."
 )
 
 // errPluginChoice is a plugin of a form that is not in the plugin list of
@@ -48,13 +51,6 @@ const (
 	inputSecret      = "secret_"
 	inputClearSecret = "clear_secret"
 )
-
-// connectionClasses are the fixed connection errors, one for each stored
-// health class.
-var connectionClasses = []*fleet.ConnectionError{
-	fleet.ErrConnectionAddressRefused, fleet.ErrConnectionUnreachable, fleet.ErrConnectionCredentials,
-	fleet.ErrConnectionPermissions, fleet.ErrConnectionTLS, fleet.ErrConnectionTimeout, fleet.ErrConnectionPlugin,
-}
 
 // requireConnectionsSwitch hides the fleet connection routes (404) when the
 // server cannot serve them: the fleet switch is off or FLEET_PROJECT_PLUGINS
@@ -319,7 +315,19 @@ func (h *Handler) detailView(r *http.Request, s connectionScope, c *fleet.Connec
 		return view
 	}
 	view.Fields = connectionFieldViews(fields, c.Settings, c.SecretKeys, nil)
+	view.AddressHelp = hasAddressField(fields)
 	return view
+}
+
+// hasAddressField reports a field whose change needs each secret again: a
+// URL or a certificate, as the fleet package decides it.
+func hasAddressField(fields []fleet.ConnectionField) bool {
+	for _, f := range fields {
+		if f.Type == fleet.FieldURL || f.Type == fleet.FieldCertificate {
+			return true
+		}
+	}
+	return false
 }
 
 // connOutcome is the end of one call of the connection admin: the result of
@@ -576,12 +584,11 @@ func isConnectionNotFound(err error) bool {
 }
 
 // pluginCall returns ctx for one call of the connection admin and a
-// function that reports whether a plugin call started under it. With a zero
-// time limit, fleet.WithJobCall only counts the calls. A refusal before the
-// plugin call (the grant, the test limit, a busy connection) keeps its own
+// function that reports whether a plugin call started under it. A refusal
+// before the plugin call (the grant, the test limit, a busy connection) keeps its own
 // status; each error after the call is the class of the test.
 func pluginCall(ctx context.Context) (context.Context, func() bool) {
-	return fleet.WithJobCall(ctx, 0)
+	return fleet.WatchPluginCall(ctx)
 }
 
 // connectionError returns the fixed text and HTTP status of an error of a
@@ -608,7 +615,7 @@ func connectionError(res fleet.TestResult, err error, called, saving bool) (stri
 		if saving {
 			prefix, _, _ = fleet.ConnectionWriteText(fleet.ErrConnectionTestFailed)
 		}
-		return prefix + " " + connectionClassText(fleet.HealthClass(res, testErr)), http.StatusUnprocessableEntity
+		return prefix + " " + fleet.ConnectionClassText(fleet.HealthClass(res, testErr)), http.StatusUnprocessableEntity
 	}
 	if text, status, ok := fleet.ConnectionWriteText(err); ok {
 		return text, status
@@ -627,28 +634,12 @@ func connectionError(res fleet.TestResult, err error, called, saving bool) (stri
 	return textConnectionFailed, http.StatusInternalServerError
 }
 
-// connectionClassText is the fixed text of a health class: the text of the
-// connection error of the class.
-func connectionClassText(class string) string {
-	for _, ce := range connectionClasses {
-		if ce.Class() == class {
-			return ce.Error()
-		}
-	}
-	return "The last check did not pass."
-}
-
 // connectionHealth is the stored health of a connection as the pages show
 // it: the fixed text of its class and the time of the check.
 func connectionHealth(class string, checkedAt *time.Time) ConnectionHealthView {
-	v := ConnectionHealthView{Class: class, CheckedAt: checkedAt}
-	switch class {
-	case "":
+	v := ConnectionHealthView{Class: class, CheckedAt: checkedAt, Text: fleet.ConnectionClassText(class)}
+	if class == "" {
 		v.Text = "Not checked yet."
-	case "ok":
-		v.Text = "The last check passed."
-	default:
-		v.Text = connectionClassText(class)
 	}
 	return v
 }

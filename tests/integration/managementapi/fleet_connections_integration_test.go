@@ -374,7 +374,7 @@ func TestFleetConnectionAPI_should_map_each_error_to_its_status(t *testing.T) {
 
 		got := cf.do(cf.tokenFor(cf.projectA, scope), http.MethodPost, testPath(id), "")
 
-		assert.Equal(t, []any{http.StatusUnprocessableEntity, "The connection test did not pass (unreachable)."},
+		assert.Equal(t, []any{http.StatusUnprocessableEntity, "The connection test did not pass (unreachable). " + fleet.ErrConnectionUnreachable.Error()},
 			[]any{got.status, got.detail()}, got.raw)
 	})
 
@@ -569,7 +569,7 @@ func TestFleetConnectionAPI_test_should_answer_422_with_the_stored_class_for_eac
 			// Assert
 			health := cf.do(tok, http.MethodGet, healthPath(id), "")
 			assert.Equal(t,
-				[]any{http.StatusUnprocessableEntity, "The connection test did not pass (" + tc.class + ").", tc.class},
+				[]any{http.StatusUnprocessableEntity, "The connection test did not pass (" + tc.class + "). " + fleet.ConnectionClassText(tc.class), tc.class},
 				[]any{got.status, got.detail(), health.body["health_class"]}, got.raw)
 		})
 	}

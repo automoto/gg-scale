@@ -170,10 +170,10 @@ func TestPlaceFieldError_should_put_the_text_next_to_the_input_it_names(t *testi
 func TestConnectionHealth_should_show_the_fixed_text_of_the_class(t *testing.T) {
 	cases := map[string]string{
 		"":            "Not checked yet.",
-		"ok":          "The last check passed.",
+		"ok":          fleet.ConnectionClassText("ok"),
 		"unreachable": fleet.ErrConnectionUnreachable.Error(),
 		"tls":         fleet.ErrConnectionTLS.Error(),
-		"unknown":     "The last check did not pass.",
+		"unknown":     fleet.ErrConnectionPlugin.Error(),
 	}
 	for class, want := range cases {
 		assert.Equal(t, want, connectionHealth(class, nil).Text, class)

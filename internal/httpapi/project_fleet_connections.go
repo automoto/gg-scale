@@ -152,10 +152,11 @@ func fleetConnectionError(err error) error {
 	return huma.NewError(status, text)
 }
 
-// connectionTestError is the 422 of a test that ran and did not pass: its
-// fixed class only, the class that the test stores as the health.
+// connectionTestError is the 422 of a test that ran and did not pass: the
+// class that the test stores as the health, and the fixed text of the class.
 func connectionTestError(res fleet.TestResult, err error) error {
-	return huma.Error422UnprocessableEntity(fmt.Sprintf("The connection test did not pass (%s).", fleet.HealthClass(res, err)))
+	class := fleet.HealthClass(res, err)
+	return huma.Error422UnprocessableEntity(fmt.Sprintf("The connection test did not pass (%s). %s", class, fleet.ConnectionClassText(class)))
 }
 
 // connectionSecrets returns each secret or key pair field of fields with
@@ -249,8 +250,7 @@ func testFleetConnection(ctx context.Context, d Deps, p managementtoken.Principa
 	if err != nil {
 		return projectConnectionTest{}, err
 	}
-	// With a zero time limit, WithJobCall only counts the plugin calls.
-	ctx, called := fleet.WithJobCall(ctx, 0)
+	ctx, called := fleet.WatchPluginCall(ctx)
 	res, err := admin.TestSavedConnection(ctx, p.TenantID, p.ProjectID, in.ConnectionID)
 	switch {
 	case err == nil && res.Passed():

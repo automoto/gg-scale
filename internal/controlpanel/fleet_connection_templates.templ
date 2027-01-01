@@ -221,6 +221,9 @@ templ ConnectionDetailPage(vm ConnectionFormView) {
 							Plugin
 							<input value={ vm.Plugin } readonly aria-readonly="true"/>
 						</label>
+						if vm.AddressHelp {
+							<p class="muted">{ textAddressNeedsSecrets }</p>
+						}
 						@ConnectionFieldsFragment(vm.Fields)
 					</fieldset>
 					if vm.CanManage {

@@ -1343,6 +1343,47 @@ func TestTestConnectionValues_should_test_the_create_form_and_save_nothing(t *te
 	}
 }
 
+// A changed address needs each secret again: an empty secret input is a
+// field error next to the secret, with no plugin call and no change, for
+// "Test only" and for the save.
+func TestChangeForm_with_a_changed_address_and_an_empty_secret_should_show_the_secret_error(t *testing.T) {
+	cases := map[string]string{"test only": "/test-values", "save": ""}
+	for name, rest := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := newConnPanel(t, defaultConnOptions())
+			c, csrf := p.owner(t)
+			id := p.create(t, c, csrf, "eu", "tok-STORED")
+			before, calls := p.connState(t, id), p.plugin.calls()
+			form := changeForm(csrf, 1, "eu")
+			form.Set("setting_api_url", "https://203.0.113.99")
+			form.Set("secret_token", "")
+
+			// Act
+			resp, body := tfPostForm(t, c, p.url(p.tenantA, p.a1, "/"+idString(id)+rest), form)
+
+			// Assert
+			assert.Equal(t,
+				[]any{http.StatusUnprocessableEntity, true, false, calls, before},
+				[]any{resp.StatusCode, strings.Contains(body, fieldErrorHTML("secret_token", "Field token: Enter this secret again, because the address changed.")),
+					strings.Contains(body, "tok-STORED"), p.plugin.calls(), p.connState(t, id)})
+		})
+	}
+}
+
+// The change form says that a change of an address needs each secret again.
+func TestChangeForm_should_show_the_address_help(t *testing.T) {
+	// Arrange
+	p := newConnPanel(t, defaultConnOptions())
+	c, csrf := p.owner(t)
+	id := p.create(t, c, csrf, "eu", "tok-1")
+
+	// Act
+	_, body := tfGet(t, c, p.url(p.tenantA, p.a1, "/"+idString(id)))
+
+	// Assert
+	assert.Contains(t, body, "A change of an address (a URL or a certificate) needs each secret again.")
+}
+
 // The test of the change form uses the typed values over the stored ones
 // and changes nothing.
 func TestTestConnectionValues_should_test_the_change_form_and_change_nothing(t *testing.T) {
