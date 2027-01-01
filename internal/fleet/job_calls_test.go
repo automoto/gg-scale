@@ -46,6 +46,37 @@ func TestWithJobCall_should_report_no_plugin_call_for_a_row_with_nothing_to_stop
 	assert.False(t, started())
 }
 
+// A request handler learns whether a plugin call started, with no change of
+// the call timeout of the connection.
+func TestWatchPluginCall_should_report_a_plugin_call_and_keep_the_call_timeout(t *testing.T) {
+	w := newConnWorld()
+	w.opts.ConnectionCallTimeout = 30 * time.Second
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	var limit time.Duration
+	w.backend.onStop = func(ctx context.Context) {
+		deadline, _ := ctx.Deadline()
+		limit = time.Until(deadline)
+	}
+	ctx, started := fleet.WatchPluginCall(t.Context())
+
+	require.NoError(t, mgr.Deallocate(ctx, id))
+
+	assert.Equal(t, []bool{true, true}, []bool{started(), limit > 20*time.Second}, limit)
+}
+
+func TestWatchPluginCall_should_report_no_plugin_call_when_none_started(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.store.allocations[id].Status = fleet.StatusShutdown
+	ctx, started := fleet.WatchPluginCall(t.Context())
+
+	require.NoError(t, mgr.Deallocate(ctx, id))
+
+	assert.False(t, started())
+}
+
 // One predicate decides for the job and for the operator release whether a
 // stop reached the plugin and failed.
 func TestPluginCallFailed(t *testing.T) {

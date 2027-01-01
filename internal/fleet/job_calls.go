@@ -30,6 +30,14 @@ func WithJobCall(ctx context.Context, timeout time.Duration) (context.Context, f
 	return context.WithValue(ctx, jobCallKey{}, jc), func() bool { return jc.started.Load() > 0 }
 }
 
+// WatchPluginCall returns ctx for a request handler that must tell a plugin
+// error from an error before the plugin (a request error): the returned
+// function reports whether a plugin call started under ctx. It changes no
+// time limit of a call.
+func WatchPluginCall(ctx context.Context) (context.Context, func() bool) {
+	return WithJobCall(ctx, 0)
+}
+
 func jobCallOf(ctx context.Context) *jobCall {
 	if ctx == nil {
 		return nil
