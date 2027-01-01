@@ -296,15 +296,29 @@ func TestAgonesPlugin_should_refuse_an_address_outside_the_allow_list_before_any
 	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
 }
 
-func TestAgonesPlugin_should_refuse_a_metadata_address_also_when_its_network_is_allowed(t *testing.T) {
+// unspecifiedURL is the URL of the cluster c with the unspecified address
+// 0.0.0.0, which no allow-list opens. A dial to 0.0.0.0 reaches this host
+// only, so a broken check sends no packet to another host: it reaches the
+// listener of c, which counts it. (A metadata address would send a packet
+// on the network; the unit tests check it with a loopback dialer.)
+func unspecifiedURL(t *testing.T, c *tenantCluster) string {
+	t.Helper()
+	u, err := url.Parse(c.srv.URL)
+	require.NoError(t, err)
+	return "https://0.0.0.0:" + u.Port()
+}
+
+func TestAgonesPlugin_should_refuse_an_address_that_no_allow_list_opens(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test; -short set")
 	}
-	be := projectAgones(t, nil, "169.254.0.0/16")
+	tenant := newTenantCluster(t)
+	be := projectAgones(t, nil, "0.0.0.0/8", "127.0.0.0/8")
 
-	err := be.HealthCheck(t.Context(), agonesConn("https://169.254.169.254", newTenantCluster(t).caPEM(), markerToken(t)))
+	err := be.HealthCheck(t.Context(), agonesConn(unspecifiedURL(t, tenant), tenant.caPEM(), markerToken(t)))
 
-	assert.ErrorIs(t, err, fleet.ErrConnectionAddressRefused)
+	conns, requests := tenant.counts()
+	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
 }
 
 func TestAgonesPlugin_should_refuse_a_name_that_resolves_to_a_private_address(t *testing.T) {
@@ -343,9 +357,11 @@ func TestAgonesPlugin_should_refuse_a_redirect_to_a_refused_address(t *testing.T
 	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
 }
 
-// The plugin environment has a proxy, and the address is a private one that
-// the allow-list does not open. Through the proxy the dialer check would
-// see only the proxy address (allowed): the proxy gets nothing.
+// The plugin environment has a proxy, and the address is one that the
+// allow-list does not open (0.0.0.0; Go sends a loopback address to no
+// proxy, so the test cannot use one). Through the proxy the dialer check
+// would see only the proxy address (allowed): the proxy gets nothing, and
+// neither does the cluster.
 func TestAgonesPlugin_should_not_send_a_connection_call_through_the_proxy_of_its_environment(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test; -short set")
@@ -370,11 +386,14 @@ func TestAgonesPlugin_should_not_send_a_connection_call_through_the_proxy_of_its
 	t.Setenv("HTTPS_PROXY", "http://"+proxy.Addr().String())
 	be := projectAgones(t, nil, "127.0.0.0/8")
 
-	err = be.HealthCheck(t.Context(), agonesConn("https://10.255.255.1:6443", newTenantCluster(t).caPEM(), markerToken(t)))
+	tenant := newTenantCluster(t)
 
+	err = be.HealthCheck(t.Context(), agonesConn(unspecifiedURL(t, tenant), tenant.caPEM(), markerToken(t)))
+
+	conns, _ := tenant.counts()
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), accepted})
+	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), accepted, conns})
 }
 
 // rawAgones starts the built plugin with go-plugin, the host logger at the
