@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -95,7 +96,28 @@ var (
 	// ErrHostCanStop refuses the release of a row that a backend of this
 	// server can stop: the admin uses the normal stop.
 	ErrHostCanStop = errors.New("fleet: a backend of this server can stop this server; use the normal stop")
+	// ErrAllocationChanged refuses a release when the row, its connection or
+	// its reason changed after the release read them: the admin reads the row
+	// again.
+	ErrAllocationChanged = errors.New("fleet: the server changed while the release ran; read it again")
 )
+
+// ReleaseErrorText returns the fixed text and HTTP status that a platform
+// admin sees for an error of the operator release. ok is false for other
+// errors.
+func ReleaseErrorText(err error) (text string, status int, ok bool) {
+	switch {
+	case errors.Is(err, ErrNotPlatformAdmin):
+		return "Only a platform admin can release a server that this server cannot stop.", http.StatusForbidden, true
+	case errors.Is(err, ErrHostCanStop):
+		return "This server can stop this game server. Use the normal stop.", http.StatusConflict, true
+	case errors.Is(err, ErrAllocationChanged):
+		return "This game server changed after you opened the page. Open the page again and repeat the release.", http.StatusConflict, true
+	case errors.Is(err, ErrNotFound):
+		return "This game server is not there, or it already ended.", http.StatusNotFound, true
+	}
+	return "", 0, false
+}
 
 // ReleaseCandidate is a row of the admin view of the operator release.
 type ReleaseCandidate struct {
@@ -135,7 +157,8 @@ func NewOperatorRelease(pool *db.Pool, m *Manager, opts OperatorReleaseOptions) 
 // stops of it and one more normal stop, now, reaches the plugin and fails;
 // when that stop works, the row ends as after a normal stop
 // (ReasonStoppedNormally). Under the project lock, which a change of the
-// connection takes too, the reason is read again before the release. It
+// connection takes too, the reason is read again before the release: a row
+// whose backend, connection or reason changed is ErrAllocationChanged. It
 // writes an audit row with the admin, the row, its backend, connection and
 // reference, and logs the release.
 func (r *OperatorRelease) Release(ctx context.Context, tenantID int64, id AllocationID, actor projectadmin.Actor) (ReleaseReason, error) {
@@ -183,7 +206,7 @@ func (r *OperatorRelease) Release(ctx context.Context, tenantID int64, id Alloca
 			return ErrNotFound
 		}
 		if row.Backend != a.Backend || !slices.Equal(optional(row.ConnectionID), optional(a.ConnectionID)) {
-			return fmt.Errorf("fleet: allocation %d changed; read it again", id)
+			return ErrAllocationChanged
 		}
 		if err := r.stillUnstoppable(ctx, a, reason, row.StopFailures); err != nil {
 			return err
@@ -270,7 +293,7 @@ func (r *OperatorRelease) stillUnstoppable(ctx context.Context, a *Allocation, r
 		return err
 	}
 	if again != reason {
-		return fmt.Errorf("fleet: allocation %d changed; read it again", a.ID)
+		return ErrAllocationChanged
 	}
 	return nil
 }
