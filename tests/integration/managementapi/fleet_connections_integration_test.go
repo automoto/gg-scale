@@ -392,8 +392,11 @@ func TestFleetConnectionAPI_list_should_not_return_a_secret(t *testing.T) {
 	other := cf.connection(cf.tenantB, cf.projectC, "other", marker+"-other")
 	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
 	var outputs []string
+	var statuses []int
 	send := func(method, path string) {
-		outputs = append(outputs, cf.do(tok, method, path, "").raw)
+		got := cf.do(tok, method, path, "")
+		outputs = append(outputs, got.raw)
+		statuses = append(statuses, got.status)
 	}
 
 	send(http.MethodGet, connectionsPath)
@@ -406,10 +409,12 @@ func TestFleetConnectionAPI_list_should_not_return_a_secret(t *testing.T) {
 	send(http.MethodGet, healthPath(other))
 	send(http.MethodPost, testPath(other))
 	send(http.MethodGet, healthPath(999999))
-	outputs = append(outputs, cf.do(cf.tokenFor(cf.projectA), http.MethodGet, connectionsPath, "").raw)
+	tok = cf.tokenFor(cf.projectA)
+	send(http.MethodGet, connectionsPath)
 	slog.Info("fleet connection log capture is done")
 	outputs = append(outputs, logs.String())
 
+	assert.Equal(t, []int{200, 200, 200, 422, 422, 404, 404, 404, 403}, statuses)
 	assert.Contains(t, cf.plugin.secrets(), marker, "the plugin must get the secret, or the test proves nothing")
 	require.Contains(t, logs.String(), "fleet connection log capture is on")
 	require.Contains(t, logs.String(), "fleet connection log capture is done")
@@ -493,13 +498,18 @@ func TestFleets_write_should_not_change_the_connection_id(t *testing.T) {
 	onConn := cf.connectionFleet("on-connection", conn)
 	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetRead, managementtoken.ScopeFleetWrite)
 
-	moved := cf.do(tok, http.MethodPut, "/v1/project/fleets/"+id(onConn), fmt.Sprintf(`{"name":"renamed","connection_id":%d}`, spare))
+	// The same write without connection_id works, so a refusal below comes
+	// from connection_id only.
+	control := cf.do(tok, http.MethodPut, "/v1/project/fleets/"+id(onConn), `{"name":"renamed"}`)
+	moved := cf.do(tok, http.MethodPut, "/v1/project/fleets/"+id(onConn), fmt.Sprintf(`{"name":"renamed-again","connection_id":%d}`, spare))
 	cleared := cf.do(tok, http.MethodPut, "/v1/project/fleets/"+id(onConn), `{"name":"renamed-again","connection_id":null}`)
 	created := cf.do(tok, http.MethodPost, "/v1/project/fleets",
 		fmt.Sprintf(`{"name":"new","backend":"plugin:agones","config":{"fleet_name":"gs"},"connection_id":%d}`, conn))
 
-	assert.Equal(t, []int{1, 0},
-		[]int{cf.count(`SELECT count(*) FROM fleets WHERE id = $1 AND connection_id = $2`, onConn, conn),
+	assert.Equal(t,
+		[]any{http.StatusOK, "renamed", http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, 1, 0},
+		[]any{control.status, control.body["name"], moved.status, cleared.status, created.status,
+			cf.count(`SELECT count(*) FROM fleets WHERE id = $1 AND connection_id = $2 AND name = 'renamed'`, onConn, conn),
 			cf.count(`SELECT count(*) FROM fleets WHERE name = 'new' AND connection_id IS NOT NULL`)},
-		moved.raw+cleared.raw+created.raw)
+		control.raw+moved.raw+cleared.raw+created.raw)
 }

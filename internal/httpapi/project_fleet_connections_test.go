@@ -89,6 +89,26 @@ func TestFleetConnectionOps_should_need_the_scope_both_grants_and_no_tool(t *tes
 	assert.Equal(t, want, got)
 }
 
+// mcp.WithTool adds its own key to the metadata of an operation, so a row
+// that is a tool has one key more than the management keys.
+func TestProjectOps_operation_should_mark_only_the_tool_rows_as_mcp_tools(t *testing.T) {
+	management := []string{managementToolMetadata, managementScopeMetadata, managementAnyScopeMetadata, managementNoToolMetadata}
+	var wrong []string
+	for _, row := range projectOps {
+		extra := 0
+		for key := range row.operation().Metadata {
+			if !slices.Contains(management, key) {
+				extra++
+			}
+		}
+		if (extra == 0) != row.noTool {
+			wrong = append(wrong, row.tool)
+		}
+	}
+
+	assert.Empty(t, wrong)
+}
+
 // connectionProbe serves a fleet connection row with the two grants and the
 // role of the creator.
 func connectionProbe(t *testing.T, dedicated, connections bool, role string, scopes ...string) int {
