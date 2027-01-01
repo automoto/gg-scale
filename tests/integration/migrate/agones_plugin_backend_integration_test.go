@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -466,7 +467,9 @@ func TestAgonesPluginMigration_should_let_the_plugin_manage_the_old_rows(t *test
 	t.Run("should_check_the_live_allocation", func(t *testing.T) {
 		var ids []int64
 		queries(func(q *sqlcgen.Queries) error {
-			rows, err := q.ListAllocationsToCheck(ctx, "plugin:agones")
+			rows, err := q.ListAllocationsToCheck(ctx, sqlcgen.ListAllocationsToCheckParams{
+				Backend: "plugin:agones", StaleAge: pgtype.Interval{Microseconds: (15 * time.Minute).Microseconds(), Valid: true},
+			})
 			for _, row := range rows {
 				ids = append(ids, row.ID)
 			}

@@ -195,10 +195,20 @@ const defaultStartTimeout = 5 * time.Minute
 
 // staleStartAge is the age, on the host clock, of a pending row after which
 // no live host still runs its start: it is above defaultStartTimeout with the
-// cleanup steps. The cleanup job queries use 15 minutes on the database
-// clock, so a row that the job reads as stale is past this age also with a
-// few minutes of clock difference.
+// cleanup steps.
 const staleStartAge = 10 * time.Minute
+
+// staleClockMargin is added to the stale start age in the cleanup job
+// queries, which use the database clock: a row that the job reads as stale
+// is past the stale start age also with a few minutes of clock difference
+// between a host and the database.
+const staleClockMargin = 5 * time.Minute
+
+// StaleRowAge is the age, on the database clock, of a pending row that the
+// cleanup job takes as a start that ended.
+func (m *Manager) StaleRowAge() time.Duration {
+	return staleStartAge + staleClockMargin
+}
 
 const (
 	allocationCleanupTimeout = 30 * time.Second

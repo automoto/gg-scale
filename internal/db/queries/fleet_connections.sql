@@ -19,12 +19,14 @@ WHERE p.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND p.id = sqlc.arg(project_id)
   AND p.deleted_at IS NULL
 RETURNING id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-          health_class, health_checked_at, created_at, updated_at, deleted_at;
+          health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at;
 
 -- name: GetFleetConnection :one
 -- A live connection of one project. A row of another project is not found.
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -36,7 +38,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- connection of its allocation row. The caller refuses a deleted row, whose
 -- credentials are gone.
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -45,7 +48,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- name: ListFleetConnections :many
 -- The live connections of one project, by name.
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -64,7 +68,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- A live connection of one project, locked for a change or a delete. The
 -- caller holds the project lock first, as a start does.
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -77,7 +82,8 @@ FOR UPDATE;
 -- share lock waits for a delete in progress; after the delete commits, the
 -- row is deleted and this read returns no row.
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
@@ -115,7 +121,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL
 RETURNING id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-          health_class, health_checked_at, created_at, updated_at, deleted_at;
+          health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at;
 
 -- name: SoftDeleteFleetConnection :one
 -- The row stays for the allocation rows that name it; its credentials go.
@@ -129,7 +136,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL
 RETURNING id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-          health_class, health_checked_at, created_at, updated_at, deleted_at;
+          health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at;
 
 -- name: SetFleetConnectionHealth :execrows
 -- The result of a probe or test of the version that it ran on. 0 rows: the
@@ -185,7 +193,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND connection_id IS NOT NULL
   AND released_at IS NULL
   AND NOT metadata ? 'ggscale.dev/connection-not-used'
-  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+  AND (status <> 'pending' OR requested_at < now() - sqlc.arg(stale_age)::interval)
 ORDER BY stop_failed_at NULLS FIRST, id;
 
 -- name: RecordAllocationStopFailure :one
@@ -197,6 +205,82 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
   AND released_at IS NULL
 RETURNING stop_failures;
+
+-- name: ResetConnectionStopFailures :exec
+-- An owner saved the connection again with a test that passed: the count of
+-- failed stops of its live rows starts again from 0.
+UPDATE game_server_allocations
+SET stop_failures = 0,
+    stop_failed_at = NULL
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = sqlc.arg(connection_id)
+  AND released_at IS NULL
+  AND stop_failures > 0;
+
+-- name: ListConnectionTurns :many
+-- The place of each live connection of the tenant in the connection work of
+-- the cleanup job: failed_at is the last failed call of any part within
+-- failure_memory (NULL: no recent failure), attempted_at the start of the
+-- last job call.
+SELECT id,
+       CASE WHEN GREATEST(job_stop_failed_at, job_reconcile_failed_at, job_probe_failed_at)
+                 > now() - sqlc.arg(failure_memory)::interval
+            THEN GREATEST(job_stop_failed_at, job_reconcile_failed_at, job_probe_failed_at)
+       END::timestamptz AS failed_at,
+       job_attempted_at AS attempted_at
+FROM fleet_connections
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND deleted_at IS NULL
+  AND (job_attempted_at IS NOT NULL OR job_stop_failed_at IS NOT NULL
+       OR job_reconcile_failed_at IS NOT NULL OR job_probe_failed_at IS NOT NULL);
+
+-- name: MarkConnectionJobAttempt :exec
+-- The job starts a call on the connection. No version change: the values of
+-- the connection stay as they are.
+UPDATE fleet_connections
+SET job_attempted_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg(id);
+
+-- name: RecordConnectionJobResult :exec
+-- The result of the calls of one part (stop, reconcile or probe) on the
+-- connection: a failure sets the time of that part, a call that worked sets
+-- it back to NULL. The other parts keep theirs.
+UPDATE fleet_connections
+SET job_stop_failed_at = CASE WHEN sqlc.arg(part)::text = 'stop'
+        THEN CASE WHEN sqlc.arg(failed)::boolean THEN now() END ELSE job_stop_failed_at END,
+    job_reconcile_failed_at = CASE WHEN sqlc.arg(part)::text = 'reconcile'
+        THEN CASE WHEN sqlc.arg(failed)::boolean THEN now() END ELSE job_reconcile_failed_at END,
+    job_probe_failed_at = CASE WHEN sqlc.arg(part)::text = 'probe'
+        THEN CASE WHEN sqlc.arg(failed)::boolean THEN now() END ELSE job_probe_failed_at END
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg(id);
+
+-- name: ListLiveConnectionsWithRows :many
+-- The live connections of the tenant with a row that is not released, for
+-- the admin view of the rows that this server cannot stop.
+SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
+FROM fleet_connections c
+WHERE c.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND c.deleted_at IS NULL
+  AND EXISTS (
+      SELECT 1 FROM game_server_allocations a
+      WHERE a.tenant_id = c.tenant_id
+        AND a.connection_id = c.id
+        AND a.released_at IS NULL)
+ORDER BY c.id;
+
+-- name: ListLiveAllocationsOnConnections :many
+SELECT id, tenant_id, project_id, backend, backend_ref, status::text AS status,
+       connection_id, requested_at, stop_failures
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = ANY(sqlc.arg(connection_ids)::bigint[])
+  AND released_at IS NULL
+ORDER BY id
+LIMIT sqlc.arg(row_limit);
 
 -- name: ListConnectionsToProbe :many
 -- The live connections of the tenant whose health is older than

@@ -250,6 +250,13 @@ func (s *PostgresFleetStore) CreateFleet(ctx context.Context, tenantID int64, in
 		// The values are sealed for the id of the row, so the id is taken
 		// before the insert. The insert is in the same transaction: no row
 		// is stored with a value sealed for another id.
+		live, err := q.IsLiveProjectOfTenant(ctx, in.ProjectID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return ErrProjectNotFound
+		}
 		if in.ConnectionID != nil {
 			if err := s.checkConnectionTarget(ctx, tx, tenantID, in.ProjectID, *in.ConnectionID, in.Backend, in.Config); err != nil {
 				return err

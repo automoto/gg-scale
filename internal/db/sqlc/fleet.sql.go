@@ -527,8 +527,13 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND backend = $1
   AND connection_id IS NULL
   AND released_at IS NULL
-  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+  AND (status <> 'pending' OR requested_at < now() - $2::interval)
 `
+
+type ListAllocationsToCheckParams struct {
+	Backend  string
+	StaleAge pgtype.Interval
+}
 
 type ListAllocationsToCheckRow struct {
 	ID         int64
@@ -536,12 +541,13 @@ type ListAllocationsToCheckRow struct {
 	BackendRef string
 }
 
-// Rows whose server can be gone. A start takes less than a minute, so a row
-// that is pending for 15 minutes belongs to a server process that stopped.
+// Rows whose server can be gone. A pending row older than stale_age (the
+// stale start age of the server plus a margin for clock difference, on the
+// database clock) belongs to a start that ended or a process that stopped.
 // Only rows of the platform default backend: the servers of a project
 // connection are listed on that connection.
-func (q *Queries) ListAllocationsToCheck(ctx context.Context, backend string) ([]ListAllocationsToCheckRow, error) {
-	rows, err := q.db.Query(ctx, listAllocationsToCheck, backend)
+func (q *Queries) ListAllocationsToCheck(ctx context.Context, arg ListAllocationsToCheckParams) ([]ListAllocationsToCheckRow, error) {
+	rows, err := q.db.Query(ctx, listAllocationsToCheck, arg.Backend, arg.StaleAge)
 	if err != nil {
 		return nil, err
 	}
@@ -567,9 +573,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND connection_id = $1
   AND released_at IS NULL
   AND NOT metadata ? 'ggscale.dev/connection-not-used'
-  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+  AND (status <> 'pending' OR requested_at < now() - $2::interval)
 ORDER BY stop_failed_at NULLS FIRST, id
 `
+
+type ListConnectionAllocationsToCheckParams struct {
+	ConnectionID *int64
+	StaleAge     pgtype.Interval
+}
 
 type ListConnectionAllocationsToCheckRow struct {
 	ID           int64
@@ -581,8 +592,8 @@ type ListConnectionAllocationsToCheckRow struct {
 // As ListAllocationsToCheck, for the rows of one connection. A row that the
 // plugin did not run on its connection is left out: a stop would go to a
 // server of another cluster.
-func (q *Queries) ListConnectionAllocationsToCheck(ctx context.Context, connectionID *int64) ([]ListConnectionAllocationsToCheckRow, error) {
-	rows, err := q.db.Query(ctx, listConnectionAllocationsToCheck, connectionID)
+func (q *Queries) ListConnectionAllocationsToCheck(ctx context.Context, arg ListConnectionAllocationsToCheckParams) ([]ListConnectionAllocationsToCheckRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionAllocationsToCheck, arg.ConnectionID, arg.StaleAge)
 	if err != nil {
 		return nil, err
 	}

@@ -11,7 +11,22 @@
 --    NULL: that would move a running server to the platform default.
 -- 3. The feature fleet_connections in both CHECK lists, and the Casbin rows
 --    of project:*:fleet_connection (the same rows as rbac.defaultPolicyCSV).
--- 4. The release floor goes to 101.
+-- 4. The columns of the connection work of the cleanup job:
+--    game_server_allocations.stop_failures counts the job stops of a row
+--    that reached the plugin and failed, and stop_failed_at is the time of
+--    the last one (the operator release takes a row whose count reached
+--    FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS). On fleet_connections,
+--    job_attempted_at is the start of the last job call on the connection,
+--    and job_stop_failed_at, job_reconcile_failed_at and job_probe_failed_at
+--    are the times of the last failed call of each part, set back to NULL by
+--    a call of that part that works. The job takes the connections that did
+--    not fail, least recently tried first, on any host. The Go write paths
+--    keep these columns.
+-- 5. fleets and game_server_allocations (project_id, tenant_id) reference
+--    projects (id, tenant_id), so a platform default fleet or row is on a
+--    project of its own tenant too. Both are NOT VALID: the rows of earlier
+--    releases are not scanned here; new and changed rows are checked.
+-- 6. The release floor goes to 101.
 --
 -- id has no default. The server takes it with nextval before it seals the
 -- credentials, because each sealed value is bound to the id of its row; an
@@ -48,10 +63,11 @@
 -- No role guard and no row_security = off: no statement here reads or
 -- writes a tenant row. The new CHECK lists accept every value of the old
 -- ones, and a foreign key on a new column that is NULL in each row has
--- nothing to check.
+-- nothing to check. The keys to projects (id, tenant_id) are NOT VALID, so
+-- they read no row that exists.
 --
--- The release floor goes to 101, the last migration of this change, in this
--- first file: a host of an earlier release ignores fleets.connection_id and
+-- The release floor goes to 101, the version of 0101, the last file of this
+-- change, in this first file: a host of an earlier release ignores fleets.connection_id and
 -- would start the server of a fleet that uses a project connection on the
 -- platform default cluster. So such a host must not start at any version
 -- from this one on. The two index files that follow change no behavior.
@@ -72,6 +88,10 @@ CREATE TABLE fleet_connections (
     locked_version bigint NOT NULL DEFAULT 1 CHECK (locked_version > 0),
     health_class text CHECK (health_class IN ('ok', 'address_refused', 'unreachable', 'tls', 'credentials', 'permissions', 'timeout', 'plugin', 'unknown')),
     health_checked_at timestamptz,
+    job_attempted_at timestamptz,
+    job_stop_failed_at timestamptz,
+    job_reconcile_failed_at timestamptz,
+    job_probe_failed_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz,
@@ -102,6 +122,15 @@ ALTER TABLE fleets ADD CONSTRAINT fleets_connection_fkey
 ALTER TABLE game_server_allocations ADD COLUMN connection_id bigint;
 ALTER TABLE game_server_allocations ADD CONSTRAINT game_server_allocations_connection_fkey
     FOREIGN KEY (connection_id, project_id, tenant_id) REFERENCES fleet_connections (id, project_id, tenant_id) NOT VALID;
+
+ALTER TABLE game_server_allocations
+    ADD COLUMN stop_failures integer NOT NULL DEFAULT 0,
+    ADD COLUMN stop_failed_at timestamptz;
+
+ALTER TABLE fleets ADD CONSTRAINT fleets_project_tenant_fkey
+    FOREIGN KEY (project_id, tenant_id) REFERENCES projects (id, tenant_id) NOT VALID;
+ALTER TABLE game_server_allocations ADD CONSTRAINT game_server_allocations_project_tenant_fkey
+    FOREIGN KEY (project_id, tenant_id) REFERENCES projects (id, tenant_id) NOT VALID;
 
 ALTER TABLE feature_grants DROP CONSTRAINT feature_grants_feature_check;
 ALTER TABLE feature_grants ADD CONSTRAINT feature_grants_feature_check

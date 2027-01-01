@@ -129,7 +129,7 @@ func stopRevokedConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager
 			continue
 		}
 		for _, project := range projects {
-			rows, err := revokedRows(tctx, pool, o.Grants, tenant, project)
+			rows, err := revokedRows(tctx, pool, o.Grants, tenant, project, m.StaleRowAge())
 			if err != nil {
 				errs = append(errs, fmt.Errorf("fleet connections: project %d: %w", project, err))
 				continue
@@ -251,7 +251,7 @@ func recordStopFailure(ctx context.Context, pool *db.Pool, tenant, conn, id int6
 // is not granted is read again under the project lock, so a start that
 // commits after the list is refused, and a start that committed before is
 // in the list.
-func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader, tenant, project int64) ([]sqlcgen.ListConnectionAllocationsOfProjectRow, error) {
+func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader, tenant, project int64, staleAge time.Duration) ([]sqlcgen.ListConnectionAllocationsOfProjectRow, error) {
 	var granted bool
 	if err := pool.Q(ctx, func(tx pgx.Tx) error {
 		var err error
@@ -270,7 +270,7 @@ func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader,
 		if err != nil || granted {
 			return err
 		}
-		rows, err = q.ListConnectionAllocationsOfProject(ctx, project)
+		rows, err = q.ListConnectionAllocationsOfProject(ctx, sqlcgen.ListConnectionAllocationsOfProjectParams{ProjectID: project, StaleAge: interval(staleAge)})
 		return err
 	})
 	return rows, err
@@ -337,7 +337,7 @@ func reconcileConnection(ctx context.Context, pool *db.Pool, m *fleet.Manager, t
 	if err := pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		var err error
-		if rows, err = q.ListConnectionAllocationsToCheck(ctx, &c.ID); err != nil || len(labels) == 0 {
+		if rows, err = q.ListConnectionAllocationsToCheck(ctx, sqlcgen.ListConnectionAllocationsToCheckParams{ConnectionID: &c.ID, StaleAge: interval(m.StaleRowAge())}); err != nil || len(labels) == 0 {
 			return err
 		}
 		found, err := q.ListConnectionEndedAllocationLabels(ctx, sqlcgen.ListConnectionEndedAllocationLabelsParams{ConnectionID: &c.ID, Labels: labels})

@@ -179,8 +179,9 @@ ORDER BY id DESC
 LIMIT sqlc.arg(row_limit);
 
 -- name: ListAllocationsToCheck :many
--- Rows whose server can be gone. A start takes less than a minute, so a row
--- that is pending for 15 minutes belongs to a server process that stopped.
+-- Rows whose server can be gone. A pending row older than stale_age (the
+-- stale start age of the server plus a margin for clock difference, on the
+-- database clock) belongs to a start that ended or a process that stopped.
 -- Only rows of the platform default backend: the servers of a project
 -- connection are listed on that connection.
 SELECT id, status::text AS status, backend_ref
@@ -189,7 +190,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND backend = sqlc.arg(backend)
   AND connection_id IS NULL
   AND released_at IS NULL
-  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes');
+  AND (status <> 'pending' OR requested_at < now() - sqlc.arg(stale_age)::interval);
 
 -- name: ListEndedAllocationLabels :many
 -- Those of the given labels whose row has ended: their servers must not run.
@@ -212,7 +213,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND connection_id = sqlc.arg(connection_id)
   AND released_at IS NULL
   AND NOT metadata ? 'ggscale.dev/connection-not-used'
-  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+  AND (status <> 'pending' OR requested_at < now() - sqlc.arg(stale_age)::interval)
 ORDER BY stop_failed_at NULLS FIRST, id;
 
 -- name: ListConnectionEndedAllocationLabels :many

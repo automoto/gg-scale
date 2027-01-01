@@ -49,6 +49,10 @@ ALTER TABLE feature_grants DROP CONSTRAINT feature_grants_feature_check;
 ALTER TABLE feature_grants ADD CONSTRAINT feature_grants_feature_check
     CHECK (feature = ANY (ARRAY['p2p_relay'::text, 'dedicated_servers'::text, 'fleet_agones_backend'::text, 'fleet_plugin_backend'::text, 'matchmaker'::text]));
 
+ALTER TABLE game_server_allocations DROP CONSTRAINT game_server_allocations_project_tenant_fkey;
+ALTER TABLE fleets DROP CONSTRAINT fleets_project_tenant_fkey;
+ALTER TABLE game_server_allocations DROP COLUMN stop_failed_at, DROP COLUMN stop_failures;
+
 ALTER TABLE game_server_allocations DROP COLUMN connection_id;
 ALTER TABLE fleets DROP COLUMN connection_id;
 

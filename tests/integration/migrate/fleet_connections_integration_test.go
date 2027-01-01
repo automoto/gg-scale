@@ -443,14 +443,51 @@ func TestUp_should_accept_a_fleet_connections_grant_and_request(t *testing.T) {
 func schemaState(t *testing.T, conn *sql.DB) []any {
 	t.Helper()
 	var table, fleetColumn, allocColumn bool
-	var casbinRows int
+	var casbinRows, stopColumns, projectKeys int
 	require.NoError(t, conn.QueryRow(`SELECT to_regclass('fleet_connections') IS NOT NULL`).Scan(&table))
 	require.NoError(t, conn.QueryRow(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
 		WHERE table_name = 'fleets' AND column_name = 'connection_id')`).Scan(&fleetColumn))
 	require.NoError(t, conn.QueryRow(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
 		WHERE table_name = 'game_server_allocations' AND column_name = 'connection_id')`).Scan(&allocColumn))
 	require.NoError(t, conn.QueryRow(`SELECT count(*) FROM casbin_rule WHERE v2 = 'project:*:fleet_connection'`).Scan(&casbinRows))
-	return []any{table, fleetColumn, allocColumn, casbinRows}
+	require.NoError(t, conn.QueryRow(`SELECT count(*) FROM information_schema.columns
+		WHERE table_name = 'game_server_allocations' AND column_name IN ('stop_failures', 'stop_failed_at')`).Scan(&stopColumns))
+	require.NoError(t, conn.QueryRow(`SELECT count(*) FROM pg_constraint
+		WHERE conname IN ('fleets_project_tenant_fkey', 'game_server_allocations_project_tenant_fkey')`).Scan(&projectKeys))
+	return []any{table, fleetColumn, allocColumn, casbinRows, stopColumns, projectKeys}
+}
+
+// The keys of fleets and rows to a project of their own tenant do not scan
+// the rows of earlier releases, so a mixed row of an earlier release does not
+// stop the migration. New rows are checked.
+func TestFleetConnectionsMigration_should_add_the_project_keys_not_valid(t *testing.T) {
+	// Arrange
+	dsn := startPostgres(t)
+	migrateBefore(t, dsn, "0099")
+	conn := openDB(t, dsn)
+	tenantA, _ := insertTenant(t, conn, "keys-a")
+	_, projectB := insertTenant(t, conn, "keys-b")
+	var fleetID int64
+	require.NoError(t, conn.QueryRow(`INSERT INTO fleets (tenant_id, project_id, name, backend)
+		VALUES ($1, $2, 'mixed', 'plugin:example') RETURNING id`, tenantA, projectB).Scan(&fleetID))
+
+	// Act
+	err := migrateAll(dsn, migrationsDir(t))
+	_, newErr := conn.Exec(`INSERT INTO fleets (tenant_id, project_id, name, backend)
+		VALUES ($1, $2, 'mixed-new', 'plugin:example')`, tenantA, projectB)
+	var validated []bool
+	rows, qerr := conn.Query(`SELECT convalidated FROM pg_constraint
+		WHERE conname IN ('fleets_project_tenant_fkey', 'game_server_allocations_project_tenant_fkey') ORDER BY conname`)
+	require.NoError(t, qerr)
+	for rows.Next() {
+		var v bool
+		require.NoError(t, rows.Scan(&v))
+		validated = append(validated, v)
+	}
+	require.NoError(t, rows.Err())
+
+	// Assert
+	assert.Equal(t, []any{nil, true, []bool{false, false}}, []any{err, newErr != nil, validated})
 }
 
 // The down files are for development and the migration tests, not a way back
@@ -479,7 +516,7 @@ func TestFleetConnectionsMigration_down_should_remove_the_schema_and_keep_the_fl
 	var fleets int
 	require.NoError(t, conn.QueryRow(`SELECT count(*) FROM fleets WHERE id = $1`, r.fleetID).Scan(&fleets))
 	assert.Equal(t,
-		[]any{[]any{false, false, false, 0}, true, 1, 101},
+		[]any{[]any{false, false, false, 0, 0, 0}, true, 1, 101},
 		[]any{schemaState(t, conn), checkErr != nil, fleets, releaseFloor(t, conn)})
 }
 
@@ -498,5 +535,5 @@ func TestFleetConnectionsMigration_should_apply_again_after_the_down_files(t *te
 	execMigrationFile(t, conn, "0101_fleets_connection_idx.up.sql")
 
 	// Assert
-	assert.Equal(t, []any{true, true, true, 3}, schemaState(t, conn))
+	assert.Equal(t, []any{true, true, true, 3, 2, 2}, schemaState(t, conn))
 }
