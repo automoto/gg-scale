@@ -215,19 +215,50 @@ func TestFleetOperator_should_not_write_or_test_a_connection_on_the_pages(t *tes
 		[]any{state(), w.plugin.tests.Load(), w.scalar(`SELECT count(*) FROM fleet_connections`)})
 }
 
-// A token that a fleet operator made cannot run the test of a connection
-// either: the test is not a read.
+// A token that a fleet operator made on the token page cannot run the test
+// of a connection either: the test is not a read.
 func TestFleetOperator_token_should_not_test_a_connection_through_the_api(t *testing.T) {
 	// Arrange
 	w := newOperatorWorld(t)
+	resp, page := tfPostForm(t, w.operator,
+		w.srv.URL+pathControlPanel+"/tenants/"+idString(w.tenantA)+"/projects/"+idString(w.a1)+"/management-tokens",
+		url.Values{"_csrf": {w.csrf}, "label": {"operator"}, "access_fleet_connections": {"read"}})
+	require.Less(t, resp.StatusCode, http.StatusBadRequest, page)
+	start := strings.Index(page, managementtoken.TokenPrefix)
+	require.GreaterOrEqual(t, start, 0, "the page shows the new token")
+	opToken := page[start : start+len(managementtoken.TokenPrefix)+43]
 	calls := w.plugin.tests.Load()
 	rec := &recorder{}
 
 	// Act
-	e := rec.api(t, w.agonesWorld, "api test", w.opToken, http.MethodPost, "/v1/project/fleet-connections/"+idString(w.id)+"/test", "")
+	e := rec.api(t, w.agonesWorld, "api test", opToken, http.MethodPost, "/v1/project/fleet-connections/"+idString(w.id)+"/test", "")
 
 	// Assert
 	assert.Equal(t, []any{http.StatusForbidden, calls}, []any{e.status, w.plugin.tests.Load()}, e.body)
+}
+
+// An owner without the fleet_connections grant gets 403 with the grant text
+// on each write, and no plugin call.
+func TestFleetConnectionRoutes_without_the_grant_should_answer_each_write_with_the_grant_text(t *testing.T) {
+	o := defaultConnOptions()
+	o.grantsA = []string{"dedicated_servers"}
+	p := newConnPanel(t, o)
+	c, csrf := p.owner(t)
+
+	for _, rc := range connectionRoutes(1) {
+		if rc.method != http.MethodPost {
+			continue
+		}
+		t.Run(rc.name, func(t *testing.T) {
+			// Act
+			resp, body := p.call(t, c, csrf, p.url(p.tenantA, p.a1, ""), rc)
+
+			// Assert
+			assert.Equal(t, []any{http.StatusForbidden, true},
+				[]any{resp.StatusCode, strings.Contains(body, "Fleet connections are not enabled for this Account Tenant.")}, body)
+		})
+	}
+	assert.Equal(t, []int{0, 0}, []int{p.plugin.calls(), p.liveConnections(t)})
 }
 
 // grantWorld is an agonesWorld with a connection, a fleet on it and one
