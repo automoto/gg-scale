@@ -19,8 +19,9 @@ import (
 )
 
 // pendingSetup is a project with a connection, a fleet on it and the
-// fleet_connections grant. The authorizer keeps grants in its cache for an
-// hour, so a test sees what an uncached read changes.
+// fleet_connections and dedicated_servers grants. The authorizer keeps
+// grants in its cache for an hour, so a test sees what an uncached read
+// changes.
 type pendingSetup struct {
 	connectionsDB
 	authz *rbac.Authorizer
@@ -40,7 +41,7 @@ func startPendingSetup(t *testing.T) pendingSetup {
 	s.store.Grants = authz
 	s.conn = createConnection(t, d.store(t), d.tenantA, d.a1, "own")
 	s.fleet = insertConnectionFleet(t, d, d.tenantA, d.a1, s.conn.ID)
-	d.asOwner(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'fleet_connections', true, 'set by the test')`, d.tenantA)
+	d.asOwner(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'fleet_connections', true, 'set by the test'), ($1, 'dedicated_servers', true, 'set by the test')`, d.tenantA)
 	return s
 }
 
