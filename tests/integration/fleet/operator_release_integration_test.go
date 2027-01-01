@@ -86,6 +86,19 @@ func TestOperatorRelease_should_refuse_a_caller_that_is_not_a_platform_admin(t *
 	}
 }
 
+// A caller that is not a platform admin gets the same answer for a row that
+// exists and for one that does not, so it cannot learn the allocation ids of
+// another tenant.
+func TestOperatorRelease_should_give_a_non_admin_the_same_answer_for_any_row(t *testing.T) {
+	w := startReleaseWorld(t)
+	id := w.rowOf(t, "plugin:old", nil, "ready", `{}`)
+
+	_, existing := w.release.Release(w.ctx(), w.tenantA, fleet.AllocationID(id), w.actor)
+	_, missing := w.release.Release(w.ctx(), w.tenantA, fleet.AllocationID(id+100000), w.actor)
+
+	assert.Equal(t, []bool{true, true}, []bool{errors.Is(existing, fleet.ErrNotPlatformAdmin), errors.Is(missing, fleet.ErrNotPlatformAdmin)})
+}
+
 // The admin must use the normal stop for a server that this host can end, so
 // the release never hides a server that still runs.
 func TestOperatorRelease_should_refuse_a_row_that_this_server_can_stop(t *testing.T) {

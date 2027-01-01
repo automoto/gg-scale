@@ -85,8 +85,10 @@ func NewOperatorRelease(pool *db.Pool, m *Manager) *OperatorRelease {
 // with the admin, the row, its backend, connection and reference, and logs
 // the release.
 func (r *OperatorRelease) Release(ctx context.Context, tenantID int64, id AllocationID, actor projectadmin.Actor) (ReleaseReason, error) {
-	if actor.TokenID != 0 || actor.UserID == 0 {
-		return "", ErrNotPlatformAdmin
+	// The caller is checked before any read of the row, so a caller that is
+	// not an admin gets one answer for every allocation id.
+	if err := r.checkAdmin(ctx, actor); err != nil {
+		return "", err
 	}
 	ctx = db.WithTenant(ctx, tenantID)
 	a, err := r.m.store.Get(ctx, id)
@@ -146,6 +148,24 @@ func (r *OperatorRelease) Release(ctx context.Context, tenantID int64, id Alloca
 	return reason, nil
 }
 
+// checkAdmin refuses a token, and a user who is not an active platform
+// admin. control_panel_users has no row level security.
+func (r *OperatorRelease) checkAdmin(ctx context.Context, actor projectadmin.Actor) error {
+	if actor.TokenID != 0 || actor.UserID == 0 {
+		return ErrNotPlatformAdmin
+	}
+	return r.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
+		admin, err := sqlcgen.New(tx).IsActivePlatformAdmin(ctx, actor.UserID)
+		if err != nil {
+			return err
+		}
+		if !admin {
+			return ErrNotPlatformAdmin
+		}
+		return nil
+	})
+}
+
 func optional(v *int64) []int64 {
 	if v == nil {
 		return nil
@@ -157,19 +177,12 @@ func optional(v *int64) []int64 {
 // that this server may not be able to stop, for the admin view. Release
 // decides each row again.
 func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, limit int) ([]ReleaseCandidate, error) {
-	if actor.TokenID != 0 || actor.UserID == 0 {
-		return nil, ErrNotPlatformAdmin
+	if err := r.checkAdmin(ctx, actor); err != nil {
+		return nil, fmt.Errorf("fleet: list release candidates: %w", err)
 	}
 	limit = min(max(limit, 1), 1000)
 	var tenants []int64
 	if err := r.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
-		admin, err := sqlcgen.New(tx).IsActivePlatformAdmin(ctx, actor.UserID)
-		if err != nil {
-			return err
-		}
-		if !admin {
-			return ErrNotPlatformAdmin
-		}
 		rows, err := tx.Query(ctx, "SELECT id FROM tenants ORDER BY id")
 		if err != nil {
 			return err
