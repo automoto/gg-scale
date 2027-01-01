@@ -307,70 +307,104 @@ func (s *PostgresFleetStore) UpdateFleet(ctx context.Context, tenantID, projectI
 	}
 	var out *Fleet
 	err := s.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
-		cur, qerr := q.GetProjectFleet(ctx, sqlcgen.GetProjectFleetParams{ProjectID: projectID, ID: id})
-		if errors.Is(qerr, pgx.ErrNoRows) || (qerr == nil && cur.DeletedAt.Valid) {
-			return ErrFleetNotFound
-		}
-		if qerr != nil {
-			return qerr
-		}
-		newName := cur.Name
-		if name != nil {
-			newName = *name
-		}
-		if config != nil && cur.Backend == legacyAgonesBackend {
-			return ErrLegacyAgonesBackend
-		}
-		if config != nil {
-			if err := ValidateConfig(cur.Backend, config); err != nil {
-				return err
-			}
-			if err := s.checkServerSetKeys(cur.Backend, config); err != nil {
-				return err
-			}
-			if cur.ConnectionID != nil {
-				if err := checkConnectionConfig(config); err != nil {
-					return err
-				}
-			}
-		}
-		if config == nil {
-			// Write the stored config again, so a row stored before
-			// sealing is sealed now. A value that does not open is never
-			// sealed again.
-			stored, err := fleetRowToModel(s.cipher, cur)
-			if err != nil {
-				return err
-			}
-			if config, err = stored.OpenedConfig(ctx); err != nil {
-				return err
-			}
-		}
-		newCfg, qerr := encodeFleetConfig(s.cipher, cur.ProjectID, cur.ID, cur.Backend, config)
-		if qerr != nil {
-			return qerr
-		}
-		row, qerr := q.UpdateProjectFleet(ctx, sqlcgen.UpdateProjectFleetParams{ProjectID: projectID, ID: id, Name: newName, Config: newCfg})
-		if errors.Is(qerr, pgx.ErrNoRows) {
-			return ErrFleetNotFound
-		}
-		if qerr != nil {
-			return translateName(qerr)
-		}
-		f, ferr := fleetRowToModel(s.cipher, row)
-		if ferr != nil {
-			return ferr
-		}
-		out = f
-		return actor.Audit(ctx, tx, tenantID, projectID, actionUpdate, strconv.FormatInt(id, 10), map[string]any{
-			"fleet_name": f.Name, "backend": f.Backend, "config_keys": configKeys(f.Config),
-		})
+		var err error
+		out, err = s.updateFleetTx(ctx, tx, tenantID, projectID, id, name, config, actor)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fleet: update fleet: %w", err)
 	}
 	return out, nil
+}
+
+// UpdateFleetWithConnection is UpdateFleet and SetFleetConnection in one
+// transaction: a refused move or change writes nothing. The move runs first
+// and checks the new config when one is given, and the change then checks
+// the config against the new connection, so each check sees the state after
+// the call.
+func (s *PostgresFleetStore) UpdateFleetWithConnection(ctx context.Context, tenantID, projectID, id int64, name *string, config map[string]string, connectionID *int64, actor projectadmin.Actor) (*Fleet, error) {
+	if s == nil {
+		return nil, errNoFleetStore
+	}
+	if name != nil {
+		if err := validateName(*name); err != nil {
+			return nil, err
+		}
+	}
+	var out *Fleet
+	err := s.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
+		if _, err := s.setFleetConnectionTx(ctx, tx, tenantID, projectID, id, connectionID, config, actor); err != nil {
+			return err
+		}
+		var err error
+		out, err = s.updateFleetTx(ctx, tx, tenantID, projectID, id, name, config, actor)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fleet: update fleet with connection: %w", err)
+	}
+	return out, nil
+}
+
+// updateFleetTx is the write of UpdateFleet in tx.
+func (s *PostgresFleetStore) updateFleetTx(ctx context.Context, tx pgx.Tx, tenantID, projectID, id int64, name *string, config map[string]string, actor projectadmin.Actor) (*Fleet, error) {
+	q := sqlcgen.New(tx)
+	cur, err := q.GetProjectFleet(ctx, sqlcgen.GetProjectFleetParams{ProjectID: projectID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.DeletedAt.Valid) {
+		return nil, ErrFleetNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	newName := cur.Name
+	if name != nil {
+		newName = *name
+	}
+	if config != nil && cur.Backend == legacyAgonesBackend {
+		return nil, ErrLegacyAgonesBackend
+	}
+	if config != nil {
+		if err := ValidateConfig(cur.Backend, config); err != nil {
+			return nil, err
+		}
+		if err := s.checkServerSetKeys(cur.Backend, config); err != nil {
+			return nil, err
+		}
+		if cur.ConnectionID != nil {
+			if err := checkConnectionConfig(config); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if config == nil {
+		// Write the stored config again, so a row stored before sealing is
+		// sealed now. A value that does not open is never sealed again.
+		stored, err := fleetRowToModel(s.cipher, cur)
+		if err != nil {
+			return nil, err
+		}
+		if config, err = stored.OpenedConfig(ctx); err != nil {
+			return nil, err
+		}
+	}
+	newCfg, err := encodeFleetConfig(s.cipher, cur.ProjectID, cur.ID, cur.Backend, config)
+	if err != nil {
+		return nil, err
+	}
+	row, err := q.UpdateProjectFleet(ctx, sqlcgen.UpdateProjectFleetParams{ProjectID: projectID, ID: id, Name: newName, Config: newCfg})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrFleetNotFound
+	}
+	if err != nil {
+		return nil, translateName(err)
+	}
+	f, err := fleetRowToModel(s.cipher, row)
+	if err != nil {
+		return nil, err
+	}
+	return f, actor.Audit(ctx, tx, tenantID, projectID, actionUpdate, strconv.FormatInt(id, 10), map[string]any{
+		"fleet_name": f.Name, "backend": f.Backend, "config_keys": configKeys(f.Config),
+	})
 }
 
 // DeleteFleet soft-deletes a live fleet of the project. Live allocations do
@@ -451,41 +485,53 @@ func (s *PostgresFleetStore) SetFleetConnection(ctx context.Context, tenantID, p
 	}
 	var out *Fleet
 	err := s.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
-		cur, err := q.GetProjectFleet(ctx, sqlcgen.GetProjectFleetParams{ProjectID: projectID, ID: id})
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.DeletedAt.Valid) {
-			return ErrFleetNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if connectionID != nil {
-			stored, err := fleetRowToModel(s.cipher, cur)
-			if err != nil {
-				return err
-			}
-			if err := s.checkConnectionTarget(ctx, tx, tenantID, projectID, *connectionID, cur.Backend, stored.Config); err != nil {
-				return err
-			}
-		}
-		row, err := q.SetProjectFleetConnection(ctx, sqlcgen.SetProjectFleetConnectionParams{ProjectID: projectID, ID: id, ConnectionID: connectionID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrFleetNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if out, err = fleetRowToModel(s.cipher, row); err != nil {
-			return err
-		}
-		return actor.Audit(ctx, tx, tenantID, projectID, actionUpdate, strconv.FormatInt(id, 10), map[string]any{
-			"fleet_name": out.Name, "backend": out.Backend, "connection_id": connectionID,
-		})
+		var err error
+		out, err = s.setFleetConnectionTx(ctx, tx, tenantID, projectID, id, connectionID, nil, actor)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fleet: set fleet connection: %w", err)
 	}
 	return out, nil
+}
+
+// setFleetConnectionTx is the write of SetFleetConnection in tx. The target
+// is checked with cfg, or with the stored config when cfg is nil.
+func (s *PostgresFleetStore) setFleetConnectionTx(ctx context.Context, tx pgx.Tx, tenantID, projectID, id int64, connectionID *int64, cfg map[string]string, actor projectadmin.Actor) (*Fleet, error) {
+	q := sqlcgen.New(tx)
+	cur, err := q.GetProjectFleet(ctx, sqlcgen.GetProjectFleetParams{ProjectID: projectID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.DeletedAt.Valid) {
+		return nil, ErrFleetNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if connectionID != nil {
+		if cfg == nil {
+			stored, err := fleetRowToModel(s.cipher, cur)
+			if err != nil {
+				return nil, err
+			}
+			cfg = stored.Config
+		}
+		if err := s.checkConnectionTarget(ctx, tx, tenantID, projectID, *connectionID, cur.Backend, cfg); err != nil {
+			return nil, err
+		}
+	}
+	row, err := q.SetProjectFleetConnection(ctx, sqlcgen.SetProjectFleetConnectionParams{ProjectID: projectID, ID: id, ConnectionID: connectionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrFleetNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	f, err := fleetRowToModel(s.cipher, row)
+	if err != nil {
+		return nil, err
+	}
+	return f, actor.Audit(ctx, tx, tenantID, projectID, actionUpdate, strconv.FormatInt(id, 10), map[string]any{
+		"fleet_name": f.Name, "backend": f.Backend, "connection_id": connectionID,
+	})
 }
 
 // checkConnectionTarget checks, in the transaction of a fleet write, that a
