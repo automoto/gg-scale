@@ -539,7 +539,9 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 // uses. Under the project lock it locks the row, counts the rows that are not
 // released (a failed row that may run included) and the live fleets, then
 // removes the credentials and marks the row deleted. After the commit it
-// tells the plugin to drop its client of the connection.
+// tells the plugin to drop its client of the connection. It reads no grant on
+// purpose: an owner whose grant was removed can still delete the connection
+// and its sealed credentials.
 func (a *ConnectionAdmin) DeleteConnection(ctx context.Context, tenantID, projectID, id int64, actor projectadmin.Actor) error {
 	var plugin string
 	err := a.store.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
@@ -861,16 +863,23 @@ func (a *ConnectionAdmin) checkProjectAndGrant(ctx context.Context, tenantID, pr
 	})
 }
 
+// connectionFeatures are the grants that a connection write and a test need:
+// the fleets of the project and the connections of the tenant.
+var connectionFeatures = []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetConnections}
+
+// checkGrant reads each grant of connectionFeatures in tx, with no cache.
 func (a *ConnectionAdmin) checkGrant(ctx context.Context, tx pgx.Tx, tenantID, projectID int64) error {
 	if a.opts.Grants == nil {
 		return fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)
 	}
-	ok, err := a.opts.Grants.FeatureGrantedTx(ctx, tx, tenantID, projectID, rbac.FeatureFleetConnections)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrFeatureRevoked, rbac.FeatureFleetConnections)
+	for _, feature := range connectionFeatures {
+		ok, err := a.opts.Grants.FeatureGrantedTx(ctx, tx, tenantID, projectID, feature)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrFeatureRevoked, feature)
+		}
 	}
 	return nil
 }

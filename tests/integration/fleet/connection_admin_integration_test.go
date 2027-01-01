@@ -20,6 +20,7 @@ import (
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/netguard"
 	"github.com/automoto/gg-scale/internal/projectadmin"
+	"github.com/automoto/gg-scale/internal/rbac"
 )
 
 const replacedToken = "tok-REPLACEDMARKER-77d0"
@@ -235,6 +236,14 @@ func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_ca
 			w.asOwner(t, `UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = 'fleet_connections'`, w.tenantA)
 			return c
 		},
+		// The cache still says on: the check reads the grant with no cache.
+		"no dedicated_servers grant, cache on": func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
+			on, err := w.authz.FeatureEnabled(context.Background(), w.tenantA, c.ProjectID, rbac.FeatureDedicatedServers)
+			require.NoError(t, err)
+			require.True(t, on)
+			w.asOwner(t, `UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = 'dedicated_servers'`, w.tenantA)
+			return c
+		},
 	}
 	for callName, run := range calls {
 		for refusalName, refuse := range refusals {
@@ -255,7 +264,7 @@ func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_ca
 				err := run(w, admin, target)
 
 				// Assert
-				w.asOwner(t, `UPDATE feature_grants SET enabled = true WHERE tenant_id = $1 AND feature = 'fleet_connections'`, w.tenantA)
+				w.asOwner(t, `UPDATE feature_grants SET enabled = true WHERE tenant_id = $1 AND feature IN ('fleet_connections', 'dedicated_servers')`, w.tenantA)
 				_, budgetErr := admin.TestSavedConnection(context.Background(), w.tenantA, w.a1, c.ID)
 				assert.Equal(t, []any{true, int32(0), callsBefore + 1, nil},
 					[]any{err != nil, lookups.Load(), len(w.calls(t)), budgetErr})
