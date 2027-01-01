@@ -26,12 +26,13 @@ const (
 	maxManifestBytes = 1048576
 )
 
-// unsafeText reports whether s holds a control character or a character
-// that changes the direction of the text around it: a page or a log line
-// could then show another text than the plugin sent.
+// unsafeText reports whether s holds a control character, a character that
+// changes the direction of the text around it, or an invisible format
+// character (zero-width space, word joiner, byte order mark): a page or a
+// log line could then show another text than the plugin sent.
 func unsafeText(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool {
-		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || unicode.Is(unicode.Cf, r)
 	})
 }
 

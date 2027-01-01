@@ -71,6 +71,9 @@ func TestValidateFields_should_refuse_a_bad_list(t *testing.T) {
 		"help with an isolate":    {{Key: "a", Label: "A", Help: "x\u2066y", Type: fleet.FieldText}},
 		"option with a control":   {{Key: "a", Label: "A", Type: fleet.FieldChoice, Options: []string{"a\x00"}}},
 		"option with a bidi mark": {{Key: "a", Label: "A", Type: fleet.FieldChoice, Options: []string{"\u202aeu"}}},
+		"label with a zero-width space": {{Key: "a", Label: "A\u200bB", Type: fleet.FieldText}},
+		"help with a word joiner":       {{Key: "a", Label: "A", Help: "x\u2060y", Type: fleet.FieldText}},
+		"option with a byte order mark": {{Key: "a", Label: "A", Type: fleet.FieldChoice, Options: []string{"\ufeffeu"}}},
 	}
 	for name, fields := range cases {
 		t.Run(name, func(t *testing.T) {
