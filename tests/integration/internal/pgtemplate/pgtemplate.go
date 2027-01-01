@@ -4,8 +4,14 @@
 // TEMPLATE), so no test sees the rows of another test.
 //
 // Roles, server settings and the server-wide views (pg_stat_activity,
-// pg_locks) stay shared. A test that counts lock waits in those views is
-// correct only while no other test of the package runs at the same time.
+// pg_locks) stay shared. A test that counts lock waits in those views must
+// count only the sessions of its own database (datname =
+// current_database()).
+//
+// Roles and role settings belong to the whole server: a CREATE ROLE or an
+// ALTER ROLE ... SET of one test is still there in the next test. An open
+// session on the template database stops every copy, so no test may connect
+// to it.
 package pgtemplate
 
 import (
@@ -63,7 +69,12 @@ func (s *Server) Database(t testing.TB) string {
 	_, err := s.admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()+
 		" WITH TEMPLATE "+pgx.Identifier{templateDB}.Sanitize())
 	require.NoError(t, err)
-	t.Cleanup(func() { s.drop(name) })
+	t.Cleanup(func() {
+		// A database that stays can change the result of a later test.
+		if err := s.drop(name); err != nil {
+			t.Errorf("drop test database %s: %v", name, err)
+		}
+	})
 	dsn, err := dsnFor(s.templateDSN, name)
 	require.NoError(t, err)
 	return dsn
@@ -118,10 +129,11 @@ func (s *Server) start(ctx context.Context) error {
 	return err
 }
 
-func (s *Server) drop(name string) {
+func (s *Server) drop(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, _ = s.admin.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
+	_, err := s.admin.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
+	return err
 }
 
 // migrationsDir finds db/migrations from the path of this file, so a test
