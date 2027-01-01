@@ -12,7 +12,7 @@ import (
 const createFleet = `-- name: CreateFleet :one
 
 INSERT INTO fleets (
-    id, tenant_id, project_id, name, backend, config
+    id, tenant_id, project_id, name, backend, config, connection_id
 )
 VALUES (
     $1,
@@ -20,17 +20,19 @@ VALUES (
     $2,
     $3,
     $4,
-    $5
+    $5,
+    $6
 )
 RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 `
 
 type CreateFleetParams struct {
-	ID        int64
-	ProjectID int64
-	Name      string
-	Backend   string
-	Config    []byte
+	ID           int64
+	ProjectID    int64
+	Name         string
+	Backend      string
+	Config       []byte
+	ConnectionID *int64
 }
 
 // Fleet templates: operator-defined recipes that allocations are drawn from.
@@ -48,6 +50,7 @@ func (q *Queries) CreateFleet(ctx context.Context, arg CreateFleetParams) (Fleet
 		arg.Name,
 		arg.Backend,
 		arg.Config,
+		arg.ConnectionID,
 	)
 	var i Fleet
 	err := row.Scan(
@@ -275,6 +278,43 @@ type RestoreProjectFleetParams struct {
 // project has the same name.
 func (q *Queries) RestoreProjectFleet(ctx context.Context, arg RestoreProjectFleetParams) (Fleet, error) {
 	row := q.db.QueryRow(ctx, restoreProjectFleet, arg.ProjectID, arg.ID)
+	var i Fleet
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Backend,
+		&i.Config,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ConnectionID,
+	)
+	return i, err
+}
+
+const setProjectFleetConnection = `-- name: SetProjectFleetConnection :one
+UPDATE fleets
+SET connection_id = $1,
+    updated_at    = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $2
+  AND id = $3
+  AND deleted_at IS NULL
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
+`
+
+type SetProjectFleetConnectionParams struct {
+	ConnectionID *int64
+	ProjectID    int64
+	ID           int64
+}
+
+// Moves a live fleet between the platform default (NULL) and a connection.
+// The servers that run stay on the connection of their rows.
+func (q *Queries) SetProjectFleetConnection(ctx context.Context, arg SetProjectFleetConnectionParams) (Fleet, error) {
+	row := q.db.QueryRow(ctx, setProjectFleetConnection, arg.ConnectionID, arg.ProjectID, arg.ID)
 	var i Fleet
 	err := row.Scan(
 		&i.ID,

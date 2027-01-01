@@ -35,6 +35,20 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
   AND status <> 'shutdown';
 
+-- name: MarkAllocationNotUsed :exec
+-- A start that the plugin did not run on the connection of the request: the
+-- server can run on another cluster, which no stop reaches. The row stays
+-- live and failed, and the mark keeps the cleanup job and the stop after a
+-- grant removal from sending it stops. Only a platform admin ends it.
+UPDATE game_server_allocations
+SET status      = 'failed',
+    backend_ref = CASE WHEN sqlc.arg(backend_ref)::text = '' THEN backend_ref ELSE sqlc.arg(backend_ref)::text END,
+    released_at = NULL,
+    metadata    = metadata || '{"ggscale.dev/connection-not-used": "true"}'::jsonb
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg(id)
+  AND status <> 'shutdown';
+
 -- name: ReleaseAllocation :exec
 UPDATE game_server_allocations
 SET status      = 'shutdown',
@@ -184,6 +198,65 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND connection_id IS NULL
   AND released_at IS NOT NULL
   AND metadata->>'ggscale.dev/resolution-id' = ANY(sqlc.arg(labels)::text[]);
+
+-- name: ListConnectionAllocationsToCheck :many
+-- As ListAllocationsToCheck, for the rows of one connection. A row that the
+-- plugin did not run on its connection is left out: a stop would go to a
+-- server of another cluster.
+SELECT id, status::text AS status, backend_ref
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = sqlc.arg(connection_id)
+  AND released_at IS NULL
+  AND NOT metadata ? 'ggscale.dev/connection-not-used'
+  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes');
+
+-- name: ListConnectionEndedAllocationLabels :many
+-- As ListEndedAllocationLabels, for the rows of one connection.
+SELECT id, (metadata->>'ggscale.dev/resolution-id')::text AS label
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = sqlc.arg(connection_id)
+  AND released_at IS NOT NULL
+  AND metadata->>'ggscale.dev/resolution-id' = ANY(sqlc.arg(labels)::text[]);
+
+-- name: GetAllocationForOperatorRelease :one
+-- The row of a release by a platform admin, locked until the release commits.
+SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
+       status::text AS status, metadata, requested_at, ready_at, released_at, connection_id
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+FOR UPDATE;
+
+-- name: ReleaseAllocationByOperator :execrows
+-- A platform admin confirms that the server of the row is gone.
+UPDATE game_server_allocations
+SET status      = 'shutdown',
+    released_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+  AND released_at IS NULL;
+
+-- name: ListOperatorReleaseCandidates :many
+-- Bootstrap read across tenants for the platform admin view: rows that are
+-- not released and that this server may not be able to stop. The server
+-- decides each row again before a release; this list only narrows it.
+SELECT a.id, a.tenant_id, a.project_id, a.backend, COALESCE(a.backend_ref, '')::text AS backend_ref,
+       a.status::text AS status, a.connection_id, a.requested_at,
+       (a.metadata ? 'ggscale.dev/connection-not-used')::boolean AS not_used,
+       (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
+FROM game_server_allocations a
+LEFT JOIN fleet_connections c ON c.id = a.connection_id
+WHERE a.released_at IS NULL
+  AND a.id > sqlc.arg(after_id)
+  AND (
+      (a.connection_id IS NULL AND NOT (a.backend = ANY(sqlc.arg(default_backends)::text[])))
+      OR (a.connection_id IS NOT NULL AND NOT (a.backend = ANY(sqlc.arg(project_backends)::text[])))
+      OR a.metadata ? 'ggscale.dev/connection-not-used'
+      OR c.deleted_at IS NOT NULL)
+ORDER BY a.id
+LIMIT sqlc.arg(row_limit);
 
 -- name: DeleteOldAllocations :execrows
 DELETE FROM game_server_allocations

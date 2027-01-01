@@ -9,7 +9,7 @@
 
 -- name: CreateFleet :one
 INSERT INTO fleets (
-    id, tenant_id, project_id, name, backend, config
+    id, tenant_id, project_id, name, backend, config, connection_id
 )
 VALUES (
     sqlc.arg(id),
@@ -17,7 +17,8 @@ VALUES (
     sqlc.arg(project_id),
     sqlc.arg(name),
     sqlc.arg(backend),
-    sqlc.arg(config)
+    sqlc.arg(config),
+    sqlc.narg(connection_id)
 )
 RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id;
 
@@ -77,6 +78,18 @@ UPDATE fleets
 SET name       = sqlc.arg(name),
     config     = sqlc.arg(config),
     updated_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = sqlc.arg(project_id)
+  AND id = sqlc.arg(id)
+  AND deleted_at IS NULL
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id;
+
+-- name: SetProjectFleetConnection :one
+-- Moves a live fleet between the platform default (NULL) and a connection.
+-- The servers that run stay on the connection of their rows.
+UPDATE fleets
+SET connection_id = sqlc.narg(connection_id),
+    updated_at    = now()
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)

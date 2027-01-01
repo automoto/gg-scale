@@ -9,6 +9,54 @@ import (
 	"context"
 )
 
+const countLiveFleetConnections = `-- name: CountLiveFleetConnections :one
+SELECT count(*)::bigint
+FROM fleet_connections
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND deleted_at IS NULL
+`
+
+// For FLEET_MAX_CONNECTIONS_PER_PROJECT. The caller holds the project lock.
+func (q *Queries) CountLiveFleetConnections(ctx context.Context, projectID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveFleetConnections, projectID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countLiveFleetsOnConnection = `-- name: CountLiveFleetsOnConnection :one
+SELECT count(*)::bigint
+FROM fleets
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = $1
+  AND deleted_at IS NULL
+`
+
+func (q *Queries) CountLiveFleetsOnConnection(ctx context.Context, connectionID *int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveFleetsOnConnection, connectionID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countUnreleasedAllocationsForConnection = `-- name: CountUnreleasedAllocationsForConnection :one
+SELECT count(*)::bigint
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = $1
+  AND released_at IS NULL
+`
+
+// Every row of the connection whose server can still run: not released, a
+// failed row that may run included.
+func (q *Queries) CountUnreleasedAllocationsForConnection(ctx context.Context, connectionID *int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnreleasedAllocationsForConnection, connectionID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createFleetConnection = `-- name: CreateFleetConnection :one
 INSERT INTO fleet_connections (
     id, tenant_id, project_id, name, plugin, settings, credentials
@@ -101,6 +149,47 @@ func (q *Queries) GetFleetConnection(ctx context.Context, arg GetFleetConnection
 	return i, err
 }
 
+const getFleetConnectionForShare = `-- name: GetFleetConnectionForShare :one
+SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+       health_class, health_checked_at, created_at, updated_at, deleted_at
+FROM fleet_connections
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND id = $2
+  AND deleted_at IS NULL
+FOR SHARE
+`
+
+type GetFleetConnectionForShareParams struct {
+	ProjectID int64
+	ID        int64
+}
+
+// A live connection of one project, for a fleet write that points to it. The
+// share lock waits for a delete in progress; after the delete commits, the
+// row is deleted and this read returns no row.
+func (q *Queries) GetFleetConnectionForShare(ctx context.Context, arg GetFleetConnectionForShareParams) (FleetConnection, error) {
+	row := q.db.QueryRow(ctx, getFleetConnectionForShare, arg.ProjectID, arg.ID)
+	var i FleetConnection
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Plugin,
+		&i.Settings,
+		&i.Credentials,
+		&i.Version,
+		&i.LockedVersion,
+		&i.HealthClass,
+		&i.HealthCheckedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getFleetConnectionForStop = `-- name: GetFleetConnectionForStop :one
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
        health_class, health_checked_at, created_at, updated_at, deleted_at
@@ -140,6 +229,268 @@ func (q *Queries) GetFleetConnectionForStop(ctx context.Context, arg GetFleetCon
 	return i, err
 }
 
+const listConnectionAllocationsOfProject = `-- name: ListConnectionAllocationsOfProject :many
+SELECT id, backend_ref
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND connection_id IS NOT NULL
+  AND released_at IS NULL
+  AND NOT metadata ? 'ggscale.dev/connection-not-used'
+ORDER BY id
+`
+
+type ListConnectionAllocationsOfProjectRow struct {
+	ID         int64
+	BackendRef string
+}
+
+// The rows on a connection of one project whose server can run, for the stop
+// after a grant removal. A row that the plugin did not run on its connection
+// is left out: no stop can reach its server.
+func (q *Queries) ListConnectionAllocationsOfProject(ctx context.Context, projectID int64) ([]ListConnectionAllocationsOfProjectRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionAllocationsOfProject, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConnectionAllocationsOfProjectRow
+	for rows.Next() {
+		var i ListConnectionAllocationsOfProjectRow
+		if err := rows.Scan(&i.ID, &i.BackendRef); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listConnectionsToProbe = `-- name: ListConnectionsToProbe :many
+SELECT id, tenant_id, project_id
+FROM fleet_connections
+WHERE deleted_at IS NULL
+  AND (health_checked_at IS NULL OR health_checked_at < now() - interval '5 minutes')
+ORDER BY health_checked_at NULLS FIRST, id
+LIMIT $1
+`
+
+type ListConnectionsToProbeRow struct {
+	ID        int64
+	TenantID  int64
+	ProjectID int64
+}
+
+// Bootstrap read across tenants: live connections whose health is older than
+// five minutes or not known, oldest first.
+func (q *Queries) ListConnectionsToProbe(ctx context.Context, rowLimit int32) ([]ListConnectionsToProbeRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionsToProbe, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConnectionsToProbeRow
+	for rows.Next() {
+		var i ListConnectionsToProbeRow
+		if err := rows.Scan(&i.ID, &i.TenantID, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listConnectionsWithLiveAllocations = `-- name: ListConnectionsWithLiveAllocations :many
+SELECT c.id, c.project_id
+FROM fleet_connections c
+WHERE c.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND c.deleted_at IS NULL
+  AND EXISTS (
+      SELECT 1 FROM game_server_allocations a
+      WHERE a.tenant_id = c.tenant_id
+        AND a.connection_id = c.id
+        AND a.released_at IS NULL)
+ORDER BY c.health_checked_at NULLS FIRST, c.id
+`
+
+type ListConnectionsWithLiveAllocationsRow struct {
+	ID        int64
+	ProjectID int64
+}
+
+// The live connections of the tenant that have a row that is not released,
+// oldest health check first, so a run that is cut off continues with the
+// others next time.
+func (q *Queries) ListConnectionsWithLiveAllocations(ctx context.Context) ([]ListConnectionsWithLiveAllocationsRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionsWithLiveAllocations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConnectionsWithLiveAllocationsRow
+	for rows.Next() {
+		var i ListConnectionsWithLiveAllocationsRow
+		if err := rows.Scan(&i.ID, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFleetConnections = `-- name: ListFleetConnections :many
+SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+       health_class, health_checked_at, created_at, updated_at, deleted_at
+FROM fleet_connections
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND deleted_at IS NULL
+ORDER BY name, id
+`
+
+// The live connections of one project, by name.
+func (q *Queries) ListFleetConnections(ctx context.Context, projectID int64) ([]FleetConnection, error) {
+	rows, err := q.db.Query(ctx, listFleetConnections, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FleetConnection
+	for rows.Next() {
+		var i FleetConnection
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.Name,
+			&i.Plugin,
+			&i.Settings,
+			&i.Credentials,
+			&i.Version,
+			&i.LockedVersion,
+			&i.HealthClass,
+			&i.HealthCheckedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectsWithConnectionAllocations = `-- name: ListProjectsWithConnectionAllocations :many
+SELECT DISTINCT project_id
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id IS NOT NULL
+  AND released_at IS NULL
+ORDER BY project_id
+`
+
+func (q *Queries) ListProjectsWithConnectionAllocations(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listProjectsWithConnectionAllocations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var project_id int64
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantsWithConnectionAllocations = `-- name: ListTenantsWithConnectionAllocations :many
+SELECT DISTINCT tenant_id
+FROM game_server_allocations
+WHERE connection_id IS NOT NULL
+  AND released_at IS NULL
+ORDER BY tenant_id
+`
+
+// Bootstrap read across tenants: the tenants with a row on a connection that
+// is not released.
+func (q *Queries) ListTenantsWithConnectionAllocations(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listTenantsWithConnectionAllocations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var tenant_id int64
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockFleetConnectionForChange = `-- name: LockFleetConnectionForChange :one
+SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+       health_class, health_checked_at, created_at, updated_at, deleted_at
+FROM fleet_connections
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND id = $2
+  AND deleted_at IS NULL
+FOR UPDATE
+`
+
+type LockFleetConnectionForChangeParams struct {
+	ProjectID int64
+	ID        int64
+}
+
+// A live connection of one project, locked for a change or a delete. The
+// caller holds the project lock first, as a start does.
+func (q *Queries) LockFleetConnectionForChange(ctx context.Context, arg LockFleetConnectionForChangeParams) (FleetConnection, error) {
+	row := q.db.QueryRow(ctx, lockFleetConnectionForChange, arg.ProjectID, arg.ID)
+	var i FleetConnection
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Plugin,
+		&i.Settings,
+		&i.Credentials,
+		&i.Version,
+		&i.LockedVersion,
+		&i.HealthClass,
+		&i.HealthCheckedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const nextFleetConnectionID = `-- name: NextFleetConnectionID :one
 
 SELECT nextval('public.fleet_connections_id_seq')::bigint AS id
@@ -154,4 +505,120 @@ func (q *Queries) NextFleetConnectionID(ctx context.Context) (int64, error) {
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const setFleetConnectionHealth = `-- name: SetFleetConnectionHealth :execrows
+UPDATE fleet_connections
+SET health_class      = $1,
+    health_checked_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $2
+  AND version = $3
+  AND deleted_at IS NULL
+`
+
+type SetFleetConnectionHealthParams struct {
+	HealthClass *string
+	ID          int64
+	Version     int64
+}
+
+// The result of a probe or test of the version that it ran on. 0 rows: the
+// connection changed or was deleted since, and the result is dropped.
+func (q *Queries) SetFleetConnectionHealth(ctx context.Context, arg SetFleetConnectionHealthParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setFleetConnectionHealth, arg.HealthClass, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const softDeleteFleetConnection = `-- name: SoftDeleteFleetConnection :one
+UPDATE fleet_connections
+SET deleted_at  = now(),
+    credentials = '{}',
+    version     = version + 1,
+    locked_version = locked_version + 1,
+    updated_at  = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+  AND deleted_at IS NULL
+RETURNING id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+          health_class, health_checked_at, created_at, updated_at, deleted_at
+`
+
+// The row stays for the allocation rows that name it; its credentials go.
+func (q *Queries) SoftDeleteFleetConnection(ctx context.Context, id int64) (FleetConnection, error) {
+	row := q.db.QueryRow(ctx, softDeleteFleetConnection, id)
+	var i FleetConnection
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Plugin,
+		&i.Settings,
+		&i.Credentials,
+		&i.Version,
+		&i.LockedVersion,
+		&i.HealthClass,
+		&i.HealthCheckedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const updateFleetConnection = `-- name: UpdateFleetConnection :one
+UPDATE fleet_connections
+SET name           = $1,
+    settings       = $2,
+    credentials    = $3,
+    version        = version + 1,
+    locked_version = locked_version + CASE WHEN $4::boolean THEN 1 ELSE 0 END,
+    updated_at     = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $5
+  AND deleted_at IS NULL
+RETURNING id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+          health_class, health_checked_at, created_at, updated_at, deleted_at
+`
+
+type UpdateFleetConnectionParams struct {
+	Name          string
+	Settings      []byte
+	Credentials   []byte
+	LockedChanged bool
+	ID            int64
+}
+
+// A change of a locked connection. locked_changed: a field that is locked
+// while servers run changed, so a start that read the old values refuses.
+func (q *Queries) UpdateFleetConnection(ctx context.Context, arg UpdateFleetConnectionParams) (FleetConnection, error) {
+	row := q.db.QueryRow(ctx, updateFleetConnection,
+		arg.Name,
+		arg.Settings,
+		arg.Credentials,
+		arg.LockedChanged,
+		arg.ID,
+	)
+	var i FleetConnection
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Plugin,
+		&i.Settings,
+		&i.Credentials,
+		&i.Version,
+		&i.LockedVersion,
+		&i.HealthClass,
+		&i.HealthCheckedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
 }

@@ -586,6 +586,24 @@ func (q *Queries) InvalidateControlPanelPasswordResets(ctx context.Context, cont
 	return err
 }
 
+const isActivePlatformAdmin = `-- name: IsActivePlatformAdmin :one
+SELECT EXISTS (
+    SELECT 1 FROM control_panel_users
+    WHERE id = $1
+      AND is_platform_admin
+      AND disabled_at IS NULL
+)::boolean AS active
+`
+
+// A fresh read for a platform admin action, in the transaction of the action:
+// the user is a platform admin and is not disabled.
+func (q *Queries) IsActivePlatformAdmin(ctx context.Context, id int64) (bool, error) {
+	row := q.db.QueryRow(ctx, isActivePlatformAdmin, id)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
 const isLiveControlPanelSession = `-- name: IsLiveControlPanelSession :one
 SELECT EXISTS (
 SELECT 1
