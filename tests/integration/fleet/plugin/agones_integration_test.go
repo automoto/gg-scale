@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -138,16 +137,10 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// buildAgonesPlugin compiles cmd/ggscale-fleet-agones into a new temp
-// directory and returns the directory.
+// buildAgonesPlugin compiles cmd/ggscale-fleet-agones once and returns the
+// directory of the binary.
 func buildAgonesPlugin(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "ggscale-fleet-agones"), "github.com/automoto/gg-scale/cmd/ggscale-fleet-agones")
-	cmd.Env = os.Environ()
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build agones plugin: %s", out)
-	return dir
+	return agonesBuild.dir(t, "ggscale-fleet-agones", "github.com/automoto/gg-scale/cmd/ggscale-fleet-agones")
 }
 
 // TestAgonesPlugin_through_the_server_host starts the built plugin binary
