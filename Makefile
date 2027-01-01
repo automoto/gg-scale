@@ -44,6 +44,7 @@ INTEGRATION_TEST_PACKAGES := \
 	./tests/integration/auth/... \
 	./tests/integration/db/... \
 	./tests/integration/fleet/... \
+	./tests/integration/internal/... \
 	./tests/integration/jobs/... \
 	./tests/integration/managementapi/... \
 	./tests/integration/players/... \

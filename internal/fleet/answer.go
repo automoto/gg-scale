@@ -86,7 +86,7 @@ func notPrintableASCII(r rune) bool {
 }
 
 func notHostNameRune(r rune) bool {
-	return r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '.')
+	return r > unicode.MaxASCII || (!unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '.')
 }
 
 // goodServers drops the listed servers with a reference that checkBackendRef
