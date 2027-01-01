@@ -391,16 +391,43 @@ func TestRunLanes_should_record_no_result_for_a_lane_that_reached_no_plugin(t *t
 // but its failure goes in the order of its part.
 func TestRunLanes_should_record_a_failed_lookup_with_no_plugin_call(t *testing.T) {
 	turns := newMemTurns()
-	lookup := lane{tenant: 1, conn: 10, run: func(call laneCall) error {
-		return call(func(ctx context.Context) error {
-			fleet.NoteLookupFailure(ctx)
-			return fleet.ErrConnectionUnreachable
-		})
-	}}
 
-	_ = runLanes(t.Context(), []lane{lookup}, laneSettings{workers: 1}, turns.part(partProbe))
+	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionUnreachable)}, laneSettings{workers: 1}, turns.part(partProbe))
 
 	assert.False(t, turns.turnOf(10).failedAt.IsZero())
+}
+
+// lookupFailure is a probe lane whose lookup of the stored address fails
+// with err.
+func lookupFailure(tenant, conn int64, err error) lane {
+	return lane{tenant: tenant, conn: conn, run: func(call laneCall) error {
+		return call(func(ctx context.Context) error {
+			fleet.NoteLookupFailure(ctx)
+			return err
+		})
+	}}
+}
+
+// A probe that works after a failed lookup clears the failure of the probe
+// part, so the connection comes forward again.
+func TestRunLanes_should_clear_a_failed_lookup_after_a_probe_that_works(t *testing.T) {
+	turns := newMemTurns()
+	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionUnreachable)}, laneSettings{workers: 1}, turns.part(partProbe))
+
+	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1}, turns.part(partProbe))
+
+	assert.True(t, turns.turnOf(10).failedAt.IsZero())
+}
+
+// A failed lookup puts the connection after one of another tenant that did
+// not fail.
+func TestRunLanes_should_order_a_failed_lookup_after_a_connection_that_did_not_fail(t *testing.T) {
+	turns := newMemTurns()
+	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionTimeout), oneCall(newCallLog(), 2, 20)}, laneSettings{workers: 1}, turns.part(partProbe))
+
+	tenants, _ := orderLanes([]lane{{tenant: 1, conn: 10}, {tenant: 2, conn: 20}}, turns.part(partProbe).turns(t.Context(), []lane{{conn: 10}, {conn: 20}}))
+
+	assert.Equal(t, []int64{2, 1}, tenants)
 }
 
 // A failed lookup is no failed plugin call: a stop that ran under the same

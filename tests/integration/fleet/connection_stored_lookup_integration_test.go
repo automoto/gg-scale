@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,4 +131,45 @@ func TestSavedConnectionTest_should_end_a_hanging_lookup_at_the_test_timeout(t *
 	held := time.Since(begin)
 	assert.Equal(t, []any{true, true, "timeout"},
 		[]any{held < 2*testTimeout, errors.Is(err, fleet.ErrConnectionTimeout), w.health(t)}, "held %s, error %v", held, err)
+}
+
+// A project over its test budget causes no lookup of the stored address.
+func TestSavedConnectionTest_should_not_look_up_a_name_over_the_test_budget(t *testing.T) {
+	// Arrange
+	r := countingResolver{n: &atomic.Int32{}}
+	w := startExampleWorld(t)
+	admin := fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
+		Plugins: w.opts.ProjectBackends, Grants: w.authz, TestTimeout: 10 * time.Second, ForgetTimeout: 5 * time.Second,
+		HealthWriteTimeout: 5 * time.Second, TestsPerMinute: 1,
+		Policy:   netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
+		Resolver: r,
+	})
+	c, err := w.conns.Create(context.Background(), w.tenantA, fleet.ConnectionCreate{
+		ProjectID: w.a1, Name: "named", Plugin: "example",
+		Settings: map[string]string{"api_url": "https://backend.example.test"},
+		Secrets:  fleet.Secrets{"token": exampleToken},
+	})
+	require.NoError(t, err)
+	_, _ = admin.TestSavedConnection(context.Background(), w.tenantA, w.a1, c.ID)
+
+	// Act
+	_, err = admin.TestSavedConnection(context.Background(), w.tenantA, w.a1, c.ID)
+
+	// Assert
+	assert.Equal(t, []any{true, int32(1)}, []any{errors.Is(err, fleet.ErrConnectionTestLimit), r.n.Load()}, err)
+}
+
+// A request that ends during the lookup writes no health: the write runs
+// under the context of the request.
+func TestSavedConnectionTest_should_write_no_health_when_the_request_ends_during_the_lookup(t *testing.T) {
+	// Arrange
+	w := newLookupWorld(t, hangingResolver{}, 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	// Act
+	_, err := w.admin.TestSavedConnection(ctx, w.tenantA, w.a1, w.id)
+
+	// Assert
+	assert.Equal(t, "", w.health(t), err)
 }
