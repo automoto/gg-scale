@@ -158,14 +158,18 @@ lint: ## golangci-lint
 
 check: lint test ## Local CI mirror: lint + unit tests
 
-quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 21+)
-	./specs/quint/check.sh $(QUINT_FILTER)
+# Checks that run at the same time. Each uses 2 TLC workers, so 2 jobs use
+# 4 cores.
+QUINT_JOBS ?= 4
+
+quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 21+). QUINT_JOBS=<n> sets the checks that run at the same time
+	JOBS=$(QUINT_JOBS) ./specs/quint/check.sh $(QUINT_FILTER)
 
 QUINT_IMAGE ?= ggscale-quint:local
 
 quint-docker: ## Same as `make quint`, in Docker (no Node.js or Java on the host). QUINT_FILTER=<part of a module name> narrows the run
 	docker build -q -t $(QUINT_IMAGE) - < specs/quint/Dockerfile
-	docker run --rm -e QUINT=quint -v $(CURDIR)/specs/quint:/work -v ggscale-quint-cache:/root/.quint $(QUINT_IMAGE) ./check.sh $(QUINT_FILTER)
+	docker run --rm -e QUINT=quint -e JOBS=$(QUINT_JOBS) -v $(CURDIR)/specs/quint:/work -v ggscale-quint-cache:/root/.quint $(QUINT_IMAGE) ./check.sh $(QUINT_FILTER)
 
 # ─── Codegen ────────────────────────────────────────────────────────────
 
