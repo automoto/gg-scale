@@ -22,7 +22,9 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./compose/init-sql:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ggscale -d ggscale"]
+      # TCP, not the socket: a new data folder starts Postgres two times, and
+      # the first start listens on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ggscale -d ggscale"]
       interval: 2s
       timeout: 3s
       retries: 30
