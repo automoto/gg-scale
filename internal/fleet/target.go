@@ -132,6 +132,11 @@ func fixedError(err error) error {
 	return ErrConnectionPlugin
 }
 
+// DedicatedServersOffText is the fixed text that a tenant sees when the
+// dedicated_servers grant of the project is off, at a start and at the
+// guard of the API routes.
+const DedicatedServersOffText = "Dedicated servers are not enabled for this Account Tenant."
+
 // ConnectionErrorText returns the fixed text and HTTP status that a tenant
 // sees for an error of the fleet target: of a connection, of the grant, or of
 // a backend that is not there. ok is false for other errors.
@@ -141,7 +146,7 @@ func ConnectionErrorText(err error) (text string, status int, ok bool) {
 	case errors.Is(err, ErrConnectionGone):
 		return "the backend of the fleet was deleted", http.StatusConflict, true
 	case errors.Is(err, ErrDedicatedServersOff):
-		return "Game servers are not enabled for this Account Tenant.", http.StatusForbidden, true
+		return DedicatedServersOffText, http.StatusForbidden, true
 	case errors.Is(err, ErrFeatureRevoked):
 		return "This fleet backend is not enabled for this Account Tenant.", http.StatusForbidden, true
 	case errors.Is(err, ErrNoPlatformDefault):

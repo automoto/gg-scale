@@ -512,7 +512,7 @@ func TestAllocate_should_give_its_own_text_when_the_dedicated_servers_grant_is_o
 	_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
 
 	text, status, ok := fleet.ConnectionErrorText(err)
-	assert.Equal(t, []any{"Game servers are not enabled for this Account Tenant.", http.StatusForbidden, true, true},
+	assert.Equal(t, []any{"Dedicated servers are not enabled for this Account Tenant.", http.StatusForbidden, true, true},
 		[]any{text, status, ok, errors.Is(err, fleet.ErrFeatureRevoked)})
 }
 

@@ -389,7 +389,7 @@ func TestFleetFormError_should_answer_each_connection_error_with_a_fixed_text(t 
 		{fleet.ErrConnectionChanged, 409, "Allocate failed: the fleet has no free game server now."},
 		{fleet.ErrConnectionGone, 409, "Allocate failed: the backend of the fleet was deleted."},
 		{fleet.ErrFeatureRevoked, 403, "Allocate failed: This fleet backend is not enabled for this Account Tenant."},
-		{fleet.ErrDedicatedServersOff, 403, "Allocate failed: Game servers are not enabled for this Account Tenant."},
+		{fleet.ErrDedicatedServersOff, 403, "Allocate failed: Dedicated servers are not enabled for this Account Tenant."},
 		{fleet.ErrNoPlatformDefault, 409, "Allocate failed: the fleet has no backend."},
 		{fleet.ErrPluginTooOld, 503, "Allocate failed: the fleet backend is not available."},
 		{fleet.ErrPluginNotAllowed, 503, "Allocate failed: the fleet backend is not available."},

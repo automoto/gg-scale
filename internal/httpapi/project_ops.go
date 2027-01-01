@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/managementtoken"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/rbac"
@@ -170,7 +171,7 @@ func (row projectOp) authorize(ctx context.Context, d Deps, p managementtoken.Pr
 		return serverError(ctx, "project management: feature check", err)
 	}
 	if !on {
-		return huma.Error403Forbidden("Dedicated servers are not enabled for this Account Tenant.")
+		return huma.Error403Forbidden(fleet.DedicatedServersOffText)
 	}
 	if !row.connections {
 		return nil
