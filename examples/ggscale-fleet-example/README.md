@@ -86,6 +86,11 @@ A Go plugin implements `fleet.ConnectionBackend`: `Fields`,
 - The host sets `allowed_ports` from `FLEET_CONNECTION_ALLOWED_PORTS`. Dial
   only those ports. With an empty list, dial only 443 and 6443.
 
+The example has two fields: `api_url` (URL, required, locked while active)
+and `token` (SECRET, required). With `GGSCALE_EXAMPLE_OPTIONAL_FIELD=1` it
+also has `region_key` (SECRET, not required), so that the tests can clear an
+optional secret. A real plugin does not read such a switch.
+
 ### The connection in each request
 
 - `Allocate`, `Deallocate`, `Status`, `Watch`, `HealthCheck`,

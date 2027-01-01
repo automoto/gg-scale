@@ -24,15 +24,21 @@ import (
 //     the call, the connection id and version, and whether a secret value of
 //     the connection is in the environment or the arguments of the process.
 //     It never writes a secret value.
+//   - GGSCALE_EXAMPLE_OPTIONAL_FIELD=1 adds the optional secret field
+//     region_key. (The host drops a variable whose name looks like a secret.)
 //   - An api_url path /fail/<class> fails each call of the connection with
 //     that class (see failClasses). /fail/echo fails with a text that holds
 //     the token, as a plugin that leaks would: the host must not pass it on.
 
 func (b *noopBackend) Fields() []fleet.ConnectionField {
-	return []fleet.ConnectionField{
+	fields := []fleet.ConnectionField{
 		{Key: "api_url", Label: "API URL", Help: "The https address of the backend.", Type: fleet.FieldURL, Required: true, LockedWhileActive: true},
 		{Key: "token", Label: "Token", Help: "The token of the backend.", Type: fleet.FieldSecret, Required: true},
 	}
+	if b.optionalSecret {
+		fields = append(fields, fleet.ConnectionField{Key: "region_key", Label: "Region key", Help: "An optional key of the backend region.", Type: fleet.FieldSecret})
+	}
+	return fields
 }
 
 func (b *noopBackend) TestConnection(_ context.Context, conn *fleet.Connection) (fleet.TestResult, error) {

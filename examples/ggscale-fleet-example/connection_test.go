@@ -49,6 +49,19 @@ func TestExampleBackend_should_ask_for_one_url_and_one_secret(t *testing.T) {
 	}, got)
 }
 
+func TestExampleBackend_should_add_an_optional_secret_when_asked(t *testing.T) {
+	b := newNoopBackend("")
+	b.optionalSecret = true
+
+	got := b.Fields()
+
+	assert.Equal(t, []fleet.ConnectionField{
+		{Key: "api_url", Label: "API URL", Help: "The https address of the backend.", Type: fleet.FieldURL, Required: true, LockedWhileActive: true},
+		{Key: "token", Label: "Token", Help: "The token of the backend.", Type: fleet.FieldSecret, Required: true},
+		{Key: "region_key", Label: "Region key", Help: "An optional key of the backend region.", Type: fleet.FieldSecret},
+	}, got)
+}
+
 func TestExampleBackend_should_record_the_connection_of_each_call_without_the_secret(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "calls.jsonl")
 	b := newNoopBackend(path)
