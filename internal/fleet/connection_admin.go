@@ -689,9 +689,11 @@ func (a *ConnectionAdmin) testUnsaved(ctx context.Context, cb ConnectionBackend,
 // ProbeConnection is the health probe of the cleanup job: a test of the
 // stored values with timeout and no test limit. It stores the result as the
 // health of the version that it tested. A test that did not pass returns
-// its connection error (PluginCallFailed is true for it), so the job counts
-// the failure; a busy connection, a connection that is gone, and values that
-// this host cannot open return nil with no plugin call.
+// its connection error and is recorded as a failed plugin call under ctx
+// (JobPluginCallFailed), so the job counts the failure; a health write that
+// fails after a test that passed is no failure of the plugin. A busy
+// connection, a connection that is gone, and values that this host cannot
+// open return nil with no plugin call.
 func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, projectID, id int64, timeout time.Duration) error {
 	c, cb, err := a.openSaved(ctx, tenantID, projectID, id)
 	if err != nil {
@@ -706,6 +708,9 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 	res, testErr := a.runTest(ctx, cb, c, timeout)
 	if errors.Is(testErr, ErrConnectionBusy) {
 		return nil // calls run on the connection now; the next sweep probes it
+	}
+	if testErr == nil && !res.Passed() {
+		notePluginFailure(ctx) // the plugin answered that the test did not pass
 	}
 	// The health of a probe that timed out is stored too, also when the job
 	// ended the context of the call at the same time.
@@ -817,6 +822,7 @@ func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *
 		defer cancel()
 	}
 	res, err := cb.TestConnection(ctx, c)
+	notePluginEnd(ctx, err)
 	if err != nil {
 		return TestResult{}, fixedError(err)
 	}

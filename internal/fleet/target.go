@@ -326,12 +326,14 @@ func (m *Manager) timed(ctx context.Context, t target, call func(ctx context.Con
 		base = 0
 	}
 	timeout := pluginCallTimeout(ctx, base)
-	if timeout <= 0 {
-		return call(ctx)
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	return call(ctx)
+	err := call(ctx)
+	notePluginEnd(ctx, err)
+	return err
 }
 
 // limited runs one plugin call of a stop: it waits for a call slot of the

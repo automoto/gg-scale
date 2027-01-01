@@ -83,6 +83,37 @@ func TestPluginCallFailed(t *testing.T) {
 	}
 }
 
+// A stop that reached the plugin and that the end of the caller cut is a
+// failed stop: the plugin did not stop the server in time.
+func TestStopFailedAtPlugin_should_be_true_for_a_stop_that_the_end_of_the_caller_cut(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.backend.onStop = func(ctx context.Context) { <-ctx.Done() }
+	w.backend.stopErr = errors.New("the transport closed") // no error class of its own
+	part, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	ctx, _ := fleet.WithJobCall(part, time.Second)
+
+	err := mgr.Deallocate(ctx, id)
+
+	assert.True(t, fleet.StopFailedAtPlugin(ctx, err), "%v", err)
+}
+
+// A database step that times out after a stop that worked is no failed
+// stop: the plugin stopped the server.
+func TestStopFailedAtPlugin_should_be_false_for_a_database_timeout_after_a_stop_that_worked(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.store.releaseErr = fmt.Errorf("fleet: release: %w", context.DeadlineExceeded)
+	ctx, _ := fleet.WithJobCall(t.Context(), time.Second)
+
+	err := mgr.Deallocate(ctx, id)
+
+	assert.Equal(t, []bool{true, false}, []bool{err != nil, fleet.StopFailedAtPlugin(ctx, err)})
+}
+
 func TestStopFailedAtPlugin_should_be_false_when_the_caller_has_ended(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

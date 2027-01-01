@@ -199,8 +199,10 @@ func othersWait(tenants []int64, queues map[int64][]lane, tenant int64) bool {
 // runLane runs one lane. Each call gets rowPluginCalls call timeouts, and
 // each plugin call in it one call timeout (fleet.WithJobCall). The first
 // call records the attempt. When the lane reached the plugin, its end
-// records whether a plugin call failed: a failure also when the end of the
-// part cut a call, because the write has its own short time.
+// records whether a plugin call failed (fleet.JobPluginCallFailed): a
+// failure also when the end of the part cut a call, because the write has
+// its own short time. A database step after a plugin call that worked is no
+// failure.
 func runLane(ctx context.Context, l lane, callTimeout time.Duration, share int, total *callBudget, book turnBook) error {
 	calls := 0
 	var failed, worked bool
@@ -225,13 +227,12 @@ func runLane(ctx context.Context, l lane, callTimeout time.Duration, share int, 
 		defer cancel()
 		cctx, started := fleet.WithJobCall(cctx, callTimeout)
 		err := fn(cctx)
-		if started() {
-			switch {
-			case fleet.PluginCallFailed(err):
-				failed = true
-			case err == nil || errors.Is(err, fleet.ErrNotFound) || errors.Is(err, fleet.ErrUnsupported):
-				worked = true
-			}
+		switch {
+		case !started():
+		case fleet.JobPluginCallFailed(cctx):
+			failed = true
+		default:
+			worked = true
 		}
 		return err
 	})

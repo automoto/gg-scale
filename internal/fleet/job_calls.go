@@ -7,12 +7,14 @@ import (
 	"time"
 )
 
-// jobCall is what the fleet cleanup job puts in the context of one of its
-// calls: the time limit of each plugin call made under it, and the count of
-// the plugin calls that started under it.
+// jobCall is what the fleet cleanup job (or the operator release) puts in
+// the context of one of its calls: the time limit of each plugin call made
+// under it, the count of the plugin calls that started under it, and whether
+// one of them failed.
 type jobCall struct {
 	timeout time.Duration
 	started atomic.Int32
+	failed  atomic.Bool
 }
 
 type jobCallKey struct{}
@@ -29,6 +31,9 @@ func WithJobCall(ctx context.Context, timeout time.Duration) (context.Context, f
 }
 
 func jobCallOf(ctx context.Context) *jobCall {
+	if ctx == nil {
+		return nil
+	}
 	jc, _ := ctx.Value(jobCallKey{}).(*jobCall)
 	return jc
 }
@@ -53,9 +58,41 @@ func notePluginCall(ctx context.Context) {
 	}
 }
 
+// notePluginEnd records the end of a plugin call under ctx, the context of
+// the call: a failure when it returned a failure of the call, or when ctx
+// ended first (its call timeout, or the end of the caller, cut it). An
+// answer (ErrNotFound, ErrUnsupported) is no failure.
+func notePluginEnd(ctx context.Context, err error) {
+	if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnsupported) {
+		return
+	}
+	if PluginCallFailed(err) || ctx.Err() != nil {
+		notePluginFailure(ctx)
+	}
+}
+
+// notePluginFailure records a failed plugin call under ctx.
+func notePluginFailure(ctx context.Context) {
+	if jc := jobCallOf(ctx); jc != nil {
+		jc.failed.Store(true)
+	}
+}
+
 // NotePluginCall counts a plugin call that starts under ctx, for a caller
 // that calls a plugin with no Manager, such as a test of the job.
 func NotePluginCall(ctx context.Context) { notePluginCall(ctx) }
+
+// NotePluginFailure records a failed plugin call under ctx, for a caller
+// that calls a plugin with no Manager, such as a test of the job.
+func NotePluginFailure(ctx context.Context) { notePluginFailure(ctx) }
+
+// JobPluginCallFailed reports whether a plugin call under ctx, a context of
+// WithJobCall, failed, timed out or was cut by the end of its context. A
+// database step before or after the plugin call never sets it.
+func JobPluginCallFailed(ctx context.Context) bool {
+	jc := jobCallOf(ctx)
+	return jc != nil && jc.failed.Load()
+}
 
 // PluginCallFailed reports whether err is the error of a call that reached
 // the plugin and failed or timed out: a connection error of the call, or
@@ -72,11 +109,12 @@ func PluginCallFailed(err error) bool {
 	return errors.As(err, &ce) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// StopFailedAtPlugin reports a stop that reached the plugin and failed or
-// timed out, while ctx of the caller is live. The fleet cleanup job counts
-// these stops on the row (stop_failures), and the operator release takes a
-// row only when its own last stop is one too. The end of the caller is no
-// failure of the stop.
-func StopFailedAtPlugin(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && PluginCallFailed(err)
+// StopFailedAtPlugin reports a stop that returned err and whose plugin call
+// failed, timed out, or was cut by the end of its context. callCtx is the
+// context of WithJobCall that the stop ran under. A stop whose plugin call
+// worked is no failed stop, also when a database step after it failed. The
+// fleet cleanup job counts these stops on the row (stop_failures), and the
+// operator release takes a row only when its own last stop is one too.
+func StopFailedAtPlugin(callCtx context.Context, err error) bool {
+	return err != nil && JobPluginCallFailed(callCtx)
 }

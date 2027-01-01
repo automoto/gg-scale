@@ -234,14 +234,16 @@ func (r *OperatorRelease) tryStop(ctx context.Context, tenantID int64, id Alloca
 	hooked := WithCommitHook(db.WithoutTxCheck(ctx), func(ctx context.Context, tx pgx.Tx, id AllocationID) error {
 		return actor.Audit(ctx, tx, tenantID, a.ProjectID, actionDeallocate, strconv.FormatInt(int64(id), 10), map[string]any{"by": "operator_release"})
 	})
-	stopErr := r.m.Deallocate(hooked, id)
+	callCtx, _ := WithJobCall(hooked, 0)
+	stopErr := r.m.Deallocate(callCtx, id)
 	if stopErr == nil {
 		slog.Info("fleet: the stop that a platform admin ran before a release worked; the row ended normally",
 			"allocation_id", int64(id), "tenant_id", tenantID, "admin_user_id", actor.UserID)
 		return ReasonStoppedNormally, nil
 	}
-	// The same rule as the count of the cleanup job.
-	if !StopFailedAtPlugin(ctx, stopErr) {
+	// The same rule as the count of the cleanup job. A request that ended
+	// is no answer of a platform admin: nothing is released for it.
+	if ctx.Err() != nil || !StopFailedAtPlugin(callCtx, stopErr) {
 		return "", fmt.Errorf("fleet: operator release of allocation %d: the stop did not reach the plugin: %w", id, stopErr)
 	}
 	slog.Warn("fleet: the stop before a release failed again", "allocation_id", int64(id), "tenant_id", tenantID, "failed_stops", failures)

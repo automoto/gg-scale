@@ -102,6 +102,8 @@ type fakeStore struct {
 	recheck func(ref fleet.ConnectionRef) (*fleet.Connection, error)
 	// onMarkReady changes the row before MarkReady answers.
 	onMarkReady func(a *fleet.Allocation)
+	// releaseErr is the answer of Release, when set.
+	releaseErr error
 }
 
 func newFakeStore() *fakeStore {
@@ -194,6 +196,9 @@ func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref s
 func (s *fakeStore) Release(_ context.Context, id fleet.AllocationID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.releaseErr != nil {
+		return s.releaseErr
+	}
 	a, ok := s.allocations[id]
 	if !ok {
 		return fleet.ErrNotFound
