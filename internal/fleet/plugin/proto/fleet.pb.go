@@ -405,7 +405,12 @@ type ConnectionField struct {
 	// part of the address: after a change of its value the owner must enter
 	// each secret of the connection again, so a stored secret never goes to a
 	// target that a changed setting chose. A new key id of a key pair needs
-	// its secret key again in every case.
+	// its secret key again in every case. Only a TEXT or CHOICE field can have
+	// the mark: the host refuses a field list with the mark on a URL,
+	// CERTIFICATE, SECRET or KEY_PAIR field. The mark has no effect on secret
+	// fields. A plugin must never keep an address inside a secret field (for
+	// example a kubeconfig or a connection string), because a change of one
+	// secret keeps the other stored secrets.
 	NotAddress    bool `protobuf:"varint,9,opt,name=not_address,json=notAddress,proto3" json:"not_address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

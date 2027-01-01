@@ -84,12 +84,13 @@ func TestSecretsForAddress_should_ask_for_the_secret_key_of_an_optional_key_pair
 }
 
 // A new key id of a key pair needs its secret key again in every case, also
-// when the plugin marks the key pair NotAddress.
+// when the plugin marks the key pair NotAddress (the host ignores the mark on
+// a key pair).
 func TestSecretsForAddress_should_ask_for_the_secret_key_of_a_new_key_id(t *testing.T) {
 	fields := ruleFields()
 	fields[len(fields)-1].NotAddress = true
 
-	_, _, err := ruleRun(fields, map[string]string{"kp": "key-id-2"}, nil)
+	_, _, err := ruleRun(fields, map[string]string{"kp": "key-id-2"}, Secrets{"token": "tok-NEW"})
 
 	assert.Equal(t, "Field kp: "+retypeText, errText(err))
 }
@@ -117,6 +118,71 @@ func TestSecretsForAddress_should_refuse_a_typed_key_that_is_not_a_secret_field(
 				Secrets{"token": "tok-NEW", "kp": "kp-NEW", key: "v"})
 
 			assert.Equal(t, want, errText(err))
+		})
+	}
+}
+
+func ruleChange(fields []ConnectionField, cur *Connection, ch ConnectionChange) (Secrets, error) {
+	settings, secrets := mergeConnectionValues(fields, cur, ch)
+	return secretsForAddress(fields, cur, settings, secrets, ch)
+}
+
+func markCur() *Connection {
+	return &Connection{
+		Settings: map[string]string{"api_url": "https://a.example.com", "ns": "one", "old_host": "a.example.com"},
+		Secrets:  Secrets{"token": "tok-STORED"},
+	}
+}
+
+// Cases where the stored token must stay or must be asked for again.
+func TestSecretsForAddress_should_keep_or_ask_for_the_token_in_each_case(t *testing.T) {
+	base := []ConnectionField{
+		{Key: "api_url", Type: FieldURL, Required: true},
+		{Key: "ns", Type: FieldText, NotAddress: true},
+		{Key: "token", Type: FieldSecret, Required: true},
+	}
+	withNew := append(append([]ConnectionField{}, base...), ConnectionField{Key: "endpoint", Type: FieldURL})
+	cases := []struct {
+		name   string
+		fields []ConnectionField
+		ch     ConnectionChange
+		keeps  bool
+	}{
+		{"nil settings keeps", base, ConnectionChange{}, true},
+		{"same values keep", base, ConnectionChange{Settings: map[string]string{"api_url": "https://a.example.com", "ns": "one"}}, true},
+		{"not address field keeps", base, ConnectionChange{Settings: map[string]string{"api_url": "https://a.example.com", "ns": "two"}}, true},
+		{"white space in url asks", base, ConnectionChange{Settings: map[string]string{"api_url": "https://a.example.com ", "ns": "one"}}, false},
+		{"settings map without url asks", base, ConnectionChange{Settings: map[string]string{"ns": "one"}}, false},
+		{"new manifest field left empty keeps", withNew, ConnectionChange{Settings: map[string]string{"api_url": "https://a.example.com", "ns": "one"}}, true},
+		{"new manifest field set asks", withNew, ConnectionChange{Settings: map[string]string{"api_url": "https://a.example.com", "ns": "one", "endpoint": "https://b.example.com"}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := ruleChange(tc.fields, markCur(), tc.ch)
+
+			assert.Equal(t, tc.keeps, err == nil && out["token"] == "tok-STORED", "err=%v", err)
+		})
+	}
+}
+
+// The host does not trust the mark on a URL or certificate field: a plugin
+// that marks one by mistake cannot let a change move the stored token to a
+// new host.
+func TestSecretsForAddress_should_ask_for_the_secret_when_a_marked_url_or_certificate_field_changes(t *testing.T) {
+	cases := map[string]struct {
+		field  ConnectionField
+		change map[string]string
+	}{
+		"url":         {ConnectionField{Key: "api_url", Type: FieldURL, Required: true, NotAddress: true}, map[string]string{"api_url": "https://attacker.example.net"}},
+		"certificate": {ConnectionField{Key: "ca", Type: FieldCertificate, NotAddress: true}, map[string]string{"ca": "CA-ATTACKER"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			fields := []ConnectionField{c.field, {Key: "token", Type: FieldSecret, Required: true}}
+
+			out, err := ruleChange(fields, markCur(), ConnectionChange{Settings: c.change})
+
+			assert.Equal(t, []any{"Field token: " + retypeSecretReason, ""}, []any{errText(err), out["token"]})
 		})
 	}
 }

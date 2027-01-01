@@ -968,10 +968,10 @@ const retypeSecretReason = "Enter this secret again, because a setting of the co
 
 // settingChanged reports whether a setting value of fields has another value
 // in settings than in cur. It fails closed: each field counts, unless the
-// plugin marks it NotAddress.
+// plugin marks it NotAddress on a type that MarkAllowed allows.
 func settingChanged(fields []ConnectionField, cur *Connection, settings map[string]string) bool {
 	for _, f := range fields {
-		if storedAsSetting(f.Type) && !f.NotAddress && settings[f.Key] != cur.Settings[f.Key] {
+		if storedAsSetting(f.Type) && !notAddress(f) && settings[f.Key] != cur.Settings[f.Key] {
 			return true
 		}
 	}

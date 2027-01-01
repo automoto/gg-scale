@@ -87,6 +87,12 @@ A Go plugin implements `fleet.ConnectionBackend`: `Fields`,
   key again. The Agones plugin sets `not_address` on `namespace` only: its
   client takes the address from `api_url` and the TLS trust from
   `ca_certificate`.
+- Only a TEXT or CHOICE field can have `not_address`. The host refuses a
+  field list that sets it on a URL, CERTIFICATE, SECRET or KEY_PAIR field,
+  and it has no effect on secret fields. Never put an address inside a
+  secret field, for example a kubeconfig or a connection string. When an
+  owner changes one secret, the host keeps the other stored secrets, so an
+  address in a secret could send them to a new target.
 - A project plugin must implement `CleanupResolution`, which finds and ends a
   game server by the label of its start. The host uses it to end a server
   whose start did not write its reference. The Go adapter sets

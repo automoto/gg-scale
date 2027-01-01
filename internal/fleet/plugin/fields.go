@@ -111,6 +111,9 @@ func validateField(f fleet.ConnectionField) error {
 	if f.MaxLength < 0 || f.MaxLength > maxFieldLength {
 		return fmt.Errorf("the max length must be 0 to %d", maxFieldLength)
 	}
+	if f.NotAddress && !fleet.MarkAllowed(f.Type) {
+		return errors.New("only a text or choice field can be marked not_address")
+	}
 	if f.Type != fleet.FieldChoice {
 		if len(f.Options) > 0 {
 			return errors.New("only a choice field has options")

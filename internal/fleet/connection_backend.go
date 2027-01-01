@@ -63,12 +63,28 @@ type ConnectionField struct {
 	// as part of the address, so a change of its value needs each secret of
 	// the connection again. A plugin sets it only where its code never uses
 	// the field to reach or to trust a server. The secret key of a key pair
-	// is needed again after a new key id in every case.
+	// is needed again after a new key id in every case. The mark is allowed
+	// only on a text or choice field (MarkAllowed): the host refuses a field
+	// list with the mark on another field, and ignores it there.
 	NotAddress bool
 	// Options are the allowed values of a FieldChoice.
 	Options []string
 	// MaxLength is the longest value in bytes; 0 means the type default.
 	MaxLength int
+}
+
+// MarkAllowed reports whether a field of type t may have the NotAddress
+// mark: only a text or choice field. A URL or certificate field always
+// counts as part of the address, and on a secret or key pair field the mark
+// has no meaning.
+func MarkAllowed(t FieldType) bool {
+	return t == FieldText || t == FieldChoice
+}
+
+// notAddress reports whether the host takes f as a field that cannot change
+// the address: the mark only where MarkAllowed allows it.
+func notAddress(f ConnectionField) bool {
+	return f.NotAddress && MarkAllowed(f.Type)
 }
 
 // TestResult is the answer of a connection test.
