@@ -62,6 +62,21 @@ func TestFields_should_require_each_field_and_lock_the_address_and_namespace(t *
 	}, got)
 }
 
+// Only the namespace cannot change where the client connects: the address
+// (api_url) and the TLS trust (ca_certificate) need the token again.
+func TestFields_should_mark_only_the_namespace_as_not_an_address(t *testing.T) {
+	be, _ := connBackend(t)
+
+	var marked []string
+	for _, f := range be.Fields() {
+		if f.NotAddress {
+			marked = append(marked, f.Key)
+		}
+	}
+
+	assert.Equal(t, []string{"namespace"}, marked)
+}
+
 func TestAllocate_with_a_connection_should_reach_the_cluster_of_the_connection(t *testing.T) {
 	c := newCluster(t)
 	be, platform := connBackend(t)

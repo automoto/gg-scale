@@ -1364,7 +1364,7 @@ func TestChangeForm_with_a_changed_address_and_an_empty_secret_should_show_the_s
 			// Assert
 			assert.Equal(t,
 				[]any{http.StatusUnprocessableEntity, true, false, calls, before},
-				[]any{resp.StatusCode, strings.Contains(body, fieldErrorHTML("secret_token", "Field token: Enter this secret again, because the address changed.")),
+				[]any{resp.StatusCode, strings.Contains(body, fieldErrorHTML("secret_token", "Field token: Enter this secret again, because a setting of the connection changed.")),
 					strings.Contains(body, "tok-STORED"), p.plugin.calls(), p.connState(t, id)})
 		})
 	}

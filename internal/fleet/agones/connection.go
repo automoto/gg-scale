@@ -79,7 +79,11 @@ const (
 func (b *Backend) Fields() []fleet.ConnectionField {
 	return []fleet.ConnectionField{
 		{Key: fieldAPIURL, Label: "API server URL", Help: "The https address of the Kubernetes API server, for example https://k8s.example.com:6443.", Type: fleet.FieldURL, Required: true, LockedWhileActive: true},
-		{Key: fieldNamespace, Label: "Namespace", Help: "The namespace of the Agones fleets: lowercase letters, digits and -, at most 63 characters.", Type: fleet.FieldText, Required: true, LockedWhileActive: true, MaxLength: validation.DNS1123LabelMaxLength},
+		// The namespace is only a part of the request paths and of the access
+		// review: the client takes its address from api_url and its TLS trust
+		// from ca_certificate (buildConnClient), so a new namespace keeps the
+		// token.
+		{Key: fieldNamespace, Label: "Namespace", Help: "The namespace of the Agones fleets: lowercase letters, digits and -, at most 63 characters.", Type: fleet.FieldText, Required: true, LockedWhileActive: true, NotAddress: true, MaxLength: validation.DNS1123LabelMaxLength},
 		{Key: fieldToken, Label: "Service account token", Help: "A token of a service account that can allocate and delete game servers in the namespace.", Type: fleet.FieldSecret, Required: true},
 		{Key: fieldCA, Label: "CA certificate", Help: "The PEM CA certificate of the API server.", Type: fleet.FieldCertificate, Required: true, MaxLength: maxCABytes},
 	}

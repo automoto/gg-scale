@@ -70,6 +70,7 @@ func fieldToProto(f fleet.ConnectionField) *fleetpb.ConnectionField {
 		Type:              fieldTypeToProto(f.Type),
 		Required:          f.Required,
 		LockedWhileActive: f.LockedWhileActive,
+		NotAddress:        f.NotAddress,
 		Options:           f.Options,
 		MaxLength:         maxLength,
 	}
@@ -83,6 +84,7 @@ func fieldFromProto(p *fleetpb.ConnectionField) fleet.ConnectionField {
 		Type:              fieldTypeFromProto(p.GetType()),
 		Required:          p.GetRequired(),
 		LockedWhileActive: p.GetLockedWhileActive(),
+		NotAddress:        p.GetNotAddress(),
 		Options:           p.GetOptions(),
 		MaxLength:         int(p.GetMaxLength()),
 	}

@@ -18,7 +18,7 @@ import (
 	"github.com/automoto/gg-scale/internal/netguard"
 )
 
-const retypeText = "Field token: Enter this secret again, because the address changed."
+const retypeText = "Field token: Enter this secret again, because a setting of the connection changed."
 
 // A change of an address never sends a stored secret to the new address:
 // each required secret must be typed again in the same change. The refusal

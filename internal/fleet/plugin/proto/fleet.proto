@@ -113,6 +113,16 @@ message ConnectionField {
   repeated string options = 7;
   // 0 means the default of the type.
   int32 max_length = 8;
+  // True only when a change of the field cannot change where the plugin
+  // connects or which server TLS trusts: the plugin never uses the value to
+  // build an address, a host name, a port, a region or endpoint that selects
+  // a server, or the TLS trust. The host then keeps the stored secrets after
+  // a change of the field. False (the default) means the field counts as
+  // part of the address: after a change of its value the owner must enter
+  // each secret of the connection again, so a stored secret never goes to a
+  // target that a changed setting chose. A new key id of a key pair needs
+  // its secret key again in every case.
+  bool not_address = 9;
 }
 
 message GetManifestRequest {}

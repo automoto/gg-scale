@@ -57,6 +57,14 @@ type ConnectionField struct {
 	Type              FieldType
 	Required          bool
 	LockedWhileActive bool
+	// NotAddress says that a change of the field cannot change where the
+	// plugin connects, or which server TLS trusts: the stored secrets stay
+	// after such a change. False (the default) means that the field counts
+	// as part of the address, so a change of its value needs each secret of
+	// the connection again. A plugin sets it only where its code never uses
+	// the field to reach or to trust a server. The secret key of a key pair
+	// is needed again after a new key id in every case.
+	NotAddress bool
 	// Options are the allowed values of a FieldChoice.
 	Options []string
 	// MaxLength is the longest value in bytes; 0 means the type default.

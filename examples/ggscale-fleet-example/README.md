@@ -77,6 +77,16 @@ A Go plugin implements `fleet.ConnectionBackend`: `Fields`,
   `secrets[key]`.
 - Set `locked_while_active` on each field that decides where a game server
   runs, for example the address or the namespace.
+- Set `not_address` only on a field that cannot change where the plugin
+  connects or which server TLS trusts. Your code must never use its value to
+  build an address, a host name, a port, a region or an endpoint that selects
+  a server, or the TLS trust. By default a field counts as part of the
+  address: when an owner changes its value, the host asks for each secret of
+  the connection again, so a stored secret never goes to a new target. When
+  a key id of a KEY_PAIR field changes, the host always asks for its secret
+  key again. The Agones plugin sets `not_address` on `namespace` only: its
+  client takes the address from `api_url` and the TLS trust from
+  `ca_certificate`.
 - A project plugin must implement `CleanupResolution`, which finds and ends a
   game server by the label of its start. The host uses it to end a server
   whose start did not write its reference. The Go adapter sets

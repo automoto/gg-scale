@@ -1121,7 +1121,7 @@ func ConnectionDetailPage(vm ConnectionFormView) templ.Component {
 					return templ_7745c5c3_Err
 				}
 				if vm.CanManage {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 100, "<p class=\"muted\">An empty secret keeps the saved secret. The server tests the new values before it saves them.</p><div class=\"form-actions\"><a href=\"")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 100, "<p class=\"muted\">An empty secret keeps the saved secret while the settings stay the same. When you change a setting, the server can ask you to enter each secret again. The server tests the new values before it saves them.</p><div class=\"form-actions\"><a href=\"")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}

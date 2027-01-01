@@ -396,7 +396,17 @@ type ConnectionField struct {
 	// CHOICE only.
 	Options []string `protobuf:"bytes,7,rep,name=options,proto3" json:"options,omitempty"`
 	// 0 means the default of the type.
-	MaxLength     int32 `protobuf:"varint,8,opt,name=max_length,json=maxLength,proto3" json:"max_length,omitempty"`
+	MaxLength int32 `protobuf:"varint,8,opt,name=max_length,json=maxLength,proto3" json:"max_length,omitempty"`
+	// True only when a change of the field cannot change where the plugin
+	// connects or which server TLS trusts: the plugin never uses the value to
+	// build an address, a host name, a port, a region or endpoint that selects
+	// a server, or the TLS trust. The host then keeps the stored secrets after
+	// a change of the field. False (the default) means the field counts as
+	// part of the address: after a change of its value the owner must enter
+	// each secret of the connection again, so a stored secret never goes to a
+	// target that a changed setting chose. A new key id of a key pair needs
+	// its secret key again in every case.
+	NotAddress    bool `protobuf:"varint,9,opt,name=not_address,json=notAddress,proto3" json:"not_address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -485,6 +495,13 @@ func (x *ConnectionField) GetMaxLength() int32 {
 		return x.MaxLength
 	}
 	return 0
+}
+
+func (x *ConnectionField) GetNotAddress() bool {
+	if x != nil {
+		return x.NotAddress
+	}
+	return false
 }
 
 type GetManifestRequest struct {
@@ -1997,7 +2014,7 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\rconnection_id\x18\x01 \x01(\x03R\fconnectionId\x12-\n" +
 	"\x12connection_version\x18\x02 \x01(\x03R\x11connectionVersion\"%\n" +
 	"\vErrorReason\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x83\x02\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\"\xa4\x02\n" +
 	"\x0fConnectionField\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x12\n" +
@@ -2007,7 +2024,9 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\x13locked_while_active\x18\x06 \x01(\bR\x11lockedWhileActive\x12\x18\n" +
 	"\aoptions\x18\a \x03(\tR\aoptions\x12\x1d\n" +
 	"\n" +
-	"max_length\x18\b \x01(\x05R\tmaxLength\"\x14\n" +
+	"max_length\x18\b \x01(\x05R\tmaxLength\x12\x1f\n" +
+	"\vnot_address\x18\t \x01(\bR\n" +
+	"notAddress\"\x14\n" +
 	"\x12GetManifestRequest\"s\n" +
 	"\x13GetManifestResponse\x129\n" +
 	"\x06fields\x18\x01 \x03(\v2!.ggscale.fleet.v1.ConnectionFieldR\x06fields\x12!\n" +

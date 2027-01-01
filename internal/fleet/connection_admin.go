@@ -960,24 +960,59 @@ func mergeConnectionValues(fields []ConnectionField, cur *Connection, ch Connect
 	return settings, secrets
 }
 
-// addressField reports a field whose value decides which server gets the
-// stored secrets: a URL, and a certificate (the server that TLS trusts).
-func addressField(t FieldType) bool { return t == FieldURL || t == FieldCertificate }
+// retypeSecretReason is the fixed reason of the field error for a secret
+// that a change must type again.
+const retypeSecretReason = "Enter this secret again, because a setting of the connection changed."
 
-// secretsForAddress keeps the stored secrets only while each address field
-// keeps its stored value. When an address changes, a stored secret is never
-// sent to the new address: each secret must be typed again in the change.
-// A required secret that is not typed is refused with a field error; an
-// optional one is removed.
-func secretsForAddress(fields []ConnectionField, cur *Connection, settings map[string]string, secrets Secrets, ch ConnectionChange) (Secrets, error) {
-	changed := false
+// settingChanged reports whether a setting value of fields has another value
+// in settings than in cur. It fails closed: each field counts, unless the
+// plugin marks it NotAddress.
+func settingChanged(fields []ConnectionField, cur *Connection, settings map[string]string) bool {
 	for _, f := range fields {
-		if addressField(f.Type) && settings[f.Key] != cur.Settings[f.Key] {
-			changed = true
-			break
+		if storedAsSetting(f.Type) && !f.NotAddress && settings[f.Key] != cur.Settings[f.Key] {
+			return true
 		}
 	}
-	if !changed {
+	return false
+}
+
+// checkTypedSecretKeys refuses a typed secret whose key is not a secret field
+// of fields, with the errors of checkConnectionValues, so no such key is
+// dropped with no error.
+func checkTypedSecretKeys(fields []ConnectionField, typed Secrets) error {
+	byKey := make(map[string]ConnectionField, len(fields))
+	for _, f := range fields {
+		byKey[f.Key] = f
+	}
+	for _, k := range slices.Sorted(maps.Keys(typed)) {
+		f, err := fieldOf(byKey, k)
+		if err != nil {
+			return err
+		}
+		if !storedAsSecret(f.Type) {
+			return fieldError(k, "is not a secret.")
+		}
+	}
+	return nil
+}
+
+// secretsForAddress keeps the stored secrets only while each setting keeps
+// its stored value, or changes only in fields that the plugin marks
+// NotAddress: a stored secret never goes to a target that a changed setting
+// chose. After another change each secret must be typed again in the change:
+// a required secret, or a key pair that keeps its key id, that is not typed
+// is refused with a field error; an optional secret is removed. A key pair
+// with a new key id needs its secret key again in every case.
+func secretsForAddress(fields []ConnectionField, cur *Connection, settings map[string]string, secrets Secrets, ch ConnectionChange) (Secrets, error) {
+	if err := checkTypedSecretKeys(fields, ch.Secrets); err != nil {
+		return nil, err
+	}
+	if !settingChanged(fields, cur, settings) {
+		for _, f := range fields {
+			if f.Type == FieldKeyPair && settings[f.Key] != "" && settings[f.Key] != cur.Settings[f.Key] && ch.Secrets[f.Key] == "" {
+				return nil, fieldError(f.Key, retypeSecretReason)
+			}
+		}
 		return secrets, nil
 	}
 	out := Secrets{}
@@ -989,8 +1024,8 @@ func secretsForAddress(fields []ConnectionField, cur *Connection, settings map[s
 			out[f.Key] = v
 			continue
 		}
-		if f.Required {
-			return nil, fieldError(f.Key, "Enter this secret again, because the address changed.")
+		if f.Required || (f.Type == FieldKeyPair && settings[f.Key] != "") {
+			return nil, fieldError(f.Key, retypeSecretReason)
 		}
 	}
 	return out, nil

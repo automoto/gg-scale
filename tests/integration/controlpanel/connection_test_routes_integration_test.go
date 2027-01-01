@@ -60,6 +60,9 @@ func TestTestChangeValues_should_refuse_a_locked_field_change_while_a_server_run
 	calls := p.plugin.calls()
 	form := changeForm(csrf, 1, "eu")
 	form.Set("setting_namespace", "other")
+	// A changed setting needs the secret again; typed, the locked field is
+	// what the change meets.
+	form.Set("secret_token", "tok-2")
 	inUse := writeText(fleet.ErrConnectionInUse)
 
 	// Act
