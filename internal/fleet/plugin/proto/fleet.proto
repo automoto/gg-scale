@@ -60,6 +60,10 @@ message Connection {
   map<string, string> secrets = 6;
   // The address allow-list of the host (FLEET_CONNECTION_ALLOWED_CIDRS).
   repeated string allowed_cidrs = 7;
+  // The ports that an address of the connection may name
+  // (FLEET_CONNECTION_ALLOWED_PORTS), each 1 to 65535. A plugin passes them
+  // as netguard.Policy.Ports.
+  repeated uint32 allowed_ports = 8;
 }
 
 // ConnectionEcho names the connection that the plugin read and used for a

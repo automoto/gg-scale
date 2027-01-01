@@ -1010,6 +1010,7 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 		K3sCACertB64:           cfg.K3sCACertB64,
 		ProjectPlugins:         cfg.FleetProjectPlugins,
 		AllowedCIDRs:           fleetAllowedCIDRs(cfg),
+		AllowedPorts:           cfg.FleetConnectionAllowedPortList(),
 		ClientCacheSize:        cfg.FleetPluginClientCacheSize,
 		ClientIdleTTL:          cfg.FleetPluginClientIdleTTL,
 		ManifestTimeout:        cfg.FleetPluginManifestTimeout,
@@ -1033,10 +1034,15 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 			TestTimeout:    cfg.FleetConnectionTestTimeout,
 			ForgetTimeout:  cfg.FleetConnectionForgetTimeout,
 			TestsPerMinute: cfg.FleetConnectionTestsPerMinute,
-			Policy:         netguard.Policy{Allowed: cfg.FleetConnectionAllowedPrefixes()},
+			Policy:         fleetConnectionPolicy(cfg),
 		})
 	}
 	return fleet.NewManager(store, fleets, backends.Default, opts), backends, nil
+}
+
+// fleetConnectionPolicy is the address rule of the project connections.
+func fleetConnectionPolicy(cfg *config.Config) netguard.Policy {
+	return netguard.Policy{Allowed: cfg.FleetConnectionAllowedPrefixes(), Ports: cfg.FleetConnectionAllowedPortList()}
 }
 
 // fleetGrants reads the feature grants of the fleet: cached for the first

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -65,6 +66,9 @@ func (c *Config) checkFleetConnections() error {
 		if slices.Contains(c.FleetProjectPlugins[:i], name) {
 			return fmt.Errorf("FLEET_PROJECT_PLUGINS %q: the name is in the list twice", name)
 		}
+	}
+	if err := c.checkFleetConnectionPorts(); err != nil {
+		return err
 	}
 	for _, raw := range c.FleetConnectionAllowedCIDRs {
 		p, err := netip.ParsePrefix(raw)
@@ -126,6 +130,46 @@ func (c *Config) checkFleetConnectionFields() error {
 	// A budget that is not positive is refused for itself by checkFields.
 	if c.FleetConnectionJobBudget > 0 && c.FleetConnectionProbeTimeout > c.FleetConnectionJobBudget {
 		return fmt.Errorf("FLEET_CONNECTION_PROBE_TIMEOUT %q: must not be above FLEET_CONNECTION_JOB_BUDGET (%s), because each probe runs inside the job budget", c.FleetConnectionProbeTimeout, c.FleetConnectionJobBudget)
+	}
+	return nil
+}
+
+// FleetConnectionAllowedPortList returns FLEET_CONNECTION_ALLOWED_PORTS as
+// port numbers. Validate refuses a value that does not parse. An empty list
+// (a value of only commas, or a Config not built by Load) is the default,
+// 443 and 6443: never no check.
+func (c *Config) FleetConnectionAllowedPortList() []uint16 {
+	if len(c.FleetConnectionAllowedPorts) == 0 {
+		return []uint16{443, 6443}
+	}
+	out := make([]uint16, 0, len(c.FleetConnectionAllowedPorts))
+	for _, raw := range c.FleetConnectionAllowedPorts {
+		p, err := strconv.ParseUint(raw, 10, 16)
+		if err != nil || p == 0 {
+			continue
+		}
+		out = append(out, uint16(p))
+	}
+	return out
+}
+
+// maxFleetConnectionAllowedPorts is the largest number of entries of
+// FLEET_CONNECTION_ALLOWED_PORTS: a short list of the API ports of clusters,
+// not a range.
+const maxFleetConnectionAllowedPorts = 16
+
+func (c *Config) checkFleetConnectionPorts() error {
+	if len(c.FleetConnectionAllowedPorts) > maxFleetConnectionAllowedPorts {
+		return fmt.Errorf("FLEET_CONNECTION_ALLOWED_PORTS: at most %d ports", maxFleetConnectionAllowedPorts)
+	}
+	for i, raw := range c.FleetConnectionAllowedPorts {
+		p, err := strconv.ParseUint(raw, 10, 16)
+		if err != nil || p == 0 {
+			return fmt.Errorf("FLEET_CONNECTION_ALLOWED_PORTS %q: a port is a number from 1 to 65535", raw)
+		}
+		if slices.Contains(c.FleetConnectionAllowedPorts[:i], raw) {
+			return fmt.Errorf("FLEET_CONNECTION_ALLOWED_PORTS %q: the port is in the list twice", raw)
+		}
 	}
 	return nil
 }

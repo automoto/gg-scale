@@ -119,6 +119,19 @@ func TestCheckConnectionValues_should_not_show_the_value_in_the_error(t *testing
 	assert.NotContains(t, err.Error(), valueMarker)
 }
 
+// A port that FLEET_CONNECTION_ALLOWED_PORTS does not name is refused when
+// the connection is saved, in the address class.
+func TestCheckConnectionValues_should_refuse_a_port_that_is_not_allowed(t *testing.T) {
+	settings, secrets := validValues()
+	settings["api_url"] = "https://10.0.0.1:22/"
+
+	err := fleet.CheckConnectionValuesForTest(context.Background(), valueFields(), settings, secrets,
+		netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, Ports: []uint16{6443}}, nil)
+
+	var fe fleet.ConnectionFieldError
+	assert.Equal(t, []bool{true, true}, []bool{errors.As(err, &fe), strings.Contains(err.Error(), "FLEET_CONNECTION_ALLOWED_PORTS")}, "%v", err)
+}
+
 func TestCheckConnectionValues_should_allow_an_address_in_the_allow_list(t *testing.T) {
 	settings, secrets := validValues()
 	settings["api_url"] = "https://10.0.0.1"

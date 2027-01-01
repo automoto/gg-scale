@@ -42,6 +42,8 @@ type Config struct {
 	ProjectPlugins []string
 	// AllowedCIDRs is FLEET_CONNECTION_ALLOWED_CIDRS, sent in each connection.
 	AllowedCIDRs []string
+	// AllowedPorts is FLEET_CONNECTION_ALLOWED_PORTS, sent in each connection.
+	AllowedPorts []uint16
 	// ClientCacheSize and ClientIdleTTL limit the connection clients that a
 	// project plugin keeps.
 	ClientCacheSize int
@@ -158,6 +160,7 @@ func launchConfig(c Config, name string) pluginbackend.LaunchConfig {
 	platform := c.Backend == "plugin:"+name
 	if slices.Contains(c.ProjectPlugins, name) {
 		launch.AllowedCIDRs = c.AllowedCIDRs
+		launch.AllowedPorts = c.AllowedPorts
 		launch.Env = append(launch.Env,
 			"GGSCALE_PLUGIN_CLIENT_CACHE_SIZE="+strconv.Itoa(c.ClientCacheSize),
 			"GGSCALE_PLUGIN_CLIENT_IDLE_TTL="+c.ClientIdleTTL.String())

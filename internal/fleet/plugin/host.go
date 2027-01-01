@@ -38,6 +38,9 @@ type LaunchConfig struct {
 	// that the host sends in each project connection. The credentials of a
 	// connection travel only inside the request, never in Env or SecretEnv.
 	AllowedCIDRs []string
+	// AllowedPorts is FLEET_CONNECTION_ALLOWED_PORTS, sent in each project
+	// connection.
+	AllowedPorts []uint16
 	// ManifestTimeout bounds the GetManifest call after the start. Default
 	// 10s.
 	ManifestTimeout time.Duration
@@ -185,6 +188,7 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 		return nil, fmt.Errorf("fleet plugin %q: unexpected impl type %T", cfg.Name, raw)
 	}
 	backend.allowedCIDRs = slices.Clone(cfg.AllowedCIDRs)
+	backend.allowedPorts = slices.Clone(cfg.AllowedPorts)
 	if cfg.Logger != nil {
 		backend.logger = cfg.Logger
 	}

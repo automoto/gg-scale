@@ -28,7 +28,7 @@ func fleetEnv(t *testing.T) {
 }
 
 var fleetConnectionVars = []string{
-	"FLEET_BACKEND", "FLEET_PROJECT_PLUGINS", "FLEET_CONNECTION_ALLOWED_CIDRS",
+	"FLEET_BACKEND", "FLEET_PROJECT_PLUGINS", "FLEET_CONNECTION_ALLOWED_CIDRS", "FLEET_CONNECTION_ALLOWED_PORTS",
 	"FLEET_MAX_CONNECTIONS_PER_PROJECT", "FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT",
 	"FLEET_CONNECTION_CALL_TIMEOUT", "FLEET_CONNECTION_TEST_TIMEOUT", "FLEET_CONNECTION_TESTS_PER_MINUTE",
 	"FLEET_CONNECTION_PROBE_TIMEOUT", "FLEET_CONNECTION_PROBE_CONCURRENCY", "FLEET_CONNECTION_PROBES_PER_RUN",
@@ -61,6 +61,51 @@ func TestLoad_should_give_the_connection_forget_timeout_a_default(t *testing.T) 
 
 	require.NoError(t, err)
 	assert.Equal(t, 5*time.Second, cfg.FleetConnectionForgetTimeout)
+}
+
+func TestLoad_should_allow_the_connection_ports_443_and_6443_by_default(t *testing.T) {
+	for name, v := range map[string]string{"unset": "", "only commas": " , "} {
+		t.Run(name, func(t *testing.T) {
+			fleetEnv(t)
+			t.Setenv("FLEET_CONNECTION_ALLOWED_PORTS", v)
+
+			cfg, err := config.Load()
+
+			require.NoError(t, err)
+			assert.Equal(t, []uint16{443, 6443}, cfg.FleetConnectionAllowedPortList())
+		})
+	}
+}
+
+func TestLoad_should_read_the_allowed_connection_ports(t *testing.T) {
+	fleetEnv(t)
+	t.Setenv("FLEET_CONNECTION_ALLOWED_PORTS", "8443, 443")
+
+	cfg, err := config.Load()
+
+	require.NoError(t, err)
+	assert.Equal(t, []uint16{8443, 443}, cfg.FleetConnectionAllowedPortList())
+}
+
+func TestLoad_should_refuse_a_bad_allowed_connection_port(t *testing.T) {
+	cases := map[string]string{
+		"zero":           "0",
+		"above 65535":    "65536",
+		"negative":       "-1",
+		"not a number":   "https",
+		"17 entries":     "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17",
+		"the same twice": "443,443",
+	}
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			fleetEnv(t)
+			t.Setenv("FLEET_CONNECTION_ALLOWED_PORTS", v)
+
+			_, err := config.Load()
+
+			assert.ErrorContains(t, err, "FLEET_CONNECTION_ALLOWED_PORTS")
+		})
+	}
 }
 
 func TestLoad_should_refuse_a_connection_forget_timeout_out_of_range(t *testing.T) {

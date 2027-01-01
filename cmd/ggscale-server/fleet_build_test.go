@@ -85,6 +85,14 @@ func (denyGrants) FeatureGrantedTx(context.Context, pgx.Tx, int64, int64, rbac.F
 	return false, nil
 }
 
+func TestFleetConnectionPolicy_should_hold_the_prefixes_and_the_ports_of_the_config(t *testing.T) {
+	cfg := &config.Config{FleetConnectionAllowedCIDRs: []string{"10.0.0.0/8"}, FleetConnectionAllowedPorts: []string{"8443"}}
+
+	p := fleetConnectionPolicy(cfg)
+
+	assert.Equal(t, []any{"10.0.0.0/8", []uint16{8443}}, []any{p.Allowed[0].String(), p.Ports})
+}
+
 // Every fleet part that reads a grant gets the reader of the server.
 func TestFleetParts_should_read_the_grants_of_the_server(t *testing.T) {
 	cfg := &config.Config{}

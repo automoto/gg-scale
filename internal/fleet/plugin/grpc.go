@@ -208,7 +208,11 @@ func callerErr(ctx context.Context) error {
 
 // connToProto builds the connection field of a request. It copies the maps,
 // and it sets the address allow-list of the host, not the one of conn.
-func connToProto(conn *fleet.Connection, allowedCIDRs []string) *fleetpb.Connection {
+func connToProto(conn *fleet.Connection, allowedCIDRs []string, allowedPorts []uint16) *fleetpb.Connection {
+	ports := make([]uint32, 0, len(allowedPorts))
+	for _, p := range allowedPorts {
+		ports = append(ports, uint32(p))
+	}
 	return &fleetpb.Connection{
 		Id:           conn.ID,
 		Version:      conn.Version,
@@ -217,10 +221,17 @@ func connToProto(conn *fleet.Connection, allowedCIDRs []string) *fleetpb.Connect
 		Settings:     maps.Clone(conn.Settings),
 		Secrets:      maps.Clone(map[string]string(conn.Secrets)),
 		AllowedCidrs: slices.Clone(allowedCIDRs),
+		AllowedPorts: ports,
 	}
 }
 
 func connFromProto(p *fleetpb.Connection) *fleet.Connection {
+	var ports []uint16
+	for _, port := range p.GetAllowedPorts() {
+		if port >= 1 && port <= math.MaxUint16 {
+			ports = append(ports, uint16(port))
+		}
+	}
 	return &fleet.Connection{
 		ID:           p.GetId(),
 		Version:      p.GetVersion(),
@@ -229,6 +240,7 @@ func connFromProto(p *fleetpb.Connection) *fleet.Connection {
 		Settings:     p.GetSettings(),
 		Secrets:      fleet.Secrets(p.GetSecrets()),
 		AllowedCIDRs: p.GetAllowedCidrs(),
+		AllowedPorts: ports,
 	}
 }
 
@@ -406,6 +418,8 @@ type grpcClient struct {
 	version int
 	// allowedCIDRs is the address allow-list that each connection carries.
 	allowedCIDRs []string
+	// allowedPorts are the address ports that each connection carries.
+	allowedPorts []uint16
 	// logger gets the plugin text of a failed connection call.
 	logger *slog.Logger
 	// fields is the checked field list of the plugin. fieldsErr says why the
@@ -442,7 +456,7 @@ func (c *grpcClient) connection(conn *fleet.Connection) (*fleetpb.Connection, er
 	if missingSecret(c.fields, conn.Secrets) {
 		return nil, ErrMissingSecret
 	}
-	return connToProto(conn, c.allowedCIDRs), nil
+	return connToProto(conn, c.allowedCIDRs, c.allowedPorts), nil
 }
 
 func (c *grpcClient) Name() string {

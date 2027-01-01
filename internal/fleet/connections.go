@@ -110,7 +110,12 @@ type Connection struct {
 	// AllowedCIDRs is the address allow-list of the host
 	// (FLEET_CONNECTION_ALLOWED_CIDRS), as the plugin side reads it from the
 	// request. The host sends its own list and ignores this value.
-	AllowedCIDRs    []string
+	AllowedCIDRs []string
+	// AllowedPorts are the ports that an address may name
+	// (FLEET_CONNECTION_ALLOWED_PORTS), as the plugin side reads them from
+	// the request; pass them as netguard.Policy.Ports. The host sends its
+	// own list and ignores this value.
+	AllowedPorts    []uint16
 	HealthClass     string
 	HealthCheckedAt *time.Time
 	CreatedAt       time.Time

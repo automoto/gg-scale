@@ -172,6 +172,10 @@ type Config struct {
 	// always. The list holds for every tenant with the grant, so it can open
 	// the network of the platform to them.
 	FleetConnectionAllowedCIDRs []string `env:"FLEET_CONNECTION_ALLOWED_CIDRS"`
+	// FleetConnectionAllowedPorts are the ports that a connection address
+	// may name, checked at save time and at each connect, so a connection
+	// test cannot probe other ports.
+	FleetConnectionAllowedPorts []string `env:"FLEET_CONNECTION_ALLOWED_PORTS" envDefault:"443,6443"`
 	// FleetMaxConnectionsPerProject is the largest number of live
 	// connections of one project.
 	FleetMaxConnectionsPerProject int `env:"FLEET_MAX_CONNECTIONS_PER_PROJECT" envDefault:"5"`

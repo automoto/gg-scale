@@ -2,6 +2,7 @@ package netguard_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -311,8 +312,43 @@ func TestControl_should_connect_to_an_allowed_network(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	// Act
-	err := get(t, netguard.Policy{Allowed: prefixes(t, "127.0.0.0/8")}, srv.URL)
+	err := get(t, netguard.Policy{Allowed: prefixes(t, "127.0.0.0/8"), Ports: []uint16{serverPort(t, srv)}}, srv.URL)
 
 	// Assert
 	assert.NoError(t, err)
 }
+
+func serverPort(t *testing.T, srv *httptest.Server) uint16 {
+	t.Helper()
+	return uint16(srv.Listener.Addr().(*net.TCPAddr).Port) // #nosec G115 -- a port
+}
+
+// The port of an address must be in the list, 443 and 6443 when the policy
+// names none, so a connection test cannot probe other ports.
+func TestPolicy_should_check_the_port(t *testing.T) {
+	cases := map[string]struct {
+		ports   []uint16
+		control string
+		url     string
+		wantErr bool
+	}{
+		"default 443":            {control: "8.8.8.8:443", url: "https://8.8.8.8/api"},
+		"default 6443":           {control: "8.8.8.8:6443", url: "https://8.8.8.8:6443"},
+		"default refuses 22":     {control: "8.8.8.8:22", url: "https://8.8.8.8:22", wantErr: true},
+		"a list allows its port": {ports: []uint16{8443}, control: "8.8.8.8:8443", url: "https://8.8.8.8:8443"},
+		"a list refuses 443":     {ports: []uint16{8443}, control: "8.8.8.8:443", url: "https://8.8.8.8", wantErr: true},
+		"port 0 refused":         {control: "8.8.8.8:0", url: "https://8.8.8.8:0", wantErr: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := netguard.Policy{Ports: tc.ports}
+
+			controlErr := p.Control("tcp", tc.control, nil)
+			urlErr := netguard.CheckURL(context.Background(), tc.url, p, nil)
+
+			assert.Equal(t, []bool{tc.wantErr, tc.wantErr}, []bool{errorIsRefused(controlErr), errorIsRefused(urlErr)}, "control %v, url %v", controlErr, urlErr)
+		})
+	}
+}
+
+func errorIsRefused(err error) bool { return errors.Is(err, netguard.ErrRefused) }

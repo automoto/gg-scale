@@ -183,7 +183,11 @@ type Connection struct {
 	Settings  map[string]string      `protobuf:"bytes,5,rep,name=settings,proto3" json:"settings,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Secrets   map[string]string      `protobuf:"bytes,6,rep,name=secrets,proto3" json:"secrets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// The address allow-list of the host (FLEET_CONNECTION_ALLOWED_CIDRS).
-	AllowedCidrs  []string `protobuf:"bytes,7,rep,name=allowed_cidrs,json=allowedCidrs,proto3" json:"allowed_cidrs,omitempty"`
+	AllowedCidrs []string `protobuf:"bytes,7,rep,name=allowed_cidrs,json=allowedCidrs,proto3" json:"allowed_cidrs,omitempty"`
+	// The ports that an address of the connection may name
+	// (FLEET_CONNECTION_ALLOWED_PORTS), each 1 to 65535. A plugin passes them
+	// as netguard.Policy.Ports.
+	AllowedPorts  []uint32 `protobuf:"varint,8,rep,packed,name=allowed_ports,json=allowedPorts,proto3" json:"allowed_ports,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -263,6 +267,13 @@ func (x *Connection) GetSecrets() map[string]string {
 func (x *Connection) GetAllowedCidrs() []string {
 	if x != nil {
 		return x.AllowedCidrs
+	}
+	return nil
+}
+
+func (x *Connection) GetAllowedPorts() []uint32 {
+	if x != nil {
+		return x.AllowedPorts
 	}
 	return nil
 }
@@ -1953,7 +1964,7 @@ var File_internal_fleet_plugin_proto_fleet_proto protoreflect.FileDescriptor
 
 const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\n" +
-	"'internal/fleet/plugin/proto/fleet.proto\x12\x10ggscale.fleet.v1\"\x9d\x03\n" +
+	"'internal/fleet/plugin/proto/fleet.proto\x12\x10ggscale.fleet.v1\"\xc2\x03\n" +
 	"\n" +
 	"Connection\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x18\n" +
@@ -1963,7 +1974,8 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"project_id\x18\x04 \x01(\x03R\tprojectId\x12F\n" +
 	"\bsettings\x18\x05 \x03(\v2*.ggscale.fleet.v1.Connection.SettingsEntryR\bsettings\x12C\n" +
 	"\asecrets\x18\x06 \x03(\v2).ggscale.fleet.v1.Connection.SecretsEntryR\asecrets\x12#\n" +
-	"\rallowed_cidrs\x18\a \x03(\tR\fallowedCidrs\x1a;\n" +
+	"\rallowed_cidrs\x18\a \x03(\tR\fallowedCidrs\x12#\n" +
+	"\rallowed_ports\x18\b \x03(\rR\fallowedPorts\x1a;\n" +
 	"\rSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +

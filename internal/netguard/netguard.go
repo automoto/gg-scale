@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"syscall"
 )
 
@@ -80,6 +81,9 @@ func IsMetadata(addr netip.Addr) bool {
 // networks that the operator opens (FLEET_CONNECTION_ALLOWED_CIDRS).
 type Policy struct {
 	Allowed []netip.Prefix
+	// Ports are the ports that an address may name
+	// (FLEET_CONNECTION_ALLOWED_PORTS). With none, 443 and 6443.
+	Ports []uint16
 }
 
 // Check returns an error that wraps ErrRefused when the policy does not
@@ -172,16 +176,38 @@ func embeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
+// defaultPorts are the ports of a policy that names none: HTTPS and the
+// Kubernetes API.
+var defaultPorts = []uint16{443, 6443}
+
+// CheckPort returns an error that wraps ErrRefused when the policy does not
+// allow port.
+func (p Policy) CheckPort(port string) error {
+	ports := p.Ports
+	if len(ports) == 0 {
+		ports = defaultPorts
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 || !slices.Contains(ports, uint16(n)) {
+		return fmt.Errorf("%w: the port is not allowed (FLEET_CONNECTION_ALLOWED_PORTS)", ErrRefused)
+	}
+	return nil
+}
+
 // Control is a net.Dialer.Control function. It runs for each connection
-// after the name is resolved, so it checks the address that is dialed.
+// after the name is resolved, so it checks the address and the port that
+// are dialed.
 func (p Policy) Control(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
+	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
 		return fmt.Errorf("%w: the dialed address is not an IP address", ErrRefused)
+	}
+	if err := p.CheckPort(port); err != nil {
+		return err
 	}
 	return p.Check(addr)
 }
@@ -210,6 +236,13 @@ func CheckURL(ctx context.Context, raw string, p Policy, r Resolver) error {
 	host := u.Hostname()
 	if u.Opaque != "" || host == "" {
 		return fmt.Errorf("%w: the URL has no host", ErrRefused)
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	if err := p.CheckPort(port); err != nil {
+		return err
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return p.Check(addr)

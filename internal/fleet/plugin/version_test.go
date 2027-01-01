@@ -203,6 +203,33 @@ func TestGRPCClient_should_send_its_own_address_allow_list(t *testing.T) {
 	assert.Equal(t, []string{"127.0.0.0/8"}, fake.conns[0].GetAllowedCidrs())
 }
 
+func TestGRPCClient_should_send_its_own_allowed_ports(t *testing.T) {
+	fake := &countingClient{}
+	c := newGRPCClient(context.Background(), fake, 2)
+	c.allowedPorts = []uint16{8443}
+	conn := markerConnection()
+	conn.AllowedPorts = []uint16{22}
+
+	_, _ = c.Allocate(context.Background(), conn, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+
+	assert.Equal(t, []uint32{8443}, fake.conns[0].GetAllowedPorts())
+}
+
+// A port out of range in the message is dropped: the policy of the plugin
+// then never holds it.
+func TestPlugin_should_pass_the_allowed_ports_to_the_backend(t *testing.T) {
+	impl := &connectionImpl{}
+	srv := newGRPCServer(impl, 2)
+
+	_, err := srv.Allocate(context.Background(), &fleetpb.AllocateRequest{
+		Request:    &fleetpb.AllocationRequest{TenantId: 1, ProjectId: 2},
+		Connection: &fleetpb.Connection{Id: 9, Version: 3, TenantId: 1, ProjectId: 2, AllowedPorts: []uint32{8443, 0, 70000}},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []uint16{8443}, impl.got[0].AllowedPorts)
+}
+
 // connectionImpl is a plugin backend that serves project connections and
 // records the connection of each call.
 type connectionImpl struct {
