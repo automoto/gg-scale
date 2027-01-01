@@ -211,7 +211,7 @@ func (s pendingSetup) waitForLockWait(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var n int
 		err := s.owner.QueryRow(context.Background(),
-			`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&n)
+			`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&n)
 		return err == nil && n == 1
 	}, 10*time.Second, 10*time.Millisecond, "the insert did not wait for the project lock")
 }
@@ -280,7 +280,7 @@ func TestInsertPending_should_keep_the_limit_with_two_starts_at_once(t *testing.
 	require.Eventually(t, func() bool {
 		var n int
 		err := s.owner.QueryRow(context.Background(),
-			`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&n)
+			`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&n)
 		return err == nil && n == 2
 	}, 10*time.Second, 10*time.Millisecond)
 

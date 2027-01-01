@@ -109,7 +109,7 @@ func (w adminWorld) waitForLockWaits(t *testing.T, n int) {
 	require.Eventually(t, func() bool {
 		var got int
 		err := w.owner.QueryRow(context.Background(),
-			`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&got)
+			`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&got)
 		return err == nil && got == n
 	}, 20*time.Second, 10*time.Millisecond, "the write did not wait for the project lock")
 }

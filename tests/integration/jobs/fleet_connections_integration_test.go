@@ -415,7 +415,7 @@ func TestStopRevokedConnections_should_see_a_row_committed_while_it_waited_for_t
 	require.Eventually(t, func() bool {
 		var n int
 		err := w.raw.QueryRow(context.Background(),
-			`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&n)
+			advisoryWaitsSQL).Scan(&n)
 		return err == nil && n == 1
 	}, 20*time.Second, 10*time.Millisecond, "the job did not wait for the project lock")
 	late := w.row(t, c, "ready", "ref-late", false)

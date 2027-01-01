@@ -282,7 +282,7 @@ func TestUpdateFleet_should_keep_a_config_that_was_saved_during_a_rename(t *test
 		}()
 		require.Eventually(t, func() bool {
 			var waiting bool
-			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)`).Scan(&waiting)
+			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database())`).Scan(&waiting)
 			return err == nil && waiting
 		}, 10*time.Second, 20*time.Millisecond)
 		return nil

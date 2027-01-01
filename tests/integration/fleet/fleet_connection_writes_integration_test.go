@@ -113,7 +113,7 @@ func TestSetFleetConnection_should_not_move_to_a_connection_deleted_at_the_same_
 	}()
 	require.Eventually(t, func() bool {
 		var n int
-		err := w.owner.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND state = 'active'`).Scan(&n)
+		err := w.owner.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active'`).Scan(&n)
 		return err == nil && n == 1
 	}, 20*time.Second, 10*time.Millisecond, "the move did not wait for the delete")
 
