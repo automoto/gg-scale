@@ -48,6 +48,35 @@ func TestOperatorRelease_List_should_keep_the_limit_with_the_rows_of_a_connectio
 	assert.Equal(t, []int64{old, first}, ids)
 }
 
+// releaseWithFieldsDown is the operator release of a manager whose project
+// plugin cannot give its field list now, as during a restart.
+func (w releaseWorld) releaseWithFieldsDown() *fleet.OperatorRelease {
+	opts := w.opts
+	opts.ProjectBackends = map[string]fleet.Backend{"plugin:example": fieldsDown{w.opts.ProjectBackends["plugin:example"]}}
+	mgr := fleet.NewManager(w.store, fleet.NewPostgresFleetStore(w.app, nil), nil, opts)
+	return fleet.NewOperatorRelease(w.app, mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 3})
+}
+
+// A plugin whose field list is down says nothing about its connections: the
+// list skips them and still shows the other candidates, and the release of a
+// row on such a connection is refused, never done.
+func TestOperatorRelease_should_not_release_or_fail_the_list_while_a_field_list_is_down(t *testing.T) {
+	w := startReleaseWorld(t)
+	old := w.rowOf(t, "plugin:old", nil, "ready", `{}`)
+	c := w.create(t, "own")
+	onConn := w.rowOf(t, "plugin:example", &c.ID, "ready", `{}`)
+	release := w.releaseWithFieldsDown()
+
+	rows, listErr := release.List(context.Background(), w.operator, 100)
+	_, releaseErr := release.Release(w.ctx(), w.tenantA, fleet.AllocationID(onConn), w.operator)
+
+	var ids []int64
+	for _, r := range rows {
+		ids = append(ids, int64(r.ID))
+	}
+	assert.Equal(t, []any{nil, []int64{old}, true, false}, []any{listErr, ids, releaseErr != nil, w.released(t, onConn)})
+}
+
 // An owner who saves the connection again passed a test, so the failed
 // stops that the job counted start again from 0, and the release needs a
 // new count.

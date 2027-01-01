@@ -423,7 +423,10 @@ func (r *OperatorRelease) unfitConnections(ctx context.Context, q *sqlcgen.Queri
 		reason, _, err := connectionFit(be, c)
 		c.Secrets = nil
 		if err != nil {
-			return nil, err
+			// The field list cannot be read now: no reason is known, so the
+			// rows stay out of the list and the other connections still show.
+			slog.WarnContext(ctx, "fleet: operator release cannot check a connection", "connection_id", c.ID, "error", err)
+			continue
 		}
 		if reason != "" {
 			out[c.ID] = reason
