@@ -23,10 +23,17 @@ var (
 	CheckConnectionValuesForTest = checkConnectionValues
 	MergeConnectionValuesForTest = mergeConnectionValues
 	LockedFieldChangedForTest    = lockedFieldChanged
+	CheckClearSecretsForTest     = checkClearSecrets
+	ShownSettingsForTest         = shownSettings
 	HealthClassForTest           = healthClass
 	CheckRecheckedForTest        = checkRechecked
 	CheckConnectionConfigForTest = checkConnectionConfig
 )
+
+// UnstoppableForTest is why no backend of m can stop a, or "".
+func UnstoppableForTest(ctx context.Context, m *Manager, a *Allocation) (ReleaseReason, error) {
+	return m.unstoppable(ctx, a)
+}
 
 // LimiterEntriesForTest is the number of connections that the call limiter
 // of m keeps an entry for.

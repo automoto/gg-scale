@@ -199,6 +199,7 @@ func (a *ConnectionAdmin) List(ctx context.Context, tenantID, projectID int64) (
 			if err != nil {
 				return err
 			}
+			a.hideSecretSettings(c)
 			out = append(out, c)
 		}
 		return nil
@@ -209,9 +210,53 @@ func (a *ConnectionAdmin) List(ctx context.Context, tenantID, projectID int64) (
 	return out, nil
 }
 
-// Get returns a live connection of the project, credentials sealed.
+// Get returns a live connection of the project, credentials sealed. A
+// setting whose field the plugin now declares secret is left out; the update
+// reads the stored values itself.
 func (a *ConnectionAdmin) Get(ctx context.Context, tenantID, projectID, id int64) (*Connection, error) {
-	return a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
+	c, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
+	if err != nil {
+		return nil, err
+	}
+	a.hideSecretSettings(c)
+	return c, nil
+}
+
+// hideSecretSettings leaves out the settings of c that the current field
+// list of its plugin declares secret, as after a plugin update that made a
+// plain field secret. With no field list it keeps the settings: they were
+// stored as plain values and no list says otherwise.
+func (a *ConnectionAdmin) hideSecretSettings(c *Connection) {
+	be, ok := a.opts.Plugins["plugin:"+c.Plugin]
+	if !ok {
+		return
+	}
+	cf, ok := be.(connectionFielder)
+	if !ok {
+		return
+	}
+	fields, err := cf.ConnectionFields()
+	if err != nil {
+		return
+	}
+	c.Settings = shownSettings(fields, c.Settings)
+}
+
+// shownSettings returns the settings without the keys of secret fields.
+func shownSettings(fields []ConnectionField, settings map[string]string) map[string]string {
+	secret := map[string]bool{}
+	for _, f := range fields {
+		if f.Type == FieldSecret {
+			secret[f.Key] = true
+		}
+	}
+	out := make(map[string]string, len(settings))
+	for k, v := range settings {
+		if !secret[k] {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // CreateConnection checks the values against the field list of the plugin,
@@ -222,6 +267,9 @@ func (a *ConnectionAdmin) Get(ctx context.Context, tenantID, projectID, id int64
 func (a *ConnectionAdmin) CreateConnection(ctx context.Context, tenantID int64, in ConnectionCreate, actor projectadmin.Actor) (*Connection, TestResult, error) {
 	if err := validConnectionName(in.Name); err != nil {
 		return nil, TestResult{}, err
+	}
+	if err := a.checkProjectAndGrant(ctx, tenantID, in.ProjectID); err != nil {
+		return nil, TestResult{}, fmt.Errorf("fleet: create connection: %w", err)
 	}
 	in.Settings, in.Secrets = nonEmpty(in.Settings), nonEmpty(in.Secrets)
 	cb, fields, err := a.plugin(in.Plugin)
@@ -277,6 +325,34 @@ type ConnectionChange struct {
 	Name     *string
 	Settings map[string]string
 	Secrets  Secrets
+	// ClearSecrets are the keys of stored secrets to remove. Each must be an
+	// optional secret or key pair field; an empty value in Secrets keeps the
+	// stored secret and never clears it.
+	ClearSecrets []string
+}
+
+// checkClearSecrets refuses a key to clear that is not a valid key, that is
+// not an optional secret or key pair field of fields, or that the change
+// also sets.
+func checkClearSecrets(fields []ConnectionField, ch ConnectionChange) error {
+	byKey := make(map[string]ConnectionField, len(fields))
+	for _, f := range fields {
+		byKey[f.Key] = f
+	}
+	for _, k := range ch.ClearSecrets {
+		f, err := fieldOf(byKey, k)
+		switch {
+		case err != nil:
+			return err
+		case !storedAsSecret(f.Type):
+			return fieldError(k, "only a secret can be cleared.")
+		case f.Required:
+			return fieldError(k, "a required secret cannot be cleared; enter a new value instead.")
+		case ch.Secrets[k] != "":
+			return fieldError(k, "a secret cannot be cleared and set in one change.")
+		}
+	}
+	return nil
 }
 
 // UpdateConnection changes a connection of version expectedVersion. The
@@ -286,7 +362,12 @@ type ConnectionChange struct {
 // connection that is not released. After the commit it tells the plugin to
 // drop its client of the connection.
 func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projectID, id, expectedVersion int64, ch ConnectionChange, actor projectadmin.Actor) (*Connection, TestResult, error) {
-	cur, err := a.Get(ctx, tenantID, projectID, id)
+	if err := a.checkProjectAndGrant(ctx, tenantID, projectID); err != nil {
+		return nil, TestResult{}, fmt.Errorf("fleet: update connection: %w", err)
+	}
+	// The stored values, with no setting left out: the merge keeps each
+	// value only in the form that the field list says now.
+	cur, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
 	if err != nil {
 		return nil, TestResult{}, err
 	}
@@ -295,6 +376,9 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 	}
 	cb, fields, err := a.plugin(cur.Plugin)
 	if err != nil {
+		return nil, TestResult{}, err
+	}
+	if err := checkClearSecrets(fields, ch); err != nil {
 		return nil, TestResult{}, err
 	}
 	if err := a.store.Open(cur); err != nil {
@@ -357,7 +441,8 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 		}
 		return actor.Audit(ctx, tx, tenantID, projectID, actionConnectionUpdate, strconv.FormatInt(id, 10), map[string]any{
 			"name": name, "plugin": cur.Plugin, "setting_keys": sortedKeys(settings),
-			"replaced_secret_keys": sortedKeys(nonEmpty(ch.Secrets)), "locked_field_changed": locked,
+			"replaced_secret_keys": sortedKeys(nonEmpty(ch.Secrets)), "cleared_secret_keys": clearedKeys(ch.ClearSecrets),
+			"locked_field_changed": locked,
 		})
 	})
 	if err != nil {
@@ -435,6 +520,9 @@ func noUnreleasedRows(ctx context.Context, q *sqlcgen.Queries, id int64) error {
 // TestSavedConnection tests the stored values of a connection with the test
 // limit and timeout, and stores the result as its health.
 func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, projectID, id int64) (TestResult, error) {
+	if err := a.checkProjectAndGrant(ctx, tenantID, projectID); err != nil {
+		return TestResult{}, fmt.Errorf("fleet: test connection: %w", err)
+	}
 	c, cb, err := a.openSaved(ctx, tenantID, projectID, id)
 	if err != nil {
 		return TestResult{}, err
@@ -483,7 +571,7 @@ const healthWriteTimeout = 5 * time.Second
 // openSaved reads and opens a saved connection. On an error after the read,
 // it returns the connection too, so a probe can store the health.
 func (a *ConnectionAdmin) openSaved(ctx context.Context, tenantID, projectID, id int64) (*Connection, ConnectionBackend, error) {
-	c, err := a.Get(ctx, tenantID, projectID, id)
+	c, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -591,6 +679,23 @@ func (a *ConnectionAdmin) forget(ctx context.Context, cb ConnectionBackend, id i
 }
 
 // checkGrant is the uncached read of the fleet_connections grant.
+// checkProjectAndGrant checks, in one short read, that the project is a live
+// project of the tenant and that the tenant has the grant. It runs before
+// any limiter, plugin call or address lookup, so a caller for another
+// project, or with no grant, uses no test budget and causes no call.
+func (a *ConnectionAdmin) checkProjectAndGrant(ctx context.Context, tenantID, projectID int64) error {
+	return a.store.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
+		live, err := sqlcgen.New(tx).IsLiveProjectOfTenant(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return ErrProjectNotFound
+		}
+		return a.checkGrant(ctx, tx, tenantID, projectID)
+	})
+}
+
 func (a *ConnectionAdmin) checkGrant(ctx context.Context, tx pgx.Tx, tenantID, projectID int64) error {
 	if a.opts.Grants == nil {
 		return fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)
@@ -635,21 +740,42 @@ func mergeConnectionValues(fields []ConnectionField, cur *Connection, ch Connect
 			secrets[k] = v
 		}
 	}
+	for _, k := range ch.ClearSecrets {
+		delete(secrets, k)
+	}
 	return settings, secrets
 }
 
 // lockedFieldChanged reports whether a field that is locked while servers
-// run has another value in the merged values than in cur.
+// run has another value in the merged values than in cur. A value is read in
+// both stored forms, so a key that a plugin update moved from the settings
+// to the credentials (or back) is compared by its value, not by its place.
+// A key pair keeps two values under one key and is compared in both places.
 func lockedFieldChanged(fields []ConnectionField, cur *Connection, settings map[string]string, secrets Secrets) bool {
 	for _, f := range fields {
 		if !f.LockedWhileActive {
 			continue
 		}
-		if settings[f.Key] != cur.Settings[f.Key] || secrets[f.Key] != cur.Secrets[f.Key] {
+		if f.Type == FieldKeyPair {
+			if settings[f.Key] != cur.Settings[f.Key] || secrets[f.Key] != cur.Secrets[f.Key] {
+				return true
+			}
+			continue
+		}
+		if storedValue(settings, secrets, f.Key) != storedValue(cur.Settings, cur.Secrets, f.Key) {
 			return true
 		}
 	}
 	return false
+}
+
+// storedValue is the value of key k in the settings or, when it has none
+// there, in the credentials.
+func storedValue(settings map[string]string, secrets Secrets, k string) string {
+	if v := settings[k]; v != "" {
+		return v
+	}
+	return secrets[k]
 }
 
 func validConnectionName(name string) error {
@@ -657,6 +783,15 @@ func validConnectionName(name string) error {
 		return ErrConnectionNameInvalid
 	}
 	return nil
+}
+
+// clearedKeys returns the sorted keys to clear, once each, never nil.
+func clearedKeys(keys []string) []string {
+	out := slices.Compact(slices.Sorted(slices.Values(keys)))
+	if out == nil {
+		return []string{}
+	}
+	return out
 }
 
 // sortedKeys returns the sorted keys of m, never nil, so the audit row has

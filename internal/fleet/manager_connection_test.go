@@ -37,6 +37,8 @@ type connBackend struct {
 	name      string
 	calls     []connCall
 	fieldsErr error
+	// fields replaces the field list of the plugin, as after an update.
+	fields []fleet.ConnectionField
 	// allocate answers a start; nil answers a ready server.
 	allocate func(ctx context.Context, conn *fleet.Connection) (*fleet.Allocation, error)
 	stopErr  error
@@ -130,7 +132,50 @@ func (b *connBackend) ConnectionFields() ([]fleet.ConnectionField, error) {
 	if b.fieldsErr != nil {
 		return nil, b.fieldsErr
 	}
+	if b.fields != nil {
+		return b.fields, nil
+	}
 	return []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}, nil
+}
+
+// A plugin update that changes the type of a stored key, or adds a required
+// secret, makes the plugin client refuse every call on the connection, the
+// stop included: such a row is a candidate of the operator release with its
+// own reason.
+func TestUnstoppable_should_name_a_connection_whose_fields_changed(t *testing.T) {
+	cases := map[string][]fleet.ConnectionField{
+		"a secret is now a plain field": {{Key: "token", Type: fleet.FieldText, Required: true}},
+		"a new required secret": {
+			{Key: "token", Type: fleet.FieldSecret, Required: true},
+			{Key: "region_key", Type: fleet.FieldSecret, Required: true},
+		},
+	}
+	for name, fields := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			mgr := w.manager()
+			id := startOnConnection(t, w, mgr, nil)
+			w.backend.fields = fields
+			a, err := w.store.Get(t.Context(), id)
+			require.NoError(t, err)
+
+			reason, err := fleet.UnstoppableForTest(t.Context(), mgr, a)
+
+			assert.Equal(t, []any{nil, fleet.ReasonConnectionFieldsChanged}, []any{err, reason})
+		})
+	}
+}
+
+func TestUnstoppable_should_leave_a_connection_whose_fields_fit(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	a, err := w.store.Get(t.Context(), id)
+	require.NoError(t, err)
+
+	reason, err := fleet.UnstoppableForTest(t.Context(), mgr, a)
+
+	assert.Equal(t, []any{nil, fleet.ReleaseReason("")}, []any{err, reason})
 }
 
 // fakeConnections is the connection source of the manager.

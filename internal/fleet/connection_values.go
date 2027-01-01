@@ -52,6 +52,45 @@ func storedAsSecret(t FieldType) bool { return t == FieldSecret || t == FieldKey
 // settings.
 func storedAsSetting(t FieldType) bool { return t != FieldSecret }
 
+// ChangedFieldKey returns a stored key of a connection that is in the wrong
+// form for the field list: a setting of a secret field, or a credential of a
+// field that is not a secret or key pair field. A key that the list does not
+// name is not checked: the plugin does not read it. The plugin client sends
+// no call with such a connection.
+func ChangedFieldKey(fields []ConnectionField, settings map[string]string, secrets Secrets) (string, bool) {
+	types := make(map[string]FieldType, len(fields))
+	for _, f := range fields {
+		types[f.Key] = f.Type
+	}
+	for _, k := range slices.Sorted(maps.Keys(settings)) {
+		if types[k] == FieldSecret {
+			return k, true
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(secrets)) {
+		t, named := types[k]
+		if named && !storedAsSecret(t) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+// MissingRequiredSecret returns a required secret or key pair field of
+// fields that secrets has no value for. The plugin client sends no call with
+// such a connection.
+func MissingRequiredSecret(fields []ConnectionField, secrets map[string]string) (string, bool) {
+	for _, f := range fields {
+		if !f.Required || !storedAsSecret(f.Type) {
+			continue
+		}
+		if secrets[f.Key] == "" {
+			return f.Key, true
+		}
+	}
+	return "", false
+}
+
 // checkConnectionValues checks the values of a connection against the field
 // list of its plugin: each key is a field, each value is in the form of its
 // type (a secret is never accepted as a plain setting), each required field

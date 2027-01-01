@@ -51,6 +51,9 @@ var (
 	// ErrConnectionNotFound is a connection that is not live in the project,
 	// or not visible to the tenant.
 	ErrConnectionNotFound = errors.New("fleet: connection not found")
+	// ErrProjectNotFound is a project that is not a live project of the
+	// tenant.
+	ErrProjectNotFound = errors.New("fleet: project not found")
 	// ErrConnectionDeleted is a deleted connection: its credentials are
 	// gone, so no call may use it. It is also ErrConnectionNotFound.
 	ErrConnectionDeleted = fmt.Errorf("fleet: the connection is deleted and has no credentials: %w", ErrConnectionNotFound)

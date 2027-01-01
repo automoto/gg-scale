@@ -702,15 +702,16 @@ WHERE a.tenant_id = current_setting('app.tenant_id', true)::bigint
       OR (a.connection_id IS NOT NULL AND NOT (a.backend = ANY($2::text[])))
       OR a.metadata ? 'ggscale.dev/connection-not-used'
       OR c.deleted_at IS NOT NULL
-      OR a.stop_failures > 0)
+      OR a.stop_failures >= $3::integer)
 ORDER BY a.id
-LIMIT $3
+LIMIT $4
 `
 
 type ListOperatorReleaseCandidatesParams struct {
-	DefaultBackends []string
-	ProjectBackends []string
-	RowLimit        int32
+	DefaultBackends         []string
+	ProjectBackends         []string
+	ReleaseAfterFailedStops int32
+	RowLimit                int32
 }
 
 type ListOperatorReleaseCandidatesRow struct {
@@ -731,7 +732,12 @@ type ListOperatorReleaseCandidatesRow struct {
 // not released and that this server may not be able to stop. The server
 // decides each row again before a release; this list only narrows it.
 func (q *Queries) ListOperatorReleaseCandidates(ctx context.Context, arg ListOperatorReleaseCandidatesParams) ([]ListOperatorReleaseCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, listOperatorReleaseCandidates, arg.DefaultBackends, arg.ProjectBackends, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listOperatorReleaseCandidates,
+		arg.DefaultBackends,
+		arg.ProjectBackends,
+		arg.ReleaseAfterFailedStops,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

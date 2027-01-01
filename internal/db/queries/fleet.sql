@@ -266,7 +266,7 @@ WHERE a.tenant_id = current_setting('app.tenant_id', true)::bigint
       OR (a.connection_id IS NOT NULL AND NOT (a.backend = ANY(sqlc.arg(project_backends)::text[])))
       OR a.metadata ? 'ggscale.dev/connection-not-used'
       OR c.deleted_at IS NOT NULL
-      OR a.stop_failures > 0)
+      OR a.stop_failures >= sqlc.arg(release_after_failed_stops)::integer)
 ORDER BY a.id
 LIMIT sqlc.arg(row_limit);
 

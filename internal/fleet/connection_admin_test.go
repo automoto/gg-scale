@@ -90,6 +90,79 @@ func TestLockedFieldChanged(t *testing.T) {
 	}
 }
 
+// A plugin update made the locked api_url a secret. The same value saved
+// again as a secret is no locked change, so the owner can repair the
+// connection while servers run; another value is a locked change.
+func TestLockedFieldChanged_should_compare_the_value_across_both_stored_forms(t *testing.T) {
+	fields := []fleet.ConnectionField{{Key: "api_url", Type: fleet.FieldSecret, LockedWhileActive: true}}
+	cases := map[string]struct {
+		secret string
+		want   bool
+	}{
+		"the same value": {secret: "https://backend.example.net", want: false},
+		"another value":  {secret: "https://other.example.net", want: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := fleet.LockedFieldChangedForTest(fields, storedConnection(), map[string]string{}, fleet.Secrets{"api_url": tc.secret})
+
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func clearFields() []fleet.ConnectionField {
+	return append(valueFields(), fleet.ConnectionField{Key: "hook_secret", Label: "Hook secret", Type: fleet.FieldSecret})
+}
+
+func TestMergeConnectionValues_should_clear_a_listed_optional_secret(t *testing.T) {
+	cur := storedConnection()
+	cur.Secrets["hook_secret"] = valueMarker + "-hook"
+
+	_, secrets := fleet.MergeConnectionValuesForTest(clearFields(), cur, fleet.ConnectionChange{ClearSecrets: []string{"hook_secret"}})
+
+	assert.Equal(t, fleet.Secrets{"token": valueMarker}, secrets)
+}
+
+func TestCheckClearSecrets_should_refuse_a_key_that_may_not_be_cleared(t *testing.T) {
+	cases := map[string]fleet.ConnectionChange{
+		"a required secret":       {ClearSecrets: []string{"token"}},
+		"a plain setting":         {ClearSecrets: []string{"region"}},
+		"a key with no field":     {ClearSecrets: []string{"other"}},
+		"a key cleared and set":   {ClearSecrets: []string{"hook_secret"}, Secrets: fleet.Secrets{"hook_secret": valueMarker}},
+		"a key that is not valid": {ClearSecrets: []string{"Bad Key"}},
+	}
+	for name, ch := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := fleet.CheckClearSecretsForTest(clearFields(), ch)
+
+			var fe fleet.ConnectionFieldError
+			assert.ErrorAs(t, err, &fe)
+		})
+	}
+}
+
+func TestCheckClearSecrets_should_accept_an_optional_secret(t *testing.T) {
+	err := fleet.CheckClearSecretsForTest(clearFields(), fleet.ConnectionChange{ClearSecrets: []string{"hook_secret"}})
+
+	assert.NoError(t, err)
+}
+
+// After a plugin update that made a plain field secret, the value that is
+// still stored in the settings is not shown.
+func TestShownSettings_should_leave_out_a_setting_whose_field_is_now_secret(t *testing.T) {
+	fields := []fleet.ConnectionField{
+		{Key: "api_url", Type: fleet.FieldURL},
+		{Key: "region", Type: fleet.FieldSecret},
+		{Key: "access_key", Type: fleet.FieldKeyPair},
+	}
+	settings := map[string]string{"api_url": "https://backend.example.net", "region": valueMarker, "access_key": "key-id", "old": "kept"}
+
+	got := fleet.ShownSettingsForTest(fields, settings)
+
+	assert.Equal(t, map[string]string{"api_url": "https://backend.example.net", "access_key": "key-id", "old": "kept"}, got)
+}
+
 func TestTestLimit_should_refuse_a_test_over_the_limit_in_one_minute(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 

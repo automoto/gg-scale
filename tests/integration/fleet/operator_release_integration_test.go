@@ -5,6 +5,7 @@ package fleet_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,7 +31,7 @@ func startReleaseWorld(t *testing.T) releaseWorld {
 	var adminID int64
 	require.NoError(t, w.owner.QueryRow(context.Background(),
 		`INSERT INTO control_panel_users (email, email_verified_at, is_platform_admin) VALUES ('operator@example.test', now(), true) RETURNING id`).Scan(&adminID))
-	return releaseWorld{adminWorld: w, release: fleet.NewOperatorRelease(w.app, w.mgr), operator: projectadmin.Actor{UserID: adminID}}
+	return releaseWorld{adminWorld: w, release: fleet.NewOperatorRelease(w.app, w.mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 3}), operator: projectadmin.Actor{UserID: adminID}}
 }
 
 // rowOf stores an unreleased row of the backend, on the connection or on the
@@ -219,6 +220,122 @@ func TestOperatorRelease_List_should_show_the_rows_that_this_server_cannot_stop(
 		got[int64(r.ID)] = r.Reason
 	}
 	assert.Equal(t, map[int64]fleet.ReleaseReason{old: fleet.ReasonBackendNotLoaded, notUsed: fleet.ReasonConnectionNotUsed}, got, "row %d must not be listed", stoppable)
+}
+
+// failingRow stores a live row on a connection whose plugin fails each
+// stop, with the count of failed job stops.
+func (w releaseWorld) failingRow(t *testing.T, failures int) int64 {
+	t.Helper()
+	c := w.create(t, "failing-"+strconv.Itoa(failures))
+	w.asOwner(t, `UPDATE fleet_connections SET settings = '{"api_url": "https://203.0.113.10/fail/plugin"}' WHERE id = $1`, c.ID)
+	id := w.rowOf(t, "plugin:example", &c.ID, "ready", `{}`)
+	w.asOwner(t, `UPDATE game_server_allocations SET stop_failures = $2, stop_failed_at = now() WHERE id = $1`, id, failures)
+	return id
+}
+
+func (w releaseWorld) stopCalls(t *testing.T) int {
+	t.Helper()
+	n := 0
+	for _, c := range w.calls(t) {
+		if c.Call == "deallocate" {
+			n++
+		}
+	}
+	return n
+}
+
+// After the set number of failed job stops, and one more stop at the release
+// that fails too, a platform admin may release the row.
+func TestOperatorRelease_should_release_a_row_whose_stops_keep_failing(t *testing.T) {
+	w := startReleaseWorld(t)
+	id := w.failingRow(t, 3)
+
+	reason, err := w.release.Release(w.ctx(), w.tenantA, fleet.AllocationID(id), w.operator)
+
+	require.NoError(t, err)
+	assert.Equal(t, []any{fleet.ReasonStopsFailing, true, 1}, []any{reason, w.released(t, id), w.stopCalls(t)})
+}
+
+func TestOperatorRelease_should_refuse_a_row_with_fewer_failed_stops_than_the_limit(t *testing.T) {
+	w := startReleaseWorld(t)
+	id := w.failingRow(t, 2)
+
+	_, err := w.release.Release(w.ctx(), w.tenantA, fleet.AllocationID(id), w.operator)
+
+	assert.Equal(t, []any{true, false, 0}, []any{errors.Is(err, fleet.ErrHostCanStop), w.released(t, id), w.stopCalls(t)})
+}
+
+// A cluster that answers again ends the server with a normal stop: the
+// release never hides a server that this host can end.
+func TestOperatorRelease_should_end_the_row_normally_when_the_last_stop_works(t *testing.T) {
+	w := startReleaseWorld(t)
+	c := w.create(t, "back")
+	id := w.rowOf(t, "plugin:example", &c.ID, "ready", `{}`)
+	w.asOwner(t, `UPDATE game_server_allocations SET stop_failures = 3 WHERE id = $1`, id)
+
+	reason, err := w.release.Release(w.ctx(), w.tenantA, fleet.AllocationID(id), w.operator)
+
+	require.NoError(t, err)
+	var releases int
+	require.NoError(t, w.owner.QueryRow(context.Background(),
+		`SELECT count(*) FROM platform_audit_log WHERE action = 'fleet.allocation.operator_release' AND target = $1`, itoa(id)).Scan(&releases))
+	assert.Equal(t, []any{fleet.ReasonStoppedNormally, true, 1, 0}, []any{reason, w.released(t, id), w.stopCalls(t), releases})
+}
+
+func TestOperatorRelease_List_should_show_a_row_whose_stops_keep_failing(t *testing.T) {
+	w := startReleaseWorld(t)
+	failing := w.failingRow(t, 3)
+	fewer := w.failingRow(t, 2)
+
+	rows, err := w.release.List(context.Background(), w.operator, 100)
+
+	require.NoError(t, err)
+	got := map[int64]fleet.ReleaseReason{}
+	for _, r := range rows {
+		got[int64(r.ID)] = r.Reason
+	}
+	assert.Equal(t, map[int64]fleet.ReleaseReason{failing: fleet.ReasonStopsFailing}, got, "row %d must not be listed", fewer)
+}
+
+// upgradedRow stores a live row on a connection whose stored values no
+// longer fit the field list of the plugin, as after a plugin update that
+// made the token a plain value: the token is in the settings, and the
+// credentials have no token.
+func (w releaseWorld) upgradedRow(t *testing.T) (*fleet.Connection, int64) {
+	t.Helper()
+	c := w.create(t, "upgraded")
+	id := w.rowOf(t, "plugin:example", &c.ID, "ready", `{}`)
+	w.asOwner(t, `UPDATE fleet_connections SET settings = settings || '{"token": "tok-MOVEDMARKER-31c2"}', credentials = '{}' WHERE id = $1`, c.ID)
+	return c, id
+}
+
+// The plugin client sends no call with such a connection, the stop
+// included. The row is a release candidate with its own reason.
+func TestOperatorRelease_should_release_a_row_whose_connection_no_longer_fits_the_plugin(t *testing.T) {
+	w := startReleaseWorld(t)
+	_, id := w.upgradedRow(t)
+	stopErr := w.mgr.Deallocate(w.ctx(), fleet.AllocationID(id))
+
+	reason, err := w.release.Release(w.ctx(), w.tenantA, fleet.AllocationID(id), w.operator)
+
+	require.NoError(t, err)
+	assert.Equal(t, []any{true, fleet.ReasonConnectionFieldsChanged, true}, []any{stopErr != nil, reason, w.released(t, id)})
+}
+
+// An owner who saves the connection again repairs it: the normal stop works,
+// and the release refuses the row again.
+func TestOperatorRelease_should_refuse_a_row_whose_connection_was_saved_again(t *testing.T) {
+	w := startReleaseWorld(t)
+	c, id := w.upgradedRow(t)
+	stuck := w.mgr.Deallocate(w.ctx(), fleet.AllocationID(id))
+	_, _, err := w.admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
+		fleet.ConnectionChange{Secrets: fleet.Secrets{"token": exampleToken}}, w.actor)
+	require.NoError(t, err)
+
+	_, releaseErr := w.release.Release(w.ctx(), w.tenantA, fleet.AllocationID(id), w.operator)
+	stopErr := w.mgr.Deallocate(w.ctx(), fleet.AllocationID(id))
+
+	assert.Equal(t, []any{true, true, nil, true}, []any{stuck != nil, errors.Is(releaseErr, fleet.ErrHostCanStop), stopErr, w.released(t, id)})
 }
 
 func TestOperatorRelease_List_should_refuse_a_caller_that_is_not_a_platform_admin(t *testing.T) {

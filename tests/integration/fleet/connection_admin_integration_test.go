@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,6 +181,102 @@ func TestCreateConnection_should_refuse_without_the_grant(t *testing.T) {
 	_, _, err := w.admin.CreateConnection(context.Background(), w.tenantA, exampleCreate(w.a1, "own"), w.actor)
 
 	assert.Equal(t, []any{true, 0}, []any{assert.ErrorIs(t, err, fleet.ErrFeatureRevoked), w.liveConnections(t)})
+}
+
+// countingResolver counts the address lookups of a connection check.
+type countingResolver struct{ n *atomic.Int32 }
+
+func (r countingResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	r.n.Add(1)
+	return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+}
+
+// A caller for a project of another tenant, or with no grant, is refused
+// before the test limit, the plugin and the address lookup: it uses no test
+// budget of the project and causes no call.
+func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_call(t *testing.T) {
+	type call func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error
+	calls := map[string]call{
+		"create": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+			in := exampleCreate(c.ProjectID, "second")
+			in.Settings["api_url"] = "https://backend.example.net"
+			_, _, err := admin.CreateConnection(context.Background(), w.tenantA, in, w.actor)
+			return err
+		},
+		"update": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+			_, _, err := admin.UpdateConnection(context.Background(), w.tenantA, c.ProjectID, c.ID, c.Version,
+				fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://backend.example.net"}}, w.actor)
+			return err
+		},
+		"saved test": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+			_, err := admin.TestSavedConnection(context.Background(), w.tenantA, c.ProjectID, c.ID)
+			return err
+		},
+	}
+	refusals := map[string]func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection{
+		"project of another tenant": func(_ *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
+			other := *c
+			other.ProjectID = w.b1
+			return &other
+		},
+		"no grant": func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
+			w.asOwner(t, `UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = 'fleet_connections'`, w.tenantA)
+			return c
+		},
+	}
+	for callName, run := range calls {
+		for refusalName, refuse := range refusals {
+			t.Run(callName+" with "+refusalName, func(t *testing.T) {
+				// Arrange
+				w := startAdminWorld(t, 5)
+				c := w.create(t, "own")
+				lookups := &atomic.Int32{}
+				admin := fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
+					Plugins: w.opts.ProjectBackends, Grants: w.authz, MaxPerProject: 5, TestTimeout: 10 * time.Second,
+					TestsPerMinute: 1, Resolver: countingResolver{n: lookups},
+					Policy: netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
+				})
+				target := refuse(t, w, c)
+				callsBefore := len(w.calls(t))
+
+				// Act
+				err := run(w, admin, target)
+
+				// Assert
+				w.asOwner(t, `UPDATE feature_grants SET enabled = true WHERE tenant_id = $1 AND feature = 'fleet_connections'`, w.tenantA)
+				_, budgetErr := admin.TestSavedConnection(context.Background(), w.tenantA, w.a1, c.ID)
+				assert.Equal(t, []any{true, int32(0), callsBefore + 1, nil},
+					[]any{err != nil, lookups.Load(), len(w.calls(t)), budgetErr})
+			})
+		}
+	}
+}
+
+// A value that is still stored as a setting of a field that the plugin now
+// declares secret is never shown.
+func TestConnectionAdmin_should_not_show_a_setting_whose_field_is_secret(t *testing.T) {
+	w := startAdminWorld(t, 5)
+	c := w.create(t, "own")
+	w.asOwner(t, `UPDATE fleet_connections SET settings = settings || '{"token": "tok-MOVEDMARKER-31c2"}' WHERE id = $1`, c.ID)
+
+	got, err := w.admin.Get(context.Background(), w.tenantA, w.a1, c.ID)
+	require.NoError(t, err)
+	list, err := w.admin.List(context.Background(), w.tenantA, w.a1)
+	require.NoError(t, err)
+
+	require.Len(t, list, 1)
+	assert.Equal(t, []map[string]string{{"api_url": "https://203.0.113.10"}, {"api_url": "https://203.0.113.10"}}, []map[string]string{got.Settings, list[0].Settings})
+}
+
+func TestUpdateConnection_should_refuse_to_clear_a_required_secret_before_any_call(t *testing.T) {
+	w := startAdminWorld(t, 5)
+	c := w.create(t, "own")
+
+	_, _, err := w.admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
+		fleet.ConnectionChange{ClearSecrets: []string{"token"}}, w.actor)
+
+	var fe fleet.ConnectionFieldError
+	assert.Equal(t, []any{true, 0}, []any{errors.As(err, &fe), len(w.calls(t)) - 1})
 }
 
 func TestCreateConnection_should_refuse_a_private_address(t *testing.T) {
