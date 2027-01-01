@@ -26,9 +26,9 @@ const (
 	textPluginChoice       = "Pick a plugin from the list."
 	textValuesPassed       = "The connection test passed. Nothing was saved."
 	textCheckFields        = "A value is not valid. See the marked field."
-	// textAddressNeedsSecrets is the help of the change form: a stored
-	// secret never goes to a new address.
-	textAddressNeedsSecrets = "A change of an address (a URL or a certificate) needs each secret again."
+	// textAddressHelp is the help of the change form: a stored secret
+	// never goes to a new address.
+	textAddressHelp = "A change of an address (a URL or a certificate) needs each secret again."
 )
 
 // errPluginChoice is a plugin of a form that is not in the plugin list of
