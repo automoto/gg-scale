@@ -196,7 +196,8 @@ func connectionPlugin(be Backend) (ConnectionBackend, error) {
 	return cb, nil
 }
 
-// List returns the live connections of the project, credentials sealed.
+// List returns the live connections of the project, credentials sealed, with
+// the settings that Get shows.
 func (a *ConnectionAdmin) List(ctx context.Context, tenantID, projectID int64) ([]*Connection, error) {
 	var out []*Connection
 	err := a.store.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
@@ -221,8 +222,9 @@ func (a *ConnectionAdmin) List(ctx context.Context, tenantID, projectID int64) (
 }
 
 // Get returns a live connection of the project, credentials sealed. A
-// setting whose field the plugin now declares secret is left out; the update
-// reads the stored values itself.
+// setting whose field the plugin now declares secret is left out, and with no
+// field list no setting is shown (hideSecretSettings); the update reads the
+// stored values itself.
 func (a *ConnectionAdmin) Get(ctx context.Context, tenantID, projectID, id int64) (*Connection, error) {
 	c, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
 	if err != nil {
@@ -234,22 +236,34 @@ func (a *ConnectionAdmin) Get(ctx context.Context, tenantID, projectID, id int64
 
 // hideSecretSettings leaves out the settings of c that the current field
 // list of its plugin declares secret, as after a plugin update that made a
-// plain field secret. With no field list it keeps the settings: they were
-// stored as plain values and no list says otherwise.
+// plain field secret. With no field list (the plugin is not loaded, or its
+// list cannot be read, for example during a restart) the host cannot tell
+// which settings are secret now, so it shows none: c.Settings is empty.
 func (a *ConnectionAdmin) hideSecretSettings(c *Connection) {
-	be, ok := a.opts.Plugins["plugin:"+c.Plugin]
+	fields, ok := a.currentFields(c.Plugin)
 	if !ok {
-		return
-	}
-	cf, ok := be.(connectionFielder)
-	if !ok {
-		return
-	}
-	fields, err := cf.ConnectionFields()
-	if err != nil {
+		c.Settings = map[string]string{}
 		return
 	}
 	c.Settings = shownSettings(fields, c.Settings)
+}
+
+// currentFields returns the field list of the plugin now, and false when
+// there is none.
+func (a *ConnectionAdmin) currentFields(plugin string) ([]ConnectionField, bool) {
+	be, ok := a.opts.Plugins["plugin:"+plugin]
+	if !ok {
+		return nil, false
+	}
+	cf, ok := be.(connectionFielder)
+	if !ok {
+		return nil, false
+	}
+	fields, err := cf.ConnectionFields()
+	if err != nil {
+		return nil, false
+	}
+	return fields, true
 }
 
 // shownSettings returns the settings without the keys of secret fields.
