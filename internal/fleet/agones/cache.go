@@ -257,6 +257,10 @@ func fingerprintOf(conn *fleet.Connection) [32]byte {
 	for _, p := range conn.AllowedCIDRs {
 		writeString(h, p)
 	}
+	writeInt(h, int64(len(conn.AllowedPorts)))
+	for _, p := range conn.AllowedPorts {
+		writeInt(h, int64(p))
+	}
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out

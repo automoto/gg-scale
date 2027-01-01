@@ -282,7 +282,8 @@ func writeStatus(w http.ResponseWriter, code int, reason metav1.StatusReason) {
 }
 
 // connTo is a connection to the fake cluster c with the token and the
-// namespace given, and the loopback network on the host allow-list.
+// namespace given, the loopback network on the host allow-list, and the
+// port of c on the host port list.
 func connTo(c *cluster, id, version int64, token, namespace string) *fleet.Connection {
 	return &fleet.Connection{
 		ID: id, Version: version, TenantID: 1, ProjectID: 2,
@@ -293,7 +294,13 @@ func connTo(c *cluster, id, version int64, token, namespace string) *fleet.Conne
 		},
 		Secrets:      fleet.Secrets{"service_account_token": token},
 		AllowedCIDRs: []string{"127.0.0.0/8"},
+		AllowedPorts: []uint16{portNumberOf(c)},
 	}
+}
+
+// portNumberOf is the port of the fake cluster c.
+func portNumberOf(c *cluster) uint16 {
+	return uint16(c.srv.Listener.Addr().(*net.TCPAddr).Port) //nolint:gosec // a TCP port fits
 }
 
 // otherCA is a PEM CA certificate that did not sign the certificate of the

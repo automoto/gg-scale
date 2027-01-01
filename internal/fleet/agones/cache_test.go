@@ -131,6 +131,7 @@ func TestClientCache_should_not_hand_the_client_to_other_values_of_the_same_vers
 	changes := map[string]func(c *fleet.Connection){
 		"should_not_for_another_token":      func(c *fleet.Connection) { c.Secrets["service_account_token"] = "other" },
 		"should_not_for_another_allow_list": func(c *fleet.Connection) { c.AllowedCIDRs = nil },
+		"should_not_for_another_port_list":  func(c *fleet.Connection) { c.AllowedPorts = []uint16{8443} },
 		"should_not_for_another_address":    func(c *fleet.Connection) { c.Settings["api_url"] = "https://203.0.113.9" },
 		"should_not_for_another_namespace":  func(c *fleet.Connection) { c.Settings["namespace"] = "other" },
 		"should_not_for_another_tenant":     func(c *fleet.Connection) { c.TenantID = 7 },

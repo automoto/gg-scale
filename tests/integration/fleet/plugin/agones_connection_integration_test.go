@@ -158,15 +158,23 @@ func markerToken(t *testing.T) string {
 	return "tok-AGONESMARKER-" + hex.EncodeToString(b)
 }
 
+// port is the port of the cluster c.
+func (c *tenantCluster) port() uint16 {
+	return uint16(c.srv.Listener.Addr().(*net.TCPAddr).Port) //nolint:gosec // a TCP port fits
+}
+
 // projectAgones starts the built Agones plugin as a project plugin through
-// the server builder. platform, when set, is the platform cluster of the
-// plugin (FLEET_BACKEND=plugin:agones); else the plugin runs without one.
-func projectAgones(t *testing.T, platform *fakeCluster, allowed ...string) fleet.Backend {
+// the server builder, with the host port list ports
+// (FLEET_CONNECTION_ALLOWED_PORTS) and allow-list allowed. platform, when
+// set, is the platform cluster of the plugin (FLEET_BACKEND=plugin:agones);
+// else the plugin runs without one.
+func projectAgones(t *testing.T, platform *fakeCluster, ports []uint16, allowed ...string) fleet.Backend {
 	t.Helper()
 	cfg := fleetbuild.Config{
 		PluginDir:       buildAgonesPlugin(t),
 		ProjectPlugins:  []string{"agones"},
 		AllowedCIDRs:    allowed,
+		AllowedPorts:    ports,
 		ClientCacheSize: 16,
 		ClientIdleTTL:   time.Minute,
 	}
@@ -242,7 +250,7 @@ func TestAgonesPlugin_connection_calls_should_reach_only_the_cluster_of_the_conn
 	platform := &fakeCluster{}
 	tenant := newTenantCluster(t)
 	token := markerToken(t)
-	be := projectAgones(t, platform, "127.0.0.0/8")
+	be := projectAgones(t, platform, []uint16{tenant.port()}, "127.0.0.0/8")
 	conn := agonesConn(tenant.srv.URL, tenant.caPEM(), token)
 
 	for name, call := range agonesCalls(t.Context(), be, conn) {
@@ -273,12 +281,27 @@ func TestAgonesPlugin_without_a_platform_cluster_should_serve_only_connection_ca
 		t.Skip("integration test; -short set")
 	}
 	tenant := newTenantCluster(t)
-	be := projectAgones(t, nil, "127.0.0.0/8")
+	be := projectAgones(t, nil, []uint16{tenant.port()}, "127.0.0.0/8")
 
 	platformErr := be.HealthCheck(t.Context(), nil)
 	connErr := be.HealthCheck(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
 
-	assert.Equal(t, []any{true, nil}, []any{platformErr != nil && strings.Contains(platformErr.Error(), "no platform cluster"), connErr})
+	assert.Equal(t, []any{true, nil}, []any{errors.Is(platformErr, fleet.ErrNoPlatformDefault), connErr})
+}
+
+// The port list of the host reaches the plugin: an address on a port that
+// the host does not allow is refused before any request.
+func TestAgonesPlugin_should_refuse_a_port_outside_the_host_port_list_before_any_request(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+	tenant := newTenantCluster(t)
+	be := projectAgones(t, nil, []uint16{tenant.port() + 1}, "127.0.0.0/8")
+
+	err := be.HealthCheck(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
+
+	conns, requests := tenant.counts()
+	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
 }
 
 // Each address that the policy refuses is refused before any request is
@@ -288,7 +311,7 @@ func TestAgonesPlugin_should_refuse_an_address_outside_the_allow_list_before_any
 		t.Skip("integration test; -short set")
 	}
 	tenant := newTenantCluster(t)
-	be := projectAgones(t, nil)
+	be := projectAgones(t, nil, []uint16{tenant.port()})
 
 	err := be.HealthCheck(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
 
@@ -313,7 +336,7 @@ func TestAgonesPlugin_should_refuse_an_address_that_no_allow_list_opens(t *testi
 		t.Skip("integration test; -short set")
 	}
 	tenant := newTenantCluster(t)
-	be := projectAgones(t, nil, "0.0.0.0/8", "127.0.0.0/8")
+	be := projectAgones(t, nil, []uint16{tenant.port()}, "0.0.0.0/8", "127.0.0.0/8")
 
 	err := be.HealthCheck(t.Context(), agonesConn(unspecifiedURL(t, tenant), tenant.caPEM(), markerToken(t)))
 
@@ -328,7 +351,7 @@ func TestAgonesPlugin_should_refuse_a_name_that_resolves_to_a_private_address(t 
 	tenant := newTenantCluster(t)
 	u, err := url.Parse(tenant.srv.URL)
 	require.NoError(t, err)
-	be := projectAgones(t, nil)
+	be := projectAgones(t, nil, []uint16{tenant.port()})
 
 	err = be.HealthCheck(t.Context(), agonesConn("https://localhost:"+u.Port(), tenant.caPEM(), markerToken(t)))
 
@@ -349,7 +372,7 @@ func TestAgonesPlugin_should_refuse_a_redirect_to_a_refused_address(t *testing.T
 	target := startTenantCluster(t, l)
 	tenant := newTenantCluster(t)
 	tenant.set(func(c *tenantCluster) { c.redirect = target.srv.URL })
-	be := projectAgones(t, nil, "127.0.0.0/8")
+	be := projectAgones(t, nil, []uint16{tenant.port(), target.port()}, "127.0.0.0/8")
 
 	err = be.HealthCheck(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
 
@@ -384,9 +407,8 @@ func TestAgonesPlugin_should_not_send_a_connection_call_through_the_proxy_of_its
 		}
 	}()
 	t.Setenv("HTTPS_PROXY", "http://"+proxy.Addr().String())
-	be := projectAgones(t, nil, "127.0.0.0/8")
-
 	tenant := newTenantCluster(t)
+	be := projectAgones(t, nil, []uint16{tenant.port(), uint16(proxy.Addr().(*net.TCPAddr).Port)}, "127.0.0.0/8") //nolint:gosec // a TCP port fits
 
 	err = be.HealthCheck(t.Context(), agonesConn(unspecifiedURL(t, tenant), tenant.caPEM(), markerToken(t)))
 
@@ -441,13 +463,15 @@ func (b *syncBuffer) String() string {
 }
 
 // rawConn is the connection field of a request to the cluster c, with the
-// loopback network on the host allow-list.
+// loopback network on the host allow-list and the port of c on the host
+// port list.
 func rawConn(c *tenantCluster, token string) *fleetpb.Connection {
 	return &fleetpb.Connection{
 		Id: 9, Version: 2, TenantId: 1, ProjectId: 7,
 		Settings:     map[string]string{"api_url": c.srv.URL, "namespace": "tenant-ns", "ca_certificate": c.caPEM()},
 		Secrets:      map[string]string{"service_account_token": token},
 		AllowedCidrs: []string{"127.0.0.0/8"},
+		AllowedPorts: []uint32{uint32(c.port())},
 	}
 }
 

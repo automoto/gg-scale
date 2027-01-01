@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -231,7 +232,10 @@ func parseConnection(conn *fleet.Connection) (connSettings, error) {
 		}
 		allowed = append(allowed, p.Masked())
 	}
-	return connSettings{apiURL: u, namespace: namespace, token: token, roots: roots, policy: netguard.Policy{Allowed: allowed}}, nil
+	// The ports come from the host too (FLEET_CONNECTION_ALLOWED_PORTS); with
+	// none the policy allows only its default ports.
+	policy := netguard.Policy{Allowed: allowed, Ports: slices.Clone(conn.AllowedPorts)}
+	return connSettings{apiURL: u, namespace: namespace, token: token, roots: roots, policy: policy}, nil
 }
 
 // parseAPIURL accepts an https URL with a host, an optional port and path,

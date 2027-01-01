@@ -39,6 +39,27 @@ func TestConnection_should_refuse_an_address_outside_the_host_allow_list_before_
 	assert.Equal(t, []any{fleet.ErrConnectionAddressRefused, 0}, []any{classOf(err), c.connCount()})
 }
 
+// The port list comes from the host (FLEET_CONNECTION_ALLOWED_PORTS): an
+// address on another port is refused before the plugin connects.
+func TestConnection_should_refuse_a_port_outside_the_host_port_list_before_it_connects(t *testing.T) {
+	cases := map[string][]uint16{
+		"another port":         {portNumberOf(newCluster(t)) + 1},
+		"no list, the default": nil,
+	}
+	for name, ports := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(t)
+			be, _ := connBackend(t)
+			conn := connTo(c, 9, 1, tenantToken, "tenant-ns")
+			conn.AllowedPorts = ports
+
+			err := be.HealthCheck(t.Context(), conn)
+
+			assert.Equal(t, []any{fleet.ErrConnectionAddressRefused, 0}, []any{classOf(err), c.connCount()})
+		})
+	}
+}
+
 func TestConnection_should_not_take_the_allow_list_from_the_settings(t *testing.T) {
 	c := newCluster(t)
 	be, _ := connBackend(t)

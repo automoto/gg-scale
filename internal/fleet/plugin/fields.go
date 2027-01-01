@@ -142,6 +142,12 @@ var knownPermissions = map[string][]string{
 	},
 }
 
+// KnownPermissions returns a copy of the host list of the plugin that
+// answers the name name, or nil.
+func KnownPermissions(name string) []string {
+	return slices.Clone(knownPermissions[name])
+}
+
 // unknownPermission stands for each reported name that is not in the host
 // list of the plugin.
 const unknownPermission = "a permission that this server does not know"
