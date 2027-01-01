@@ -455,7 +455,7 @@ func newAgonesWorld(t *testing.T, o agonesWorldOptions) *agonesWorld {
 		ManagementAPIEnabled: true, ManagementTokenRatePerSecond: 1000, ManagementTokenBurst: 1000,
 		EmailVerifySigningKey: []byte(testEmailVerifySigningKey), ControlPanelCSRFKey: []byte(testCSRFKey),
 		ControlPanel: controlpanel.Config{
-			Mount: true, MailFrom: "noreply@test", FleetEnabled: true, FleetProjectPlugins: []string{"agones"},
+			Mount: true, MailFrom: "noreply@test", FleetEnabled: true, FleetProjectPlugins: []string{"agones"}, ManagementAPIEnabled: true,
 		},
 		Fleet: w.mgr, FleetOperatorRelease: release,
 	}))

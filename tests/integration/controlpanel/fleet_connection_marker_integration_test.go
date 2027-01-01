@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -86,7 +87,11 @@ type place struct {
 // error, metric or returned error, while the cluster does get it.
 func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 	// Arrange
+	// The log is shared by the tests of the package: this test searches and
+	// checks only the part written after this point.
+	logStart := len(connLog.String())
 	token, replaced, wrong := newMarker(t, "TOKEN"), newMarker(t, "REPLACED"), newMarker(t, "WRONG")
+	printCheck := newMarker(t, "PRINTCHECK")
 	markers := map[string]string{"token": token, "replaced token": replaced, "wrong token": wrong}
 	target := newKubeAPI(t, token, replaced)
 	w := newAgonesWorld(t, agonesWorldOptions{tokens: []string{token, replaced}, ports: []uint16{target.port()}})
@@ -193,24 +198,42 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 	// connection, with %v and with slog.
 	cadmin := w.mgr.ConnectionAdmin()
 	actor := projectadmin.Actor{UserID: w.ownerID}
-	cluster.set(func(k *kubeAPI) { k.fail = http.StatusUnauthorized })
-	res, err := cadmin.TestSavedConnection(ctx, w.tenantA, w.a1, id)
-	returned = append(returned, fmt.Sprintf("%v %+v %#v", res, err, err))
-	_, res, err = cadmin.CreateConnection(ctx, w.tenantA, fleet.ConnectionCreate{
+	third := rec.api(t, w, "allocate a third server", apiToken, http.MethodPost, allocPath, `{"fleet":"arena","region":"eu"}`)
+	require.Equal(t, http.StatusOK, third.status, third.body)
+	thirdID, err := strconv.ParseInt(allocationID(t, third), 10, 64)
+	require.NoError(t, err)
+	tenantCtx := db.WithTenant(ctx, w.tenantA)
+	wrongValues := fleet.ConnectionCreate{
 		ProjectID: w.a1, Name: "other", Plugin: "agones",
 		Settings: map[string]string{"api_url": cluster.srv.URL, "namespace": "tenant-ns", "ca_certificate": cluster.caPEM()},
 		Secrets:  fleet.Secrets{"service_account_token": wrong},
-	}, actor)
+	}
+	cluster.set(func(k *kubeAPI) { k.fail = http.StatusUnauthorized })
+	res, err := cadmin.TestSavedConnection(ctx, w.tenantA, w.a1, id)
 	returned = append(returned, fmt.Sprintf("%v %+v %#v", res, err, err))
-	_, err = w.mgr.Allocate(db.WithTenant(ctx, w.tenantA), fleet.AllocationRequest{TenantID: w.tenantA, ProjectID: w.a1, FleetID: fleetID, Region: "eu"})
+	_, res, err = cadmin.CreateConnection(ctx, w.tenantA, wrongValues, actor)
+	returned = append(returned, fmt.Sprintf("%v %+v %#v", res, err, err))
+	res, err = cadmin.TestCreateValues(ctx, w.tenantA, wrongValues)
+	returned = append(returned, fmt.Sprintf("%v %+v %#v", res, err, err))
+	res, err = cadmin.TestChangeValues(ctx, w.tenantA, w.a1, id, fleet.ConnectionChange{Secrets: fleet.Secrets{"service_account_token": wrong}})
+	returned = append(returned, fmt.Sprintf("%v %+v %#v", res, err, err))
+	_, res, err = cadmin.UpdateConnection(ctx, w.tenantA, w.a1, id, version(id), fleet.ConnectionChange{Secrets: fleet.Secrets{"service_account_token": wrong}}, actor)
+	returned = append(returned, fmt.Sprintf("%v %+v %#v", res, err, err))
+	err = cadmin.ProbeConnection(ctx, w.tenantA, w.a1, id, 20*time.Second)
+	returned = append(returned, fmt.Sprintf("%+v %#v", err, err))
+	_, err = w.mgr.Allocate(tenantCtx, fleet.AllocationRequest{TenantID: w.tenantA, ProjectID: w.a1, FleetID: fleetID, Region: "eu"})
+	returned = append(returned, fmt.Sprintf("%+v %#v", err, err))
+	err = w.mgr.Deallocate(tenantCtx, fleet.AllocationID(thirdID))
+	require.Error(t, err, "the stop fails at the cluster")
 	returned = append(returned, fmt.Sprintf("%+v %#v", err, err))
 	cluster.normal()
+	require.NoError(t, w.mgr.Deallocate(tenantCtx, fleet.AllocationID(thirdID)))
 	opened, err := w.conns.Get(db.WithTenant(ctx, w.tenantA), w.a1, id)
 	require.NoError(t, err)
 	require.NoError(t, w.conns.Open(opened))
 	require.Equal(t, replaced, opened.Secrets["service_account_token"], "the opened connection holds the secret, so its print is a real check")
 	printed := fmt.Sprintf("%v %+v %#v %v %+v %#v %s", opened, opened, opened, *opened, opened.Secrets, opened.Secrets, opened.Secrets)
-	slog.Info("fleet connection print check", "connection", opened, "secrets", opened.Secrets, "value", *opened)
+	slog.Info("fleet connection print check", "check", printCheck, "connection", opened, "secrets", opened.Secrets, "value", *opened)
 
 	// Act: the cleanup job ends the failed starts, then the fleet and the
 	// connection are deleted.
@@ -229,10 +252,14 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 	pid := w.plugin.Pid()
 	require.NotZero(t, pid)
 	require.NoError(t, syscall.Kill(pid, syscall.SIGKILL))
-	require.Eventually(t, func() bool { return strings.Contains(connLog.String(), "fleet plugin: plugin stopped") }, 20*time.Second, 50*time.Millisecond)
+	// The supervisor logs the stop before it starts the next plugin.
+	require.Eventually(t, func() bool { return w.plugin.Pid() != 0 && w.plugin.Pid() != pid }, 30*time.Second, 50*time.Millisecond)
 
 	// Assert
-	logs := connLog.String()
+	logs := connLog.String()[logStart:]
+	// A row that the owner role must read, so a table search that reads no
+	// row of audit_log (row security) fails the controls.
+	w.exec(`INSERT INTO audit_log (tenant_id, action, target, payload) VALUES ($1, 'test.search_control', 'none', '{}')`, w.tenantA)
 	tables, credentials := w.dumpTables()
 	answers, answerBytes := rec.all()
 	places := []place{
@@ -265,9 +292,7 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 				found = append(found, places[i].name+": "+kind)
 			}
 		}
-		if places[i].bytes > 0 || places[i].rows > 0 {
-			t.Logf("searched %-100s rows=%d bytes=%d", places[i].name, places[i].rows, places[i].bytes)
-		}
+		t.Logf("searched %-100s rows=%d bytes=%d", places[i].name, places[i].rows, places[i].bytes)
 	}
 	allAuths, okAuths := cluster.seen()
 	targetConns, targetRequests := target.counts()
@@ -309,12 +334,15 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 	// Each place must hold what the paths wrote, or an empty search passes.
 	t.Run("should_search_places_that_hold_the_records_of_the_paths", func(t *testing.T) {
 		assert.Equal(t,
-			[]bool{true, true, true, true, true, true, true, true, true, true},
+			[]bool{true, true, true, true, true, true, true, true, true, true, true},
 			[]bool{
 				strings.Contains(logs, "fleet plugin: connection call failed"),
 				strings.Contains(logs, "fleet connections: a stop on a connection failed"),
-				strings.Contains(logs, "fleet connection print check"),
+				strings.Contains(logs, printCheck),
 				stderrOfStoppedPlugin(logs) != "",
+				// The connection paths write their audit rows to
+				// platform_audit_log; audit_log holds only the control row.
+				tables["audit_log"].rows == 1,
 				strings.Contains(metrics.body, "ggscale_http_request_duration_seconds"),
 				tables["platform_audit_log"].rows >= 6,
 				tables["fleet_allocation_events"].rows > 0,
