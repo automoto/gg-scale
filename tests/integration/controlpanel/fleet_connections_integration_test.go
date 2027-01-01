@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -316,6 +317,12 @@ func connectionRoutes(id int64) []routeCall {
 		{"change", http.MethodPost, "/" + idString(id), func(csrf string) url.Values { return changeForm(csrf, 1, "renamed") }},
 		{"test", http.MethodPost, "/" + idString(id) + "/test", func(csrf string) url.Values { return url.Values{"_csrf": {csrf}} }},
 		{"delete", http.MethodPost, "/" + idString(id) + "/delete", func(csrf string) url.Values { return url.Values{"_csrf": {csrf}} }},
+		{"test values", http.MethodPost, "/test", func(csrf string) url.Values { return createForm(csrf, "other", "tok-OTHER") }},
+		{"test changed values", http.MethodPost, "/" + idString(id) + "/test-values", func(csrf string) url.Values {
+			f := changeForm(csrf, 1, "renamed")
+			f.Set("secret_token", "tok-OTHER")
+			return f
+		}},
 	}
 }
 
@@ -452,7 +459,7 @@ func TestUpdateConnectionHandler_should_refuse_a_stale_version(t *testing.T) {
 	// Assert
 	assert.Equal(t,
 		[]any{http.StatusConflict, true, "first"},
-		[]any{resp.StatusCode, strings.Contains(body, "The connection changed after you opened this page."), p.connName(t, id)})
+		[]any{resp.StatusCode, strings.Contains(body, writeText(fleet.ErrConnectionStale)), p.connName(t, id)})
 }
 
 func (p connPanel) connName(t *testing.T, id int64) string {
@@ -476,7 +483,7 @@ func TestCreateConnectionHandler_should_refuse_a_connection_over_the_limit(t *te
 	// Assert
 	assert.Equal(t,
 		[]any{http.StatusConflict, true, 1},
-		[]any{resp.StatusCode, strings.Contains(body, fleet.ErrConnectionLimit.Error()), p.liveConnections(t)})
+		[]any{resp.StatusCode, strings.Contains(body, writeText(fleet.ErrConnectionLimit)), p.liveConnections(t)})
 }
 
 func TestDeleteConnectionHandler_should_refuse_while_a_server_can_run(t *testing.T) {
@@ -500,7 +507,7 @@ func TestDeleteConnectionHandler_should_refuse_while_a_server_can_run(t *testing
 	// Assert
 	assert.Equal(t,
 		[]any{http.StatusConflict, true, 1},
-		[]any{resp.StatusCode, strings.Contains(body, fleet.ErrConnectionInUse.Error()), p.liveConnections(t)})
+		[]any{resp.StatusCode, strings.Contains(body, writeText(fleet.ErrConnectionInUse)), p.liveConnections(t)})
 }
 
 func TestDeleteConnectionHandler_should_delete_a_connection_that_nothing_uses(t *testing.T) {
@@ -530,7 +537,7 @@ func TestTestConnectionHandler_should_refuse_over_the_test_limit(t *testing.T) {
 	// Assert
 	assert.Equal(t,
 		[]any{http.StatusTooManyRequests, true},
-		[]any{resp.StatusCode, strings.Contains(body, fleet.ErrConnectionTestLimit.Error())})
+		[]any{resp.StatusCode, strings.Contains(body, writeText(fleet.ErrConnectionTestLimit))})
 }
 
 // A project of another tenant answers 404 on each route, as a missing one,
@@ -1137,6 +1144,231 @@ func TestConnectionRoutes_should_answer_422_for_a_plugin_not_in_the_list(t *test
 			assert.Equal(t,
 				[]any{http.StatusUnprocessableEntity, true, false, 0, 0},
 				[]any{resp.StatusCode, strings.Contains(body, "Pick a plugin from the list."), strings.Contains(body, "<script>"), p.liveConnections(t), p.plugin.calls()})
+		})
+	}
+}
+
+func (p connPanel) fleetsURL(projectID int64, rest string) string {
+	return p.srv.URL + pathControlPanel + "/tenants/" + idString(p.tenantA) + "/projects/" + idString(projectID) + "/fleets" + rest
+}
+
+// fleetRow is the stored name and connection of the fleet.
+func (p connPanel) fleetRow(t *testing.T, id int64) (string, *int64) {
+	t.Helper()
+	var name string
+	var conn *int64
+	require.NoError(t, p.raw.QueryRow(context.Background(), `SELECT name, connection_id FROM fleets WHERE id = $1`, id).Scan(&name, &conn))
+	return name, conn
+}
+
+// A fleet change and a move are one write: a refused move changes nothing.
+func TestFleetEdit_should_change_nothing_when_the_move_is_refused(t *testing.T) {
+	// Arrange
+	p := newConnPanel(t, defaultConnOptions())
+	owner, csrf := p.owner(t)
+	id := p.create(t, owner, csrf, "eu-cluster", "tok-1")
+	fleetID := p.fleetOn(t, "arena", nil)
+
+	// Act: a fleet on a connection must not set the namespace key.
+	resp, _ := tfPostForm(t, owner, p.fleetsURL(p.a1, "/"+idString(fleetID)), url.Values{
+		"_csrf": {csrf}, "name": {"arena-renamed"}, "connection_id": {idString(id)},
+		"config_key[]": {"namespace"}, "config_value[]": {"x"},
+	})
+
+	// Assert
+	name, conn := p.fleetRow(t, fleetID)
+	assert.Equal(t, []any{http.StatusConflict, "arena", (*int64)(nil)}, []any{resp.StatusCode, name, conn})
+}
+
+// A move to the platform default may set the namespace key in the same form.
+func TestFleetEdit_should_move_to_the_default_and_set_a_namespace_key_in_one_form(t *testing.T) {
+	// Arrange
+	p := newConnPanel(t, defaultConnOptions())
+	owner, csrf := p.owner(t)
+	id := p.create(t, owner, csrf, "eu-cluster", "tok-1")
+	fleetID := p.fleetOn(t, "arena", &id)
+
+	// Act
+	resp, _ := tfPostForm(t, owner, p.fleetsURL(p.a1, "/"+idString(fleetID)), url.Values{
+		"_csrf": {csrf}, "name": {"arena"}, "connection_id": {""}, "config_key[]": {"namespace"}, "config_value[]": {"x"},
+	})
+
+	// Assert
+	_, conn := p.fleetRow(t, fleetID)
+	assert.Equal(t, []any{http.StatusSeeOther, (*int64)(nil)}, []any{resp.StatusCode, conn})
+}
+
+// A post of a role with no connection read does not move the fleet.
+func TestFleetEdit_by_a_role_without_the_connection_read_should_not_move_the_fleet(t *testing.T) {
+	// Arrange
+	p := newConnPanel(t, defaultConnOptions())
+	owner, csrf := p.owner(t)
+	id := p.create(t, owner, csrf, "eu-cluster", "tok-1")
+	fleetID := p.fleetOn(t, "arena", nil)
+	_, err := p.raw.Exec(context.Background(),
+		`DELETE FROM casbin_rule WHERE ptype = 'p' AND v0 = 'role:fleet_operator' AND v2 = 'project:*:fleet_connection'`)
+	require.NoError(t, err)
+	require.NoError(t, p.authz.ReloadPolicy())
+	operator, opCSRF := p.user(t, "operator@example.com", p.tenantA, "admin", true)
+
+	// Act
+	tfPostForm(t, operator, p.fleetsURL(p.a1, "/"+idString(fleetID)), url.Values{"_csrf": {opCSRF}, "name": {"arena"}, "connection_id": {idString(id)}})
+
+	// Assert
+	_, conn := p.fleetRow(t, fleetID)
+	assert.Nil(t, conn)
+}
+
+// Each connection_id that is not a choice of the edit form is a field error.
+func TestFleetEdit_should_refuse_each_connection_that_is_not_a_choice(t *testing.T) {
+	p := newConnPanel(t, defaultConnOptions())
+	owner, csrf := p.owner(t)
+	var otherPlugin int64
+	require.NoError(t, p.raw.QueryRow(context.Background(),
+		`INSERT INTO fleet_connections (id, tenant_id, project_id, name, plugin) VALUES (nextval('fleet_connections_id_seq'), $1, $2, 'other-plugin', 'other') RETURNING id`,
+		p.tenantA, p.a1).Scan(&otherPlugin))
+	deleted := p.create(t, owner, csrf, "to-delete", "tok-D")
+	resp, _ := tfPostForm(t, owner, p.url(p.tenantA, p.a1, "/"+idString(deleted)+"/delete"), url.Values{"_csrf": {csrf}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	fleetID := p.fleetOn(t, "arena", nil)
+	cases := map[string]string{"other plugin": idString(otherPlugin), "deleted": idString(deleted), "not a number": "x", "missing": "999999"}
+
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			resp, _ := tfPostForm(t, owner, p.fleetsURL(p.a1, "/"+idString(fleetID)), url.Values{"_csrf": {csrf}, "name": {"arena"}, "connection_id": {value}})
+
+			// Assert
+			_, conn := p.fleetRow(t, fleetID)
+			assert.Equal(t, []any{http.StatusUnprocessableEntity, (*int64)(nil)}, []any{resp.StatusCode, conn})
+		})
+	}
+}
+
+// writeText is the fixed text of a write error as the page shows it.
+func writeText(err error) string {
+	text, _, _ := fleet.ConnectionWriteText(err)
+	return html.EscapeString(text)
+}
+
+// fieldErrorHTML is the field error of the input of key, as the form shows it.
+func fieldErrorHTML(key, text string) string {
+	return `id="` + key + `-error">` + text + `</small>`
+}
+
+// A taken name is a field error on the name, refused before the plugin test.
+func TestConnectionWrites_should_show_a_taken_name_next_to_the_name_with_no_plugin_call(t *testing.T) {
+	p := newConnPanel(t, defaultConnOptions())
+	c, csrf := p.owner(t)
+	p.create(t, c, csrf, "eu", "tok-1")
+	us := p.create(t, c, csrf, "us", "tok-2")
+	calls := p.plugin.calls()
+	cases := map[string]func() (*http.Response, string){
+		"create": func() (*http.Response, string) { return tfPostForm(t, c, p.url(p.tenantA, p.a1, ""), createForm(csrf, "eu", "tok-3")) },
+		"change": func() (*http.Response, string) {
+			return tfPostForm(t, c, p.url(p.tenantA, p.a1, "/"+idString(us)), changeForm(csrf, 1, "eu"))
+		},
+	}
+
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			resp, body := call()
+
+			// Assert
+			assert.Equal(t,
+				[]any{http.StatusUnprocessableEntity, true, calls, "us", 2},
+				[]any{resp.StatusCode, strings.Contains(body, fieldErrorHTML("name", fleet.ErrConnectionNameTaken.Error())), p.plugin.calls(), p.connName(t, us), p.liveConnections(t)})
+		})
+	}
+}
+
+// A value that the host refuses is shown next to its input, a secret input
+// too, and the plugin is not called.
+func TestCreateConnectionHandler_should_show_a_refused_value_next_to_its_input(t *testing.T) {
+	p := newConnPanel(t, defaultConnOptions())
+	c, csrf := p.owner(t)
+	cases := map[string]struct {
+		input string
+		value string
+		key   string
+	}{
+		"secret": {"secret_token", strings.Repeat("t", 9000), "secret_token"},
+		"url":    {"setting_api_url", "ftp://203.0.113.10", "setting_api_url"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			form := createForm(csrf, "eu-"+name, "tok-1")
+			form.Set(tc.input, tc.value)
+
+			// Act
+			resp, body := tfPostForm(t, c, p.url(p.tenantA, p.a1, ""), form)
+
+			// Assert
+			assert.Equal(t,
+				[]any{http.StatusUnprocessableEntity, true, false, 0, 0},
+				[]any{resp.StatusCode, strings.Contains(body, `id="`+tc.key+`-error">Field `), strings.Contains(body, strings.Repeat("t", 100)), p.plugin.calls(), p.liveConnections(t)})
+		})
+	}
+}
+
+// The test of the create form saves nothing and shows only the fixed text.
+func TestTestConnectionValues_should_test_the_create_form_and_save_nothing(t *testing.T) {
+	cases := map[string]struct {
+		result fleet.TestResult
+		status int
+		text   string
+	}{
+		"passed": {fleet.TestResult{Reachable: true, CredentialsOK: true}, http.StatusOK, "The connection test passed. Nothing was saved."},
+		"failed": {unreachable, http.StatusUnprocessableEntity, "The connection test did not pass. " + fleet.ErrConnectionUnreachable.Error()},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := newConnPanel(t, defaultConnOptions())
+			c, csrf := p.owner(t)
+			p.plugin.setResult(tc.result)
+
+			// Act
+			resp, body := tfPostForm(t, c, p.url(p.tenantA, p.a1, "/test"), createForm(csrf, "eu", "tok-TYPED"))
+
+			// Assert
+			token, _ := p.plugin.secrets()
+			assert.Equal(t,
+				[]any{tc.status, true, false, "tok-TYPED", 0},
+				[]any{resp.StatusCode, strings.Contains(body, tc.text), strings.Contains(body, "tok-TYPED"), token, p.liveConnections(t)})
+		})
+	}
+}
+
+// The test of the change form uses the typed values over the stored ones
+// and changes nothing.
+func TestTestConnectionValues_should_test_the_change_form_and_change_nothing(t *testing.T) {
+	cases := map[string]struct {
+		typed string
+		want  string
+	}{
+		"typed secret": {"tok-NEW", "tok-NEW"},
+		"empty secret": {"", "tok-STORED"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := newConnPanel(t, defaultConnOptions())
+			c, csrf := p.owner(t)
+			id := p.create(t, c, csrf, "eu", "tok-STORED")
+			before := p.connState(t, id)
+			form := changeForm(csrf, 1, "renamed")
+			form.Set("secret_token", tc.typed)
+
+			// Act
+			resp, body := tfPostForm(t, c, p.url(p.tenantA, p.a1, "/"+idString(id)+"/test-values"), form)
+
+			// Assert
+			token, _ := p.plugin.secrets()
+			assert.Equal(t,
+				[]any{http.StatusOK, true, false, false, tc.want, before},
+				[]any{resp.StatusCode, strings.Contains(body, "The connection test passed. Nothing was saved."),
+					strings.Contains(body, "tok-NEW"), strings.Contains(body, "tok-STORED"), token, p.connState(t, id)})
 		})
 	}
 }

@@ -20,14 +20,12 @@ import (
 
 // The fixed texts of the connection pages that no fleet error gives.
 const (
-	// textConnectionStale is the answer to a change sent with an old
-	// version of the connection: another change was saved first.
-	textConnectionStale    = "The connection changed after you opened this page. Open the page again, then make your change again."
 	textConnectionFailed   = "The connection change failed. The server log has the details."
 	textConnectionTestFail = "The connection test did not pass."
-	textConnectionNotSaved = "The connection test did not pass, so nothing was saved."
 	textConnectionsOff     = "Fleet connections are not enabled for this Account Tenant."
 	textPluginChoice       = "Pick a plugin from the list."
+	textValuesPassed       = "The connection test passed. Nothing was saved."
+	textCheckFields        = "A value is not valid. See the marked field."
 )
 
 // errPluginChoice is a plugin of a form that is not in the plugin list of
@@ -248,7 +246,7 @@ func (h *Handler) connectionsNewPage(w http.ResponseWriter, r *http.Request) {
 	if plugin != "" {
 		fields, err := s.admin.Fields(plugin)
 		if err != nil {
-			view.Error, _ = connectionError(fleet.TestResult{}, err, false)
+			view.Error, _ = connectionError(fleet.TestResult{}, err, false, false)
 		}
 		view.Fields = connectionFieldViews(fields, nil, nil, nil)
 	}
@@ -268,7 +266,7 @@ func (h *Handler) connectionsNewFormFragment(w http.ResponseWriter, r *http.Requ
 	}
 	fields, err := pluginFields(s.admin, strings.TrimSpace(r.URL.Query().Get("plugin")))
 	if err != nil {
-		text, status := connectionError(fleet.TestResult{}, err, false)
+		text, status := connectionError(fleet.TestResult{}, err, false, false)
 		http.Error(w, text, status)
 		return
 	}
@@ -324,6 +322,32 @@ func (h *Handler) detailView(r *http.Request, s connectionScope, c *fleet.Connec
 	return view
 }
 
+// connOutcome is the end of one call of the connection admin: the result of
+// its test, its error, and whether a plugin test started.
+type connOutcome struct {
+	res    fleet.TestResult
+	err    error
+	called bool
+}
+
+// createForm reads the create form: the plugin, the name and the values.
+// view has the typed values, with every secret input empty.
+func (h *Handler) createForm(r *http.Request, s connectionScope) (ConnectionFormView, fleet.ConnectionCreate, error) {
+	in := fleet.ConnectionCreate{
+		ProjectID: s.projectID, Plugin: strings.TrimSpace(r.Form.Get("plugin")), Name: strings.TrimSpace(r.Form.Get("name")),
+	}
+	view := ConnectionFormView{
+		ConnectionsBase: s.base(r), Plugins: s.admin.Plugins(), Plugin: in.Plugin, Name: in.Name, CanManage: true,
+	}
+	fields, err := pluginFields(s.admin, in.Plugin)
+	if err != nil {
+		return view, in, err
+	}
+	in.Settings, in.Secrets = connectionFormValues(fields, r.Form)
+	view.Fields = connectionFieldViews(fields, in.Settings, nil, nil)
+	return view, in, nil
+}
+
 // connectionCreateHandler checks the values, runs the connection test, and
 // saves the connection only when the test passed.
 func (h *Handler) connectionCreateHandler(w http.ResponseWriter, r *http.Request) {
@@ -331,26 +355,70 @@ func (h *Handler) connectionCreateHandler(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	plugin := strings.TrimSpace(r.Form.Get("plugin"))
-	name := strings.TrimSpace(r.Form.Get("name"))
-	view := ConnectionFormView{
-		ConnectionsBase: s.base(r), Plugins: s.admin.Plugins(), Plugin: plugin, Name: name, CanManage: true,
-	}
-	fields, err := pluginFields(s.admin, plugin)
+	view, in, err := h.createForm(r, s)
 	if err != nil {
-		h.renderConnectionForm(w, r, view, fleet.TestResult{}, err)
+		h.renderConnectionForm(w, r, view, connOutcome{err: err}, true)
 		return
 	}
-	settings, secrets := connectionFormValues(fields, r.Form)
-	view.Fields = connectionFieldViews(fields, settings, nil, nil)
-	c, res, err := s.admin.CreateConnection(r.Context(), s.tenantID, fleet.ConnectionCreate{
-		ProjectID: s.projectID, Name: name, Plugin: plugin, Settings: settings, Secrets: secrets,
-	}, s.actor())
+	ctx, called := pluginCall(r.Context())
+	c, res, err := s.admin.CreateConnection(ctx, s.tenantID, in, s.actor())
 	if err != nil {
-		h.renderConnectionForm(w, r, view, res, err)
+		h.renderConnectionForm(w, r, view, connOutcome{res, err, called()}, true)
 		return
 	}
 	redirectFlash(w, r, connectionPath(s.tenantID, s.projectID, c.ID), flashConnectionSaved)
+}
+
+// connectionTestValuesHandler tests the values of the create form and saves
+// nothing. The page shows the fixed text of the result only.
+func (h *Handler) connectionTestValuesHandler(w http.ResponseWriter, r *http.Request) {
+	s, ok := h.connectionWrite(w, r)
+	if !ok {
+		return
+	}
+	view, in, err := h.createForm(r, s)
+	if err != nil {
+		h.renderConnectionForm(w, r, view, connOutcome{err: err}, false)
+		return
+	}
+	ctx, called := pluginCall(r.Context())
+	res, err := s.admin.TestCreateValues(ctx, s.tenantID, in)
+	if err == nil && res.Passed() {
+		view.Message = textValuesPassed
+		webutil.Render(r, w, NewConnectionPage(view))
+		return
+	}
+	h.renderConnectionForm(w, r, view, connOutcome{res, err, called()}, false)
+}
+
+// changeForm reads the change form of connection id: the version, the name,
+// the typed values and the secrets to remove. view has the typed values,
+// with every secret input empty.
+func (h *Handler) changeForm(w http.ResponseWriter, r *http.Request, s connectionScope) (ConnectionFormView, int64, int64, fleet.ConnectionChange, bool) {
+	id, ok := parsePathID(w, r, "connectionID")
+	if !ok {
+		return ConnectionFormView{}, 0, 0, fleet.ConnectionChange{}, false
+	}
+	c, err := s.admin.Get(r.Context(), s.tenantID, s.projectID, id)
+	if err != nil {
+		h.connectionFailure(w, r, err)
+		return ConnectionFormView{}, 0, 0, fleet.ConnectionChange{}, false
+	}
+	fields, err := s.admin.Fields(c.Plugin)
+	if err != nil {
+		h.connectionFailure(w, r, err)
+		return ConnectionFormView{}, 0, 0, fleet.ConnectionChange{}, false
+	}
+	// A version that does not parse is no version: the store refuses it as
+	// a stale one.
+	version, _ := strconv.ParseInt(r.Form.Get("version"), 10, 64)
+	name := strings.TrimSpace(r.Form.Get("name"))
+	ch := fleet.ConnectionChange{Name: &name, ClearSecrets: r.Form[inputClearSecret]}
+	ch.Settings, ch.Secrets = connectionFormValues(fields, r.Form)
+	view := h.detailView(r, s, c)
+	view.Version, view.Name = version, name
+	view.Fields = connectionFieldViews(fields, ch.Settings, c.SecretKeys, ch.ClearSecrets)
+	return view, id, version, ch, true
 }
 
 // connectionUpdateHandler changes a connection of the version that the form
@@ -360,37 +428,38 @@ func (h *Handler) connectionUpdateHandler(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	id, ok := parsePathID(w, r, "connectionID")
+	view, id, version, ch, ok := h.changeForm(w, r, s)
 	if !ok {
 		return
 	}
-	c, err := s.admin.Get(r.Context(), s.tenantID, s.projectID, id)
+	ctx, called := pluginCall(r.Context())
+	_, res, err := s.admin.UpdateConnection(ctx, s.tenantID, s.projectID, id, version, ch, s.actor())
 	if err != nil {
-		h.connectionFailure(w, r, err)
-		return
-	}
-	fields, err := s.admin.Fields(c.Plugin)
-	if err != nil {
-		h.connectionFailure(w, r, err)
-		return
-	}
-	// A version that does not parse is no version: the store refuses it as
-	// a stale one.
-	version, _ := strconv.ParseInt(r.Form.Get("version"), 10, 64)
-	name := strings.TrimSpace(r.Form.Get("name"))
-	settings, secrets := connectionFormValues(fields, r.Form)
-	clear := r.Form[inputClearSecret]
-	_, res, err := s.admin.UpdateConnection(r.Context(), s.tenantID, s.projectID, id, version, fleet.ConnectionChange{
-		Name: &name, Settings: settings, Secrets: secrets, ClearSecrets: clear,
-	}, s.actor())
-	if err != nil {
-		view := h.detailView(r, s, c)
-		view.Version, view.Name = version, name
-		view.Fields = connectionFieldViews(fields, settings, c.SecretKeys, clear)
-		h.renderConnectionDetail(w, r, view, res, err, true)
+		h.renderConnectionDetail(w, r, view, connOutcome{res, err, called()}, true)
 		return
 	}
 	redirectFlash(w, r, connectionPath(s.tenantID, s.projectID, id), flashConnectionSaved)
+}
+
+// connectionTestChangeHandler tests the values of the change form over the
+// stored ones and changes nothing.
+func (h *Handler) connectionTestChangeHandler(w http.ResponseWriter, r *http.Request) {
+	s, ok := h.connectionWrite(w, r)
+	if !ok {
+		return
+	}
+	view, id, _, ch, ok := h.changeForm(w, r, s)
+	if !ok {
+		return
+	}
+	ctx, called := pluginCall(r.Context())
+	res, err := s.admin.TestChangeValues(ctx, s.tenantID, s.projectID, id, ch)
+	if err == nil && res.Passed() {
+		view.Message = textValuesPassed
+		webutil.Render(r, w, ConnectionDetailPage(view))
+		return
+	}
+	h.renderConnectionDetail(w, r, view, connOutcome{res, err, called()}, false)
 }
 
 // connectionTestHandler tests the stored values of a connection and stores
@@ -404,12 +473,13 @@ func (h *Handler) connectionTestHandler(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	res, err := s.admin.TestSavedConnection(r.Context(), s.tenantID, s.projectID, id)
+	ctx, called := pluginCall(r.Context())
+	res, err := s.admin.TestSavedConnection(ctx, s.tenantID, s.projectID, id)
 	if err == nil && res.Passed() {
 		redirectFlash(w, r, connectionPath(s.tenantID, s.projectID, id), flashConnectionTestPassed)
 		return
 	}
-	h.renderSavedConnectionError(w, r, s, id, res, err)
+	h.renderSavedConnectionError(w, r, s, id, connOutcome{res, err, called()})
 }
 
 // connectionDeleteHandler deletes a connection that no server and no live
@@ -424,16 +494,16 @@ func (h *Handler) connectionDeleteHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.admin.DeleteConnection(r.Context(), s.tenantID, s.projectID, id, s.actor()); err != nil {
-		h.renderSavedConnectionError(w, r, s, id, fleet.TestResult{}, err)
+		h.renderSavedConnectionError(w, r, s, id, connOutcome{err: err})
 		return
 	}
 	redirectFlash(w, r, connectionsPath(s.tenantID, s.projectID), flashConnectionDeleted)
 }
 
 // renderSavedConnectionError shows the detail page of a saved connection
-// again with the fixed text of err.
-func (h *Handler) renderSavedConnectionError(w http.ResponseWriter, r *http.Request, s connectionScope, id int64, res fleet.TestResult, err error) {
-	if isConnectionNotFound(err) {
+// again with the fixed text of the outcome.
+func (h *Handler) renderSavedConnectionError(w http.ResponseWriter, r *http.Request, s connectionScope, id int64, o connOutcome) {
+	if isConnectionNotFound(o.err) {
 		http.NotFound(w, r)
 		return
 	}
@@ -442,32 +512,42 @@ func (h *Handler) renderSavedConnectionError(w http.ResponseWriter, r *http.Requ
 		h.connectionFailure(w, r, gerr)
 		return
 	}
-	h.renderConnectionDetail(w, r, h.detailView(r, s, c), res, err, false)
+	h.renderConnectionDetail(w, r, h.detailView(r, s, c), o, false)
 }
 
 // renderConnectionForm shows the create form again with the fixed text of
-// err. The secret inputs are empty: a typed secret is never shown again.
-func (h *Handler) renderConnectionForm(w http.ResponseWriter, r *http.Request, view ConnectionFormView, res fleet.TestResult, err error) {
-	if isConnectionNotFound(err) {
+// the outcome. The secret inputs are empty: a typed secret is never shown
+// again.
+func (h *Handler) renderConnectionForm(w http.ResponseWriter, r *http.Request, view ConnectionFormView, o connOutcome, saving bool) {
+	if isConnectionNotFound(o.err) {
 		http.NotFound(w, r)
 		return
 	}
-	var status int
-	view.Error, status = connectionError(res, err, true)
-	logConnectionError(r, status, err)
+	status := fillFormError(r, &view, o, saving)
 	webutil.RenderStatus(r, w, status, NewConnectionPage(view))
 }
 
-// renderConnectionDetail shows the detail page with the fixed text of err.
-func (h *Handler) renderConnectionDetail(w http.ResponseWriter, r *http.Request, view ConnectionFormView, res fleet.TestResult, err error, saving bool) {
-	if isConnectionNotFound(err) {
+// renderConnectionDetail shows the detail page with the fixed text of the
+// outcome.
+func (h *Handler) renderConnectionDetail(w http.ResponseWriter, r *http.Request, view ConnectionFormView, o connOutcome, saving bool) {
+	if isConnectionNotFound(o.err) {
 		http.NotFound(w, r)
 		return
 	}
-	var status int
-	view.Error, status = connectionError(res, err, saving)
-	logConnectionError(r, status, err)
+	status := fillFormError(r, &view, o, saving)
 	webutil.RenderStatus(r, w, status, ConnectionDetailPage(view))
+}
+
+// fillFormError puts the fixed text of the outcome in the form: next to its
+// input for a refused value, else at the top. It returns the status.
+func fillFormError(r *http.Request, view *ConnectionFormView, o connOutcome, saving bool) int {
+	text, status := connectionError(o.res, o.err, o.called, saving)
+	logConnectionError(r, status, o.err)
+	if placeFieldError(view, o.err) {
+		text = textCheckFields
+	}
+	view.Error = text
+	return status
 }
 
 // connectionFailure answers an error of a read with its fixed text and
@@ -477,7 +557,7 @@ func (h *Handler) connectionFailure(w http.ResponseWriter, r *http.Request, err 
 		http.NotFound(w, r)
 		return
 	}
-	text, status := connectionError(fleet.TestResult{}, err, false)
+	text, status := connectionError(fleet.TestResult{}, err, false, false)
 	logConnectionError(r, status, err)
 	http.Error(w, text, status)
 }
@@ -495,12 +575,21 @@ func isConnectionNotFound(err error) bool {
 	return errors.Is(err, fleet.ErrConnectionNotFound) || errors.Is(err, fleet.ErrProjectNotFound)
 }
 
+// pluginCall returns ctx for one call of the connection admin and a
+// function that reports whether a plugin call started under it. With a zero
+// time limit, fleet.WithJobCall only counts the calls. A refusal before the
+// plugin call (the grant, the test limit, a busy connection) keeps its own
+// status; each error after the call is the class of the test.
+func pluginCall(ctx context.Context) (context.Context, func() bool) {
+	return fleet.WithJobCall(ctx, 0)
+}
+
 // connectionError returns the fixed text and HTTP status of an error of a
-// connection write or test, or of a saved test that did not pass. saving
-// says that the test stopped a save. The text never comes from the returned
-// error, which can wrap other errors: it is the text of the fixed error it
-// matches.
-func connectionError(res fleet.TestResult, err error, saving bool) (string, int) {
+// connection write or test, or of a test that did not pass. called says
+// that a plugin test started; saving says that the test stopped a save. The
+// text never comes from the returned error, which can wrap other errors: it
+// is a fixed text of the fleet package or of this page.
+func connectionError(res fleet.TestResult, err error, called, saving bool) (string, int) {
 	if errors.Is(err, errPluginChoice) {
 		return textPluginChoice, http.StatusUnprocessableEntity
 	}
@@ -508,55 +597,45 @@ func connectionError(res fleet.TestResult, err error, saving bool) (string, int)
 	if errors.As(err, &fieldErr) {
 		return fieldErr.Error(), http.StatusUnprocessableEntity
 	}
-	if failed := failedTest(res, err); failed != nil {
+	// A test that ran and did not pass stops a save before any write, so the
+	// error is the failure of the test: its fixed class only.
+	if called && !res.Passed() {
+		testErr := err
+		if errors.Is(err, fleet.ErrConnectionTestFailed) {
+			testErr = nil
+		}
 		prefix := textConnectionTestFail
 		if saving {
-			prefix = textConnectionNotSaved
+			prefix, _, _ = fleet.ConnectionWriteText(fleet.ErrConnectionTestFailed)
 		}
-		return prefix + " " + failed.Error(), http.StatusUnprocessableEntity
+		return prefix + " " + connectionClassText(fleet.HealthClass(res, testErr)), http.StatusUnprocessableEntity
 	}
-	switch {
-	case errors.Is(err, fleet.ErrConnectionChanged):
-		return textConnectionStale, http.StatusConflict
-	case errors.Is(err, fleet.ErrConnectionInUse):
-		return fleet.ErrConnectionInUse.Error(), http.StatusConflict
-	case errors.Is(err, fleet.ErrConnectionHasFleets):
-		return fleet.ErrConnectionHasFleets.Error(), http.StatusConflict
-	case errors.Is(err, fleet.ErrConnectionLimit):
-		return fleet.ErrConnectionLimit.Error(), http.StatusConflict
-	case errors.Is(err, fleet.ErrConnectionBusy):
-		return fleet.ErrConnectionBusy.Error(), http.StatusConflict
-	case errors.Is(err, fleet.ErrConnectionTestLimit):
-		return fleet.ErrConnectionTestLimit.Error(), http.StatusTooManyRequests
-	case errors.Is(err, fleet.ErrConnectionNotFound), errors.Is(err, fleet.ErrProjectNotFound):
+	if text, status, ok := fleet.ConnectionWriteText(err); ok {
+		return text, status
+	}
+	if isConnectionNotFound(err) {
 		return http.StatusText(http.StatusNotFound), http.StatusNotFound
-	case errors.Is(err, fleet.ErrFeatureRevoked), errors.Is(err, fleet.ErrPluginNotAllowed), errors.Is(err, fleet.ErrCredentialsNotOpened):
-		text, status, _ := fleet.ConnectionErrorText(err)
+	}
+	// A value refused before the plugin call, such as an address.
+	var ce *fleet.ConnectionError
+	if errors.As(err, &ce) {
+		return ce.Error(), http.StatusUnprocessableEntity
+	}
+	if text, status, ok := fleet.ConnectionErrorText(err); ok {
 		return text, status
 	}
 	return textConnectionFailed, http.StatusInternalServerError
 }
 
-// failedTest returns the fixed error of a connection test that ran and did
-// not pass, or nil for another error or a test that passed. A result that
-// did not pass names the first check that failed.
-func failedTest(res fleet.TestResult, err error) *fleet.ConnectionError {
-	var ce *fleet.ConnectionError
-	switch {
-	case errors.As(err, &ce):
-		return ce
-	case errors.Is(err, context.DeadlineExceeded):
-		return fleet.ErrConnectionTimeout
-	case err != nil && !errors.Is(err, fleet.ErrConnectionTestFailed):
-		return nil
-	case res.Passed():
-		return nil
-	case !res.Reachable:
-		return fleet.ErrConnectionUnreachable
-	case !res.CredentialsOK:
-		return fleet.ErrConnectionCredentials
+// connectionClassText is the fixed text of a health class: the text of the
+// connection error of the class.
+func connectionClassText(class string) string {
+	for _, ce := range connectionClasses {
+		if ce.Class() == class {
+			return ce.Error()
+		}
 	}
-	return fleet.ErrConnectionPermissions
+	return "The last check did not pass."
 }
 
 // connectionHealth is the stored health of a connection as the pages show
@@ -566,19 +645,33 @@ func connectionHealth(class string, checkedAt *time.Time) ConnectionHealthView {
 	switch class {
 	case "":
 		v.Text = "Not checked yet."
-		return v
 	case "ok":
 		v.Text = "The last check passed."
-		return v
-	}
-	v.Text = "The last check did not pass."
-	for _, ce := range connectionClasses {
-		if ce.Class() == class {
-			v.Text = ce.Error()
-			break
-		}
+	default:
+		v.Text = connectionClassText(class)
 	}
 	return v
+}
+
+// placeFieldError puts the text of a refused value next to its input: the
+// name, or the field whose key the fixed text names. It reports false when
+// no input matches, and the page shows the text at the top then.
+func placeFieldError(view *ConnectionFormView, err error) bool {
+	var fe fleet.ConnectionFieldError
+	if !errors.As(err, &fe) {
+		return false
+	}
+	if errors.Is(err, fleet.ErrConnectionNameInvalid) || errors.Is(err, fleet.ErrConnectionNameTaken) {
+		view.NameError = fe.Error()
+		return true
+	}
+	for i := range view.Fields {
+		if strings.HasPrefix(fe.Error(), "Field "+view.Fields[i].Key+": ") {
+			view.Fields[i].Error = fe.Error()
+			return true
+		}
+	}
+	return false
 }
 
 // projectConnectionsView is what the fleet and allocation pages of a

@@ -69,32 +69,44 @@ func TestConnectionFormValues_should_read_only_the_fields_of_the_plugin(t *testi
 
 func TestConnectionError_should_give_each_error_its_status_and_fixed_text(t *testing.T) {
 	wrapped := func(err error) error { return fmt.Errorf("fleet: update connection: %w: secret-ish detail", err) }
+	writeText := func(err error) string {
+		text, _, _ := fleet.ConnectionWriteText(err)
+		return text
+	}
+	failed := func(ce *fleet.ConnectionError) string { return textConnectionTestFail + " " + ce.Error() }
 	cases := []struct {
 		name   string
 		err    error
+		called bool
 		status int
 		text   string
 	}{
-		{"in use", wrapped(fleet.ErrConnectionInUse), http.StatusConflict, fleet.ErrConnectionInUse.Error()},
-		{"has fleets", wrapped(fleet.ErrConnectionHasFleets), http.StatusConflict, fleet.ErrConnectionHasFleets.Error()},
-		{"limit", wrapped(fleet.ErrConnectionLimit), http.StatusConflict, fleet.ErrConnectionLimit.Error()},
-		{"stale", wrapped(fleet.ErrConnectionChanged), http.StatusConflict, textConnectionStale},
-		{"busy", fleet.ErrConnectionBusy, http.StatusConflict, fleet.ErrConnectionBusy.Error()},
-		{"test limit", fleet.ErrConnectionTestLimit, http.StatusTooManyRequests, fleet.ErrConnectionTestLimit.Error()},
-		{"grant", wrapped(fleet.ErrFeatureRevoked), http.StatusForbidden, "This fleet backend is not enabled for this Account Tenant."},
-		{"not found", wrapped(fleet.ErrConnectionNotFound), http.StatusNotFound, "Not Found"},
-		{"project", fleet.ErrProjectNotFound, http.StatusNotFound, "Not Found"},
-		{"plugin", fleet.ErrPluginNotAllowed, http.StatusServiceUnavailable, "the fleet backend is not available"},
-		{"plugin not in the list", errPluginChoice, http.StatusUnprocessableEntity, textPluginChoice},
-		{"sealed", wrapped(fleet.ErrCredentialsNotOpened), http.StatusServiceUnavailable, "the fleet backend is not available"},
-		{"field", fleet.ErrConnectionNameInvalid, http.StatusUnprocessableEntity, fleet.ErrConnectionNameInvalid.Error()},
-		{"class", fleet.ErrConnectionTLS, http.StatusUnprocessableEntity, textConnectionTestFail + " " + fleet.ErrConnectionTLS.Error()},
-		{"timeout", context.DeadlineExceeded, http.StatusUnprocessableEntity, textConnectionTestFail + " " + fleet.ErrConnectionTimeout.Error()},
-		{"other", errors.New("pq: secret-ish detail"), http.StatusInternalServerError, textConnectionFailed},
+		{"in use", wrapped(fleet.ErrConnectionInUse), false, http.StatusConflict, writeText(fleet.ErrConnectionInUse)},
+		{"has fleets", wrapped(fleet.ErrConnectionHasFleets), false, http.StatusConflict, writeText(fleet.ErrConnectionHasFleets)},
+		{"limit", wrapped(fleet.ErrConnectionLimit), false, http.StatusConflict, writeText(fleet.ErrConnectionLimit)},
+		{"stale", wrapped(fleet.ErrConnectionStale), false, http.StatusConflict, writeText(fleet.ErrConnectionStale)},
+		{"changed", wrapped(fleet.ErrConnectionChanged), false, http.StatusConflict, writeText(fleet.ErrConnectionChanged)},
+		{"busy", fleet.ErrConnectionBusy, false, http.StatusServiceUnavailable, writeText(fleet.ErrConnectionBusy)},
+		{"test limit", fleet.ErrConnectionTestLimit, false, http.StatusTooManyRequests, writeText(fleet.ErrConnectionTestLimit)},
+		{"grant", wrapped(fleet.ErrFeatureRevoked), false, http.StatusForbidden, "This fleet backend is not enabled for this Account Tenant."},
+		{"not found", wrapped(fleet.ErrConnectionNotFound), false, http.StatusNotFound, "Not Found"},
+		{"project", fleet.ErrProjectNotFound, false, http.StatusNotFound, "Not Found"},
+		{"plugin", fleet.ErrPluginNotAllowed, false, http.StatusServiceUnavailable, "the fleet backend is not available"},
+		{"plugin not in the list", errPluginChoice, false, http.StatusUnprocessableEntity, textPluginChoice},
+		{"sealed", wrapped(fleet.ErrCredentialsNotOpened), false, http.StatusServiceUnavailable, "the fleet backend is not available"},
+		{"field", fleet.ErrConnectionNameInvalid, false, http.StatusUnprocessableEntity, fleet.ErrConnectionNameInvalid.Error()},
+		{"taken name", wrapped(fleet.ErrConnectionNameTaken), false, http.StatusUnprocessableEntity, fleet.ErrConnectionNameTaken.Error()},
+		{"address before the call", fleet.ErrConnectionAddressRefused, false, http.StatusUnprocessableEntity, fleet.ErrConnectionAddressRefused.Error()},
+		{"class", fleet.ErrConnectionTLS, true, http.StatusUnprocessableEntity, failed(fleet.ErrConnectionTLS)},
+		{"timeout", context.DeadlineExceeded, true, http.StatusUnprocessableEntity, failed(fleet.ErrConnectionTimeout)},
+		{"grant from the plugin", fleet.ErrFeatureRevoked, true, http.StatusUnprocessableEntity, failed(fleet.ErrConnectionPlugin)},
+		{"not found from the plugin", fleet.ErrNotFound, true, http.StatusUnprocessableEntity, failed(fleet.ErrConnectionPlugin)},
+		{"sealed at the plugin", fleet.ErrCredentialsNotOpened, true, http.StatusUnprocessableEntity, failed(fleet.ErrConnectionCredentials)},
+		{"other", errors.New("pq: secret-ish detail"), false, http.StatusInternalServerError, textConnectionFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			text, status := connectionError(fleet.TestResult{}, tc.err, false)
+			text, status := connectionError(fleet.TestResult{}, tc.err, tc.called, false)
 
 			assert.Equal(t, []any{tc.status, tc.text}, []any{status, text})
 		})
@@ -102,6 +114,7 @@ func TestConnectionError_should_give_each_error_its_status_and_fixed_text(t *tes
 }
 
 func TestConnectionError_should_name_the_first_check_of_a_test_that_did_not_pass(t *testing.T) {
+	notSaved, _, _ := fleet.ConnectionWriteText(fleet.ErrConnectionTestFailed)
 	cases := []struct {
 		name string
 		res  fleet.TestResult
@@ -113,9 +126,32 @@ func TestConnectionError_should_name_the_first_check_of_a_test_that_did_not_pass
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			text, status := connectionError(tc.res, fleet.ErrConnectionTestFailed, true)
+			text, status := connectionError(tc.res, fleet.ErrConnectionTestFailed, true, true)
 
-			assert.Equal(t, []any{http.StatusUnprocessableEntity, textConnectionNotSaved + " " + tc.want.Error()}, []any{status, text})
+			assert.Equal(t, []any{http.StatusUnprocessableEntity, notSaved + " " + tc.want.Error()}, []any{status, text})
+		})
+	}
+}
+
+func TestPlaceFieldError_should_put_the_text_next_to_the_input_it_names(t *testing.T) {
+	cases := map[string]struct {
+		err       error
+		nameError string
+		secretErr string
+		placed    bool
+	}{
+		"taken name":   {fleet.ErrConnectionNameTaken, fleet.ErrConnectionNameTaken.Error(), "", true},
+		"secret field": {fleet.ConnectionFieldError("Field token: too long."), "", "Field token: too long.", true},
+		"no field":     {fleet.ConnectionFieldError("A field key is not valid."), "", "", false},
+		"other error":  {fleet.ErrConnectionBusy, "", "", false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			view := ConnectionFormView{Fields: []ConnectionFieldView{{Key: "tok", Type: "secret"}, {Key: "token", Type: "secret"}}}
+
+			placed := placeFieldError(&view, tc.err)
+
+			assert.Equal(t, []any{tc.placed, tc.nameError, "", tc.secretErr}, []any{placed, view.NameError, view.Fields[0].Error, view.Fields[1].Error})
 		})
 	}
 }

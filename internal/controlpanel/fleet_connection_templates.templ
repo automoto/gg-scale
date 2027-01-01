@@ -136,6 +136,7 @@ templ NewConnectionPage(vm ConnectionFormView) {
 				<p class="subtitle">The server tests the values before it saves them. A connection that does not pass the test is not saved.</p>
 			</div>
 		</div>
+		@flashSuccess(vm.Message)
 		<section class="card">
 			@errorAlert(vm.Error)
 			if len(vm.Plugins) == 0 {
@@ -146,7 +147,8 @@ templ NewConnectionPage(vm ConnectionFormView) {
 					<fieldset disabled?={ !vm.CanManage }>
 						<label>
 							Name
-							<input name="name" value={ vm.Name } required maxlength="64" placeholder="eu-cluster"/>
+							<input name="name" value={ vm.Name } required maxlength="64" placeholder="eu-cluster" aria-invalid?={ vm.NameError != "" }/>
+							@connectionFieldError("name", vm.NameError)
 						</label>
 						<label>
 							Plugin
@@ -171,6 +173,7 @@ templ NewConnectionPage(vm ConnectionFormView) {
 						<a href={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Cancel</a>
 						if vm.CanManage {
 							<button type="submit" class="btn-inline">Test and save</button>
+							<button type="submit" formaction={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID) + "/test") } class="secondary outline btn-inline">Test only</button>
 						}
 					</div>
 				</form>
@@ -211,7 +214,8 @@ templ ConnectionDetailPage(vm ConnectionFormView) {
 					<fieldset disabled?={ !vm.CanManage }>
 						<label>
 							Name
-							<input name="name" value={ vm.Name } required maxlength="64"/>
+							<input name="name" value={ vm.Name } required maxlength="64" aria-invalid?={ vm.NameError != "" }/>
+							@connectionFieldError("name", vm.NameError)
 						</label>
 						<label>
 							Plugin
@@ -224,6 +228,7 @@ templ ConnectionDetailPage(vm ConnectionFormView) {
 						<div class="form-actions">
 							<a href={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Cancel</a>
 							<button type="submit" class="btn-inline">Test and save</button>
+							<button type="submit" formaction={ templ.URL(connectionPath(vm.TenantID, vm.ProjectID, vm.ConnectionID) + "/test-values") } class="secondary outline btn-inline">Test only</button>
 						</div>
 					}
 				</form>
@@ -253,20 +258,22 @@ templ ConnectionFieldsFragment(fields []ConnectionFieldView) {
 			case "key_pair":
 				<label>
 					{ f.Label } (key ID)
-					<input name={ inputSetting + f.Key } value={ f.Value } required?={ f.Required } autocomplete="off"/>
+					<input name={ inputSetting + f.Key } value={ f.Value } required?={ f.Required } autocomplete="off" aria-invalid?={ f.Error != "" }/>
+					@connectionFieldError(inputSetting+f.Key, f.Error)
 				</label>
 				@connectionSecretField(f, f.Label+" (secret key)")
 			case "certificate":
 				<label>
 					{ f.Label }
 					@connectionFieldNotes(f)
-					<textarea name={ inputSetting + f.Key } rows="6" required?={ f.Required } spellcheck="false">{ f.Value }</textarea>
+					<textarea name={ inputSetting + f.Key } rows="6" required?={ f.Required } spellcheck="false" aria-invalid?={ f.Error != "" }>{ f.Value }</textarea>
+					@connectionFieldError(inputSetting+f.Key, f.Error)
 				</label>
 			case "choice":
 				<label>
 					{ f.Label }
 					@connectionFieldNotes(f)
-					<select name={ inputSetting + f.Key } required?={ f.Required }>
+					<select name={ inputSetting + f.Key } required?={ f.Required } aria-invalid?={ f.Error != "" }>
 						if !f.Required {
 							<option value="">(none)</option>
 						}
@@ -274,14 +281,24 @@ templ ConnectionFieldsFragment(fields []ConnectionFieldView) {
 							<option value={ o } selected?={ o == f.Value }>{ o }</option>
 						}
 					</select>
+					@connectionFieldError(inputSetting+f.Key, f.Error)
 				</label>
 			default:
 				<label>
 					{ f.Label }
 					@connectionFieldNotes(f)
-					<input name={ inputSetting + f.Key } value={ f.Value } required?={ f.Required } autocomplete="off"/>
+					<input name={ inputSetting + f.Key } value={ f.Value } required?={ f.Required } autocomplete="off" aria-invalid?={ f.Error != "" }/>
+					@connectionFieldError(inputSetting+f.Key, f.Error)
 				</label>
 		}
+	}
+}
+
+// connectionFieldError is the field error of the input with name, or
+// nothing. The text is fixed: it names a field key, never a value.
+templ connectionFieldError(name, msg string) {
+	if msg != "" {
+		<small class="field-error" id={ name + "-error" }>{ msg }</small>
 	}
 }
 
@@ -306,7 +323,10 @@ templ connectionSecretField(f ConnectionFieldView, label string) {
 			<span class="badge">not set</span>
 		}
 		@connectionFieldNotes(f)
-		<input type="password" name={ inputSecret + f.Key } autocomplete="new-password" required?={ f.Required && !f.SecretSet }/>
+		<input type="password" name={ inputSecret + f.Key } autocomplete="new-password" required?={ f.Required && !f.SecretSet } aria-invalid?={ f.Error != "" }/>
+		if f.Type == "secret" {
+			@connectionFieldError(inputSecret+f.Key, f.Error)
+		}
 	</label>
 	if f.CanClear {
 		<label>

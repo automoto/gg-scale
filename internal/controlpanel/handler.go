@@ -353,6 +353,8 @@ func New(d Deps) http.Handler {
 						r.Get("/projects/{projectID}/fleets/connections/{connectionID}", h.connectionDetailPage)
 					})
 					r.Post("/projects/{projectID}/fleets/connections", h.connectionCreateHandler)
+					r.Post("/projects/{projectID}/fleets/connections/test", h.connectionTestValuesHandler)
+					r.Post("/projects/{projectID}/fleets/connections/{connectionID}/test-values", h.connectionTestChangeHandler)
 					r.Post("/projects/{projectID}/fleets/connections/{connectionID}", h.connectionUpdateHandler)
 					r.Post("/projects/{projectID}/fleets/connections/{connectionID}/test", h.connectionTestHandler)
 					r.Post("/projects/{projectID}/fleets/connections/{connectionID}/delete", h.connectionDeleteHandler)

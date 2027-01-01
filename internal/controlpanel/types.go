@@ -1097,6 +1097,8 @@ type ConnectionFormView struct {
 	// connection now, so it has no field list and no change form.
 	PluginMissing bool
 	Error         string
+	// NameError is the field error of the name input.
+	NameError string
 }
 
 // ConnectionFieldView is one field of the connection form, from the field
@@ -1118,6 +1120,9 @@ type ConnectionFieldView struct {
 	// Clear checks it.
 	CanClear bool
 	Clear    bool
+	// Error is the field error of the input, a secret input too. It is a
+	// fixed text that names the field key and never a value.
+	Error string
 }
 
 // DeallocateConfirmView is the data rendered by the type-the-ID confirm page.

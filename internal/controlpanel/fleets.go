@@ -310,28 +310,30 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := projectadmin.Actor{UserID: session.User.ID}
-	if _, err := h.fleet.FleetAdmin().UpdateFleet(r.Context(), tenantID, projectID, fleetID, &name, cfg, actor); err != nil {
-		h.renderFleetUpdateError(w, r, view, "Update failed", err)
-		return
-	}
+	admin := h.fleet.FleetAdmin()
+	var err error
 	if move {
-		if _, err := h.fleet.FleetAdmin().SetFleetConnection(r.Context(), tenantID, projectID, fleetID, target, actor); err != nil {
-			h.renderFleetUpdateError(w, r, view, "The name and config were saved, but the backend did not change", err)
-			return
-		}
+		// One write: a refused move or change writes nothing.
+		_, err = admin.UpdateFleetWithConnection(r.Context(), tenantID, projectID, fleetID, &name, cfg, target, actor)
+	} else {
+		_, err = admin.UpdateFleet(r.Context(), tenantID, projectID, fleetID, &name, cfg, actor)
+	}
+	if err != nil {
+		h.renderFleetUpdateError(w, r, view, err)
+		return
 	}
 	redirectFlash(w, r, fleetsBasePath(tenantID, projectID), flashFleetUpdated)
 }
 
 // renderFleetUpdateError shows the edit form again with the fixed text of a
 // failed fleet write.
-func (h *Handler) renderFleetUpdateError(w http.ResponseWriter, r *http.Request, view EditFleetView, prefix string, err error) {
+func (h *Handler) renderFleetUpdateError(w http.ResponseWriter, r *http.Request, view EditFleetView, err error) {
 	if errors.Is(err, fleet.ErrFleetNotFound) {
 		http.NotFound(w, r)
 		return
 	}
 	var status int
-	view.Error, status = fleetFormError(prefix, err)
+	view.Error, status = fleetFormError("Update failed", err)
 	slog.ErrorContext(r.Context(), "update fleet failed", "err", err)
 	webutil.RenderStatus(r, w, status, EditFleetPage(view))
 }
