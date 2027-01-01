@@ -260,6 +260,7 @@ func TestAgonesPlugin_connection_calls_should_reach_only_the_cluster_of_the_conn
 		assert.Equal(t, map[string]bool{"Bearer " + token: true}, tokens)
 	})
 	t.Run("should_allocate_in_the_namespace_of_the_connection", func(t *testing.T) {
+		require.NotEmpty(t, snap.allocations)
 		assert.Equal(t, "tenant-ns", snap.allocations[0].namespace)
 	})
 	t.Run("should_send_nothing_to_the_platform_cluster", func(t *testing.T) {

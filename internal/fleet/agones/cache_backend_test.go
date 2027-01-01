@@ -41,14 +41,18 @@ func TestForgetConnection_should_close_the_watch_streams_of_the_connection(t *te
 	assert.True(t, closedBefore(ch, ctx), "the watch still runs after the connection was forgotten")
 }
 
-// closedBefore reports whether ch closes before ctx ends.
+// closedBefore reports whether ch closes within 5 seconds and before ctx
+// ends. The fake cluster holds a watch open for longer.
 func closedBefore(ch <-chan fleet.StatusUpdate, ctx context.Context) bool {
+	limit := time.After(5 * time.Second)
 	for {
 		select {
 		case _, ok := <-ch:
 			if !ok {
 				return true
 			}
+		case <-limit:
+			return false
 		case <-ctx.Done():
 			return false
 		}
