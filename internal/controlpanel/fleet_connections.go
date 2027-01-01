@@ -623,10 +623,10 @@ func connectionError(res fleet.TestResult, err error, called, saving bool) (stri
 	if isConnectionNotFound(err) {
 		return http.StatusText(http.StatusNotFound), http.StatusNotFound
 	}
-	// A value refused before the plugin call, such as an address.
-	var ce *fleet.ConnectionError
-	if errors.As(err, &ce) {
-		return ce.Error(), http.StatusUnprocessableEntity
+	// A refusal on the host before the plugin call: a value such as an
+	// address or a missing secret, or no live plugin process.
+	if text, status, ok := fleet.ConnectionRefusalText(err); ok {
+		return text, status
 	}
 	if text, status, ok := fleet.ConnectionErrorText(err); ok {
 		return text, status

@@ -186,6 +186,25 @@ func TestFleetConnectionError_should_answer_each_error_with_a_fixed_text(t *test
 	}
 }
 
+// The errors that a connection test returns for a host refusal (a missing
+// secret, no live plugin) reach fleetConnectionError, because no plugin call
+// is noted. Each must be a client error with a status, not a raw error that
+// huma answers with 500.
+func TestFleetConnectionError_should_give_a_status_for_a_host_refusal_of_a_test(t *testing.T) {
+	for name, err := range map[string]error{
+		"missing secret": fleet.ErrConnectionSecretMissing,
+		"no live plugin": fleet.ErrConnectionPlugin,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var se huma.StatusError
+
+			got := fleetConnectionError(err)
+
+			assert.True(t, errors.As(got, &se), "raw error %v becomes a 500", got)
+		})
+	}
+}
+
 func TestFleetConnectionError_should_return_another_error_unchanged(t *testing.T) {
 	cause := errors.New("pq: relation x does not exist")
 

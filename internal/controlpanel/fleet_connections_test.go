@@ -97,6 +97,8 @@ func TestConnectionError_should_give_each_error_its_status_and_fixed_text(t *tes
 		{"field", fleet.ErrConnectionNameInvalid, false, http.StatusUnprocessableEntity, fleet.ErrConnectionNameInvalid.Error()},
 		{"taken name", wrapped(fleet.ErrConnectionNameTaken), false, http.StatusUnprocessableEntity, fleet.ErrConnectionNameTaken.Error()},
 		{"address before the call", fleet.ErrConnectionAddressRefused, false, http.StatusUnprocessableEntity, fleet.ErrConnectionAddressRefused.Error()},
+		{"missing secret before the call", fleet.ErrConnectionSecretMissing, false, http.StatusUnprocessableEntity, fleet.ErrConnectionSecretMissing.Error()},
+		{"no live plugin before the call", fleet.ErrConnectionPlugin, false, http.StatusServiceUnavailable, "the fleet backend is not available"},
 		{"class", fleet.ErrConnectionTLS, true, http.StatusUnprocessableEntity, failed(fleet.ErrConnectionTLS)},
 		{"timeout", context.DeadlineExceeded, true, http.StatusUnprocessableEntity, failed(fleet.ErrConnectionTimeout)},
 		{"grant from the plugin", fleet.ErrFeatureRevoked, true, http.StatusUnprocessableEntity, failed(fleet.ErrConnectionPlugin)},

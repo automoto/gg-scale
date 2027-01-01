@@ -143,6 +143,11 @@ func fleetConnectionError(err error) error {
 	}
 	text, status, ok := fleet.ConnectionWriteText(err)
 	if !ok {
+		// A refusal on the host before the plugin call, such as a missing
+		// secret or no live plugin process.
+		text, status, ok = fleet.ConnectionRefusalText(err)
+	}
+	if !ok {
 		return err
 	}
 	if status == http.StatusTooManyRequests {

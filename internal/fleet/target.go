@@ -184,6 +184,25 @@ func ConnectionWriteText(err error) (text string, status int, ok bool) {
 	return "", 0, false
 }
 
+// ConnectionRefusalText returns the fixed text and HTTP status of a
+// ConnectionError that the host gave before any plugin call: a value refused
+// on the host (a missing secret, an address) is a 422 with the text of the
+// error, and ErrConnectionPlugin (for example no live plugin process) is a
+// 503, as for a plugin that this server cannot use. ok is false for another
+// error. Use it only when no plugin call started: after a call, the error is
+// the class of the test.
+func ConnectionRefusalText(err error) (text string, status int, ok bool) {
+	var ce *ConnectionError
+	if !errors.As(err, &ce) {
+		return "", 0, false
+	}
+	if errors.Is(err, ErrConnectionPlugin) {
+		text, status, _ = ConnectionErrorText(ErrPluginNotAllowed)
+		return text, status, true
+	}
+	return ce.Error(), http.StatusUnprocessableEntity, true
+}
+
 // startTarget is the first read of a start: the cached grants, the backend,
 // and for a fleet on a connection the connection row. It returns the
 // reference that the insert checks again under the project lock. A fleet on
