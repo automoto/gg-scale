@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	"github.com/automoto/gg-scale/internal/party"
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/relaynode"
+	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/serverlist"
 	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
@@ -64,6 +66,7 @@ type isolationWorld struct {
 	sibling isolationSide // another project of the owner's tenant
 	foreign isolationSide // another tenant
 	worker  *matchmaker.Worker
+	conns   *fleet.ConnectionStore
 }
 
 // isolationCall is the request of the owner. The attackers send the same one
@@ -95,6 +98,43 @@ func (isolationFleetBackend) Deallocate(context.Context, *fleet.Connection, flee
 	return nil
 }
 
+// isolationConnPlugin is a project plugin whose connection test passes.
+type isolationConnPlugin struct{ isolationFleetBackend }
+
+func (isolationConnPlugin) Name() string { return "plugin:fakeconn" }
+
+func (p isolationConnPlugin) ConnectionFields() ([]fleet.ConnectionField, error) {
+	return p.Fields(), nil
+}
+
+func (isolationConnPlugin) Fields() []fleet.ConnectionField {
+	return []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}
+}
+
+func (isolationConnPlugin) TestConnection(context.Context, *fleet.Connection) (fleet.TestResult, error) {
+	return fleet.TestResult{Reachable: true, CredentialsOK: true}, nil
+}
+
+func (isolationConnPlugin) ForgetConnection(context.Context, int64) error { return nil }
+
+// isolationFleet is the fleet manager of the world, with a connection admin
+// over a project plugin.
+func isolationFleet(t *testing.T, d *httpapi.Deps) (*fleet.Manager, *fleet.ConnectionStore) {
+	t.Helper()
+	key := make([]byte, 32)
+	_, err := rand.Read(key)
+	require.NoError(t, err)
+	cipher, err := secretseal.NewDataCipher(key)
+	require.NoError(t, err)
+	conns, err := fleet.NewConnectionStore(d.Pool, cipher)
+	require.NoError(t, err)
+	backends := map[string]fleet.Backend{"plugin:fakeconn": isolationConnPlugin{}}
+	admin := fleet.NewConnectionAdmin(conns, fleet.ConnectionAdminOptions{Plugins: backends, Grants: d.RBAC})
+	m := fleet.NewManager(fleet.NewPostgresStore(d.Pool), fleet.NewPostgresFleetStore(d.Pool, nil), isolationFleetBackend{},
+		fleet.ManagerOptions{MaxCapacity: 5, Grants: testgrants.Allow{}, ProjectBackends: backends, Connections: conns, ConnectionAdmin: admin})
+	return m, conns
+}
+
 func newIsolationWorld(t *testing.T) *isolationWorld {
 	t.Helper()
 	c := startCluster(t)
@@ -120,8 +160,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 		d.EmailVerifySigningKey = []byte(testEmailVerifySigningKey)
 		d.ControlPanel.FleetEnabled = true
 		d.ControlPanel.BaseURL = "https://app.example.test"
-		d.Fleet = fleet.NewManager(fleet.NewPostgresStore(d.Pool), fleet.NewPostgresFleetStore(d.Pool, nil),
-			isolationFleetBackend{}, fleet.ManagerOptions{MaxCapacity: 5, Grants: testgrants.Allow{}})
+		d.Fleet, w.conns = isolationFleet(t, d)
 	})
 	w.url = srv.URL
 	return w
@@ -134,7 +173,7 @@ func (w *isolationWorld) side(authz *rbac.Authorizer, name string, tenantID int6
 	s := isolationSide{key: name, mgmt: "ggm_" + name, tenantID: tenantID}
 	if tenantID == 0 {
 		s.tenantID, s.projectID = seedTenantWithAPIKey(w.t, w.c.bootstrapPool, 0, name)
-		for _, feature := range []string{"dedicated_servers", "fleet_plugin_backend", "p2p_relay"} {
+		for _, feature := range []string{"dedicated_servers", "fleet_plugin_backend", "fleet_connections", "p2p_relay"} {
 			w.exec(`INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES ($1, $2, true)`, s.tenantID, feature)
 		}
 	} else {
@@ -539,6 +578,18 @@ func (w *isolationWorld) fleet() int64 {
 		w.owner.tenantID, w.owner.projectID)
 }
 
+// connection is a fleet connection of the owner. Its name is in no answer
+// of the health or test route, so the cases check the status and the tables.
+func (w *isolationWorld) connection() int64 {
+	w.t.Helper()
+	c, err := w.conns.Create(context.Background(), w.owner.tenantID, fleet.ConnectionCreate{
+		ProjectID: w.owner.projectID, Name: fmt.Sprintf("owner-connection-%d", time.Now().UnixNano()), Plugin: "fakeconn",
+		Secrets: fleet.Secrets{"token": "owner-connection-token"},
+	})
+	require.NoError(w.t, err)
+	return c.ID
+}
+
 func (w *isolationWorld) allocation() int64 {
 	w.t.Helper()
 	id := w.scalar(`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, backend_ref, region, address, status)
@@ -873,6 +924,13 @@ var isolationCases = map[string]isolationCase{
 		id := w.fleet()
 		w.exec(`UPDATE fleets SET deleted_at = now() WHERE id = $1`, id)
 		return isolationCall{path: []any{id}, secret: "owner-fleet"}
+	},
+	// The owner never sees the token either, so the GET case sets no secret.
+	"getProjectFleetConnectionHealth": func(w *isolationWorld) isolationCall {
+		return isolationCall{path: []any{w.connection()}}
+	},
+	"testProjectFleetConnection": func(w *isolationWorld) isolationCall {
+		return isolationCall{path: []any{w.connection()}, secret: "owner-connection-token"}
 	},
 	"getProjectLeaderboard": func(w *isolationWorld) isolationCall {
 		return isolationCall{path: []any{w.board()}, secret: "owner-board"}

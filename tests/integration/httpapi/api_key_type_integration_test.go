@@ -65,12 +65,15 @@ func TestAPIKeyType_spec_matches_router(t *testing.T) {
 		`INSERT INTO api_keys (tenant_id, project_id, key_hash, key_type, scopes) VALUES ($1, $2, $3, 'secret', ARRAY['matchmaker','fleet','p2p_relay'])`,
 		tenantID, projectID, secretHash[:])
 	require.NoError(t, err)
-	// The fleet heartbeat also needs the dedicated servers feature; grant it
-	// so its 403 can only come from the key checks.
-	_, err = c.bootstrapPool.Exec(t.Context(),
-		`INSERT INTO feature_grants (tenant_id, project_id, feature, enabled, reason) VALUES ($1, $2, $3, true, 'integration test fixture')`,
-		tenantID, projectID, string(rbac.FeatureDedicatedServers))
-	require.NoError(t, err)
+	// The fleet heartbeat also needs the dedicated servers feature, and the
+	// fleet connection routes the fleet connections feature; grant them so a
+	// 403 can only come from the key checks.
+	for _, feature := range []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetConnections} {
+		_, err = c.bootstrapPool.Exec(t.Context(),
+			`INSERT INTO feature_grants (tenant_id, project_id, feature, enabled, reason) VALUES ($1, $2, $3, true, 'integration test fixture')`,
+			tenantID, projectID, string(feature))
+		require.NoError(t, err)
+	}
 	signer, err := auth.NewSigner([]byte(testSignerKey))
 	require.NoError(t, err)
 	pool := db.NewPool(c.appPool)
