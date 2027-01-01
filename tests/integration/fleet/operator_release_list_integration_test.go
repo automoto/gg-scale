@@ -30,6 +30,25 @@ func TestOperatorRelease_List_should_show_a_row_whose_connection_no_longer_fits_
 	assert.Equal(t, fleet.ReasonConnectionFieldsChanged, got[id])
 }
 
+// Each row of the list gives its count of failed stops, from both sources of
+// the list: the SQL filter and a connection that does not fit.
+func TestOperatorRelease_List_should_give_the_failed_stops_of_each_row(t *testing.T) {
+	w := startReleaseWorld(t)
+	old := w.rowOf(t, "plugin:old", nil, "ready", `{}`)
+	_, unfit := w.upgradedRow(t)
+	w.asOwner(t, `UPDATE game_server_allocations SET stop_failures = 2 WHERE id = $1`, old)
+	w.asOwner(t, `UPDATE game_server_allocations SET stop_failures = 1 WHERE id = $1`, unfit)
+
+	rows, err := w.release.List(context.Background(), w.operator, 100)
+
+	require.NoError(t, err)
+	got := map[int64]int32{}
+	for _, r := range rows {
+		got[int64(r.ID)] = r.StopFailures
+	}
+	assert.Equal(t, map[int64]int32{old: 2, unfit: 1}, got)
+}
+
 // The rows of a connection that does not fit count for the limit of the
 // list together with the rows of the SQL filter, in id order.
 func TestOperatorRelease_List_should_keep_the_limit_with_the_rows_of_a_connection_that_does_not_fit(t *testing.T) {

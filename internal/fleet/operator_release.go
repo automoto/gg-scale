@@ -108,6 +108,9 @@ type ReleaseCandidate struct {
 	ConnectionID *int64
 	RequestedAt  time.Time
 	Reason       ReleaseReason
+	// StopFailures is the count of job stops of the row that reached the
+	// plugin and failed (stop_failures).
+	StopFailures int32
 }
 
 // OperatorRelease ends, for a platform admin, a row that no backend of this
@@ -359,6 +362,7 @@ func (r *OperatorRelease) tenantCandidates(ctx context.Context, defaults, projec
 				ID: AllocationID(row.ID), TenantID: row.TenantID, ProjectID: row.ProjectID, Backend: row.Backend,
 				BackendRef: row.BackendRef, Status: row.Status, ConnectionID: row.ConnectionID,
 				RequestedAt: row.RequestedAt.Time, Reason: r.candidateReason(row, defaults, projects),
+				StopFailures: row.StopFailures,
 			}
 		}
 		unfit, err := r.unfitConnections(ctx, q)
@@ -382,6 +386,7 @@ func (r *OperatorRelease) tenantCandidates(ctx context.Context, defaults, projec
 				ID: AllocationID(row.ID), TenantID: row.TenantID, ProjectID: row.ProjectID, Backend: row.Backend,
 				BackendRef: row.BackendRef, Status: row.Status, ConnectionID: row.ConnectionID,
 				RequestedAt: row.RequestedAt.Time, Reason: unfit[*row.ConnectionID],
+				StopFailures: row.StopFailures,
 			}
 		}
 		return nil
