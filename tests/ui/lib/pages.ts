@@ -58,7 +58,8 @@ export const pages: PageDef[] = [
 
   // The link player dialog is an htmx fragment: see fragments.spec.ts and visual.spec.ts.
   // The UI stack has project fleet plugins (FLEET_PROJECT_PLUGINS) but no default fleet backend,
-  // so the fleet pages show the configured state and no fleet is active.
+  // so the fleet pages show the configured state and no fleet is active. The seed has no
+  // allocation, so the allocation detail page answers 404.
   page('players', `${project}/players`, 'owner', 'project'),
   page('player detail', `${project}/players/1`, 'owner', 'project'),
   page('bans', `${project}/players/bans`, 'owner', 'project', false),
@@ -77,7 +78,7 @@ export const pages: PageDef[] = [
   page('fleet detail', `${project}/fleets/1`, 'owner', 'project', false),
   page('new fleet', `${project}/fleets/new`, 'owner', 'project', false),
   page('allocations', `${project}/allocations`, 'owner', 'project', false),
-  page('allocation detail', `${project}/allocations/1`, 'owner', 'project', false),
+  page('allocation detail', `${project}/allocations/1`, 'owner', 'project', false, 404),
   page('new allocation', `${project}/allocations/new`, 'owner', 'project', false),
   page('matchmaker', `${project}/matchmaker`, 'owner', 'project', false),
   // The long-name project's players and leaderboards pages (empty states) are in
