@@ -68,3 +68,7 @@ func LimitAllowsForTest(maxPerMinute int, at []time.Time) []bool {
 	}
 	return out
 }
+
+// CheckAddressForTest reports whether the host accepts addr as the address
+// of a game server.
+func CheckAddressForTest(addr string) bool { return checkAddress(addr) == nil }

@@ -55,10 +55,9 @@ func checkBackendRef(ref string) error {
 }
 
 // checkAddress accepts "host" or "host:port": an IP address with no zone, or
-// a DNS name of at most 253 bytes with no control, space or non-ASCII
-// character; a port from 1 to 65535. An empty address is not refused here:
-// the caller refuses it as no usable server, and stops the server by its
-// reference.
+// a DNS name (dnsName); a port from 1 to 65535. An empty address is not
+// refused here: the caller refuses it as no usable server, and stops the
+// server by its reference.
 func checkAddress(addr string) error {
 	if addr == "" {
 		return nil
@@ -81,10 +80,38 @@ func checkAddress(addr string) error {
 		}
 		return nil
 	}
-	if host == "" || len(host) > maxHostNameLength || strings.ContainsFunc(host, notPrintableASCII) {
+	if !dnsName(host) {
 		return fmt.Errorf("%w: an address that is not an IP address or a DNS name", errBadAnswer)
 	}
 	return nil
+}
+
+// maxLabelLength is the longest label of a DNS name.
+const maxLabelLength = 63
+
+// dnsName reports whether name is a DNS name of at most 253 bytes whose
+// labels have 1 to 63 letters, digits and hyphens, with no hyphen at the
+// start or end. One trailing dot (a fully qualified name) is accepted.
+func dnsName(name string) bool {
+	name = strings.TrimSuffix(name, ".")
+	if name == "" || len(name) > maxHostNameLength {
+		return false
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if label == "" || len(label) > maxLabelLength || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		if strings.ContainsFunc(label, notLabelRune) {
+			return false
+		}
+	}
+	return true
+}
+
+// notLabelRune is a character that a DNS label cannot hold. ASCII is
+// checked first: unicode.IsLetter alone takes letters of any script.
+func notLabelRune(r rune) bool {
+	return r > unicode.MaxASCII || (!unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-')
 }
 
 // notPrintableASCII is a control, space or non-ASCII character.

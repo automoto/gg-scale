@@ -3,6 +3,7 @@ package fleet_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -78,6 +79,40 @@ func TestManager_Deallocate_should_release_the_row_when_the_server_is_already_go
 	got, err := store.Get(context.Background(), a.ID)
 	require.NoError(t, err)
 	assert.Equal(t, fleet.StatusShutdown, got.Status)
+}
+
+// A DNS name follows the label rules: letters, digits and hyphens, 1 to 63
+// bytes for each label, no hyphen at the start or end of a label, at most 253
+// bytes. One trailing dot (a fully qualified name) is accepted.
+func TestCheckAddress_should_follow_the_dns_label_rules(t *testing.T) {
+	long := strings.Repeat("a", 63)
+	cases := map[string]bool{
+		"gs-1.example.com:7777":          true,
+		"gs-1.example.com.:7777":         true,
+		"localhost":                      true,
+		long + ".example.com":            true,
+		"a/b?c":                          false,
+		"x@y":                            false,
+		"<b>":                            false,
+		"a:b:c":                          false,
+		"%":                              false,
+		".":                              false,
+		"-":                              false,
+		"-gs.example.com":                false,
+		"gs-.example.com":                false,
+		"gs..example.com":                false,
+		"game_server_1:7777":             false,
+		long + "a.example.com":           false,
+		"gäme.example.com":               false,
+		strings.Repeat("a.", 127) + "aa": false,
+		"203.0.113.9:7777":               true,
+		"[2001:db8::1]:7777":             true,
+	}
+	for addr, want := range cases {
+		t.Run(addr, func(t *testing.T) {
+			assert.Equal(t, want, fleet.CheckAddressForTest(addr))
+		})
+	}
 }
 
 // The cleanup job of the platform default uses this on a list answer too.

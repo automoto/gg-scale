@@ -994,7 +994,6 @@ func TestAllocate_should_accept_a_good_answer(t *testing.T) {
 		"ip and port":     {BackendRef: "ns/gs-1", Address: "203.0.113.9:7777", Protocol: "udp"},
 		"ipv6 and port":   {BackendRef: "ns/gs-1", Address: "[2001:db8::1]:7777", Protocol: "tcp"},
 		"name and port":   {BackendRef: "ns/gs-1", Address: "gs-1.example.com:7777", Protocol: "tcpudp"},
-		"name with a _":   {BackendRef: "ns/gs-1", Address: "game_server_1:7777"},
 		"ip with no port": {BackendRef: "ns/gs-1", Address: "203.0.113.9"},
 	}
 	for name, answer := range cases {
