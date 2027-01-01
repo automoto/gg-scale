@@ -236,7 +236,8 @@ func (r *OperatorRelease) Release(ctx context.Context, tenantID int64, id Alloca
 // tryStop is the rule for a row that a backend of this server can stop. With
 // fewer than ReleaseAfterFailedStops failed job stops it is ErrHostCanStop.
 // Else it runs one normal stop: a stop that works ends the row
-// (ReasonStoppedNormally); a stop that did not reach the plugin (a busy
+// (ReasonStoppedNormally), and a stop that finds the row ended already is
+// ErrNotFound; a stop that did not reach the plugin (a busy
 // connection, a start in progress, a local refusal) is returned as an error;
 // only a stop that reached the plugin and failed or timed out gives
 // ReasonStopsFailing. So the release never hides a server that this host can
@@ -257,11 +258,19 @@ func (r *OperatorRelease) tryStop(ctx context.Context, tenantID int64, id Alloca
 	if int(failures) < r.opts.failedStops() {
 		return "", ErrHostCanStop
 	}
+	// The hook runs only in the transaction that ends the row. A stop that
+	// returns nil with no such transaction found the row ended already, by
+	// another release or stop at the same time: that is no normal stop.
+	ended := false
 	hooked := WithCommitHook(db.WithoutTxCheck(ctx), func(ctx context.Context, tx pgx.Tx, id AllocationID) error {
+		ended = true
 		return actor.Audit(ctx, tx, tenantID, a.ProjectID, actionDeallocate, strconv.FormatInt(int64(id), 10), map[string]any{"by": "operator_release"})
 	})
 	callCtx, _ := WithJobCall(hooked, 0)
 	stopErr := r.m.Deallocate(callCtx, id)
+	if stopErr == nil && !ended {
+		return "", ErrNotFound
+	}
 	if stopErr == nil {
 		slog.Info("fleet: the stop that a platform admin ran before a release worked; the row ended normally",
 			"allocation_id", int64(id), "tenant_id", tenantID, "admin_user_id", actor.UserID)
