@@ -433,7 +433,7 @@ func TestManager_Allocate_persists_pending_then_ready(t *testing.T) {
 			return &fleet.Allocation{BackendRef: "container-abc", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 0, Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 0, Clock: zeroClock})
 
 	got, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
@@ -457,7 +457,7 @@ func TestManager_Allocate_retries_then_succeeds(t *testing.T) {
 			return &fleet.Allocation{BackendRef: "ok", Address: "10.0.0.2:7777", Status: fleet.StatusReady}, nil
 		},
 	}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 3, Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 3, Clock: zeroClock})
 
 	got, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
@@ -480,7 +480,7 @@ func TestManager_Allocate_with_no_free_server(t *testing.T) {
 			backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake", allocateImpl: func(call int) (*fleet.Allocation, error) {
 				return nil, tc.answers[min(call, len(tc.answers))-1]
 			}}}
-			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 2, Clock: zeroClock})
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 2, Clock: zeroClock})
 
 			_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -502,7 +502,7 @@ func TestManager_Allocate_marks_failed_after_exhausting_retries(t *testing.T) {
 			return nil, errors.New("backend down")
 		},
 	}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 2, Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 2, Clock: zeroClock})
 
 	got, err := mgr.Allocate(context.Background(), sampleReq())
 	require.Error(t, err)
@@ -535,7 +535,7 @@ func TestManager_Allocate_markReadyFailureCleansBackendAndPersistsFailure(t *tes
 			return cleanupErr
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 	got, err := mgr.Allocate(ctx, sampleReq())
 
@@ -568,7 +568,7 @@ func TestManager_Deallocate_calls_backend_and_releases_row(t *testing.T) {
 			return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
 
@@ -594,7 +594,7 @@ func TestManager_Watch_pipes_backend_updates_to_caller(t *testing.T) {
 		},
 		watchImpl: func() <-chan fleet.StatusUpdate { return src },
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
 
@@ -613,7 +613,7 @@ func TestManager_Allocate_appends_pending_and_ready_events(t *testing.T) {
 			return &fleet.Allocation{BackendRef: "ref", Address: "1.2.3.4:1", Status: fleet.StatusReady}, nil
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
 
@@ -634,7 +634,7 @@ func TestManager_Allocate_appends_failed_event_after_exhausting_retries(t *testi
 			return nil, errors.New("backend down")
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 1, Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 1, Clock: zeroClock})
 	_, err := mgr.Allocate(context.Background(), sampleReq())
 	require.Error(t, err)
 
@@ -670,7 +670,7 @@ func TestManagerDeallocatesKnownResolutionWithoutOptionalCleaner(t *testing.T) {
 	backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
 		return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 	}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_known"}
 	a, err := mgr.Allocate(t.Context(), req)
@@ -687,7 +687,7 @@ func TestManagerDeallocatesKnownResolutionWithoutOptionalCleaner(t *testing.T) {
 func TestManagerRetainsUnknownResolutionWithoutOptionalCleaner(t *testing.T) {
 	store := newFakeStore()
 	backend := &fakeBackend{name: "fake"}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_unknown"}
 	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
@@ -720,7 +720,7 @@ func TestManagerResolutionCleanup_should_pass_the_project_of_the_allocation(t *t
 	backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
 		return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 	}}}
-	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_cleanup"}
 	a, err := mgr.Allocate(t.Context(), req)
@@ -741,7 +741,7 @@ func TestManagerResolutionCleanupHandlesMissingFleetAndAuditsShutdown(t *testing
 				return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 			}}}
 			fleets := newFakeFleetStoreSeed(backend.name)
-			mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Clock: zeroClock})
+			mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 			req := sampleReq()
 			req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_cleanup"}
 			a, err := mgr.Allocate(t.Context(), req)
@@ -769,7 +769,7 @@ func TestManager_Allocate_should_refuse_a_deleted_fleet(t *testing.T) {
 	fleets := newFakeFleetStoreSeed(backend.name)
 	deletedAt := time.Now()
 	fleets.byID[1].DeletedAt = &deletedAt
-	mgr := fleet.NewManager(newFakeStore(), fleets, backend, fleet.ManagerOptions{Retries: 0, Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), fleets, backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 0, Clock: zeroClock})
 
 	_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -781,7 +781,7 @@ func TestManager_Allocate_should_refuse_a_fleet_of_another_project(t *testing.T)
 	fleets := newFakeFleetStoreSeed(backend.name)
 	fleets.byID[1].ProjectID = 3
 	store := newFakeStore()
-	mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Retries: 0, Clock: zeroClock})
+	mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 0, Clock: zeroClock})
 
 	_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -807,7 +807,7 @@ func TestManagerAllocate_plugin_backend_names(t *testing.T) {
 			backend := &fakeBackend{name: tc.running, allocateImpl: func(int) (*fleet.Allocation, error) {
 				return &fleet.Allocation{BackendRef: "ref", Address: "127.0.0.1:1", Status: fleet.StatusReady}, nil
 			}}
-			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(tc.stored), backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
+			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(tc.stored), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 			_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -830,7 +830,7 @@ var staleStart = time.Now().Add(-16 * time.Minute)
 func TestManager_Deallocate_should_refuse_a_pending_row_whose_start_can_still_run(t *testing.T) {
 	store := newFakeStore()
 	backend := &fakeBackend{name: "fake"}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 	require.NoError(t, err)
 
@@ -854,7 +854,7 @@ func TestManager_Deallocate_should_take_the_stale_start_age_of_the_options(t *te
 		t.Run(name, func(t *testing.T) {
 			store := newFakeStore()
 			backend := &fakeBackend{name: "fake"}
-			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock, StaleStartAge: tt.age})
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock, StaleStartAge: tt.age})
 			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 			require.NoError(t, err)
 			store.allocations[id].RequestedAt = time.Now().Add(-2 * time.Minute)
@@ -867,7 +867,7 @@ func TestManager_Deallocate_should_take_the_stale_start_age_of_the_options(t *te
 }
 
 func TestManager_StaleRowAge_should_add_the_clock_margin_to_the_stale_start_age(t *testing.T) {
-	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), &fakeBackend{name: "fake"}, fleet.ManagerOptions{StaleStartAge: 20 * time.Minute})
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), &fakeBackend{name: "fake"}, fleet.ManagerOptions{Grants: &fakeGrants{}, StaleStartAge: 20 * time.Minute})
 
 	assert.Equal(t, 25*time.Minute, mgr.StaleRowAge())
 }
@@ -891,7 +891,7 @@ func TestManager_Deallocate_pending_row_with_no_ref(t *testing.T) {
 			backend := &fakeBackend{name: "fake", deallocateImpl: func(context.Context, fleet.AllocationID, string) error {
 				return tc.backendErr
 			}}
-			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 			require.NoError(t, err)
 			store.allocations[id].RequestedAt = staleStart
@@ -909,7 +909,7 @@ func TestManager_Deallocate_pending_row_with_no_ref(t *testing.T) {
 func TestManager_Deallocate_should_add_a_shutdown_event_with_no_address_for_a_pending_row_with_no_ref(t *testing.T) {
 	store := newFakeStore()
 	backend := &fakeBackend{name: "fake"}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 	require.NoError(t, err)
 	store.allocations[id].Address = "203.0.113.1:7777"
@@ -930,7 +930,7 @@ func TestAllocate_should_end_a_start_on_the_platform_default_at_the_start_timeou
 		return nil, errors.New("the call was not ended")
 	}}
 	backend.allocateCtx = true
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock, StartTimeout: 50 * time.Millisecond})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock, StartTimeout: 50 * time.Millisecond})
 	begin := time.Now()
 
 	_, err := mgr.Allocate(t.Context(), sampleReq())
@@ -948,7 +948,7 @@ func TestAllocate_should_bring_back_the_row_when_the_stop_after_an_ended_row_fai
 		return errors.New("plugin down")
 	}}
 	store.onMarkReady = func(a *fleet.Allocation) { a.Status = fleet.StatusShutdown }
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 	_, err := mgr.Allocate(t.Context(), sampleReq())
 
@@ -994,7 +994,7 @@ func TestManager_Deallocate_should_stop_the_server_when_mark_ready_wins_the_race
 				}
 				return tc.backendErr
 			}}
-			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 			require.NoError(t, err)
 			require.NoError(t, store.MarkReady(t.Context(), id, "ns/gs-1", "203.0.113.1:7777"))
@@ -1015,7 +1015,7 @@ func TestManager_Deallocate_should_stop_the_server_when_mark_ready_wins_the_race
 func TestManagerResolutionCleanup_should_stop_the_server_when_mark_ready_wins_the_race(t *testing.T) {
 	store := &staleGetStore{fakeStore: newFakeStore()}
 	backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake"}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_race"}
 	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)

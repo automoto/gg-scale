@@ -38,6 +38,7 @@ func matchmakerStart(t *testing.T, backendGrant bool) int64 {
 	require.NoError(t, err)
 	t.Cleanup(authz.Close)
 	d.asOwner(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'fleet_plugin_backend', $2, 'set by the test')`, d.tenantA, backendGrant)
+	d.asOwner(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'dedicated_servers', true, 'set by the test')`, d.tenantA)
 	var fleetID int64
 	require.NoError(t, d.owner.QueryRow(context.Background(),
 		`INSERT INTO fleets (tenant_id, project_id, name, backend) VALUES ($1, $2, 'platform', 'plugin:agones') RETURNING id`, d.tenantA, d.a1).Scan(&fleetID))

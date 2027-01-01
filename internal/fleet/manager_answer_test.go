@@ -27,7 +27,7 @@ func TestManager_Allocate_should_refuse_an_answer_with_no_usable_server(t *testi
 	} {
 		t.Run(name, func(t *testing.T) {
 			backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) { return tc.answer, nil }}
-			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Clock: zeroClock})
+			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 			_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -44,7 +44,7 @@ func TestManager_Allocate_should_mark_the_row_failed_when_the_caller_has_left(t 
 		cancel()
 		return nil, context.Canceled
 	}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 	_, err := mgr.Allocate(ctx, sampleReq())
 
@@ -67,7 +67,7 @@ func (s *contextStore) MarkFailed(ctx context.Context, id fleet.AllocationID, re
 func TestManager_Deallocate_should_release_the_row_when_the_server_is_already_gone(t *testing.T) {
 	store := newFakeStore()
 	backend := &fakeBackend{name: "fake", allocateImpl: readyAnswer}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
 	backend.deallocateImpl = func(context.Context, fleet.AllocationID, string) error {

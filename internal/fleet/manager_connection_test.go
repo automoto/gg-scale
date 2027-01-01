@@ -487,6 +487,21 @@ func TestAllocate_should_refuse_a_platform_default_fleet_when_the_backend_grant_
 	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrFeatureRevoked), len(w.backend.recorded())})
 }
 
+// The removal of dedicated_servers refuses each new start, on the platform
+// default and on a connection, before any plugin call.
+func TestAllocate_should_refuse_each_target_when_the_dedicated_servers_grant_is_off(t *testing.T) {
+	for name, fleetID := range map[string]int64{"platform default": defaultFleetID, "connection": connFleetID} {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			w.grants.off[rbac.FeatureDedicatedServers] = true
+
+			_, err := w.manager().Allocate(t.Context(), connReq(fleetID))
+
+			assert.Equal(t, []any{true, 0, int64(0)}, []any{errors.Is(err, fleet.ErrFeatureRevoked), len(w.backend.recorded()), w.store.countLive(2)})
+		})
+	}
+}
+
 // A server with no grant reader refuses every backend that needs a grant,
 // also on the platform default.
 func TestAllocate_should_refuse_a_platform_default_fleet_with_no_grant_reader(t *testing.T) {

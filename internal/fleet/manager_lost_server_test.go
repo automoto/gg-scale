@@ -84,7 +84,7 @@ func TestManager_Allocate_with_lost_answers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			backend := newCluster()
 			backend.lostUntil, backend.noCleaner = tc.lost, tc.noCleaner
-			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Retries: 2, Clock: zeroClock})
+			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 2, Clock: zeroClock})
 
 			_, err := mgr.Allocate(t.Context(), sampleReq())
 
@@ -97,7 +97,7 @@ func TestManager_Deallocate_should_stop_a_manual_server_whose_answer_was_lost(t 
 	backend := newCluster()
 	backend.lostUntil, backend.stopErr = 9, errors.New("cluster down")
 	store := newFakeStore()
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	_, err := mgr.Allocate(t.Context(), sampleReq())
 	require.Error(t, err)
 	require.NotEmpty(t, backend.running())
@@ -113,7 +113,7 @@ func TestManager_Deallocate_should_stop_the_server_that_a_failed_cleanup_left(t 
 	backend.noCleaner, backend.stopErr = true, errors.New("cluster down")
 	store := newFakeStore()
 	store.markReadyErr = errors.New("database unavailable")
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	_, err := mgr.Allocate(t.Context(), sampleReq())
 	require.Error(t, err)
 	backend.stopErr = nil
@@ -126,7 +126,7 @@ func TestManager_Deallocate_should_stop_the_server_that_a_failed_cleanup_left(t 
 // The label search looks in the namespace that the fleet has now.
 func TestManager_Deallocate_should_also_stop_the_server_by_its_reference(t *testing.T) {
 	backend := newCluster()
-	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(t.Context(), matchReq("mm_1"))
 	require.NoError(t, err)
 	backend.listedOnly = "other"
@@ -139,9 +139,9 @@ func TestManager_Deallocate_should_also_stop_the_server_by_its_reference(t *test
 func TestManager_Deallocate_should_keep_the_row_of_a_server_of_another_backend(t *testing.T) {
 	store := newFakeStore()
 	fleets := newFakeFleetStoreSeed("fake")
-	a, err := fleet.NewManager(store, fleets, newCluster(), fleet.ManagerOptions{Clock: zeroClock}).Allocate(t.Context(), sampleReq())
+	a, err := fleet.NewManager(store, fleets, newCluster(), fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock}).Allocate(t.Context(), sampleReq())
 	require.NoError(t, err)
-	other := fleet.NewManager(store, fleets, &fakeBackend{name: "other"}, fleet.ManagerOptions{Clock: zeroClock})
+	other := fleet.NewManager(store, fleets, &fakeBackend{name: "other"}, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 	err = other.Deallocate(t.Context(), a.ID)
 
@@ -154,7 +154,7 @@ func TestManager_Deallocate_should_keep_the_row_of_a_server_of_another_backend(t
 func TestManager_Deallocate_should_end_the_row_when_the_cleanup_finds_no_server(t *testing.T) {
 	store := newFakeStore()
 	backend := newCluster()
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(t.Context(), matchReq("mm_1"))
 	require.NoError(t, err)
 	backend.stopErr = fleet.ErrNotFound
@@ -172,7 +172,7 @@ func TestManager_Allocate_should_refuse_a_server_that_is_not_ready(t *testing.T)
 			backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
 				return &fleet.Allocation{BackendRef: "r", Address: "10.0.0.1:1", Status: status}, nil
 			}}
-			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Clock: zeroClock})
+			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 			_, err := mgr.Allocate(t.Context(), sampleReq())
 
@@ -184,7 +184,7 @@ func TestManager_Allocate_should_refuse_a_server_that_is_not_ready(t *testing.T)
 
 func TestManager_Allocate_should_refuse_a_match_server_above_the_project_limit(t *testing.T) {
 	backend := newCluster()
-	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{MaxLiveAllocations: 1, Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, MaxLiveAllocations: 1, Clock: zeroClock})
 	_, err := mgr.Allocate(t.Context(), matchReq("mm_1"))
 	require.NoError(t, err)
 
@@ -202,7 +202,7 @@ func (searchFails) CleanupResolution(context.Context, *fleet.Connection, int64, 
 
 func TestManager_Deallocate_should_stop_a_known_server_when_the_label_search_fails(t *testing.T) {
 	c := newCluster()
-	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), searchFails{c}, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), searchFails{c}, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(t.Context(), sampleReq())
 	require.NoError(t, err)
 
