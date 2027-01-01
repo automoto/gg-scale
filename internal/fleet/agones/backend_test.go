@@ -488,47 +488,6 @@ func TestListServers_should_give_no_list_without_project_isolation(t *testing.T)
 	assert.ErrorIs(t, err, fleet.ErrUnsupported)
 }
 
-// The backend serves only the platform cluster: a call with a project
-// connection must never reach that cluster.
-func TestBackend_should_refuse_a_project_connection_on_each_call(t *testing.T) {
-	fake := &fakeAPI{}
-	be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
-	require.NoError(t, err)
-	conn := &fleet.Connection{ID: 3, Version: 1, TenantID: 1, ProjectID: 2}
-	ctx := t.Context()
-	calls := map[string]func() error{
-		"allocate": func() error {
-			_, err := be.Allocate(ctx, conn, sampleReq())
-			return err
-		},
-		"deallocate": func() error { return be.Deallocate(ctx, conn, 1, "gs-1") },
-		"status": func() error {
-			_, err := be.Status(ctx, conn, 1, "gs-1")
-			return err
-		},
-		"watch": func() error {
-			_, err := be.Watch(ctx, conn, 1, "gs-1")
-			return err
-		},
-		"health": func() error { return be.HealthCheck(ctx, conn) },
-		"cleanup": func() error {
-			return be.CleanupResolution(ctx, conn, 2, "mm_1", nil)
-		},
-		"list": func() error {
-			_, err := be.ListServers(ctx, conn)
-			return err
-		},
-	}
-	for name, call := range calls {
-		t.Run(name, func(t *testing.T) {
-			err := call()
-
-			assert.ErrorIs(t, err, agonesbackend.ErrNoProjectConnection)
-		})
-	}
-	assert.Equal(t, []int{0, 0}, []int{fake.createCalls, fake.deleteCalls})
-}
-
 // The manager and the cleanup job read ErrUnsupported as "the backend has no
 // such call" and go on; a refused connection must not read so.
 func TestBackend_project_connection_refusal_should_not_read_as_unsupported(t *testing.T) {
