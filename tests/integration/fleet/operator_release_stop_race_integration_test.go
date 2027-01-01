@@ -57,5 +57,8 @@ func TestOperatorRelease_two_releases_at_once_whose_stop_works_should_write_one_
 			normal++
 		}
 	}
-	assert.Equal(t, []int{1, 1}, []int{normal, w.auditRows(t, "fleet.deallocate.manual", id)}, "results: %+v", got)
+	var shutdownEvents int
+	require.NoError(t, w.owner.QueryRow(ctx,
+		`SELECT count(*) FROM fleet_allocation_events WHERE allocation_id = $1 AND status = 'shutdown'`, id).Scan(&shutdownEvents))
+	assert.Equal(t, []int{1, 1, 1}, []int{normal, w.auditRows(t, "fleet.deallocate.manual", id), shutdownEvents}, "results: %+v", got)
 }
