@@ -470,8 +470,15 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 	if errors.Is(testErr, ErrConnectionBusy) {
 		return nil // calls run on the connection now; the next sweep probes it
 	}
-	return a.storeHealth(ctx, c, healthClass(res, testErr))
+	// The health of a probe that timed out is stored too, also when the job
+	// ended the context of the call at the same time.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthWriteTimeout)
+	defer cancel()
+	return a.storeHealth(wctx, c, healthClass(res, testErr))
 }
+
+// healthWriteTimeout limits the write of the health after a probe.
+const healthWriteTimeout = 5 * time.Second
 
 // openSaved reads and opens a saved connection. On an error after the read,
 // it returns the connection too, so a probe can store the health.

@@ -38,6 +38,25 @@ type connCluster struct {
 	refuse map[string]bool
 	// statusErr is the answer of each state call, when set.
 	statusErr error
+	// hang are the connections whose calls wait for the end of their
+	// context, as on a cluster that does not answer.
+	hang map[int64]bool
+	// labels makes the plugin search servers by label.
+	labels bool
+	// stopErrRef are the references whose stop fails.
+	stopErrRef map[string]bool
+}
+
+// hangs waits for the end of ctx when the calls of conn hang.
+func (c *connCluster) hangs(ctx context.Context, conn *fleet.Connection) error {
+	c.mu.Lock()
+	hang := conn != nil && c.hang[conn.ID]
+	c.mu.Unlock()
+	if !hang {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (c *connCluster) record(call string, conn *fleet.Connection) {
@@ -62,12 +81,18 @@ func (c *connCluster) Allocate(context.Context, *fleet.Connection, fleet.Allocat
 	return nil, fleet.ErrCapacity
 }
 
-func (c *connCluster) Deallocate(_ context.Context, conn *fleet.Connection, _ fleet.AllocationID, ref string) error {
+func (c *connCluster) Deallocate(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, ref string) error {
 	c.record("stop", conn)
+	if err := c.hangs(ctx, conn); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.stopErr != nil {
 		return c.stopErr
+	}
+	if c.stopErrRef[ref] {
+		return fleet.ErrConnectionPermissions
 	}
 	if c.refuse[ref] {
 		return fleet.ErrConnectionNotUsed
@@ -76,8 +101,11 @@ func (c *connCluster) Deallocate(_ context.Context, conn *fleet.Connection, _ fl
 	return nil
 }
 
-func (c *connCluster) Status(_ context.Context, conn *fleet.Connection, _ fleet.AllocationID, ref string) (fleet.Status, error) {
+func (c *connCluster) Status(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, ref string) (fleet.Status, error) {
 	c.record("status", conn)
+	if err := c.hangs(ctx, conn); err != nil {
+		return 0, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.statusErr != nil {
@@ -95,12 +123,19 @@ func (c *connCluster) Watch(context.Context, *fleet.Connection, fleet.Allocation
 
 func (c *connCluster) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
-func (c *connCluster) CleanupResolution(context.Context, *fleet.Connection, int64, string, map[string]string) error {
-	return fleet.ErrUnsupported
+func (c *connCluster) CleanupResolution(ctx context.Context, conn *fleet.Connection, _ int64, label string, _ map[string]string) error {
+	if !c.labels {
+		return fleet.ErrUnsupported
+	}
+	c.record("cleanup-"+label, conn)
+	return c.hangs(ctx, conn)
 }
 
 func (c *connCluster) ListServers(ctx context.Context, conn *fleet.Connection) ([]fleet.RunningServer, error) {
 	c.record("list", conn)
+	if err := c.hangs(ctx, conn); err != nil {
+		return nil, err
+	}
 	if c.block {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -120,8 +155,11 @@ func (c *connCluster) Fields() []fleet.ConnectionField {
 	return []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}
 }
 
-func (c *connCluster) TestConnection(_ context.Context, conn *fleet.Connection) (fleet.TestResult, error) {
+func (c *connCluster) TestConnection(ctx context.Context, conn *fleet.Connection) (fleet.TestResult, error) {
 	c.record("test", conn)
+	if err := c.hangs(ctx, conn); err != nil {
+		return fleet.TestResult{}, err
+	}
 	return fleet.TestResult{Reachable: true, CredentialsOK: true}, nil
 }
 
@@ -186,27 +224,54 @@ func (w *connWorld) exec(t *testing.T, sql string, args ...any) {
 
 func (w *connWorld) connection(t *testing.T, name string) int64 {
 	t.Helper()
-	c, err := w.conns.Create(t.Context(), w.tenant, fleet.ConnectionCreate{
-		ProjectID: w.project, Name: name, Plugin: "fakeconn", Secrets: fleet.Secrets{"token": "tok-JOBMARKER-" + name},
+	return w.connectionOf(t, w.tenant, w.project, name)
+}
+
+func (w *connWorld) connectionOf(t *testing.T, tenant, project int64, name string) int64 {
+	t.Helper()
+	c, err := w.conns.Create(t.Context(), tenant, fleet.ConnectionCreate{
+		ProjectID: project, Name: name, Plugin: "fakeconn", Secrets: fleet.Secrets{"token": "tok-JOBMARKER-" + name},
 	})
 	require.NoError(t, err)
 	w.cluster.servers[c.ID] = map[string]bool{}
 	return c.ID
 }
 
+// otherTenant adds a tenant with a project that has the fleet_connections
+// grant.
+func (w *connWorld) otherTenant(t *testing.T, name string) (int64, int64) {
+	t.Helper()
+	tenant := w.scalar(t, `INSERT INTO tenants (name) VALUES ($1) RETURNING id`, name)
+	project := w.scalar(t, `INSERT INTO projects (tenant_id, name) VALUES ($1, 'game') RETURNING id`, tenant)
+	w.exec(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'fleet_connections', true, 'set by the test')`, tenant)
+	return tenant, project
+}
+
 // row adds a row on the connection. A row with a reference has a running
 // server unless gone.
 func (w *connWorld) row(t *testing.T, connID int64, status, ref string, gone bool) int64 {
 	t.Helper()
+	return w.rowOf(t, w.tenant, w.project, connID, status, ref, gone)
+}
+
+func (w *connWorld) rowOf(t *testing.T, tenant, project, connID int64, status, ref string, gone bool) int64 {
+	t.Helper()
 	fleetID := w.scalar(t, `INSERT INTO fleets (tenant_id, project_id, name, backend, connection_id, deleted_at)
-		VALUES ($1, $2, 'f-' || nextval('fleets_id_seq'), 'plugin:fakeconn', $3, now()) RETURNING id`, w.tenant, w.project, connID)
+		VALUES ($1, $2, 'f-' || nextval('fleets_id_seq'), 'plugin:fakeconn', $3, now()) RETURNING id`, tenant, project, connID)
 	id := w.scalar(t, `INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, backend_ref, status, connection_id, requested_at)
 		VALUES ($1, $2, $3, 'plugin:fakeconn', $4, $5::allocation_status, $6, now() - interval '1 hour') RETURNING id`,
-		w.tenant, w.project, fleetID, ref, status, connID)
+		tenant, project, fleetID, ref, status, connID)
 	if ref != "" && !gone {
 		w.cluster.servers[connID][ref] = true
 	}
 	return id
+}
+
+func (w *connWorld) health(t *testing.T, connID int64) string {
+	t.Helper()
+	var class *string
+	require.NoError(t, w.raw.QueryRow(t.Context(), `SELECT health_class FROM fleet_connections WHERE id = $1`, connID).Scan(&class))
+	return deref(class)
 }
 
 func (w *connWorld) released(t *testing.T, id int64) bool {
@@ -438,6 +503,165 @@ func TestProbeConnections_should_store_the_health_of_a_granted_tenant_only(t *te
 		`SELECT array_agg(health_class ORDER BY id) FROM fleet_connections WHERE id IN ($1, $2)`, granted, oc.ID).Scan(&classes))
 	require.Len(t, classes, 2)
 	assert.Equal(t, []any{"ok", true}, []any{deref(classes[0]), classes[1] == nil})
+}
+
+// hangOptions are the settings of a run with a cluster that does not
+// answer: short calls, so each part ends long before its third of the
+// budget.
+func hangOptions(w *connWorld) jobs.FleetConnectionOptions {
+	return jobs.FleetConnectionOptions{
+		Connections: w.admin, Budget: 6 * time.Second, StopsPerRun: 20, ProbesPerRun: 20,
+		ProbeConcurrency: 4, ProbeTimeout: 300 * time.Millisecond,
+	}
+}
+
+// A cluster of one tenant that does not answer holds one worker for each of
+// its connections, at most half of the workers, for one call timeout: the
+// gone row of another tenant is released and its health stored in the same
+// run.
+func TestSweepConnections_should_serve_another_tenant_in_the_same_run_while_one_cluster_hangs(t *testing.T) {
+	w := newConnWorld(t)
+	x := w.connection(t, "hanging")
+	w.row(t, x, "ready", "ref-x", false)
+	w.cluster.hang = map[int64]bool{x: true}
+	yTenant, yProject := w.otherTenant(t, "tenant-y")
+	y := w.connectionOf(t, yTenant, yProject, "y")
+	gone := w.rowOf(t, yTenant, yProject, y, "ready", "ref-y", true)
+
+	_ = w.sweep(t, hangOptions(w))
+
+	assert.Equal(t, []any{true, "ok"}, []any{w.released(t, gone), w.health(t, y)})
+}
+
+func TestSweepConnections_should_not_let_four_hanging_connections_delay_another_tenant(t *testing.T) {
+	w := newConnWorld(t)
+	w.cluster.hang = map[int64]bool{}
+	for i := range 4 {
+		c := w.connection(t, fmt.Sprintf("hanging-%d", i))
+		w.row(t, c, "ready", fmt.Sprintf("ref-%d", i), false)
+		w.cluster.hang[c] = true
+	}
+	w.revoke(t)
+	yTenant, yProject := w.otherTenant(t, "tenant-y")
+	y := w.connectionOf(t, yTenant, yProject, "y")
+	gone := w.rowOf(t, yTenant, yProject, y, "ready", "ref-y", true)
+	begin := time.Now()
+
+	_ = w.sweep(t, hangOptions(w))
+
+	// Two waves of two hanging calls of 300ms in each of two parts: about
+	// 1.2s, far below the 6s budget.
+	assert.Equal(t, []any{true, "ok", true}, []any{w.released(t, gone), w.health(t, y), time.Since(begin) < 3*time.Second})
+}
+
+// Each part of the run gets its own third of the budget: stops that hang
+// with no call timeout use only the time of the stop part, and the
+// reconcile and the probes of another tenant still run.
+func TestSweepConnections_should_give_each_part_its_own_time(t *testing.T) {
+	w := newConnWorld(t)
+	x := w.connection(t, "hanging")
+	w.row(t, x, "ready", "ref-x", false)
+	w.cluster.hang = map[int64]bool{x: true}
+	w.revoke(t)
+	yTenant, yProject := w.otherTenant(t, "tenant-y")
+	y := w.connectionOf(t, yTenant, yProject, "y")
+	gone := w.rowOf(t, yTenant, yProject, y, "ready", "ref-y", true)
+	opts := hangOptions(w)
+	opts.ProbeTimeout = 0
+
+	_ = w.sweep(t, opts)
+
+	assert.Equal(t, []any{true, "ok"}, []any{w.released(t, gone), w.health(t, y)})
+}
+
+// A stop that fails is counted on its row, and the next row of the
+// connection is stopped in the same run.
+func TestStopRevokedConnections_should_stop_a_later_row_after_a_failed_first_row(t *testing.T) {
+	w := newConnWorld(t)
+	c := w.connection(t, "own")
+	first := w.row(t, c, "ready", "ref-a", false)
+	later := w.row(t, c, "ready", "ref-b", false)
+	w.revoke(t)
+	w.cluster.stopErrRef = map[string]bool{"ref-a": true}
+
+	_ = w.sweep(t, hangOptions(w))
+
+	assert.Equal(t, []any{false, true, int64(1)},
+		[]any{w.released(t, first), w.released(t, later), w.scalar(t, `SELECT stop_failures FROM game_server_allocations WHERE id = $1`, first)})
+}
+
+// A row whose stop failed comes after the other rows in the next run, so a
+// row that always fails does not take the stops of each run.
+func TestStopRevokedConnections_should_try_a_row_that_failed_after_the_others(t *testing.T) {
+	w := newConnWorld(t)
+	c := w.connection(t, "own")
+	first := w.row(t, c, "ready", "ref-a", false)
+	later := w.row(t, c, "ready", "ref-b", false)
+	w.revoke(t)
+	w.cluster.block = true // the reconcile lists nothing in this test
+	w.cluster.stopErrRef = map[string]bool{"ref-a": true}
+	opts := jobs.FleetConnectionOptions{StopsPerRun: 1, Budget: 3 * time.Second}
+	_ = w.sweep(t, opts)
+	require.False(t, w.released(t, later))
+
+	_ = w.sweep(t, opts)
+
+	assert.Equal(t, []bool{false, true}, []bool{w.released(t, first), w.released(t, later)})
+}
+
+// flipGrant answers false to the first grant read and true to each later
+// read: the grant returns between the read with no lock and the read under
+// the project lock.
+type flipGrant struct {
+	mu    sync.Mutex
+	reads int
+}
+
+func (g *flipGrant) FeatureGrantedTx(context.Context, pgx.Tx, int64, int64, rbac.Feature) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reads++
+	return g.reads > 1, nil
+}
+
+func TestStopRevokedConnections_should_not_stop_when_the_grant_returns_before_the_lock(t *testing.T) {
+	w := newConnWorld(t)
+	c := w.connection(t, "own")
+	id := w.row(t, c, "ready", "ref-a", false)
+
+	_ = w.sweep(t, jobs.FleetConnectionOptions{Grants: &flipGrant{}})
+
+	assert.Equal(t, []any{false, false}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("stop:%d", c))})
+}
+
+// After a grant removal, a row whose server can run with no reference (a
+// failed start that may run) is stopped by its label.
+func TestStopRevokedConnections_should_stop_a_row_with_no_reference_by_its_label(t *testing.T) {
+	w := newConnWorld(t)
+	w.cluster.labels = true
+	c := w.connection(t, "own")
+	id := w.row(t, c, "failed", "", false)
+	w.exec(t, `UPDATE game_server_allocations SET metadata = '{"ggscale.dev/resolution-id": "mm_lost"}' WHERE id = $1`, id)
+	w.revoke(t)
+	w.cluster.block = true // the reconcile lists nothing in this test
+
+	_ = w.sweep(t, jobs.FleetConnectionOptions{Budget: 3 * time.Second})
+
+	assert.Equal(t, []any{true, true}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("cleanup-mm_lost:%d", c))})
+}
+
+// A pending row whose start is stale is ended by its label on the connection
+// of the row.
+func TestReconcile_should_end_a_stale_pending_row_by_its_label(t *testing.T) {
+	w := newConnWorld(t)
+	w.cluster.labels = true
+	c := w.connection(t, "own")
+	id := w.row(t, c, "pending", "", false)
+	w.exec(t, `UPDATE game_server_allocations SET metadata = '{"ggscale.dev/resolution-id": "mm_stale"}' WHERE id = $1`, id)
+
+	require.NoError(t, w.sweep(t, jobs.FleetConnectionOptions{}))
+
+	assert.Equal(t, []any{true, true}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("cleanup-mm_stale:%d", c))})
 }
 
 func contains(s []string, v string) bool {

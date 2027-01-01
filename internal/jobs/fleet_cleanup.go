@@ -205,7 +205,8 @@ func endGoneServer(ctx context.Context, m *fleet.Manager, r checkRow) error {
 				return nil
 			}
 		}
-		if err := m.Deallocate(ctx, id); err != nil {
+		// A start in progress is ended by a later run.
+		if err := m.Deallocate(ctx, id); err != nil && !errors.Is(err, fleet.ErrStartInProgress) {
 			return fmt.Errorf("end allocation %d: %w", r.ID, err)
 		}
 		return nil
