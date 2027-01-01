@@ -53,7 +53,7 @@ func (h *Handler) fleetsListPage(w http.ResponseWriter, r *http.Request) {
 			view.DeletedFleets = append(view.DeletedFleets, FleetRowView{ID: f.ID, Name: f.Name, Backend: f.Backend})
 		}
 		view.ConnectionsLink = h.connectionsShown(r.Context(), tenantID, projectID)
-		conns, _ := h.projectConnections(r.Context(), tenantID, projectID)
+		conns, shown := h.projectConnections(r.Context(), tenantID, projectID)
 		for _, f := range fleets {
 			row := FleetRowView{
 				ID:             f.ID,
@@ -64,9 +64,10 @@ func (h *Handler) fleetsListPage(w http.ResponseWriter, r *http.Request) {
 				RunsOn:         runsOn(f, conns),
 			}
 			// A fleet on a connection starts on the connection, never on
-			// the platform default.
+			// the platform default. A user who may not read the connections
+			// is not told whether the connection is live.
 			if f.ConnectionID != nil {
-				row.BackendMatches = row.RunsOn.Live
+				row.BackendMatches = row.RunsOn.Live || !shown
 			}
 			view.Fleets = append(view.Fleets, row)
 		}

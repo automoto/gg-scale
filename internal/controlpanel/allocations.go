@@ -272,7 +272,7 @@ func (h *Handler) loadFleetOptions(ctx context.Context, tenantID, projectID int6
 	}
 	out := make([]FleetOption, 0, len(rows))
 	backend := h.fleetBackendName()
-	conns, _ := h.projectConnections(ctx, tenantID, projectID)
+	conns, shown := h.projectConnections(ctx, tenantID, projectID)
 	for _, f := range rows {
 		opt := FleetOption{
 			ID:                f.ID,
@@ -282,10 +282,12 @@ func (h *Handler) loadFleetOptions(ctx context.Context, tenantID, projectID int6
 			BackendConfigured: backend,
 		}
 		// A fleet on a connection starts on the connection, never on the
-		// platform default.
+		// platform default. A user who may not read the connections sees
+		// no connection name and may pick the fleet: the start checks the
+		// connection.
 		if f.ConnectionID != nil {
 			target := runsOn(f, conns)
-			opt.BackendMatches = target.Live
+			opt.BackendMatches = target.Live || !shown
 			if target.Live {
 				opt.Connection = target.Name
 			}

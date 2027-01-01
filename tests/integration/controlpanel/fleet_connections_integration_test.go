@@ -767,14 +767,51 @@ func TestFleetPage_should_hide_the_connections_from_a_role_without_their_read(t 
 	require.NoError(t, err)
 	require.NoError(t, p.authz.ReloadPolicy())
 	operator, _ := p.user(t, "operator@example.com", p.tenantA, "admin", true)
+	tenant := p.srv.URL + pathControlPanel + "/tenants/" + idString(p.tenantA)
+	project := tenant + "/projects/" + idString(p.a1)
+	pages := map[string]string{
+		"fleets":        project + "/fleets",
+		"allocations":   project + "/allocations",
+		"allocate form": project + "/allocations/new",
+		"backends":      tenant + "/fleet/backends",
+	}
+
+	for name, page := range pages {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			resp, body := tfGet(t, operator, page)
+
+			// Assert
+			assert.Equal(t,
+				[]any{http.StatusOK, false, false},
+				[]any{resp.StatusCode, strings.Contains(body, "eu-cluster"), strings.Contains(body, "/fleets/connections")})
+		})
+	}
+}
+
+// A role with no read of the connections may still start a fleet on a
+// connection, so its pages do not mark that fleet as not active.
+func TestFleetPages_should_not_refuse_a_connection_fleet_to_a_role_without_the_connection_read(t *testing.T) {
+	// Arrange
+	p := newConnPanel(t, defaultConnOptions())
+	owner, csrf := p.owner(t)
+	id := p.create(t, owner, csrf, "eu-cluster", "tok-1")
+	p.fleetOn(t, "arena", &id)
+	_, err := p.raw.Exec(context.Background(),
+		`DELETE FROM casbin_rule WHERE ptype = 'p' AND v0 = 'role:fleet_operator' AND v2 = 'project:*:fleet_connection'`)
+	require.NoError(t, err)
+	require.NoError(t, p.authz.ReloadPolicy())
+	operator, _ := p.user(t, "operator@example.com", p.tenantA, "admin", true)
+	project := p.srv.URL + pathControlPanel + "/tenants/" + idString(p.tenantA) + "/projects/" + idString(p.a1)
 
 	// Act
-	_, body := tfGet(t, operator, p.srv.URL+pathControlPanel+"/tenants/"+idString(p.tenantA)+"/projects/"+idString(p.a1)+"/fleets")
+	_, list := tfGet(t, operator, project+"/fleets")
+	_, form := tfGet(t, operator, project+"/allocations/new")
 
 	// Assert
 	assert.Equal(t,
-		[]bool{true, false, false},
-		[]bool{strings.Contains(body, "arena"), strings.Contains(body, "eu-cluster"), strings.Contains(body, "/fleets/connections")})
+		[]bool{false, true},
+		[]bool{strings.Contains(list, "(not active)"), strings.Contains(form, `<option value="arena">arena (plugin:demo)</option>`)})
 }
 
 func TestConnectionsLockedSection_should_send_a_change_request_for_the_grant(t *testing.T) {
@@ -907,6 +944,29 @@ func TestFleetEdit_should_move_the_fleet_to_a_connection_and_back(t *testing.T) 
 	assert.Equal(t,
 		[]any{http.StatusSeeOther, id, http.StatusSeeOther, true},
 		[]any{to.StatusCode, *onConnection, back.StatusCode, stored() == nil})
+}
+
+// The store reads the grant with no cache, so a move after the grant is
+// removed fails with the fixed text and the fleet stays on its backend.
+func TestFleetEdit_should_refuse_a_move_when_the_store_refuses_it(t *testing.T) {
+	// Arrange
+	p := newConnPanel(t, defaultConnOptions())
+	c, csrf := p.owner(t)
+	id := p.create(t, c, csrf, "eu-cluster", "tok-1")
+	fleetID := p.fleetOn(t, "arena", nil)
+	_, err := p.raw.Exec(context.Background(), `DELETE FROM feature_grants WHERE tenant_id = $1 AND feature = 'fleet_connections'`, p.tenantA)
+	require.NoError(t, err)
+	fleetURL := p.srv.URL + pathControlPanel + "/tenants/" + idString(p.tenantA) + "/projects/" + idString(p.a1) + "/fleets/" + idString(fleetID)
+
+	// Act
+	resp, body := tfPostForm(t, c, fleetURL, url.Values{"_csrf": {csrf}, "name": {"arena"}, "connection_id": {idString(id)}})
+
+	// Assert
+	var stored *int64
+	require.NoError(t, p.raw.QueryRow(context.Background(), `SELECT connection_id FROM fleets WHERE id = $1`, fleetID).Scan(&stored))
+	assert.Equal(t,
+		[]any{http.StatusForbidden, true, true},
+		[]any{resp.StatusCode, strings.Contains(body, "This fleet backend is not enabled for this Account Tenant."), stored == nil})
 }
 
 func TestFleetCreate_should_refuse_a_connection_of_another_project(t *testing.T) {
