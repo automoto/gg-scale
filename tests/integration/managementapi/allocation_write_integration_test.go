@@ -259,8 +259,8 @@ func TestAllocationWrite_should_refuse_over_mcp_at_the_live_allocation_cap(t *te
 func TestAllocationWrite_should_deallocate_a_pending_row_with_no_backend_ref(t *testing.T) {
 	f := newFleetFixtureWithOptions(t, nil, fakeBackend{}, false, fleet.ManagerOptions{MaxCapacity: 5, MaxLiveAllocations: 1})
 	fid := f.fleet(f.projectA, "alpha")
-	stuck := f.scalar(`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status)
-		SELECT tenant_id, id, $2, 'plugin:agones', 'eu', 'pending' FROM projects WHERE id = $1 RETURNING id`, f.projectA, fid)
+	stuck := f.scalar(`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status, requested_at)
+		SELECT tenant_id, id, $2, 'plugin:agones', 'eu', 'pending', now() - interval '1 hour' FROM projects WHERE id = $1 RETURNING id`, f.projectA, fid)
 	tok := f.scopedToken(managementtoken.ScopeAllocationsWrite)
 
 	atCap := f.do(tok, http.MethodPost, allocationsPath, `{"fleet":"alpha","region":"eu"}`)
@@ -268,4 +268,20 @@ func TestAllocationWrite_should_deallocate_a_pending_row_with_no_backend_ref(t *
 	start := f.do(tok, http.MethodPost, allocationsPath, `{"fleet":"alpha","region":"eu"}`)
 
 	assert.Equal(t, []any{409, 200, "shutdown", 200}, []any{atCap.status, stop.status, stop.body["status"], start.status}, atCap.raw+stop.raw+start.raw)
+}
+
+// While the start of a pending row with no backend ref can still run, its
+// stop is refused with a try again text: a release now would leave the
+// server of the start with no live row.
+func TestAllocationWrite_should_refuse_the_stop_of_a_start_in_progress(t *testing.T) {
+	f := newFleetFixtureWithOptions(t, nil, fakeBackend{}, false, fleet.ManagerOptions{MaxCapacity: 5})
+	fid := f.fleet(f.projectA, "alpha")
+	fresh := f.scalar(`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status)
+		SELECT tenant_id, id, $2, 'plugin:agones', 'eu', 'pending' FROM projects WHERE id = $1 RETURNING id`, f.projectA, fid)
+	tok := f.scopedToken(managementtoken.ScopeAllocationsWrite)
+
+	stop := f.do(tok, http.MethodPost, allocationsPath+"/"+id(fresh)+"/deallocate", "")
+
+	assert.Equal(t, []any{409, true, "pending"},
+		[]any{stop.status, strings.Contains(stop.raw, "try again"), f.text(`SELECT status::text FROM game_server_allocations WHERE id = $1`, fresh)}, stop.raw)
 }

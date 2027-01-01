@@ -3,6 +3,7 @@ package fleet_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -875,6 +876,13 @@ func TestStopRefusalText_should_name_the_true_cause(t *testing.T) {
 				[]bool{ok, strings.Contains(text, tc.want[0]), strings.Contains(text, tc.want[1]), strings.Contains(text, tc.notWant)}, text)
 		})
 	}
+}
+
+func TestStopRefusalText_should_ask_to_try_again_while_the_start_runs(t *testing.T) {
+	text, ok := fleet.StopRefusalText(fmt.Errorf("%w: allocation 1", fleet.ErrStartInProgress))
+
+	assert.Equal(t, []bool{true, true, false},
+		[]bool{ok, strings.Contains(text, "try again"), strings.Contains(text, "platform operator")}, text)
 }
 
 // The host never stores or shows an answer that a hostile cluster can shape:

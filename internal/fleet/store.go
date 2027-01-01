@@ -168,24 +168,34 @@ func (s *PostgresStore) MarkReady(ctx context.Context, id AllocationID, backendR
 			return err
 		}
 		if n == 0 {
-			return fmt.Errorf("allocation %d is no longer pending", id)
+			return fmt.Errorf("allocation %d: %w", id, ErrNotPending)
 		}
 		return runCommitHook(ctx, tx, id)
 	})
 }
 
-// MarkFailed is invoked once the manager has exhausted its retries.
+// MarkFailed is invoked once the manager has exhausted its retries. With
+// mayRun, a row that changes not is ErrRowNotLive.
 func (s *PostgresStore) MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error {
 	return s.pool.Q(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).MarkAllocationFailed(ctx, sqlcgen.MarkAllocationFailedParams{ID: int64(id), BackendRef: backendRef, MayRun: mayRun})
+		n, err := sqlcgen.New(tx).MarkAllocationFailed(ctx, sqlcgen.MarkAllocationFailedParams{ID: int64(id), BackendRef: backendRef, MayRun: mayRun})
+		if err == nil && n == 0 && mayRun {
+			return fmt.Errorf("allocation %d: %w", id, ErrRowNotLive)
+		}
+		return err
 	})
 }
 
 // MarkNotUsed keeps the row failed and live with the reference, with the mark
-// of a start that did not use its connection.
+// of a start that did not use its connection. A row that changes not is
+// ErrRowNotLive.
 func (s *PostgresStore) MarkNotUsed(ctx context.Context, id AllocationID, backendRef string) error {
 	return s.pool.Q(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).MarkAllocationNotUsed(ctx, sqlcgen.MarkAllocationNotUsedParams{ID: int64(id), BackendRef: backendRef})
+		n, err := sqlcgen.New(tx).MarkAllocationNotUsed(ctx, sqlcgen.MarkAllocationNotUsedParams{ID: int64(id), BackendRef: backendRef})
+		if err == nil && n == 0 {
+			return fmt.Errorf("allocation %d: %w", id, ErrRowNotLive)
+		}
+		return err
 	})
 }
 
@@ -376,6 +386,7 @@ func rowToAllocation(row sqlcgen.GetAllocationRow) (*Allocation, error) {
 		Status:       status,
 		Metadata:     labels,
 		ConnectionID: row.ConnectionID,
+		RequestedAt:  row.RequestedAt.Time,
 	}, nil
 }
 

@@ -26,7 +26,9 @@ type Store interface {
 	MarkReady(ctx context.Context, id AllocationID, backendRef, address string) error
 	// MarkFailed ends the row. backendRef names a server that can still run;
 	// an empty one keeps the stored ref. With mayRun the row stays live, so
-	// that it counts for the limit and the cleanup job stops the server.
+	// that it counts for the limit and the cleanup job stops the server; a
+	// row that was ended with no reference while the start ran comes back
+	// live. With mayRun, a row that no write changed is ErrRowNotLive.
 	MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error
 	// MarkNotUsed keeps the row failed and live with backendRef, and marks
 	// it with ConnectionNotUsedLabel: the plugin did not run the start on
@@ -115,6 +117,9 @@ type ManagerOptions struct {
 	// ConnectionAdmin is the connection writes that ConnectionAdmin returns
 	// to the control panel and the management API. nil: none.
 	ConnectionAdmin *ConnectionAdmin
+	// StartTimeout limits the backend calls of one start, its tries
+	// included. Zero means defaultStartTimeout.
+	StartTimeout time.Duration
 }
 
 // Manager is the matchmaker-facing entry point to the fleet subsystem. It
@@ -169,6 +174,31 @@ var ErrFleetBackendMismatch = errors.New("fleet: fleet backend does not match th
 // ErrStartedByOtherBackend is returned by Deallocate for a server that another
 // backend started. This one cannot stop it, so the row stays.
 var ErrStartedByOtherBackend = errors.New("fleet: another fleet backend started this server")
+
+// ErrStartInProgress refuses the stop of a pending row with no reference
+// while its start can still run: a release now would leave the server that
+// the start makes with no live row. The caller tries again later.
+var ErrStartInProgress = errors.New("fleet: the start of this server is still in progress; try again")
+
+// ErrNotPending is the answer of MarkReady for a row that is no longer
+// pending: it was ended while its start ran.
+var ErrNotPending = errors.New("fleet: the allocation is no longer pending")
+
+// ErrRowNotLive is the answer of a write that had to keep the row of a
+// server that can still run live, and changed no row.
+var ErrRowNotLive = errors.New("fleet: the row of a server that can still run is not live")
+
+// defaultStartTimeout limits the backend calls of one start. The cleanup
+// steps after it have their own limits (allocationCleanupTimeout and
+// tryCleanupTimeout), so a start with its cleanup ends in about 7 minutes.
+const defaultStartTimeout = 5 * time.Minute
+
+// staleStartAge is the age, on the host clock, of a pending row after which
+// no live host still runs its start: it is above defaultStartTimeout with the
+// cleanup steps. The cleanup job queries use 15 minutes on the database
+// clock, so a row that the job reads as stale is past this age also with a
+// few minutes of clock difference.
+const staleStartAge = 10 * time.Minute
 
 const (
 	allocationCleanupTimeout = 30 * time.Second
@@ -229,6 +259,14 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 	// The insert checked the caller. A server can start now, so the writes that
 	// follow must work also when the session of the caller ends.
 	ctx = db.WithoutTxCheck(ctx)
+	// The platform default has no call timeout: this limit keeps each start
+	// younger than staleStartAge, after which a stop may release its row.
+	startTimeout := m.opts.StartTimeout
+	if startTimeout <= 0 {
+		startTimeout = defaultStartTimeout
+	}
+	ctx, cancelStart := context.WithTimeout(ctx, startTimeout)
+	defer cancelStart()
 	if ref != nil {
 		// From here on the start uses only the row that the insert read again
 		// under the project lock, never the row of the first read. A delete or
@@ -339,6 +377,7 @@ func (m *Manager) endNotUsed(ctx context.Context, t target, id AllocationID, all
 	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer cancel()
 	if markErr := m.store.MarkNotUsed(markCtx, id, ref); markErr != nil {
+		logNotLive(id, t, markErr)
 		return errors.Join(err, fmt.Errorf("fleet: mark failed: %w", markErr))
 	}
 	m.appendEvent(markCtx, id, StatusFailed, "", t.text(cause))
@@ -444,10 +483,20 @@ func (m *Manager) markFailed(ctx context.Context, t target, id AllocationID, bac
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer cancel()
 	if err := m.store.MarkFailed(ctx, id, backendRef, mayRun); err != nil {
+		logNotLive(id, t, err)
 		return err
 	}
 	m.appendEvent(ctx, id, StatusFailed, "", t.text(cause))
 	return nil
+}
+
+// logNotLive logs a row of a server that can still run which no write made
+// live again: no job will stop that server.
+func logNotLive(id AllocationID, t target, err error) {
+	if errors.Is(err, ErrRowNotLive) {
+		slog.Error("fleet: a server of a start can still run, and its row is not live; stop the server by hand",
+			"allocation_id", int64(id), "backend", t.name)
+	}
 }
 
 // deleteWithoutServer drops the pending row of a start that made no server.
@@ -482,7 +531,10 @@ func (m *Manager) cleanupAfterMarkReadyFailure(ctx context.Context, t target, id
 
 	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
 	defer persistCancel()
+	// With a server left, a row that was ended while the start ran (no
+	// reference) comes back live, so the cleanup job stops that server.
 	if err := m.store.MarkFailed(persistCtx, id, leftRef, leftRef != ""); err != nil {
+		logNotLive(id, t, err)
 		errMessage += fmt.Sprintf("; mark failed: %v", err)
 	}
 	m.appendEvent(persistCtx, id, StatusFailed, alloc.Address, errMessage)
@@ -514,6 +566,9 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 	}
 	if notUsed(a) {
 		return fmt.Errorf("%w: allocation %d", ErrRowNotStoppable, id)
+	}
+	if a.Status == StatusPending && a.BackendRef == "" && time.Since(a.RequestedAt) < staleStartAge {
+		return fmt.Errorf("%w: allocation %d", ErrStartInProgress, id)
 	}
 	t, err := m.stopTarget(ctx, a)
 	if err != nil {

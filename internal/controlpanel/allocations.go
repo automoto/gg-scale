@@ -338,6 +338,10 @@ func (h *Handler) allocationsDeallocateHandler(w http.ResponseWriter, r *http.Re
 		h.renderDeallocateError(w, r, tenantID, projectID, allocID, "Deallocate failed: "+invalid.Error())
 		return
 	}
+	if text, ok := fleet.StopRefusalText(err); ok {
+		h.renderDeallocateErrorStatus(w, r, http.StatusConflict, tenantID, projectID, allocID, "Deallocate failed: "+text)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "manual deallocate failed", "err", err, "alloc", allocID)
 		http.Error(w, "deallocate failed", http.StatusInternalServerError)
@@ -348,13 +352,18 @@ func (h *Handler) allocationsDeallocateHandler(w http.ResponseWriter, r *http.Re
 
 // renderDeallocateError shows the confirm page again with msg and a 422.
 func (h *Handler) renderDeallocateError(w http.ResponseWriter, r *http.Request, tenantID, projectID, allocID int64, msg string) {
+	h.renderDeallocateErrorStatus(w, r, http.StatusUnprocessableEntity, tenantID, projectID, allocID, msg)
+}
+
+// renderDeallocateErrorStatus shows the confirm page again with msg and status.
+func (h *Handler) renderDeallocateErrorStatus(w http.ResponseWriter, r *http.Request, status int, tenantID, projectID, allocID int64, msg string) {
 	session, _ := sessionFromContext(r.Context())
 	alloc, _, err := h.loadAllocationDetail(r.Context(), tenantID, projectID, allocID)
 	if err != nil {
 		http.Error(w, msgFleetDetailFailed, http.StatusInternalServerError)
 		return
 	}
-	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, DeallocateConfirmPage(DeallocateConfirmView{
+	webutil.RenderStatus(r, w, status, DeallocateConfirmPage(DeallocateConfirmView{
 		UserEmail: session.User.Email, CSRFToken: session.CSRFToken,
 		TenantID: tenantID, ProjectID: projectID, Allocation: allocToView(alloc),
 		Error: msg,

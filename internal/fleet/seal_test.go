@@ -296,6 +296,7 @@ func TestManagerDeallocate_should_not_clean_up_with_a_plugin_value_that_does_not
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_sealed"}
 	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
 	require.NoError(t, err)
+	store.allocations[id].RequestedAt = staleStart
 
 	err = mgr.Deallocate(t.Context(), id)
 

@@ -7,6 +7,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Status reports the lifecycle position of an Allocation. The state machine
@@ -147,6 +148,8 @@ type Allocation struct {
 	// nil for the platform default. Each stop uses it, never the connection
 	// of the fleet now.
 	ConnectionID *int64
+	// RequestedAt is the time of the pending insert.
+	RequestedAt time.Time
 }
 
 // StatusUpdate is the unit of progress a Backend.Watch pushes back to the

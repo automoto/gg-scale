@@ -143,9 +143,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL;
 
 -- name: ListConnectionsWithLiveAllocations :many
--- The live connections of the tenant that have a row that is not released,
--- oldest health check first, so a run that is cut off continues with the
--- others next time.
+-- The live connections of the tenant that have a row that is not released.
+-- The job orders them by its own last attempt.
 SELECT c.id, c.project_id
 FROM fleet_connections c
 WHERE c.tenant_id = current_setting('app.tenant_id', true)::bigint
@@ -155,7 +154,14 @@ WHERE c.tenant_id = current_setting('app.tenant_id', true)::bigint
       WHERE a.tenant_id = c.tenant_id
         AND a.connection_id = c.id
         AND a.released_at IS NULL)
-ORDER BY c.health_checked_at NULLS FIRST, c.id;
+ORDER BY c.id;
+
+-- name: IsLiveProjectOfTenant :one
+SELECT EXISTS (
+    SELECT 1 FROM projects
+    WHERE id = sqlc.arg(project_id)
+      AND tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND deleted_at IS NULL)::boolean AS live;
 
 -- name: ListProjectsWithConnectionAllocations :many
 SELECT DISTINCT project_id
@@ -167,24 +173,38 @@ ORDER BY project_id;
 
 -- name: ListConnectionAllocationsOfProject :many
 -- The rows on a connection of one project whose server can run, for the stop
--- after a grant removal. A row that the plugin did not run on its connection
--- is left out: no stop can reach its server.
-SELECT id, backend_ref
+-- after a grant removal: each row that is not released, a failed start that
+-- may run with no reference included, and a pending row only when its start
+-- is stale (the start of a live host is still in progress). A row that the
+-- plugin did not run on its connection is left out: no stop can reach its
+-- server. The row that failed least recently comes first.
+SELECT id, connection_id, backend_ref, stop_failures
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND connection_id IS NOT NULL
   AND released_at IS NULL
   AND NOT metadata ? 'ggscale.dev/connection-not-used'
-ORDER BY id;
+  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+ORDER BY stop_failed_at NULLS FIRST, id;
+
+-- name: RecordAllocationStopFailure :one
+-- A job stop of the row reached the plugin and failed.
+UPDATE game_server_allocations
+SET stop_failures = stop_failures + 1,
+    stop_failed_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg(id)
+  AND released_at IS NULL
+RETURNING stop_failures;
 
 -- name: ListConnectionsToProbe :many
--- The live connections of the tenant whose health is older than five minutes
--- or not known, oldest first.
-SELECT id, tenant_id, project_id
+-- The live connections of the tenant whose health is older than
+-- FLEET_CONNECTION_PROBE_AGE or not known, oldest first.
+SELECT id, tenant_id, project_id, health_checked_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND deleted_at IS NULL
-  AND (health_checked_at IS NULL OR health_checked_at < now() - interval '5 minutes')
+  AND (health_checked_at IS NULL OR health_checked_at < sqlc.arg(checked_before)::timestamptz)
 ORDER BY health_checked_at NULLS FIRST, id
 LIMIT sqlc.arg(row_limit);

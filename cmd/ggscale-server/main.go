@@ -1085,6 +1085,7 @@ func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, grants fle
 		ProbesPerRun:     cfg.FleetConnectionProbesPerRun,
 		ProbeConcurrency: cfg.FleetConnectionProbeConcurrency,
 		ProbeTimeout:     cfg.FleetConnectionProbeTimeout,
+		ProbeAge:         cfg.FleetConnectionProbeAge,
 	}
 	if fleetMgr != nil {
 		o.Connections = fleetMgr.ConnectionAdmin()

@@ -33,6 +33,8 @@ func StopRefusalText(err error) (string, bool) {
 	switch {
 	case err == nil:
 		return "", false
+	case errors.Is(err, ErrStartInProgress):
+		return "The start of this server is still in progress. Wait until it ends, then try again.", true
 	case errors.Is(err, ErrRowNotStoppable):
 		return "The plugin did not run this server on the connection of its row, so this server cannot stop it." + release, true
 	case errors.Is(err, ErrProjectPluginNotServed):

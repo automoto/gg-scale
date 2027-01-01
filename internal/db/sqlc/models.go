@@ -399,6 +399,8 @@ type GameServerAllocation struct {
 	ReleasedAt   pgtype.Timestamptz
 	FleetID      *int64
 	ConnectionID *int64
+	StopFailures int32
+	StopFailedAt pgtype.Timestamptz
 }
 
 type GameServerHeartbeat struct {

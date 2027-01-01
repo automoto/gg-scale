@@ -157,15 +157,7 @@ func TestManager_Allocate_should_free_server_when_row_was_released_during_backen
 		})
 		allocateErr <- err
 	}()
-	var pending *fleet.Allocation
-	require.Eventually(t, func() bool {
-		rows, _, err := mgr.List(ctx, projectID, false, 1, 0)
-		if err != nil || len(rows) == 0 {
-			return false
-		}
-		pending = rows[0]
-		return true
-	}, 10*time.Second, 10*time.Millisecond)
+	pending := stalePendingRow(t, pool, mgr, ctx, projectID)
 	require.NoError(t, mgr.Deallocate(ctx, pending.ID))
 
 	close(backend.gate)
@@ -176,6 +168,136 @@ func TestManager_Allocate_should_free_server_when_row_was_released_during_backen
 	require.NoError(t, err)
 	assert.Equal(t, fleet.StatusShutdown, persisted.Status)
 	assert.Contains(t, backend.deallocated, "fake-ref-1", "the server the late call created must be freed")
+}
+
+// stalePendingRow waits for the pending row of a start and makes it older
+// than any live start, as a row of a host that stopped during the start.
+func stalePendingRow(t *testing.T, pool *db.Pool, mgr *fleet.Manager, ctx context.Context, projectID int64) *fleet.Allocation {
+	t.Helper()
+	var pending *fleet.Allocation
+	require.Eventually(t, func() bool {
+		rows, _, err := mgr.List(ctx, projectID, false, 1, 0)
+		if err != nil || len(rows) == 0 {
+			return false
+		}
+		pending = rows[0]
+		return true
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, pool.Q(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE game_server_allocations SET requested_at = now() - interval '1 hour' WHERE id = $1`, int64(pending.ID))
+		return err
+	}))
+	return pending
+}
+
+// failingStopBackend is a gatedBackend whose stop of a server with a
+// reference fails.
+type failingStopBackend struct{ *gatedBackend }
+
+func (b failingStopBackend) Deallocate(ctx context.Context, conn *fleet.Connection, id fleet.AllocationID, ref string) error {
+	if ref != "" {
+		return errors.New("the cluster is down")
+	}
+	return b.gatedBackend.Deallocate(ctx, conn, id, ref)
+}
+
+// A start that answers after its row was ended, and whose server then cannot
+// be stopped, brings the row back live with the reference: the cleanup job
+// stops the server of a live row only.
+func TestManager_Allocate_should_bring_back_the_row_when_the_late_server_cannot_be_stopped(t *testing.T) {
+	pool, tenantID, projectID := startMigratedDB(t)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	backend := failingStopBackend{&gatedBackend{fakeBackend: fakeBackend{name: "plugin:agones"}, gate: make(chan struct{})}}
+	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, nil), backend, fleet.ManagerOptions{Grants: testgrants.Allow{}})
+	tmpl, err := fleet.NewPostgresFleetStore(pool, nil).CreateFleet(ctx, tenantID, fleet.FleetCreate{
+		ProjectID: projectID, Name: "late", Backend: "plugin:agones", Config: map[string]string{"fleet_name": "late"},
+	}, actor)
+	require.NoError(t, err)
+	allocateErr := make(chan error, 1)
+	go func() {
+		_, err := mgr.Allocate(ctx, fleet.AllocationRequest{TenantID: tenantID, ProjectID: projectID, FleetID: tmpl.ID, Region: "local", Capacity: 1})
+		allocateErr <- err
+	}()
+	pending := stalePendingRow(t, pool, mgr, ctx, projectID)
+	require.NoError(t, mgr.Deallocate(ctx, pending.ID))
+
+	close(backend.gate)
+	require.Error(t, <-allocateErr)
+
+	var status, ref string
+	var live bool
+	require.NoError(t, pool.Q(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT status::text, backend_ref, released_at IS NULL FROM game_server_allocations WHERE id = $1`, int64(pending.ID)).Scan(&status, &ref, &live)
+	}))
+	assert.Equal(t, []any{"failed", "fake-ref-1", true}, []any{status, ref, live})
+}
+
+// The writes of a failed start keep a row released, except a row that was
+// ended with no reference while a server of the start can still run.
+func TestPostgresStore_should_bring_back_only_a_row_ended_with_no_reference(t *testing.T) {
+	cases := map[string]struct {
+		ready   bool
+		write   func(ctx context.Context, s *fleet.PostgresStore, id fleet.AllocationID) error
+		wantErr error
+		want    []any
+	}{
+		"failed start that may run": {
+			write: func(ctx context.Context, s *fleet.PostgresStore, id fleet.AllocationID) error {
+				return s.MarkFailed(ctx, id, "ref-late", true)
+			},
+			want: []any{"failed", "ref-late", true},
+		},
+		"failed start that cannot run": {
+			write: func(ctx context.Context, s *fleet.PostgresStore, id fleet.AllocationID) error {
+				return s.MarkFailed(ctx, id, "", false)
+			},
+			want: []any{"shutdown", "", false},
+		},
+		"start that did not use its connection": {
+			write: func(ctx context.Context, s *fleet.PostgresStore, id fleet.AllocationID) error {
+				return s.MarkNotUsed(ctx, id, "ref-other")
+			},
+			want: []any{"failed", "ref-other", true},
+		},
+		"row that ended with a reference": {
+			ready: true,
+			write: func(ctx context.Context, s *fleet.PostgresStore, id fleet.AllocationID) error {
+				return s.MarkFailed(ctx, id, "ref-late", true)
+			},
+			wantErr: fleet.ErrRowNotLive,
+			want:    []any{"shutdown", "ns/gs-1", false},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pool, tenantID, projectID := startMigratedDB(t)
+			ctx := db.WithTenant(context.Background(), tenantID)
+			store := fleet.NewPostgresStore(pool)
+			tmpl, err := fleet.NewPostgresFleetStore(pool, nil).CreateFleet(ctx, tenantID, fleet.FleetCreate{
+				ProjectID: projectID, Name: "ended", Backend: "plugin:agones", Config: map[string]string{"fleet_name": "gs"},
+			}, actor)
+			require.NoError(t, err)
+			id, _, err := store.InsertPending(ctx, fleet.AllocationRequest{TenantID: tenantID, ProjectID: projectID, FleetID: tmpl.ID, Region: "local"}, "plugin:agones", nil)
+			require.NoError(t, err)
+			if tc.ready {
+				require.NoError(t, store.MarkReady(ctx, id, "ns/gs-1", "203.0.113.1:7777"))
+				require.NoError(t, store.Release(ctx, id))
+			} else {
+				released, err := store.ReleasePendingWithoutRef(ctx, id)
+				require.True(t, released)
+				require.NoError(t, err)
+			}
+
+			err = tc.write(ctx, store, id)
+
+			var status, ref string
+			var live bool
+			require.NoError(t, pool.Q(ctx, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `SELECT status::text, backend_ref, released_at IS NULL FROM game_server_allocations WHERE id = $1`, int64(id)).Scan(&status, &ref, &live)
+			}))
+			assert.Equal(t, []any{true, tc.want}, []any{errors.Is(err, tc.wantErr), []any{status, ref, live}})
+		})
+	}
 }
 
 func TestManager_Allocate_should_refuse_a_deleted_fleet(t *testing.T) {

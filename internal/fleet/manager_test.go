@@ -27,16 +27,36 @@ type fakeBackend struct {
 	allocateImpl   func(int) (*fleet.Allocation, error)
 	watchImpl      func() <-chan fleet.StatusUpdate
 	deallocateImpl func(context.Context, fleet.AllocationID, string) error
+	// allocateCtx ends each Allocate call at the end of its context.
+	allocateCtx bool
 }
 
 func (f *fakeBackend) Name() string { return f.name }
 
-func (f *fakeBackend) Allocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (f *fakeBackend) Allocate(ctx context.Context, _ *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
 	f.mu.Lock()
 	f.allocateCalls++
 	n := f.allocateCalls
 	f.mu.Unlock()
-	return f.allocateImpl(n)
+	if !f.allocateCtx {
+		return f.allocateImpl(n)
+	}
+	// The call ends with its context, as a plugin call does.
+	type answer struct {
+		a   *fleet.Allocation
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		a, err := f.allocateImpl(n)
+		done <- answer{a, err}
+	}()
+	select {
+	case got := <-done:
+		return got.a, got.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (f *fakeBackend) Deallocate(ctx context.Context, _ *fleet.Connection, id fleet.AllocationID, ref string) error {
@@ -80,6 +100,8 @@ type fakeStore struct {
 	markFailedDeadline bool
 	// recheck is the second read of the connection in the insert.
 	recheck func(ref fleet.ConnectionRef) (*fleet.Connection, error)
+	// onMarkReady changes the row before MarkReady answers.
+	onMarkReady func(a *fleet.Allocation)
 }
 
 func newFakeStore() *fakeStore {
@@ -115,6 +137,7 @@ func (s *fakeStore) InsertPending(_ context.Context, req fleet.AllocationRequest
 		Status:       fleet.StatusPending,
 		Metadata:     req.Labels,
 		ConnectionID: connID,
+		RequestedAt:  time.Now(),
 	}
 	s.allocations[s.next] = a
 	return s.next, conn, nil
@@ -125,6 +148,9 @@ func (s *fakeStore) MarkReady(_ context.Context, id fleet.AllocationID, ref, add
 	defer s.mu.Unlock()
 	if s.markReadyCancel != nil {
 		s.markReadyCancel()
+	}
+	if s.onMarkReady != nil {
+		s.onMarkReady(s.allocations[id])
 	}
 	if s.markReadyErr != nil {
 		return s.markReadyErr
@@ -149,6 +175,14 @@ func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref s
 	a, ok := s.allocations[id]
 	if !ok {
 		return fleet.ErrNotFound
+	}
+	// As the query: a released row stays, unless a server may run and the
+	// row was ended with no reference.
+	if a.Status == fleet.StatusShutdown && (!mayRun || a.BackendRef != "") {
+		if mayRun {
+			return fleet.ErrRowNotLive
+		}
+		return nil
 	}
 	a.Status = fleet.StatusFailed
 	if ref != "" {
@@ -655,6 +689,7 @@ func TestManagerRetainsUnknownResolutionWithoutOptionalCleaner(t *testing.T) {
 	if !assert.NoError(t, err) {
 		return
 	}
+	store.allocations[id].RequestedAt = staleStart
 
 	err = mgr.Deallocate(t.Context(), id)
 
@@ -780,9 +815,30 @@ func TestManagerAllocate_plugin_backend_names(t *testing.T) {
 	}
 }
 
-// A pending row with no backend ref still gets its backend call (a plugin
-// can track the server by allocation id), then it is released only while it
-// is still pending with no ref.
+// staleStart is the request time of a pending row whose start no live host
+// still runs.
+var staleStart = time.Now().Add(-16 * time.Minute)
+
+// While the start of a pending row with no reference can still run, a stop
+// is refused: releasing the row would leave the server that the start makes
+// with no live row. No plugin call is made.
+func TestManager_Deallocate_should_refuse_a_pending_row_whose_start_can_still_run(t *testing.T) {
+	store := newFakeStore()
+	backend := &fakeBackend{name: "fake"}
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
+	require.NoError(t, err)
+
+	err = mgr.Deallocate(t.Context(), id)
+
+	a, getErr := store.Get(t.Context(), id)
+	require.NoError(t, getErr)
+	assert.Equal(t, []any{true, 0, fleet.StatusPending}, []any{errors.Is(err, fleet.ErrStartInProgress), len(backend.deallocateRefs), a.Status})
+}
+
+// A pending row with no backend ref whose start is stale still gets its
+// backend call (a plugin can track the server by allocation id), then it is
+// released only while it is still pending with no ref.
 func TestManager_Deallocate_pending_row_with_no_ref(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -802,6 +858,7 @@ func TestManager_Deallocate_pending_row_with_no_ref(t *testing.T) {
 			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
 			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 			require.NoError(t, err)
+			store.allocations[id].RequestedAt = staleStart
 
 			err = mgr.Deallocate(t.Context(), id)
 
@@ -820,11 +877,49 @@ func TestManager_Deallocate_should_add_a_shutdown_event_with_no_address_for_a_pe
 	id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 	require.NoError(t, err)
 	store.allocations[id].Address = "203.0.113.1:7777"
+	store.allocations[id].RequestedAt = staleStart
 
 	require.NoError(t, mgr.Deallocate(t.Context(), id))
 
 	events, _ := store.ListEvents(t.Context(), id, 1)
 	assert.Equal(t, []fleet.Event{{ID: 1, AllocationID: id, Status: fleet.StatusShutdown}}, events)
+}
+
+// A start on the platform default has no call timeout, so the whole start
+// has a time limit: a pending row is then never older than its start.
+func TestAllocate_should_end_a_start_on_the_platform_default_at_the_start_timeout(t *testing.T) {
+	store := newFakeStore()
+	backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
+		time.Sleep(5 * time.Second)
+		return nil, errors.New("the call was not ended")
+	}}
+	backend.allocateCtx = true
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock, StartTimeout: 50 * time.Millisecond})
+	begin := time.Now()
+
+	_, err := mgr.Allocate(t.Context(), sampleReq())
+
+	assert.Equal(t, []bool{true, true}, []bool{errors.Is(err, context.DeadlineExceeded), time.Since(begin) < 3*time.Second}, err)
+}
+
+// The start answered after its row was already ended (the cleanup job ended
+// a stale pending row). The host stops that server; when the stop fails, the
+// row comes back as a failed row that may run, with the reference.
+func TestAllocate_should_bring_back_the_row_when_the_stop_after_an_ended_row_fails(t *testing.T) {
+	store := newFakeStore()
+	store.markReadyErr = fleet.ErrNotPending
+	backend := &fakeBackend{name: "fake", allocateImpl: readyAnswer, deallocateImpl: func(context.Context, fleet.AllocationID, string) error {
+		return errors.New("plugin down")
+	}}
+	store.onMarkReady = func(a *fleet.Allocation) { a.Status = fleet.StatusShutdown }
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+
+	_, err := mgr.Allocate(t.Context(), sampleReq())
+
+	require.Error(t, err)
+	a, getErr := store.Get(t.Context(), 1)
+	require.NoError(t, getErr)
+	assert.Equal(t, []any{fleet.StatusFailed, true, "ref-1"}, []any{a.Status, store.markFailedMayRun, a.BackendRef})
 }
 
 // staleGetStore returns a pending row with no ref on the first Get, while the
@@ -839,7 +934,7 @@ func (s *staleGetStore) Get(ctx context.Context, id fleet.AllocationID) (*fleet.
 	a, err := s.fakeStore.Get(ctx, id)
 	s.reads++
 	if err == nil && s.reads == 1 {
-		a.Status, a.BackendRef = fleet.StatusPending, ""
+		a.Status, a.BackendRef, a.RequestedAt = fleet.StatusPending, "", staleStart
 	}
 	return a, err
 }

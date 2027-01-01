@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
@@ -37,6 +38,16 @@ type FleetConnectionOptions struct {
 	// ProbeTimeout is FLEET_CONNECTION_PROBE_TIMEOUT: the time of one probe
 	// and of one server list of a connection.
 	ProbeTimeout time.Duration
+	// ProbeAge is FLEET_CONNECTION_PROBE_AGE: the age of the stored health
+	// after which a connection is probed again. Zero means five minutes.
+	ProbeAge time.Duration
+}
+
+func (o FleetConnectionOptions) probeAge() time.Duration {
+	if o.ProbeAge > 0 {
+		return o.ProbeAge
+	}
+	return 5 * time.Minute
 }
 
 // sweepConnections is the connection work of one run, after the work of the
@@ -269,7 +280,10 @@ func probeConnections(ctx context.Context, pool *db.Pool, tenants []int64, o Fle
 		var conns []sqlcgen.ListConnectionsToProbeRow
 		if err := pool.Q(tctx, func(tx pgx.Tx) error {
 			var err error
-			conns, err = sqlcgen.New(tx).ListConnectionsToProbe(tctx, int32(min(left, 1000))) // #nosec G115 -- bounded
+			conns, err = sqlcgen.New(tx).ListConnectionsToProbe(tctx, sqlcgen.ListConnectionsToProbeParams{
+				CheckedBefore: pgtype.Timestamptz{Time: time.Now().Add(-o.probeAge()), Valid: true},
+				RowLimit:      int32(min(left, 1000)), // #nosec G115 -- bounded
+			})
 			return err
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("fleet connections: tenant %d: %w", tenant, err))

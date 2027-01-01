@@ -22,24 +22,27 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
   AND status = 'pending';
 
--- name: MarkAllocationFailed :exec
+-- name: MarkAllocationFailed :execrows
 -- A released row stays 'shutdown'. A 'ready' row can still fail, because the
 -- commit of MarkAllocationReady can succeed and report an error. may_run: a
 -- server of the row can still run, so the row stays live. It then counts for the
--- limit, and the cleanup job stops the server.
+-- limit, and the cleanup job stops the server. With may_run, a row that was
+-- ended with no reference (the cleanup job ended a stale pending row while its
+-- start still ran) comes back live: the start made a server after the end.
 UPDATE game_server_allocations
 SET status      = 'failed',
     backend_ref = CASE WHEN sqlc.arg(backend_ref)::text = '' THEN backend_ref ELSE sqlc.arg(backend_ref)::text END,
     released_at = CASE WHEN sqlc.arg(may_run)::boolean THEN NULL ELSE COALESCE(released_at, now()) END
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
-  AND status <> 'shutdown';
+  AND (status <> 'shutdown' OR (sqlc.arg(may_run)::boolean AND backend_ref = ''));
 
--- name: MarkAllocationNotUsed :exec
+-- name: MarkAllocationNotUsed :execrows
 -- A start that the plugin did not run on the connection of the request: the
 -- server can run on another cluster, which no stop reaches. The row stays
 -- live and failed, and the mark keeps the cleanup job and the stop after a
--- grant removal from sending it stops. Only a platform admin ends it.
+-- grant removal from sending it stops. Only a platform admin ends it. A row
+-- that was ended with no reference while the start ran comes back live.
 UPDATE game_server_allocations
 SET status      = 'failed',
     backend_ref = CASE WHEN sqlc.arg(backend_ref)::text = '' THEN backend_ref ELSE sqlc.arg(backend_ref)::text END,
@@ -47,7 +50,7 @@ SET status      = 'failed',
     metadata    = metadata || '{"ggscale.dev/connection-not-used": "true"}'::jsonb
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
-  AND status <> 'shutdown';
+  AND (status <> 'shutdown' OR backend_ref = '');
 
 -- name: ReleaseAllocation :exec
 UPDATE game_server_allocations
@@ -203,13 +206,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- As ListAllocationsToCheck, for the rows of one connection. A row that the
 -- plugin did not run on its connection is left out: a stop would go to a
 -- server of another cluster.
-SELECT id, status::text AS status, backend_ref
+SELECT id, status::text AS status, backend_ref, stop_failures
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND connection_id = sqlc.arg(connection_id)
   AND released_at IS NULL
   AND NOT metadata ? 'ggscale.dev/connection-not-used'
-  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes');
+  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+ORDER BY stop_failed_at NULLS FIRST, id;
 
 -- name: ListConnectionEndedAllocationLabels :many
 -- As ListEndedAllocationLabels, for the rows of one connection.
@@ -223,11 +227,18 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- name: GetAllocationForOperatorRelease :one
 -- The row of a release by a platform admin, locked until the release commits.
 SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
-       status::text AS status, metadata, requested_at, ready_at, released_at, connection_id
+       status::text AS status, metadata, requested_at, ready_at, released_at, connection_id,
+       stop_failures
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
 FOR UPDATE;
+
+-- name: GetAllocationStopFailures :one
+SELECT stop_failures
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1;
 
 -- name: ReleaseAllocationByOperator :execrows
 -- A platform admin confirms that the server of the row is gone.
@@ -243,19 +254,19 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 -- not released and that this server may not be able to stop. The server
 -- decides each row again before a release; this list only narrows it.
 SELECT a.id, a.tenant_id, a.project_id, a.backend, a.backend_ref,
-       a.status::text AS status, a.connection_id, a.requested_at,
+       a.status::text AS status, a.connection_id, a.requested_at, a.stop_failures,
        (a.metadata ? 'ggscale.dev/connection-not-used')::boolean AS not_used,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 FROM game_server_allocations a
 LEFT JOIN fleet_connections c ON c.id = a.connection_id AND c.tenant_id = a.tenant_id
 WHERE a.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND a.released_at IS NULL
-  AND a.id > sqlc.arg(after_id)
   AND (
       (a.connection_id IS NULL AND NOT (a.backend = ANY(sqlc.arg(default_backends)::text[])))
       OR (a.connection_id IS NOT NULL AND NOT (a.backend = ANY(sqlc.arg(project_backends)::text[])))
       OR a.metadata ? 'ggscale.dev/connection-not-used'
-      OR c.deleted_at IS NOT NULL)
+      OR c.deleted_at IS NOT NULL
+      OR a.stop_failures > 0)
 ORDER BY a.id
 LIMIT sqlc.arg(row_limit);
 

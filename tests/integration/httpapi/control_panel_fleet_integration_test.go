@@ -789,8 +789,8 @@ func TestControlPanelFleet_deallocate_should_release_a_pending_row_with_no_backe
 	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
 	var stuck int64
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
-		`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status)
-		 SELECT tenant_id, project_id, id, backend, 'eu', 'pending' FROM fleets WHERE name = $1 RETURNING id`,
+		`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status, requested_at)
+		 SELECT tenant_id, project_id, id, backend, 'eu', 'pending', now() - interval '1 hour' FROM fleets WHERE name = $1 RETURNING id`,
 		fleetName).Scan(&stuck))
 	base := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantID, 10) +
 		"/projects/" + strconv.FormatInt(projectID, 10) + "/allocations"
@@ -809,6 +809,41 @@ func TestControlPanelFleet_deallocate_should_release_a_pending_row_with_no_backe
 
 	assert.Equal(t, []any{http.StatusConflict, http.StatusSeeOther, "shutdown", int64(1), http.StatusSeeOther},
 		[]any{atCap.StatusCode, stop.StatusCode, status, backend.deallocateN.Load(), start.StatusCode})
+}
+
+// While the start of a pending row with no backend ref can still run, the
+// stop shows a try again text with a 409, and the row stays pending.
+func TestControlPanelFleet_deallocate_should_refuse_a_start_in_progress(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "fleet-token-fresh")
+	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
+	backend := newStubBackend("plugin:agones")
+	srv, _ := newControlPanelFleetServerWithOptions(t, c, backend, nil, nil,
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10})
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
+	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
+	var fresh int64
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status)
+		 SELECT tenant_id, project_id, id, backend, 'eu', 'pending' FROM fleets WHERE name = $1 RETURNING id`,
+		fleetName).Scan(&fresh))
+	base := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantID, 10) +
+		"/projects/" + strconv.FormatInt(projectID, 10) + "/allocations"
+
+	stop := postFormWithCookie(t, base+"/"+strconv.FormatInt(fresh, 10)+"/deallocate",
+		url.Values{"_csrf": {csrf}, "confirm_id": {strconv.FormatInt(fresh, 10)}}, cookie)
+	body, err := io.ReadAll(stop.Body)
+	stop.Body.Close()
+	require.NoError(t, err)
+
+	var status string
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT status::text FROM game_server_allocations WHERE id = $1`, fresh).Scan(&status))
+	assert.Equal(t, []any{http.StatusConflict, true, "pending", int64(0)},
+		[]any{stop.StatusCode, strings.Contains(string(body), "try again"), status, backend.deallocateN.Load()})
 }
 
 // A tenant_admin passes the project:manage route gate but has no fleet or
