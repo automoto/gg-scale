@@ -21,6 +21,7 @@ var (
 	LockedFieldChangedForTest    = lockedFieldChanged
 	HealthClassForTest           = healthClass
 	CheckRecheckedForTest        = checkRechecked
+	CheckConnectionConfigForTest = checkConnectionConfig
 )
 
 // LimiterEntriesForTest is the number of connections that the call limiter

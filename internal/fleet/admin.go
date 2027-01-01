@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -90,7 +91,7 @@ func ValidateConfig(backend string, cfg map[string]string) error {
 		} else {
 			keys++
 		}
-		if !webutil.ValidText(k) || !webutil.ValidText(v) {
+		if !webutil.ValidText(k) || !webutil.ValidText(v) || strings.ContainsFunc(k, invisibleRune) {
 			return InvalidError("A config key or value is not valid text.")
 		}
 		if len(v) > MaxConfigKeyOrVal || len(name) > MaxConfigKeyOrVal || (!fixed && name == "") {
@@ -117,12 +118,38 @@ const ErrAgonesServerSetKey = InvalidError("Agones project isolation is on: the 
 // selector key with the ggscale.dev/ prefix. Spaces around the key and the
 // label name do not change the result.
 func AgonesServerSetKey(key string) bool {
-	key = strings.TrimSpace(key)
+	key = strings.ToLower(strings.TrimSpace(key))
 	if key == "namespace" {
 		return true
 	}
 	label, ok := strings.CutPrefix(key, selectorPrefix)
-	return ok && strings.HasPrefix(strings.ToLower(strings.TrimSpace(label)), "ggscale.dev/")
+	return ok && strings.HasPrefix(strings.TrimSpace(label), "ggscale.dev/")
+}
+
+// invisibleRune reports a control or format character (zero-width space,
+// word joiner, byte order mark), which a config key must not hold.
+func invisibleRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+// ErrConnectionConfigKey refuses a config key of a fleet on a project
+// connection that is not printable ASCII.
+const ErrConnectionConfigKey = InvalidError("A config key of a fleet on a project connection must hold only printable ASCII characters.")
+
+// checkConnectionConfig checks the config of a fleet on a project
+// connection: each key is printable ASCII, so no look-alike or invisible
+// character hides a key from the check, and no key is one that the server
+// sets (compared without case, as a plugin may ignore case).
+func checkConnectionConfig(cfg map[string]string) error {
+	for k := range cfg {
+		if strings.ContainsFunc(k, func(r rune) bool { return r > unicode.MaxASCII || !unicode.IsPrint(r) }) {
+			return ErrConnectionConfigKey
+		}
+		if AgonesServerSetKey(k) {
+			return ErrServerSetKeyOnConnection
+		}
+	}
+	return nil
 }
 
 // checkServerSetKeys refuses the keys of AgonesServerSetKey in an agones
@@ -295,8 +322,10 @@ func (s *PostgresFleetStore) UpdateFleet(ctx context.Context, tenantID, projectI
 			if err := s.checkServerSetKeys(cur.Backend, config); err != nil {
 				return err
 			}
-			if cur.ConnectionID != nil && slices.ContainsFunc(slices.Collect(maps.Keys(config)), AgonesServerSetKey) {
-				return ErrServerSetKeyOnConnection
+			if cur.ConnectionID != nil {
+				if err := checkConnectionConfig(config); err != nil {
+					return err
+				}
 			}
 		}
 		if config == nil {
@@ -458,8 +487,8 @@ func (s *PostgresFleetStore) SetFleetConnection(ctx context.Context, tenantID, p
 // connection is live and of the project (read with a share lock, so a
 // delete in progress is waited for), and its plugin is the backend.
 func (s *PostgresFleetStore) checkConnectionTarget(ctx context.Context, tx pgx.Tx, tenantID, projectID, connectionID int64, backend string, cfg map[string]string) error {
-	if slices.ContainsFunc(slices.Collect(maps.Keys(cfg)), AgonesServerSetKey) {
-		return ErrServerSetKeyOnConnection
+	if err := checkConnectionConfig(cfg); err != nil {
+		return err
 	}
 	if s.Grants == nil {
 		return fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)

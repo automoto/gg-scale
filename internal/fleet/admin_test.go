@@ -35,6 +35,8 @@ func TestValidateConfig(t *testing.T) {
 		{"should_refuse_a_nul_in_a_value", "plugin:demo", map[string]string{"k": "a\x00b"}, true},
 		{"should_refuse_a_nul_in_a_key", "plugin:demo", map[string]string{"k\x00": "v"}, true},
 		{"should_refuse_invalid_utf8_in_a_value", "plugin:demo", map[string]string{"k": "\xff"}, true},
+		{"should_refuse_a_zero_width_space_in_a_key", "plugin:demo", map[string]string{"namespace\u200b": "v"}, true},
+		{"should_refuse_a_byte_order_mark_in_a_key", "plugin:demo", map[string]string{"\ufeffk": "v"}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,10 +72,41 @@ func TestAgonesServerSetKey(t *testing.T) {
 		{"fleet_name", false},
 		{"selector.zone", false},
 		{"selector.agones.dev/fleet", false},
+		{"Namespace", true},
+		{"NAMESPACE", true},
+		{"Selector.ggscale.dev/x", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {
 			assert.Equal(t, tc.want, fleet.AgonesServerSetKey(tc.key))
+		})
+	}
+}
+
+// A fleet on a project connection sets no key that the server sets, in any
+// case, and only keys of printable ASCII, so a look-alike or an invisible
+// character cannot hide such a key from the check.
+func TestCheckConnectionConfig(t *testing.T) {
+	cases := map[string]struct {
+		key     string
+		wantErr bool
+	}{
+		"a plain key":              {key: "fleet_name"},
+		"a selector":               {key: "selector.zone"},
+		"namespace":                {key: "namespace", wantErr: true},
+		"namespace in capitals":    {key: "NAMESPACE", wantErr: true},
+		"a capital selector":       {key: "Selector.ggscale.dev/x", wantErr: true},
+		"a zero-width space":       {key: "namespace\u200b", wantErr: true},
+		"a cyrillic look-alike":    {key: "n\u0430mespace", wantErr: true},
+		"a letter with an accent":  {key: "r\u00e9gion", wantErr: true},
+		"a control character":      {key: "name\tspace", wantErr: true},
+		"a byte order mark before": {key: "\ufeffnamespace", wantErr: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := fleet.CheckConnectionConfigForTest(map[string]string{tc.key: "v"})
+
+			assert.Equal(t, tc.wantErr, err != nil, "got %v", err)
 		})
 	}
 }

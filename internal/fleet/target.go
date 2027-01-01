@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
-	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -232,10 +230,8 @@ func checkConnection(c *Connection, tenantID int64, f *Fleet) error {
 		return ErrConnectionGone
 	case "plugin:"+c.Plugin != f.Backend:
 		return fmt.Errorf("%w: the connection of fleet %q is of another plugin", ErrFleetBackendMismatch, f.Name)
-	case slices.ContainsFunc(slices.Collect(maps.Keys(f.Config)), AgonesServerSetKey):
-		return ErrServerSetKeyOnConnection
 	}
-	return nil
+	return checkConnectionConfig(f.Config)
 }
 
 // stopTarget is where a stop of a row goes: the connection of the row, never
