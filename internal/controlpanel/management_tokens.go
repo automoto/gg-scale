@@ -167,11 +167,37 @@ func (h *Handler) featureGate(ctx context.Context, tenantID, projectID int64, fe
 	if on, known := h.featureSwitch(string(feature)); known && !on {
 		return reasonSwitch, nil
 	}
-	ok, err := h.rbac.FeatureEnabled(ctx, tenantID, projectID, feature)
-	if err != nil || ok {
+	missing, err := h.missingGrants(ctx, tenantID, projectID, feature)
+	if err != nil || len(missing) == 0 {
 		return "", err
 	}
 	return reasonGrant, nil
+}
+
+// featureGrants are the grants that a feature needs. Each request with the
+// fleet_connections scope needs the dedicated_servers grant too, so the
+// fleet connection pages and token row need both.
+func featureGrants(feature rbac.Feature) []rbac.Feature {
+	if feature == rbac.FeatureFleetConnections {
+		return []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetConnections}
+	}
+	return []rbac.Feature{feature}
+}
+
+// missingGrants returns the grants of featureGrants(feature) that the tenant
+// does not have, read through the grant cache.
+func (h *Handler) missingGrants(ctx context.Context, tenantID, projectID int64, feature rbac.Feature) ([]rbac.Feature, error) {
+	var missing []rbac.Feature
+	for _, f := range featureGrants(feature) {
+		ok, err := h.rbac.FeatureEnabled(ctx, tenantID, projectID, f)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			missing = append(missing, f)
+		}
+	}
+	return missing, nil
 }
 
 // managementAccess returns the access table and the risky group with the

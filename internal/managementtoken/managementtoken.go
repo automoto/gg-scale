@@ -170,8 +170,8 @@ var Resources = []Resource{
 	{Name: "players", Label: "Players (IDs and status)", Noun: "Players", Read: ScopePlayersRead},
 	{Name: "limits", Label: "Project limits", Read: ScopeLimitsRead},
 	{Name: "fleets", Label: "Fleets", Read: ScopeFleetRead, Feature: rbac.FeatureDedicatedServers},
-	// Each request also needs the dedicated_servers grant; the row shows
-	// the gate of the fleet_connections grant only.
+	// Each request also needs the dedicated_servers grant; the token page
+	// gates the row on both grants.
 	{Name: "fleet_connections", Label: "Fleet connections", Read: ScopeFleetConnectionsRead, Feature: rbac.FeatureFleetConnections},
 }
 

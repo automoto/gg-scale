@@ -47,6 +47,13 @@ func newTokenPanel(t *testing.T, enabled bool) tokenPanel {
 // newTokenPanelWithFleet is newTokenPanel with the fleet server switch set.
 func newTokenPanelWithFleet(t *testing.T, enabled, fleetEnabled bool) tokenPanel {
 	t.Helper()
+	return newTokenPanelWithPlugins(t, enabled, fleetEnabled, nil)
+}
+
+// newTokenPanelWithPlugins is newTokenPanelWithFleet with the project plugins
+// of the server (FLEET_PROJECT_PLUGINS).
+func newTokenPanelWithPlugins(t *testing.T, enabled, fleetEnabled bool, plugins []string) tokenPanel {
+	t.Helper()
 	pool, raw := startTwoFactorDB(t)
 	ctx := context.Background()
 	p := tokenPanel{raw: raw}
@@ -67,7 +74,8 @@ func newTokenPanelWithFleet(t *testing.T, enabled, fleetEnabled bool) tokenPanel
 		Pool: pool, Mailer: noopMailer, RBAC: p.authz, CredentialCipher: credCipher,
 		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 		Config: controlpanel.Config{
-			Mount: true, ManagementAPIEnabled: enabled, FleetEnabled: fleetEnabled, ManagementMaxExpiryDays: 90, ManagementMaxProjectTokens: 2,
+			Mount: true, ManagementAPIEnabled: enabled, FleetEnabled: fleetEnabled, FleetProjectPlugins: plugins,
+			ManagementMaxExpiryDays: 90, ManagementMaxProjectTokens: 2,
 		},
 	}))
 	p.srv = httptest.NewServer(root)
@@ -216,15 +224,51 @@ func gatedRead(s string) bool {
 	return s == managementtoken.ScopeFleetRead || s == managementtoken.ScopeFleetConnectionsRead
 }
 
-func TestManagementTokens_fleet_connections_row_should_give_its_read_with_the_grant(t *testing.T) {
-	p := newTokenPanel(t, true)
-	_, err := p.raw.Exec(context.Background(), `INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES ($1, 'fleet_connections', true)`, p.tenantID)
-	require.NoError(t, err)
+// grant gives the tenant of the panel each feature.
+func (p tokenPanel) grant(t *testing.T, features ...string) {
+	t.Helper()
+	for _, f := range features {
+		_, err := p.raw.Exec(context.Background(), `INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES ($1, $2, true)`, p.tenantID, f)
+		require.NoError(t, err)
+	}
+}
+
+// The row follows the rule of the API routes of the scope: the fleet switch,
+// a project plugin on the server, and both the dedicated_servers and the
+// fleet_connections grants.
+func TestManagementTokens_fleet_connections_row_should_give_its_read_with_the_switch_the_plugins_and_both_grants(t *testing.T) {
+	p := newTokenPanelWithPlugins(t, true, true, []string{"agones"})
+	p.grant(t, "dedicated_servers", "fleet_connections")
 	c, csrf, _ := p.member(t, "owner@example.com", "owner")
 
 	p.create(t, c, csrf, url.Values{"access_fleet_connections": {"read"}})
 
 	assert.ElementsMatch(t, []string{managementtoken.ScopeFleetConnectionsRead}, p.onlyTokenScopes(t))
+}
+
+func TestManagementTokens_fleet_connections_row_should_refuse_its_read_when_one_condition_is_missing(t *testing.T) {
+	cases := []struct {
+		name         string
+		fleetEnabled bool
+		plugins      []string
+		grants       []string
+	}{
+		{"fleet switch off", false, []string{"agones"}, []string{"dedicated_servers", "fleet_connections"}},
+		{"no project plugin", true, nil, []string{"dedicated_servers", "fleet_connections"}},
+		{"no dedicated_servers grant", true, []string{"agones"}, []string{"fleet_connections"}},
+		{"no fleet_connections grant", true, []string{"agones"}, []string{"dedicated_servers"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTokenPanelWithPlugins(t, true, tc.fleetEnabled, tc.plugins)
+			p.grant(t, tc.grants...)
+			c, csrf, _ := p.member(t, "owner@example.com", "owner")
+
+			resp, _ := p.create(t, c, csrf, url.Values{"access_fleet_connections": {"read"}})
+
+			assert.Equal(t, []int{http.StatusForbidden, 0}, []int{resp.StatusCode, p.tokenCount(t)})
+		})
+	}
 }
 
 func TestManagementTokens_fleets_row_should_give_fleet_read_with_the_switch_and_the_grant(t *testing.T) {
