@@ -54,6 +54,7 @@ type tenantCluster struct {
 	auths    []string // the Authorization header of each request
 	fail     int
 	redirect string
+	denyVerb string // an access review of this verb is not allowed
 }
 
 // newTenantCluster starts a tenant cluster on 127.0.0.1.
@@ -115,7 +116,13 @@ func (c *tenantCluster) handler() http.Handler {
 			var review authorizationv1.SelfSubjectAccessReview
 			_ = json.NewDecoder(r.Body).Decode(&review)
 			review.TypeMeta = metav1.TypeMeta{Kind: "SelfSubjectAccessReview", APIVersion: "authorization.k8s.io/v1"}
-			review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: true}
+			allowed := true
+			if a := review.Spec.ResourceAttributes; a != nil {
+				c.mu.Lock()
+				allowed = a.Verb != c.denyVerb
+				c.mu.Unlock()
+			}
+			review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: allowed}
 			writeJSON(w, review)
 		default:
 			inner.ServeHTTP(w, r)
@@ -287,6 +294,23 @@ func TestAgonesPlugin_without_a_platform_cluster_should_serve_only_connection_ca
 	connErr := be.HealthCheck(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
 
 	assert.Equal(t, []any{true, nil}, []any{errors.Is(platformErr, fleet.ErrNoPlatformDefault), connErr})
+}
+
+// The host keys its permission list by the name that the plugin answers,
+// not by the launch name: the name of a missing permission reaches the
+// caller, and not the stand-in for an unknown name.
+func TestAgonesPlugin_connection_test_should_name_a_missing_permission(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test; -short set")
+	}
+	tenant := newTenantCluster(t)
+	tenant.set(func(c *tenantCluster) { c.denyVerb = "delete" })
+	be := projectAgones(t, nil, []uint16{tenant.port()}, "127.0.0.0/8")
+
+	res, err := be.(fleet.ConnectionBackend).TestConnection(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"delete gameservers.agones.dev"}, res.MissingPermissions)
 }
 
 // The port list of the host reaches the plugin: an address on a port that

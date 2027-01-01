@@ -77,6 +77,14 @@ A Go plugin implements `fleet.ConnectionBackend`: `Fields`,
   `secrets[key]`.
 - Set `locked_while_active` on each field that decides where a game server
   runs, for example the address or the namespace.
+- A project plugin must implement `CleanupResolution`, which finds and ends a
+  game server by the label of its start. The host uses it to end a server
+  whose start did not write its reference. The Go adapter sets
+  `label_search` in the `GetManifest` answer when the backend implements it.
+  The host does not start a plugin in `FLEET_PROJECT_PLUGINS` that answers
+  `label_search` false.
+- The host sets `allowed_ports` from `FLEET_CONNECTION_ALLOWED_PORTS`. Dial
+  only those ports. With an empty list, dial only 443 and 6443.
 
 ### The connection in each request
 

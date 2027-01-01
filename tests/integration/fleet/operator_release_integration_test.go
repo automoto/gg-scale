@@ -282,6 +282,19 @@ func TestOperatorRelease_should_end_the_row_normally_when_the_last_stop_works(t 
 	assert.Equal(t, []any{fleet.ReasonStoppedNormally, true, 1, 0}, []any{reason, w.released(t, id), w.stopCalls(t), releases})
 }
 
+// A stop that does not reach the plugin (here: a start that still runs) never
+// allows a release, also after the set number of failed stops.
+func TestOperatorRelease_should_refuse_when_the_last_stop_does_not_reach_the_plugin(t *testing.T) {
+	w := startReleaseWorld(t)
+	c := w.create(t, "starting")
+	id := w.rowOf(t, "plugin:example", &c.ID, "pending", `{}`)
+	w.asOwner(t, `UPDATE game_server_allocations SET backend_ref = '', requested_at = now(), stop_failures = 3 WHERE id = $1`, id)
+
+	_, err := w.release.Release(w.ctx(), w.tenantA, fleet.AllocationID(id), w.operator)
+
+	assert.Equal(t, []any{true, false, 0}, []any{errors.Is(err, fleet.ErrStartInProgress), w.released(t, id), w.stopCalls(t)})
+}
+
 func TestOperatorRelease_List_should_show_a_row_whose_stops_keep_failing(t *testing.T) {
 	w := startReleaseWorld(t)
 	failing := w.failingRow(t, 3)
