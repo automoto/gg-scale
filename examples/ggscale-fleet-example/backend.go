@@ -35,7 +35,7 @@ const (
 func (b *noopBackend) Name() string { return noopBackendName }
 
 func (b *noopBackend) Allocate(_ context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
-	if err := b.call("allocate", conn); err != nil {
+	if err := b.callWithConfig("allocate", conn, req.Config); err != nil {
 		return nil, err
 	}
 	ref := fmt.Sprintf("noop-%d", b.counter.Add(1))

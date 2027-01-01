@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/automoto/gg-scale/internal/fleet"
@@ -23,7 +24,9 @@ import (
 //   - GGSCALE_EXAMPLE_CALL_LOG=<file> appends one JSON line for each call:
 //     the call, the connection id and version, and whether a secret value of
 //     the connection is in the environment or the arguments of the process.
-//     It never writes a secret value.
+//     For a start it also writes the keys of the fleet config that have a
+//     value, and whether a value is still sealed. It never writes a secret
+//     value or a config value.
 //   - GGSCALE_EXAMPLE_OPTIONAL_FIELD=1 adds the optional secret field
 //     region_key. (The host drops a variable whose name looks like a secret.)
 //   - An api_url path /fail/<class> fails each call of the connection with
@@ -70,15 +73,47 @@ type callRecord struct {
 	ConnectionID      int64  `json:"connection_id,omitempty"`
 	ConnectionVersion int64  `json:"connection_version,omitempty"`
 	SecretInEnv       bool   `json:"secret_in_env,omitempty"`
+	// ConfigKeys are the keys of the fleet config of a start that have a
+	// value; ConfigSealed says that a value still has the seal prefix.
+	ConfigKeys   []string `json:"config_keys,omitempty"`
+	ConfigSealed bool     `json:"config_sealed,omitempty"`
+}
+
+// sealPrefix starts each sealed value of the host.
+const sealPrefix = "ggseal"
+
+// configRecord returns the keys of config that have a value, in order, and
+// whether a value is still sealed. It reads no value further.
+func configRecord(config map[string]string) ([]string, bool) {
+	var keys []string
+	sealed := false
+	for k, v := range config {
+		if v == "" {
+			continue
+		}
+		keys = append(keys, k)
+		sealed = sealed || strings.HasPrefix(v, sealPrefix)
+	}
+	slices.Sort(keys)
+	return keys, sealed
 }
 
 // call records a call and returns the failure that the connection asks for.
 func (b *noopBackend) call(name string, conn *fleet.Connection) error {
+	return b.callWithConfig(name, conn, nil)
+}
+
+// callWithConfig is call for a start with the fleet config.
+func (b *noopBackend) callWithConfig(name string, conn *fleet.Connection, config map[string]string) error {
+	keys, sealed := configRecord(config)
 	if conn == nil {
-		b.record(callRecord{Call: name})
+		b.record(callRecord{Call: name, ConfigKeys: keys, ConfigSealed: sealed})
 		return nil
 	}
-	b.record(callRecord{Call: name, ConnectionID: conn.ID, ConnectionVersion: conn.Version, SecretInEnv: secretInProcess(conn.Secrets)})
+	b.record(callRecord{
+		Call: name, ConnectionID: conn.ID, ConnectionVersion: conn.Version, SecretInEnv: secretInProcess(conn.Secrets),
+		ConfigKeys: keys, ConfigSealed: sealed,
+	})
 	// A call without the token is refused. A plugin never serves a connection
 	// with other credentials, for example those of the cluster it runs in.
 	if conn.Secrets["token"] == "" {
