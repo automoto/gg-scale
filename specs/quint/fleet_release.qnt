@@ -26,7 +26,9 @@
 // values of the connection unfit for the field list (the plugin client then
 // refuses each call on the host), and an owner who saves the connection
 // again, with a test that passes, repairs it and sets the failed stops back
-// to 0. Left out: the start and the start in progress (fleet_connection.qnt),
+// to 0. The release transaction can fail after a plugin call that worked. At
+// most MAX_FAULTS faults (a flip of the cluster, a plugin update, an answer
+// with no echo, a late refusal, a failed release transaction). Left out: the start and the start in progress (fleet_connection.qnt),
 // the label search, a deleted connection (a delete is refused while a row is
 // live), the other reasons of a release (the backend not loaded, a plugin
 // change of the connection), the call slots and the platform default.
@@ -35,9 +37,11 @@ module fleet_release {
   const RELEASE_ONLY_LIVE: bool
   // true: the commit hook runs only when the release changed the row.
   const HOOK_ONLY_ON_CHANGE: bool
-  // true: a failed stop counts only when a plugin call started
-  // (StopFailedAtPlugin). false: also a refusal on the host after the
-  // context of the call ended.
+  // true: the cleanup job counts a failed stop only when a plugin call
+  // started. false (StopFailedAtPlugin now): also a refusal on the host
+  // after the context of the call ended, for example a stop that acquired
+  // its call slot after the part budget of the run ended (limited, timed,
+  // noted, notePluginEnd).
   const COUNT_NEEDS_STARTED_CALL: bool
   // true: the release of a row that a backend can stop first runs one stop
   // of its own, and releases only when it reached the plugin and failed.
@@ -160,6 +164,20 @@ module fleet_release {
     }
   }
 
+  // The release transaction fails after a plugin call that worked (a
+  // database timeout): the row stays live, and the stop returns an error.
+  // The plugin call worked, so StopFailedAtPlugin is false: no failed stop
+  // counts, and the operator release ends with the error.
+  action stopReleaseFails(k: str): bool = all {
+    actors.get(k).pc == Called,
+    faults < MAX_FAULTS,
+    faults' = faults + 1,
+    actors' = actors.set(k, { pc: Done, result: Stopped }),
+    status' = status, live' = live, notUsed' = notUsed, failures' = failures, server' = server, up' = up, unfit' = unfit,
+    opPhase' = opPhase, opReason' = opReason, opStopFailed' = opStopFailed,
+    rowEnds' = rowEnds, audits' = audits, hookedEnds' = hookedEnds, failedPluginStops' = failedPluginStops, opBad' = opBad, opEnded' = opEnded,
+  }
+
   // StopFailedAtPlugin for the result of a stop.
   pure def failedAtPlugin(r: CallResult, needsStart: bool): bool =
     r == PluginFailed or (not(needsStart) and r == HostRefusedLate)
@@ -201,10 +219,13 @@ module fleet_release {
   // tryStop, after its stop: a stop that ended the row is a normal stop
   // (ReasonStoppedNormally); a stop that found the row ended is
   // ErrNotFound; a stop that reached the plugin and failed gives
-  // ReasonStopsFailing; any other error ends the release.
+  // ReasonStopsFailing; any other error ends the release. tryStop checks
+  // the request context first (ctx.Err() != nil is an error), and a late
+  // refusal on the host comes only after that context ended (WithJobCall
+  // with no time limit of its own), so it never counts here.
   action opAfterStop: bool = {
     val r = actors.get("op").result
-    val failed = failedAtPlugin(r, COUNT_NEEDS_STARTED_CALL)
+    val failed = failedAtPlugin(r, true)
     all {
       opPhase == OpTryStop,
       actors.get("op").pc == Done,
@@ -284,7 +305,7 @@ module fleet_release {
     nondet k = ACTORS.oneOf()
     nondet r = Set(Stopped, PluginFailed, NotUsedAnswer, HostRefused, HostRefusedLate).oneOf()
     any {
-      stopRead(k), stopCall(k, r), stopRelease(k), jobCount,
+      stopRead(k), stopCall(k, r), stopRelease(k), stopReleaseFails(k), jobCount,
       opStart, opAfterStop, opCommit,
       flip, breakFields, ownerSave,
     }

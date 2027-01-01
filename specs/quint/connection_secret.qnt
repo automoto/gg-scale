@@ -41,6 +41,9 @@ module connection_secret {
   const NEW_KEY_ID_NEEDS_KEY: bool
   // true: the save compares the version that the change read.
   const VERSION_CHECK: bool
+  // true: after a setting change, a required secret that is not typed is a
+  // field error. false: it is dropped, as an optional secret is.
+  const REQUIRED_REFUSED: bool
 
   pure val OWNERS = Set("o1", "o2")
   pure val VALUES = Set(1, 2)
@@ -101,8 +104,9 @@ module connection_secret {
       // A setting changed: only the typed secrets stay. A required secret
       // and a key pair with a key id that are not typed are a field error;
       // an optional secret that is not typed is dropped.
-      if (not(typedTok) or not(typedKp)) { ok: false, kpKey: NONE, tok: NONE, opt: NONE }
-      else { ok: true, kpKey: typed, tok: typed, opt: if (typedOpt) typed else NONE }
+      if (REQUIRED_REFUSED and (not(typedTok) or not(typedKp))) { ok: false, kpKey: NONE, tok: NONE, opt: NONE }
+      else { ok: true, kpKey: if (typedKp) typed else NONE, tok: if (typedTok) typed else NONE,
+             opt: if (typedOpt) typed else NONE }
   }
 
   // UpdateConnection up to the transaction: read the connection, merge the
@@ -189,36 +193,43 @@ module connection_secret {
 // pair field not_address, and a plugin marks its URL.
 module connection_secret_current {
   import connection_secret(ADDR_MARKED = true, KP_MARKED = false, MARK_ONLY_ON_PLAIN = false,
-    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true).*
+    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
 }
 
 // The same code with a plugin that marks no field but note.
 module connection_secret_current_unmarked {
   import connection_secret(ADDR_MARKED = false, KP_MARKED = false, MARK_ONLY_ON_PLAIN = false,
-    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true).*
+    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
 }
 
 // The rule of the next change: the mark counts only on a plain field.
 module connection_secret_mark_only_on_plain {
   import connection_secret(ADDR_MARKED = true, KP_MARKED = true, MARK_ONLY_ON_PLAIN = true,
-    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true).*
+    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
 }
 
 // Mutant: a change keeps each stored secret.
 module connection_secret_keeps_secret {
   import connection_secret(ADDR_MARKED = false, KP_MARKED = false, MARK_ONLY_ON_PLAIN = false,
-    RETYPE_AFTER_CHANGE = false, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true).*
+    RETYPE_AFTER_CHANGE = false, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
 }
 
 // Mutant: a new key id with no other change keeps the old secret key. The
 // key id is marked, so no setting counts as changed.
 module connection_secret_key_id_keeps_key {
   import connection_secret(ADDR_MARKED = false, KP_MARKED = true, MARK_ONLY_ON_PLAIN = false,
-    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = false, VERSION_CHECK = true).*
+    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = false, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
 }
 
 // Mutant: the save does not compare the version.
 module connection_secret_no_version_check {
   import connection_secret(ADDR_MARKED = false, KP_MARKED = false, MARK_ONLY_ON_PLAIN = false,
-    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = false).*
+    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = false, REQUIRED_REFUSED = true).*
+}
+
+// Mutant: after a setting change, a required secret that is not typed is
+// dropped.
+module connection_secret_required_dropped {
+  import connection_secret(ADDR_MARKED = false, KP_MARKED = false, MARK_ONLY_ON_PLAIN = false,
+    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = false).*
 }

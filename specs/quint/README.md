@@ -41,10 +41,11 @@ This runs `specs/quint/check.sh`. It needs Node.js and Java 21 or later. The
 first run downloads Quint 0.35.0 and the Apalache distribution, which contains
 the TLC model checker. `check.sh` runs four checks at the same time, and
 `tlc.json` gives each check a heap of 2 GB and 2 worker threads.
-`make quint QUINT_JOBS=2` runs two checks at the same time (4 cores).
-A full run (360 checks) takes about 45 minutes with `QUINT_JOBS=2`;
-`account_link_current` alone takes about 7 minutes. The four fleet models
-take about 3 minutes of it.
+`make quint QUINT_JOBS=2` (or `JOBS=2`) runs two checks at the same time
+(4 cores).
+A full run (367 checks) takes about 45 minutes with `QUINT_JOBS=2`;
+`account_link_current` alone takes about 7 minutes. The 78 checks of the
+four fleet models take about 11 minutes of it.
 `make quint-docker` runs the same checks in Docker, on a computer that has no
 Node.js and no Java. It takes `QUINT_JOBS` too.
 `./check.sh matchmaker` runs only the modules whose name contains that word.
@@ -762,13 +763,13 @@ and finds no violation of these properties in the current code:
   second read, the grant reads and the limit, a run of the cleanup job with
   no more work, a start call after the fleet moved or was deleted, and an
   operator release.
-- Release of a row (`fleet_release_current`, 36,355 states, 6 seconds):
+- Release of a row (`fleet_release_current`, 38,312 states, 7 seconds):
   `oneRelease`: two owners, the cleanup job and the operator release
   release the row once. `oneAuditPerRelease`: each release by an owner or
   the operator release writes one audit row, and a release that changed no
   row writes none. `noReleaseWhileStoppable`: the operator release never
   ends a row that a backend can stop, unless its own stop reached the
-  plugin and failed. `fleet_release_started_call` (35,091 states) also
+  plugin and failed. `fleet_release_started_call` (37,048 states) also
   keeps `failuresOnlyFromPluginCalls`.
 - Secret rule of a change (`connection_secret_current`, 730,493 states,
   26 seconds): `secretSentWithItsSettings`: a stored secret is never sent
@@ -1084,29 +1085,34 @@ Test: `TestGetManifest_should_refuse_a_plugin_that_cannot_find_a_server_by_its_l
 1. The cleanup job reads a live row and starts its stop (`stopRow`).
 2. A plugin update changes the field list, and the stored values of the
    connection no longer fit it.
-3. The plugin client refuses the call on the host (`grpcClient.connection`,
-   `internal/fleet/plugin/grpc.go:523-526`, before `fleet.NotePluginCall`),
-   after the context of the call ended.
+3. The part budget of the run ends, and the stop gets its call slot after
+   that (`Manager.limited`, `internal/fleet/target.go:360-369`). The plugin
+   client refuses the call on the host (`grpcClient.connection`,
+   `internal/fleet/plugin/grpc.go:523-526`, before `fleet.NotePluginCall`).
 4. `notePluginEnd` (`internal/fleet/job_calls.go:101-108`) sets the failed
    flag for each error once the context has ended, and `StopFailedAtPlugin`
    (`job_calls.go:154-156`) does not check that a call started. The job
    counts a failed stop (`RecordAllocationStopFailure`).
 
 Effect: the count of failed stops can reach
-`FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS` with no plugin failure. The
-operator release then takes the row as "stops failing". The row is unfit,
-so no backend can stop it in either case, and the release itself still
-needs its own stop to fail. The effect is a wrong reason in the audit row
-and a count that does not measure the plugin. `fleet_release_started_call`
-has the rule of the next change (`COUNT_NEEDS_STARTED_CALL`: count only
-when a call started) and passes each property. No replay test yet.
+`FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS` with no plugin failure, so
+the operator release passes its first check (`ErrHostCanStop`). It still
+releases nothing wrong: its own stop must reach the plugin and fail, and
+`tryStop` refuses first when the request context ended
+(`operator_release.go:281`), so a late refusal never counts there. While
+the values are unfit the reason is `connection_fields_changed` in any case.
+The effect is a count that does not measure the plugin.
+`noReleaseWhileStoppable` holds in `fleet_release_current`.
+`fleet_release_started_call` has the rule of the next change
+(`COUNT_NEEDS_STARTED_CALL`: count only when a call started) and passes
+each property. No replay test yet.
 
 ### Open: a URL field marked not_address keeps the secrets when it changes
 
 `connection_secret_current` breaks `secretSentWithItsAddress` in 2 steps:
 one owner changes the URL of the cluster and types no secret, and the save
 keeps each stored secret. `settingChanged` and `secretsForAddress`
-(`internal/fleet/connection_admin.go:972-979`, `1008-1019`) skip each field
+(`internal/fleet/connection_admin.go:971-978`, `1008-1019`) skip each field
 that the plugin marks `not_address`, also a URL, a certificate or a key
 pair id. A plugin that marks its URL field so lets a change of the address
 keep the token. The other secret properties hold.
@@ -1122,25 +1128,26 @@ counterexample needs.
 | Module | Rule turned off | Property that fails |
 | --- | --- | --- |
 | `fleet_connection_no_recheck` | `recheckConnection` reads the connection again (`RECHECK_CONNECTION`) | `noCallOnConnectionGoneBeforeInsert` |
-| `fleet_connection_cached_grant_read` | the grant read of the insert has no cache (`UNCACHED_SECOND_READ`; `FeatureEnabledTx` in place of `FeatureGrantedTx`) | `noStartAfterRevoke` |
+| `fleet_connection_cached_grant_read` | the grant reads of the insert have no cache (`UNCACHED_SECOND_READ`; `FeatureEnabledTx` in place of `FeatureGrantedTx`) | `noStartAfterRevoke`, `noStartAfterRevokeBeforeGrantRead` |
 | `fleet_connection_lock_only_with_limit` | `InsertPending` always takes the project lock (`ALWAYS_LOCK`), with no live limit | `liveRowHasConnection` |
 | `fleet_connection_limit_counts_ready_rows` | the limit counts each row with `released_at IS NULL` (`LIMIT_COUNTS_UNRELEASED`) | `liveRowsUnderLimit` |
 | `fleet_connection_first_read_row` | the start call sends the row of the second read (`START_USES_SECOND_READ`) | `noStaleCredentialCall` |
 | `fleet_connection_stop_by_fleet` | a stop uses the connection of the row (`STOP_USES_ROW_CONNECTION`) | `stopReachesServerOfLiveRow` |
 | `fleet_connection_no_echo_check` | `checkEcho` (`ECHO_CHECK`) | `readyRowNamesItsServer` |
 | `fleet_connection_not_used_released` | `endNotUsed` keeps the row live (`NOT_USED_KEEPS_ROW`) | `serversUnderLimit`, `eachServerCanBeEnded` |
-| `fleet_connection_owner_no_lock` | `DeleteConnection` and the save of `UpdateConnection` take the project lock (`lockForChange`, `OWNER_TAKES_PROJECT_LOCK`) | `liveRowHasConnection` |
-| `fleet_connection_owner_counts_ready_rows` | the delete and the locked change count each row with `released_at IS NULL` (`CountUnreleasedAllocationsForConnection`, `OWNER_COUNTS_UNRELEASED`) | `liveRowHasConnection` |
+| `fleet_connection_owner_no_lock` | `DeleteConnection` and the save of `UpdateConnection` take the project lock (`lockForChange`, `OWNER_TAKES_PROJECT_LOCK`) | `liveRowHasConnection`, `addressLockedWhileActive` |
+| `fleet_connection_owner_counts_ready_rows` | the delete and the locked change count each row with `released_at IS NULL` (`CountUnreleasedAllocationsForConnection`, `OWNER_COUNTS_UNRELEASED`) | `liveRowHasConnection`, `addressLockedWhileActive` |
 | `fleet_connection_sweep_no_lock` | `revokedRows` reads the grant and lists the rows under the project lock (`SWEEP_TAKES_PROJECT_LOCK`) | `noInsertAfterSweepRead`, `noServerAfterRevokeSweep` |
 | `fleet_connection_before_start_guard` | `ErrStartInProgress` and the revive of a released row | `serverOnConnectionHasLiveRow`, `serversUnderLimit` |
-| `fleet_connection_revive_only` | `ErrStartInProgress` | `serverOnConnectionHasLiveRow`, `noCallOnGoneConnection`, `eachServerCanBeEnded` |
+| `fleet_connection_revive_only` | `ErrStartInProgress` | `serverOnConnectionHasLiveRow`, `noCallOnGoneConnection`, `eachServerCanBeEnded`, `serverHasConnection` |
 | `fleet_release_hook_on_zero_rows` | the commit hook runs only when `ReleaseAllocation` changed one row (`HOOK_ONLY_ON_CHANGE`) | `oneAuditPerRelease` |
 | `fleet_release_release_any_row` | `ReleaseAllocation` has `released_at IS NULL` (`RELEASE_ONLY_LIVE`) | `oneRelease` |
 | `fleet_release_no_try_stop` | the operator release of failing stops runs its own stop first (`tryStop`, `OPERATOR_TRIES_STOP`) | `noReleaseWhileStoppable` |
 | `connection_secret_keeps_secret` | a setting change needs each required secret again (`RETYPE_AFTER_CHANGE`) | `secretSentWithItsSettings` |
 | `connection_secret_key_id_keeps_key` | a new key id needs its secret key (`NEW_KEY_ID_NEEDS_KEY`) | `keyPairKeepsItsKeyId` |
 | `connection_secret_no_version_check` | the save compares the version (`ErrConnectionStale`, `VERSION_CHECK`) | `noLostUpdate` |
-| `fleet_lanes_no_turns` | the lane order by the stored turns (`orderLanes`) | `healthyServedByNextRun` |
+| `connection_secret_required_dropped` | after a setting change, a required secret that is not typed is a field error (`REQUIRED_REFUSED`) | `requiredSecretStored` |
+| `fleet_lanes_no_turns` | the lane order by the stored turns (`orderLanes`) | `healthyServedByNextRun`, `everyLaneServed` |
 | `fleet_lanes_no_tenant_cap` | the cap of half the workers for one tenant (`othersWait`) | `tenantCapHolds` |
 
 `noCallOnConnectionGoneBeforeInsert` and `liveRowHasConnection` need the
@@ -1198,8 +1205,9 @@ check is needed only against a lost update.
   about 7 minutes (1.7 million states) and found no violation.
 - `fleet_release.qnt` has one ready row with a reference and its server,
   two owners, the cleanup job and one operator release, a failed-stop limit
-  of 2, and at most two faults (the cluster down or up, an answer with no
-  echo, a late refusal on the host). It leaves out the start, the label
+  of 2, and at most two faults (the cluster down or up, a plugin update, an
+  answer with no echo, a late refusal on the host, a release transaction
+  that fails after a good plugin call). It leaves out the start, the label
   search, a deleted connection, the other release reasons (the backend not
   loaded, a plugin change of the connection), the platform check of the
   admin, the list of candidates (`OperatorRelease.List`, one row of each

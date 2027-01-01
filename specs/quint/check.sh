@@ -7,7 +7,7 @@
 #   ./check.sh matchmaker  the models whose module name contains "matchmaker"
 #
 # JOBS (default 4) is the number of checks that run at the same time
-# (`make quint QUINT_JOBS=2`, also for quint-docker).
+# (`make quint QUINT_JOBS=2` or `make quint JOBS=2`, also for quint-docker).
 # tlc.json gives each check a heap of 2 GB and 2 worker threads, so that the
 # checks fit in 8 cores and 10 GB.
 set -u
@@ -341,6 +341,10 @@ fleet_connection.qnt|fleet_connection_before_start_guard|violation|serversUnderL
 fleet_connection.qnt|fleet_connection_revive_only|violation|serverOnConnectionHasLiveRow
 fleet_connection.qnt|fleet_connection_revive_only|violation|noCallOnGoneConnection
 fleet_connection.qnt|fleet_connection_revive_only|violation|eachServerCanBeEnded
+fleet_connection.qnt|fleet_connection_revive_only|violation|serverHasConnection
+fleet_connection.qnt|fleet_connection_owner_no_lock|violation|addressLockedWhileActive
+fleet_connection.qnt|fleet_connection_owner_counts_ready_rows|violation|addressLockedWhileActive
+fleet_connection.qnt|fleet_connection_cached_grant_read|violation|noStartAfterRevokeBeforeGrantRead
 fleet_connection.qnt|fleet_connection_no_recheck|violation|noCallOnConnectionGoneBeforeInsert
 fleet_connection.qnt|fleet_connection_cached_grant_read|violation|noStartAfterRevoke
 fleet_connection.qnt|fleet_connection_lock_only_with_limit|violation|liveRowHasConnection
@@ -376,12 +380,14 @@ connection_secret.qnt|connection_secret_mark_only_on_plain|ok|secretSentWithItsS
 connection_secret.qnt|connection_secret_keeps_secret|violation|secretSentWithItsSettings
 connection_secret.qnt|connection_secret_key_id_keeps_key|violation|keyPairKeepsItsKeyId
 connection_secret.qnt|connection_secret_no_version_check|violation|noLostUpdate
+connection_secret.qnt|connection_secret_required_dropped|violation|requiredSecretStored
 fleet_lanes.qnt|fleet_lanes_current|ok|healthyServedByNextRun everyLaneServed tenantCapHolds
 fleet_lanes.qnt|fleet_lanes_current|violation|neverHealthyWaits
 fleet_lanes.qnt|fleet_lanes_current|violation|neverTwoRuns
 fleet_lanes.qnt|fleet_lanes_current_many|ok|everyLaneServed tenantCapHolds
 fleet_lanes.qnt|fleet_lanes_current_many|violation|healthyServedByNextRun
 fleet_lanes.qnt|fleet_lanes_no_turns|violation|healthyServedByNextRun
+fleet_lanes.qnt|fleet_lanes_no_turns|violation|everyLaneServed
 fleet_lanes.qnt|fleet_lanes_current_cap|ok|tenantCapHolds healthyServedByNextRun
 fleet_lanes.qnt|fleet_lanes_no_tenant_cap|violation|tenantCapHolds
 '

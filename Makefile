@@ -158,11 +158,11 @@ lint: ## golangci-lint
 
 check: lint test ## Local CI mirror: lint + unit tests
 
-# Checks that run at the same time. Each uses 2 TLC workers, so 2 jobs use
-# 4 cores.
-QUINT_JOBS ?= 4
+# Checks that run at the same time (QUINT_JOBS or JOBS). Each uses 2 TLC
+# workers, so 2 jobs use 4 cores.
+QUINT_JOBS ?= $(or $(JOBS),4)
 
-quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 21+). QUINT_JOBS=<n> sets the checks that run at the same time
+quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 21+). QUINT_JOBS=<n> (or JOBS=<n>) sets the checks that run at the same time
 	JOBS=$(QUINT_JOBS) ./specs/quint/check.sh $(QUINT_FILTER)
 
 QUINT_IMAGE ?= ggscale-quint:local
