@@ -281,7 +281,9 @@ func TestPostgresStore_should_bring_back_only_a_row_ended_with_no_reference(t *t
 			require.NoError(t, err)
 			if tc.ready {
 				require.NoError(t, store.MarkReady(ctx, id, "ns/gs-1", "203.0.113.1:7777"))
-				require.NoError(t, store.Release(ctx, id))
+				released, err := store.Release(ctx, id)
+				require.True(t, released)
+				require.NoError(t, err)
 			} else {
 				released, err := store.ReleasePendingWithoutRef(ctx, id)
 				require.True(t, released)

@@ -202,14 +202,20 @@ func (s *PostgresStore) MarkNotUsed(ctx context.Context, id AllocationID, backen
 	})
 }
 
-// Release marks the row 'shutdown' and stamps released_at.
-func (s *PostgresStore) Release(ctx context.Context, id AllocationID) error {
-	return s.pool.Q(ctx, func(tx pgx.Tx) error {
-		if err := sqlcgen.New(tx).ReleaseAllocation(ctx, int64(id)); err != nil {
+// Release marks the row 'shutdown' and stamps released_at, only while it is
+// not released. It reports false when another release ended the row first;
+// the commit hook then does not run, so no second audit row is written.
+func (s *PostgresStore) Release(ctx context.Context, id AllocationID) (bool, error) {
+	released := false
+	err := s.pool.Q(ctx, func(tx pgx.Tx) error {
+		n, err := sqlcgen.New(tx).ReleaseAllocation(ctx, int64(id))
+		if err != nil || n == 0 {
 			return err
 		}
+		released = true
 		return runCommitHook(ctx, tx, id)
 	})
+	return released && err == nil, err
 }
 
 // ReleasePendingWithoutRef marks the row 'shutdown' only while it is pending

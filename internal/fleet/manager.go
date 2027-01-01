@@ -35,8 +35,10 @@ type Store interface {
 	// the connection, so no stop of this server reaches its server.
 	MarkNotUsed(ctx context.Context, id AllocationID, backendRef string) error
 	// MarkReady and Release must run the commit hook of ctx (see
-	// WithCommitHook) in the transaction of the row change.
-	Release(ctx context.Context, id AllocationID) error
+	// WithCommitHook) in the transaction of the row change. Release changes
+	// only a row that is not released, reports whether it did, and runs the
+	// hook only then.
+	Release(ctx context.Context, id AllocationID) (bool, error)
 	// ReleasePendingWithoutRef releases the row only while it is pending
 	// with no backend ref, and reports whether it did. It runs the commit
 	// hook like Release.
@@ -693,7 +695,8 @@ func (m *Manager) stopServer(ctx context.Context, t target, id AllocationID, ref
 // release marks the row shutdown after its backend resource is gone. A row
 // read as pending with no ref is released only while it stays so. If it
 // changed (MarkReady, MarkFailed or another release), it is read again once,
-// and the server of its new ref is stopped before the release.
+// and the server of its new ref is stopped before the release. A row that
+// another release ended first gets no second event and no commit hook.
 func (m *Manager) release(ctx context.Context, t target, id AllocationID, a *Allocation) error {
 	if a.Status == StatusPending && a.BackendRef == "" {
 		released, err := m.store.ReleasePendingWithoutRef(ctx, id)
@@ -714,10 +717,15 @@ func (m *Manager) release(ctx context.Context, t target, id AllocationID, a *All
 			return err
 		}
 	}
-	if err := m.store.Release(ctx, id); err != nil {
+	released, err := m.store.Release(ctx, id)
+	if err != nil {
 		return err
 	}
-	m.appendEvent(ctx, id, StatusShutdown, a.Address, "")
+	// Not released: another release ended the row first. It wrote the
+	// event; the row is ended, as for a row read ended above.
+	if released {
+		m.appendEvent(ctx, id, StatusShutdown, a.Address, "")
+	}
 	return nil
 }
 

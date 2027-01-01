@@ -876,17 +876,23 @@ func (q *Queries) MarkAllocationReady(ctx context.Context, arg MarkAllocationRea
 	return result.RowsAffected(), nil
 }
 
-const releaseAllocation = `-- name: ReleaseAllocation :exec
+const releaseAllocation = `-- name: ReleaseAllocation :execrows
 UPDATE game_server_allocations
 SET status      = 'shutdown',
     released_at = now()
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
+  AND released_at IS NULL
 `
 
-func (q *Queries) ReleaseAllocation(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, releaseAllocation, id)
-	return err
+// 0 rows = another release ended the row first: the caller writes no audit
+// row and no event for it.
+func (q *Queries) ReleaseAllocation(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseAllocation, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const releaseAllocationByOperator = `-- name: ReleaseAllocationByOperator :execrows

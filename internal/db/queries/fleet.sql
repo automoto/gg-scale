@@ -52,12 +52,15 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = sqlc.arg(id)
   AND (status <> 'shutdown' OR backend_ref = '');
 
--- name: ReleaseAllocation :exec
+-- name: ReleaseAllocation :execrows
+-- 0 rows = another release ended the row first: the caller writes no audit
+-- row and no event for it.
 UPDATE game_server_allocations
 SET status      = 'shutdown',
     released_at = now()
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND id = $1;
+  AND id = $1
+  AND released_at IS NULL;
 
 -- name: ReleasePendingAllocationWithoutRef :execrows
 -- 0 rows = the row changed after the caller read it (MarkAllocationReady,

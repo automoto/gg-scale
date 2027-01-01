@@ -193,18 +193,21 @@ func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref s
 	return nil
 }
 
-func (s *fakeStore) Release(_ context.Context, id fleet.AllocationID) error {
+func (s *fakeStore) Release(_ context.Context, id fleet.AllocationID) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.releaseErr != nil {
-		return s.releaseErr
+		return false, s.releaseErr
 	}
 	a, ok := s.allocations[id]
 	if !ok {
-		return fleet.ErrNotFound
+		return false, fleet.ErrNotFound
+	}
+	if a.Status == fleet.StatusShutdown {
+		return false, nil
 	}
 	a.Status = fleet.StatusShutdown
-	return nil
+	return true, nil
 }
 
 func (s *fakeStore) ReleasePendingWithoutRef(_ context.Context, id fleet.AllocationID) (bool, error) {
