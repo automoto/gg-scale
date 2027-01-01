@@ -16,11 +16,12 @@ import (
 // backend of this server can stop.
 const operatorReleasePath = "/v1/control-panel/admin/fleet-release"
 
-// The fixed texts of a refused release.
+// The fixed texts of the release page that no fleet error gives.
 const (
-	textHostCanStop   = "A backend can still stop this server. Stop it in the normal way."
-	textReleaseFailed = "The release failed. The server log has the details."
-	textReleaseOff    = "This server has no fleet backend, so it has no server to release."
+	textReleaseFailed     = "The release failed. The server log has the details."
+	textReleaseListFailed = "The list of servers could not be read. The server log has the details."
+	textReleaseOff        = "This server has no fleet backend, so it has no server to release."
+	textReleaseListCut    = "More servers wait than this list shows."
 )
 
 // operatorReleaseActor is the platform admin of the session.
@@ -41,16 +42,17 @@ func (h *Handler) operatorReleasePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// List cuts the limit to FLEET_RELEASE_CANDIDATES_MAX.
-	rows, err := h.operatorRelease.List(r.Context(), operatorReleaseActor(r), math.MaxInt)
+	rows, cut, err := h.operatorRelease.List(r.Context(), operatorReleaseActor(r), math.MaxInt)
 	if err != nil {
-		h.operatorReleaseFailure(w, r, err)
+		h.operatorReleaseListFailure(w, r, err)
 		return
 	}
+	view.Cut = cut
 	now := h.now()
 	for _, c := range rows {
 		view.Rows = append(view.Rows, OperatorReleaseRowView{
 			AllocationID: int64(c.ID), TenantID: c.TenantID, ProjectID: c.ProjectID, ConnectionID: c.ConnectionID,
-			Backend: c.Backend, Status: c.Status, Reason: string(c.Reason),
+			Backend: c.Backend, Status: c.Status, Reason: string(c.Reason), StopFailures: int64(c.StopFailures),
 			RequestedAt: c.RequestedAt, Age: now.Sub(c.RequestedAt).Truncate(time.Minute).String(),
 		})
 	}
@@ -95,16 +97,23 @@ func (h *Handler) operatorReleaseFailure(w http.ResponseWriter, r *http.Request,
 	http.Error(w, text, status)
 }
 
+// operatorReleaseListFailure answers an error of the list with its own fixed
+// text: a refused caller is 403, each other error is the list text.
+func (h *Handler) operatorReleaseListFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, fleet.ErrNotPlatformAdmin) {
+		text, status, _ := fleet.ReleaseErrorText(err)
+		http.Error(w, text, status)
+		return
+	}
+	slog.ErrorContext(r.Context(), "fleet operator release list failed", "err", err)
+	http.Error(w, textReleaseListFailed, http.StatusInternalServerError)
+}
+
 // operatorReleaseError returns the fixed text and status of an error of the
-// operator release.
+// operator release: the release texts of the fleet package first.
 func operatorReleaseError(err error) (string, int) {
-	switch {
-	case errors.Is(err, fleet.ErrNotPlatformAdmin):
-		return http.StatusText(http.StatusForbidden), http.StatusForbidden
-	case errors.Is(err, fleet.ErrHostCanStop):
-		return textHostCanStop, http.StatusConflict
-	case errors.Is(err, fleet.ErrNotFound):
-		return http.StatusText(http.StatusNotFound), http.StatusNotFound
+	if text, status, ok := fleet.ReleaseErrorText(err); ok {
+		return text, status
 	}
 	if text, status, ok := fleet.ConnectionWriteText(err); ok {
 		return text, status

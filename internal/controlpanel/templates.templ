@@ -2399,6 +2399,9 @@ templ OperatorReleasePage(vm OperatorReleaseView) {
 			} else if len(vm.Rows) == 0 {
 				<p>No server needs a release.</p>
 			} else {
+				if vm.Cut {
+					<p role="status">{ textReleaseListCut }</p>
+				}
 				<div>
 					<table role="table" class="data-table">
 						<thead>
@@ -2410,6 +2413,7 @@ templ OperatorReleasePage(vm OperatorReleaseView) {
 								<th>Backend</th>
 								<th>Status</th>
 								<th>Reason</th>
+								<th>Failed stops</th>
 								<th>Age</th>
 								<th></th>
 							</tr>
@@ -2430,6 +2434,7 @@ templ OperatorReleasePage(vm OperatorReleaseView) {
 									<td><code>{ row.Backend }</code></td>
 									<td>{ row.Status }</td>
 									<td><code>{ row.Reason }</code></td>
+									<td>{ stringFromInt(row.StopFailures) }</td>
 									<td title={ timeString(row.RequestedAt) }>{ row.Age }</td>
 									<td>
 										<form method="post" action={ templ.URL(operatorReleasePath + "/tenants/" + stringFromInt(row.TenantID) + "/allocations/" + stringFromInt(row.AllocationID)) } data-confirm="Release this server? Do this only when you know that it is gone.">

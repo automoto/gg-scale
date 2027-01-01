@@ -105,6 +105,12 @@ func (w *releaseWorld) admin(t *testing.T) (*http.Client, string, int64) {
 	return c, latestCSRF(t, w.raw, id), id
 }
 
+// releaseText is the fixed text of a release error.
+func releaseText(err error) string {
+	text, _, _ := fleet.ReleaseErrorText(err)
+	return text
+}
+
 func (w *releaseWorld) releaseURL(id int64) string {
 	return w.srv.URL + releasePagePath + "/tenants/" + idString(w.tenantA) + "/allocations/" + idString(id)
 }
@@ -175,7 +181,7 @@ func TestOperatorRelease_should_refuse_a_row_that_a_backend_can_stop(t *testing.
 	// Assert
 	assert.Equal(t,
 		[]any{http.StatusConflict, true, false},
-		[]any{resp.StatusCode, strings.Contains(body, "A backend can still stop this server. Stop it in the normal way."), w.released(t, id)})
+		[]any{resp.StatusCode, strings.Contains(body, releaseText(fleet.ErrHostCanStop)), w.released(t, id)})
 }
 
 // A row of a backend that this server does not run is released, with an
