@@ -27,12 +27,12 @@ func TestConnectionAdmin_should_not_send_a_stored_secret_to_a_changed_address(t 
 	calls := map[string]func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error{
 		"update": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
 			_, _, err := admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
-				fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.99"}}, w.actor)
+				fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://backend.example.net"}}, w.actor)
 			return err
 		},
 		"test of change values": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
 			_, err := admin.TestChangeValues(context.Background(), w.tenantA, w.a1, c.ID,
-				fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.99"}})
+				fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://backend.example.net"}})
 			return err
 		},
 	}
