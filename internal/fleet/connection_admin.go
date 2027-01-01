@@ -622,8 +622,10 @@ func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, pro
 	if errors.Is(testErr, ErrConnectionBusy) {
 		return res, testErr // no test ran: the health stays
 	}
+	// A failed health write never hides the result of the test: the caller
+	// gets the test, and the log names the connection only.
 	if err := a.storeHealth(ctx, c, HealthClass(res, testErr)); err != nil {
-		return res, err
+		slog.WarnContext(ctx, "fleet: the health of a connection test cannot be stored", "connection_id", c.ID, "error", err)
 	}
 	return res, testErr
 }
