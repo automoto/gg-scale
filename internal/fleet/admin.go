@@ -15,6 +15,7 @@ import (
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/projectadmin"
+	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
 
@@ -222,6 +223,11 @@ func (s *PostgresFleetStore) CreateFleet(ctx context.Context, tenantID int64, in
 		// The values are sealed for the id of the row, so the id is taken
 		// before the insert. The insert is in the same transaction: no row
 		// is stored with a value sealed for another id.
+		if in.ConnectionID != nil {
+			if err := s.checkConnectionTarget(ctx, tx, tenantID, in.ProjectID, *in.ConnectionID, in.Backend, in.Config); err != nil {
+				return err
+			}
+		}
 		id, qerr := q.NextFleetID(ctx)
 		if qerr != nil {
 			return qerr
@@ -231,7 +237,7 @@ func (s *PostgresFleetStore) CreateFleet(ctx context.Context, tenantID int64, in
 			return qerr
 		}
 		row, qerr := q.CreateFleet(ctx, sqlcgen.CreateFleetParams{
-			ID: id, ProjectID: in.ProjectID, Name: in.Name, Backend: in.Backend, Config: cfg,
+			ID: id, ProjectID: in.ProjectID, Name: in.Name, Backend: in.Backend, Config: cfg, ConnectionID: in.ConnectionID,
 		})
 		if qerr != nil {
 			return translateName(qerr)
@@ -242,7 +248,7 @@ func (s *PostgresFleetStore) CreateFleet(ctx context.Context, tenantID int64, in
 		}
 		out = f
 		return actor.Audit(ctx, tx, tenantID, in.ProjectID, actionCreate, strconv.FormatInt(f.ID, 10), map[string]any{
-			"fleet_name": f.Name, "backend": f.Backend, "config_keys": configKeys(in.Config),
+			"fleet_name": f.Name, "backend": f.Backend, "config_keys": configKeys(in.Config), "connection_id": in.ConnectionID,
 		})
 	})
 	if err != nil {
@@ -288,6 +294,9 @@ func (s *PostgresFleetStore) UpdateFleet(ctx context.Context, tenantID, projectI
 			}
 			if err := s.checkServerSetKeys(cur.Backend, config); err != nil {
 				return err
+			}
+			if cur.ConnectionID != nil && slices.ContainsFunc(slices.Collect(maps.Keys(config)), AgonesServerSetKey) {
+				return ErrServerSetKeyOnConnection
 			}
 		}
 		if config == nil {
@@ -361,12 +370,23 @@ func (s *PostgresFleetStore) RestoreFleet(ctx context.Context, tenantID, project
 	}
 	var out *Fleet
 	err := s.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
-		row, err := sqlcgen.New(tx).RestoreProjectFleet(ctx, sqlcgen.RestoreProjectFleetParams{ProjectID: projectID, ID: id})
+		q := sqlcgen.New(tx)
+		row, err := q.RestoreProjectFleet(ctx, sqlcgen.RestoreProjectFleetParams{ProjectID: projectID, ID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrFleetNotFound
 		}
 		if err != nil {
 			return translateName(err)
+		}
+		// A fleet on a deleted connection stays deleted: it could not start.
+		if row.ConnectionID != nil {
+			_, err := q.GetFleetConnectionForShare(ctx, sqlcgen.GetFleetConnectionForShareParams{ProjectID: projectID, ID: *row.ConnectionID})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrConnectionGone
+			}
+			if err != nil {
+				return err
+			}
 		}
 		f, ferr := fleetRowToModel(s.cipher, row)
 		if ferr != nil {
@@ -381,6 +401,87 @@ func (s *PostgresFleetStore) RestoreFleet(ctx context.Context, tenantID, project
 		return nil, fmt.Errorf("fleet: restore fleet: %w", err)
 	}
 	return out, nil
+}
+
+// SetFleetConnection moves a live fleet of the project to a connection, or to
+// the platform default with a nil connectionID. The backend stays, so a fleet
+// moves between the platform default and connections of its plugin. A server
+// that runs stays on the connection of its row. The move takes no project
+// lock: it reads the target connection with a share lock, which waits for a
+// delete in progress and then sees the delete.
+func (s *PostgresFleetStore) SetFleetConnection(ctx context.Context, tenantID, projectID, id int64, connectionID *int64, actor projectadmin.Actor) (*Fleet, error) {
+	if s == nil {
+		return nil, errNoFleetStore
+	}
+	var out *Fleet
+	err := s.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		cur, err := q.GetProjectFleet(ctx, sqlcgen.GetProjectFleetParams{ProjectID: projectID, ID: id})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.DeletedAt.Valid) {
+			return ErrFleetNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if connectionID != nil {
+			stored, err := fleetRowToModel(s.cipher, cur)
+			if err != nil {
+				return err
+			}
+			if err := s.checkConnectionTarget(ctx, tx, tenantID, projectID, *connectionID, cur.Backend, stored.Config); err != nil {
+				return err
+			}
+		}
+		row, err := q.SetProjectFleetConnection(ctx, sqlcgen.SetProjectFleetConnectionParams{ProjectID: projectID, ID: id, ConnectionID: connectionID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrFleetNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if out, err = fleetRowToModel(s.cipher, row); err != nil {
+			return err
+		}
+		return actor.Audit(ctx, tx, tenantID, projectID, actionUpdate, strconv.FormatInt(id, 10), map[string]any{
+			"fleet_name": out.Name, "backend": out.Backend, "connection_id": connectionID,
+		})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fleet: set fleet connection: %w", err)
+	}
+	return out, nil
+}
+
+// checkConnectionTarget checks, in the transaction of a fleet write, that a
+// fleet of backend with cfg can point to the connection: cfg sets no key
+// that the server sets, the fleet_connections grant is on (no cache), the
+// connection is live and of the project (read with a share lock, so a
+// delete in progress is waited for), and its plugin is the backend.
+func (s *PostgresFleetStore) checkConnectionTarget(ctx context.Context, tx pgx.Tx, tenantID, projectID, connectionID int64, backend string, cfg map[string]string) error {
+	if slices.ContainsFunc(slices.Collect(maps.Keys(cfg)), AgonesServerSetKey) {
+		return ErrServerSetKeyOnConnection
+	}
+	if s.Grants == nil {
+		return fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)
+	}
+	granted, err := s.Grants.FeatureGrantedTx(ctx, tx, tenantID, projectID, rbac.FeatureFleetConnections)
+	if err != nil {
+		return err
+	}
+	if !granted {
+		return fmt.Errorf("%w: %s", ErrFeatureRevoked, rbac.FeatureFleetConnections)
+	}
+	c, err := sqlcgen.New(tx).GetFleetConnectionForShare(ctx, sqlcgen.GetFleetConnectionForShareParams{ProjectID: projectID, ID: connectionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrConnectionGone
+	}
+	if err != nil {
+		return err
+	}
+	if "plugin:"+c.Plugin != backend {
+		return fmt.Errorf("%w: the connection is of another plugin", ErrFleetBackendMismatch)
+	}
+	return nil
 }
 
 // ErrLiveAllocationLimit means the project already has the largest number
