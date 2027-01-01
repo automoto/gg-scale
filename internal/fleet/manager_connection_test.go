@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -500,6 +501,19 @@ func TestAllocate_should_refuse_each_target_when_the_dedicated_servers_grant_is_
 			assert.Equal(t, []any{true, 0, int64(0)}, []any{errors.Is(err, fleet.ErrFeatureRevoked), len(w.backend.recorded()), w.store.countLive(2)})
 		})
 	}
+}
+
+// The refusal for the dedicated_servers grant has its own fixed text, not the
+// text of a fleet backend grant, and stays a refused feature (403).
+func TestAllocate_should_give_its_own_text_when_the_dedicated_servers_grant_is_off(t *testing.T) {
+	w := newConnWorld()
+	w.grants.off[rbac.FeatureDedicatedServers] = true
+
+	_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	text, status, ok := fleet.ConnectionErrorText(err)
+	assert.Equal(t, []any{"Game servers are not enabled for this Account Tenant.", http.StatusForbidden, true, true},
+		[]any{text, status, ok, errors.Is(err, fleet.ErrFeatureRevoked)})
 }
 
 // A server with no grant reader refuses every backend that needs a grant,

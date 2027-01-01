@@ -48,6 +48,7 @@ func TestFleetWriteError_should_answer_each_connection_error_with_a_fixed_text(t
 		{fleet.ErrConnectionChanged, 409, "the fleet has no free game server now"},
 		{fleet.ErrConnectionGone, 409, "the backend of the fleet was deleted"},
 		{fleet.ErrFeatureRevoked, 403, "This fleet backend is not enabled for this Account Tenant."},
+		{fleet.ErrDedicatedServersOff, 403, "Game servers are not enabled for this Account Tenant."},
 		{fleet.ErrNoPlatformDefault, 409, "the fleet has no backend"},
 		{fleet.ErrPluginTooOld, 503, "the fleet backend is not available"},
 		{fleet.ErrPluginNotAllowed, 503, "the fleet backend is not available"},

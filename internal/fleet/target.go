@@ -27,6 +27,10 @@ var (
 	ErrConnectionBusy = errors.New("fleet: the backend connection of the fleet has too many calls in progress")
 	// ErrFeatureRevoked is a feature grant of the fleet backend that is off.
 	ErrFeatureRevoked = errors.New("fleet: the feature grant of the fleet backend is off")
+	// ErrDedicatedServersOff is the dedicated_servers grant of the project
+	// that is off: no game server of the project starts. It is an
+	// ErrFeatureRevoked with its own text.
+	ErrDedicatedServersOff = fmt.Errorf("fleet: the dedicated_servers grant is off: %w", ErrFeatureRevoked)
 	// ErrNoPlatformDefault is a fleet with no connection on a server with no
 	// platform default backend for it.
 	ErrNoPlatformDefault = errors.New("fleet: the fleet has no backend")
@@ -108,7 +112,7 @@ func (t target) text(err error) string {
 // still tell them apart.
 var knownErrors = []error{
 	ErrCapacity, ErrNotFound, ErrUnsupported, ErrLiveAllocationLimit,
-	ErrConnectionBusy, ErrConnectionGone, ErrConnectionChanged, ErrFeatureRevoked,
+	ErrConnectionBusy, ErrConnectionGone, ErrConnectionChanged, ErrDedicatedServersOff, ErrFeatureRevoked,
 	ErrPluginNotAllowed, ErrPluginTooOld, ErrCredentialsNotOpened, ErrServerSetKeyOnConnection,
 	context.DeadlineExceeded, context.Canceled,
 }
@@ -136,6 +140,8 @@ func ConnectionErrorText(err error) (text string, status int, ok bool) {
 	switch {
 	case errors.Is(err, ErrConnectionGone):
 		return "the backend of the fleet was deleted", http.StatusConflict, true
+	case errors.Is(err, ErrDedicatedServersOff):
+		return "Game servers are not enabled for this Account Tenant.", http.StatusForbidden, true
 	case errors.Is(err, ErrFeatureRevoked):
 		return "This fleet backend is not enabled for this Account Tenant.", http.StatusForbidden, true
 	case errors.Is(err, ErrNoPlatformDefault):
@@ -238,9 +244,18 @@ func (m *Manager) checkGrant(ctx context.Context, req AllocationRequest, feature
 		return fmt.Errorf("fleet: read the %s grant: %w", feature, err)
 	}
 	if !enabled {
-		return fmt.Errorf("%w: %s", ErrFeatureRevoked, feature)
+		return featureOff(feature)
 	}
 	return nil
+}
+
+// featureOff is the error of a grant that is off: ErrDedicatedServersOff for
+// the game servers of the project, else ErrFeatureRevoked with the feature.
+func featureOff(feature rbac.Feature) error {
+	if feature == rbac.FeatureDedicatedServers {
+		return ErrDedicatedServersOff
+	}
+	return fmt.Errorf("%w: %s", ErrFeatureRevoked, feature)
 }
 
 func servesConnections(be Backend) error {

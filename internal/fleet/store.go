@@ -117,7 +117,7 @@ func (s *PostgresStore) recheckConnection(ctx context.Context, tx pgx.Tx, req Al
 			return nil, err
 		}
 		if !granted {
-			return nil, fmt.Errorf("%w: %s", ErrFeatureRevoked, feature)
+			return nil, featureOff(feature)
 		}
 	}
 	return c, nil
