@@ -13,7 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -76,8 +80,9 @@ const ProjectLabel = "ggscale.dev/project"
 
 // Backend allocates Agones GameServers.
 type Backend struct {
-	cfg   Config
-	conns *clientCache
+	cfg      Config
+	conns    *clientCache
+	callTime time.Duration
 }
 
 // New builds a Backend, validating that the operator supplied enough
@@ -101,8 +106,15 @@ func New(cfg Config) (*Backend, error) {
 	if cfg.NoPlatform {
 		cfg.API, cfg.Namespace = nil, ""
 	}
-	return &Backend{cfg: cfg, conns: newClientCache(cfg.ClientCacheSize, cfg.ClientIdleTTL)}, nil
+	return &Backend{cfg: cfg, conns: newClientCache(cfg.ClientCacheSize, cfg.ClientIdleTTL), callTime: maxCallTime}, nil
 }
+
+// maxCallTime is the total time limit of one connection call that is not a
+// watch. It is the largest call time limit of the host
+// (FLEET_CONNECTION_CALL_TIMEOUT); the shorter of it and the deadline of the
+// caller wins. The Kubernetes client waits on the context between its tries
+// after a Retry-After answer, so the limit ends those tries too.
+const maxCallTime = 2 * time.Minute
 
 // ErrNoPlatform is a call without a project connection to a plugin that
 // runs without a platform cluster (GGSCALE_PLATFORM_DEFAULT=false).
@@ -127,17 +139,32 @@ type target struct {
 	done context.Context
 }
 
-// targetFor returns the cluster of a call and the function that ends its
-// use. A call with a connection never uses the platform values, and a call
+// targetFor returns the cluster of a call that is not a watch, its context
+// and the function that ends its use. On a connection the context has the
+// total time limit of a call.
+func (b *Backend) targetFor(ctx context.Context, conn *fleet.Connection) (context.Context, target, func(), error) {
+	t, release, err := b.target(conn, b.conns.acquire)
+	if err != nil || conn == nil {
+		return ctx, t, release, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, b.callTime)
+	return ctx, t, func() {
+		cancel()
+		release()
+	}, nil
+}
+
+// target returns the cluster of a call and the function that ends its use.
+// A call with a connection never uses the platform values, and a call
 // without one never uses a connection client.
-func (b *Backend) targetFor(conn *fleet.Connection) (target, func(), error) {
+func (b *Backend) target(conn *fleet.Connection, acquire func(*fleet.Connection) (*connClient, func(), error)) (target, func(), error) {
 	if conn == nil {
 		if b.cfg.NoPlatform {
 			return target{}, nil, ErrNoPlatform
 		}
 		return target{api: b.cfg.API, namespace: b.cfg.Namespace}, func() {}, nil
 	}
-	c, release, err := b.conns.acquire(conn)
+	c, release, err := acquire(conn)
 	if err != nil {
 		return target{}, nil, err
 	}
@@ -287,7 +314,7 @@ func (b *Backend) Allocate(ctx context.Context, conn *fleet.Connection, req flee
 	if conn != nil && (conn.TenantID != req.TenantID || conn.ProjectID != req.ProjectID) {
 		return nil, errOtherProject
 	}
-	t, release, err := b.targetFor(conn)
+	ctx, t, release, err := b.targetFor(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -317,6 +344,12 @@ func (b *Backend) Allocate(ctx context.Context, conn *fleet.Connection, req flee
 		return nil, t.answerErr(fmt.Errorf("agones: allocate state=%s gs=%q", result.Status.State, result.Status.GameServerName),
 			"allocate", "the allocation has an unknown state")
 	}
+	// The host stores the server reference and gives the address to
+	// players, and the name goes into the next request: on a connection
+	// each value of the answer is checked first.
+	if t.conn != nil && !validAllocation(result.Status) {
+		return nil, badAnswer("allocate")
+	}
 	port := int32(0)
 	if len(result.Status.Ports) > 0 {
 		port = result.Status.Ports[0].Port
@@ -335,12 +368,68 @@ func (b *Backend) Allocate(ctx context.Context, conn *fleet.Connection, req flee
 	if gs, getErr := t.api.GetGameServer(ctx, namespace, result.Status.GameServerName); getErr == nil && gs != nil && gs.Spec.Ports != nil && len(gs.Spec.Ports) > 0 {
 		protocol = strings.ToLower(string(gs.Spec.Ports[0].Protocol))
 	}
+	if t.conn != nil && protocol != "" && !slices.Contains(knownProtocols, protocol) {
+		return nil, badAnswer("allocate")
+	}
 	return &fleet.Allocation{
 		BackendRef: namespace + "/" + result.Status.GameServerName,
-		Address:    fmt.Sprintf("%s:%d", result.Status.Address, port),
+		Address:    net.JoinHostPort(result.Status.Address, strconv.Itoa(int(port))),
 		Protocol:   protocol,
 		Status:     fleet.StatusReady,
 	}, nil
+}
+
+// knownProtocols are the port protocols of Agones, lower-cased.
+var knownProtocols = []string{"udp", "tcp", "tcpudp"}
+
+// badAnswer is the error of an answer of a connection's cluster with a value
+// that is not valid. Nothing of the value is in the error.
+func badAnswer(op string) error {
+	return fmt.Errorf("agones: %s: the answer of the cluster has a game server value that is not valid: %w", op, fleet.ErrConnectionPlugin)
+}
+
+// validAllocation reports whether the server name, the address and each
+// port of an allocation answer are valid.
+func validAllocation(s allocationv1.GameServerAllocationStatus) bool {
+	if !validServerName(s.GameServerName) || !validHost(s.Address) {
+		return false
+	}
+	for _, p := range s.Ports {
+		if !validPort(p.Port) {
+			return false
+		}
+	}
+	return true
+}
+
+// validServerName reports whether name is a Kubernetes object name: a
+// DNS-1123 subdomain, so it has no "/" and no "..".
+func validServerName(name string) bool {
+	return len(validation.IsDNS1123Subdomain(name)) == 0
+}
+
+// validHost reports whether host is an IP address without a zone, or a DNS
+// name of at most 253 bytes whose labels are DNS-1123 labels in any case.
+func validHost(host string) bool {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == ""
+	}
+	if host == "" || len(host) > validation.DNS1123SubdomainMaxLength {
+		return false
+	}
+	for label := range strings.SplitSeq(strings.ToLower(host), ".") {
+		if len(validation.IsDNS1123Label(label)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// validPort reports whether p is a port number. Any port from 1 to 65535 is
+// allowed: an operator setting for the allowed ports is planned on the host
+// side, not in the plugin.
+func validPort(p int32) bool {
+	return p >= 1 && p <= 65535
 }
 
 // allocationSpec returns the namespace, the selector and the labels of a new
@@ -414,7 +503,7 @@ func (b *Backend) resolveNamespace(tmplNamespace string) string {
 // ref (a row that stayed pending) names no GameServer, so there is nothing
 // to delete.
 func (b *Backend) Deallocate(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, backendRef string) error {
-	t, release, err := b.targetFor(conn)
+	ctx, t, release, err := b.targetFor(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -427,6 +516,10 @@ func (b *Backend) Deallocate(ctx context.Context, conn *fleet.Connection, _ flee
 		return nil
 	}
 	if err := t.api.DeleteGameServer(ctx, namespace, name, metav1.DeleteOptions{}); err != nil {
+		// The status comes from the Kubernetes status in the answer body,
+		// which a tenant's cluster writes. So that cluster can make a stop
+		// read as "already gone", but only for its own servers, as a real
+		// 404 does.
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
@@ -436,8 +529,9 @@ func (b *Backend) Deallocate(ctx context.Context, conn *fleet.Connection, _ flee
 }
 
 // Status maps the current GameServer CR state into the fleet lifecycle.
+// It returns only a mapped state: no name, address or port of the answer.
 func (b *Backend) Status(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, backendRef string) (fleet.Status, error) {
-	t, release, err := b.targetFor(conn)
+	ctx, t, release, err := b.targetFor(ctx, conn)
 	if err != nil {
 		return fleet.StatusFailed, err
 	}
@@ -464,8 +558,14 @@ var errWatchEnded = fmt.Errorf("agones: the watch of the game server ended with 
 // StatusUpdates. The channel closes when the source closes or ctx is
 // cancelled. On a connection the stream also ends when the client of the
 // connection is closed: a newer version or ForgetConnection.
+//
+// A watch has no total time limit of the plugin. On a connection the
+// context of the host ends it, the body cap (maxListBytes) bounds the bytes
+// of the whole stream, and the close of its client ends it. A watch of a
+// version older than the cached client is refused. Each update is only a
+// mapped state: no name, address or port of the answer.
 func (b *Backend) Watch(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, backendRef string) (<-chan fleet.StatusUpdate, error) {
-	t, release, err := b.targetFor(conn)
+	t, release, err := b.target(conn, b.conns.acquireWatch)
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +624,7 @@ func (b *Backend) Watch(ctx context.Context, conn *fleet.Connection, _ fleet.All
 
 // HealthCheck verifies the agones API server is reachable.
 func (b *Backend) HealthCheck(ctx context.Context, conn *fleet.Connection) error {
-	t, release, err := b.targetFor(conn)
+	ctx, t, release, err := b.targetFor(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -674,7 +774,7 @@ func (b *Backend) CleanupResolution(ctx context.Context, conn *fleet.Connection,
 	if conn != nil && conn.ProjectID != projectID {
 		return errOtherProject
 	}
-	t, release, err := b.targetFor(conn)
+	ctx, t, release, err := b.targetFor(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -692,6 +792,9 @@ func (b *Backend) CleanupResolution(ctx context.Context, conn *fleet.Connection,
 		return t.cleanupErr("list gameservers", err)
 	}
 	for _, server := range servers.Items {
+		if t.conn != nil && !validServerName(server.Name) {
+			return badAnswer("list gameservers")
+		}
 		if err := t.api.DeleteGameServer(ctx, namespace, server.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			return t.cleanupErr("delete gs", err)
 		}
@@ -740,7 +843,7 @@ func (b *Backend) cleanupSelector(t target, projectID int64, id string, config m
 // On a connection it lists the servers with the connection and project
 // labels in the namespace of the connection.
 func (b *Backend) ListServers(ctx context.Context, conn *fleet.Connection) ([]fleet.RunningServer, error) {
-	t, release, err := b.targetFor(conn)
+	ctx, t, release, err := b.targetFor(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -759,9 +862,13 @@ func (b *Backend) ListServers(ctx context.Context, conn *fleet.Connection) ([]fl
 	}
 	servers := make([]fleet.RunningServer, 0, len(list.Items))
 	for _, gs := range list.Items {
+		label := gs.Labels[fleet.ResolutionLabel]
+		if t.conn != nil && (!validServerName(gs.Name) || len(validation.IsValidLabelValue(label)) > 0) {
+			return nil, badAnswer("list gameservers")
+		}
 		servers = append(servers, fleet.RunningServer{
 			BackendRef: t.namespace + "/" + gs.Name,
-			Label:      gs.Labels[fleet.ResolutionLabel],
+			Label:      label,
 			Status:     translateState(gs.Status.State),
 		})
 	}

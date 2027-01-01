@@ -3,6 +3,7 @@ package agones
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"hash"
 	"maps"
 	"slices"
@@ -25,10 +26,13 @@ const (
 // (the fingerprint): a call for any other connection never gets it.
 //
 //   - A newer version replaces the cached client and closes it, which also
-//     ends its watch streams: no stream runs on replaced credentials.
+//     ends its watch streams: no stream runs on replaced credentials. It
+//     also closes each older client that is not cached.
 //   - An older version, a connection without an id (a test before the first
-//     save) and other values of the same version get a client that is not
-//     cached and is closed when the call ends.
+//     save), other values of the same version and a connection test get a
+//     client that is not cached and is closed when the call ends. A watch
+//     of an older version is refused.
+//   - A forget closes each client of the connection, cached or not.
 //   - A client idle for idleTTL is dropped, and over max entries the least
 //     recently used one is dropped. A client in use is never dropped for
 //     these two reasons.
@@ -39,7 +43,15 @@ type clientCache struct {
 	now     func() time.Time
 	build   func(*fleet.Connection) (*connClient, error)
 	entries map[int64]*cacheEntry
+	// loose are the clients in use that are not cached, by connection id.
+	// A forget closes them too, and a newer version closes the older ones.
+	loose map[int64]map[*connClient]struct{}
 }
+
+// errStaleWatch is a watch of an older version of a connection than the
+// cached client. The credentials of that version were replaced, so it has
+// no legitimate watch.
+var errStaleWatch = fmt.Errorf("agones: a watch of an older version of the connection: %w", fleet.ErrConnectionPlugin)
 
 type cacheEntry struct {
 	client   *connClient
@@ -54,12 +66,32 @@ func newClientCache(max int, idleTTL time.Duration) *clientCache {
 		now:     time.Now,
 		build:   newConnClient,
 		entries: map[int64]*cacheEntry{},
+		loose:   map[int64]map[*connClient]struct{}{},
 	}
 }
 
 // acquire returns the client of conn and the function that ends its use.
 // The caller calls release exactly once, when the call (or its stream) ends.
 func (c *clientCache) acquire(conn *fleet.Connection) (*connClient, func(), error) {
+	return c.get(conn, false)
+}
+
+// acquireWatch is acquire for a watch: a version older than the cached
+// client is refused.
+func (c *clientCache) acquireWatch(conn *fleet.Connection) (*connClient, func(), error) {
+	return c.get(conn, true)
+}
+
+// acquireTest returns a client of conn that is not cached, for a connection
+// test. A forget and a newer version close it, as any client that is not
+// cached.
+func (c *clientCache) acquireTest(conn *fleet.Connection) (*connClient, func(), error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.uncached(conn)
+}
+
+func (c *clientCache) get(conn *fleet.Connection, watch bool) (*connClient, func(), error) {
 	fp := fingerprintOf(conn)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -71,6 +103,9 @@ func (c *clientCache) acquire(conn *fleet.Connection) (*connClient, func(), erro
 	if e != nil && e.client.version == conn.Version && e.client.fingerprint == fp {
 		return c.use(e)
 	}
+	if e != nil && e.client.version > conn.Version && watch {
+		return nil, nil, errStaleWatch
+	}
 	if e != nil && e.client.version >= conn.Version {
 		return c.uncached(conn)
 	}
@@ -79,6 +114,7 @@ func (c *clientCache) acquire(conn *fleet.Connection) (*connClient, func(), erro
 		delete(c.entries, conn.ID)
 		e.client.close()
 	}
+	c.closeLooseLocked(conn.ID, conn.Version)
 	client, err := c.build(conn)
 	if err != nil {
 		return nil, nil, err
@@ -105,19 +141,60 @@ func (c *clientCache) use(e *cacheEntry) (*connClient, func(), error) {
 	}, nil
 }
 
-// uncached builds a client for one call; release closes it.
+// uncached builds a client for one call; release closes it. The caller
+// holds c.mu. A client of a saved connection (an id) is kept in c.loose
+// while it is in use.
 func (c *clientCache) uncached(conn *fleet.Connection) (*connClient, func(), error) {
 	client, err := c.build(conn)
 	if err != nil {
 		return nil, nil, err
 	}
-	return client, client.close, nil
+	id := conn.ID
+	if id <= 0 {
+		return client, client.close, nil
+	}
+	if c.loose[id] == nil {
+		c.loose[id] = map[*connClient]struct{}{}
+	}
+	c.loose[id][client] = struct{}{}
+	var once sync.Once
+	return client, func() {
+		once.Do(func() {
+			c.mu.Lock()
+			c.dropLooseLocked(id, client)
+			c.mu.Unlock()
+			client.close()
+		})
+	}, nil
 }
 
-// forget drops and closes the client of a connection.
+func (c *clientCache) dropLooseLocked(id int64, client *connClient) {
+	delete(c.loose[id], client)
+	if len(c.loose[id]) == 0 {
+		delete(c.loose, id)
+	}
+}
+
+// closeLooseLocked closes each client of connection id that is not cached
+// and is of a version older than version.
+func (c *clientCache) closeLooseLocked(id, version int64) {
+	for client := range c.loose[id] {
+		if client.version < version {
+			client.close()
+			c.dropLooseLocked(id, client)
+		}
+	}
+}
+
+// forget drops and closes each client of a connection: the cached one and
+// the ones in use that are not cached.
 func (c *clientCache) forget(id int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for client := range c.loose[id] {
+		client.close()
+	}
+	delete(c.loose, id)
 	e := c.entries[id]
 	if e == nil {
 		return

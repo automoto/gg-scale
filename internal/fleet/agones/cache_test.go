@@ -44,6 +44,16 @@ func (c *clientCache) len() int {
 	return len(c.entries)
 }
 
+func (c *clientCache) looseLen() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, set := range c.loose {
+		n += len(set)
+	}
+	return n
+}
+
 func (c *clientCache) ids() []int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -214,6 +224,129 @@ func TestClientCache_should_drop_an_idle_client_at_the_next_call(t *testing.T) {
 	tc.get(t, cacheConn(2, 1))
 
 	assert.Equal(t, []any{[]int64{2}, true}, []any{tc.ids(), old.isClosed()})
+}
+
+func TestClientCache_sweep_should_not_drop_a_client_in_use(t *testing.T) {
+	tc := newTestCache(8, time.Minute)
+	inUse, release, err := tc.acquire(cacheConn(1, 1))
+	require.NoError(t, err)
+	defer release()
+	tc.now = tc.now.Add(time.Hour)
+
+	tc.sweep()
+
+	assert.Equal(t, []any{false, []int64{1}}, []any{inUse.isClosed(), tc.ids()})
+}
+
+// A stale version has no legitimate watch: a watch of a version older than
+// the cached client is refused.
+func TestClientCache_should_refuse_a_watch_of_a_version_older_than_the_cached_client(t *testing.T) {
+	tc := newTestCache(8, time.Minute)
+	tc.get(t, cacheConn(1, 2))
+
+	_, _, err := tc.acquireWatch(cacheConn(1, 1))
+
+	assert.ErrorIs(t, err, fleet.ErrConnectionPlugin)
+}
+
+func TestClientCache_should_give_a_watch_of_the_cached_version_the_cached_client(t *testing.T) {
+	tc := newTestCache(8, time.Minute)
+	cached := tc.get(t, cacheConn(1, 2))
+
+	got, release, err := tc.acquireWatch(cacheConn(1, 2))
+	require.NoError(t, err)
+	release()
+
+	assert.Same(t, cached, got)
+}
+
+// holdUncached returns a client of conn that is not cached and that stays in
+// use until the test ends.
+func (tc *testCache) holdUncached(t *testing.T, acquire func(*fleet.Connection) (*connClient, func(), error), conn *fleet.Connection) *connClient {
+	t.Helper()
+	c, release, err := acquire(conn)
+	require.NoError(t, err)
+	t.Cleanup(release)
+	return c
+}
+
+// Each client of a connection that is not cached is closed by a forget too:
+// no call or stream keeps running on replaced or deleted credentials.
+func TestClientCache_forget_should_close_each_client_of_the_connection_that_is_not_cached(t *testing.T) {
+	cases := map[string]func(tc *testCache, t *testing.T) *connClient{
+		"should_close_an_older_version": func(tc *testCache, t *testing.T) *connClient {
+			return tc.holdUncached(t, tc.acquire, cacheConn(1, 1))
+		},
+		"should_close_other_values_of_the_same_version": func(tc *testCache, t *testing.T) *connClient {
+			other := cacheConn(1, 2)
+			other.Secrets["service_account_token"] = "other"
+			return tc.holdUncached(t, tc.acquireWatch, other)
+		},
+		"should_close_a_connection_test": func(tc *testCache, t *testing.T) *connClient {
+			return tc.holdUncached(t, tc.acquireTest, cacheConn(1, 2))
+		},
+	}
+	for name, hold := range cases {
+		t.Run(name, func(t *testing.T) {
+			tc := newTestCache(8, time.Minute)
+			tc.get(t, cacheConn(1, 2))
+			loose := hold(tc, t)
+
+			tc.forget(1)
+
+			assert.True(t, loose.isClosed())
+		})
+	}
+}
+
+func TestClientCache_newer_version_should_close_each_older_client_that_is_not_cached(t *testing.T) {
+	cases := map[string]func(tc *testCache, t *testing.T) *connClient{
+		"should_close_an_older_version": func(tc *testCache, t *testing.T) *connClient {
+			return tc.holdUncached(t, tc.acquire, cacheConn(1, 1))
+		},
+		"should_close_other_values_of_the_cached_version": func(tc *testCache, t *testing.T) *connClient {
+			other := cacheConn(1, 2)
+			other.Secrets["service_account_token"] = "other"
+			return tc.holdUncached(t, tc.acquireWatch, other)
+		},
+		"should_close_a_connection_test": func(tc *testCache, t *testing.T) *connClient {
+			return tc.holdUncached(t, tc.acquireTest, cacheConn(1, 2))
+		},
+	}
+	for name, hold := range cases {
+		t.Run(name, func(t *testing.T) {
+			tc := newTestCache(8, time.Minute)
+			tc.get(t, cacheConn(1, 2))
+			loose := hold(tc, t)
+
+			tc.get(t, cacheConn(1, 3))
+
+			assert.True(t, loose.isClosed())
+		})
+	}
+}
+
+// A newer version closes only the older clients of its own connection.
+func TestClientCache_newer_version_should_not_close_a_client_of_another_connection(t *testing.T) {
+	tc := newTestCache(8, time.Minute)
+	tc.get(t, cacheConn(2, 2))
+	other := tc.holdUncached(t, tc.acquire, cacheConn(2, 1))
+
+	tc.get(t, cacheConn(1, 3))
+
+	assert.False(t, other.isClosed())
+}
+
+// A client that is not cached is closed and let go when its call ends.
+func TestClientCache_should_let_go_of_a_client_that_is_not_cached_when_its_call_ends(t *testing.T) {
+	tc := newTestCache(8, time.Minute)
+	tc.get(t, cacheConn(1, 2))
+	loose, release, err := tc.acquireTest(cacheConn(1, 2))
+	require.NoError(t, err)
+
+	release()
+
+	assert.Equal(t, []any{true, 0}, []any{loose.isClosed(), tc.looseLen()})
 }
 
 // Many calls of many connections at the same time: each gets a client of its

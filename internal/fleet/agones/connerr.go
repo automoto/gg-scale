@@ -32,7 +32,11 @@ func classify(err error) (string, *fleet.ConnectionError) {
 	switch {
 	case errors.As(err, &ce):
 		return "the connection is not usable", ce
-	case errors.Is(err, netguard.ErrRefused):
+	case errors.Is(err, netguard.ErrRefused), isDNSError(err):
+		// A name that does not resolve reads as a refused address: outside
+		// the allow-list a tenant must not learn whether an internal name
+		// exists. This case comes before the timeout case, as a DNS
+		// timeout is a net.Error with Timeout true.
 		return "the address policy refused the address of the API server", fleet.ErrConnectionAddressRefused
 	case errors.Is(err, errRedirect):
 		return "the API server answered with a redirect, which is not followed", fleet.ErrConnectionAddressRefused
@@ -63,6 +67,11 @@ func statusCode(err error) (int32, bool) {
 	return s.Status().Code, true
 }
 
+// classOfStatus maps an HTTP status to a connection error. The status comes
+// from the Kubernetes status in the answer body, which a tenant's cluster
+// writes, so that cluster chooses the class of its own calls. For a stop, a
+// 404 reads as "already gone" (see Deallocate); a cluster can do that for
+// its own servers only, as a real 404 does.
 func classOfStatus(code int32) *fleet.ConnectionError {
 	switch code {
 	case http.StatusUnauthorized:
@@ -94,10 +103,14 @@ func isTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
+func isDNSError(err error) bool {
+	var dns *net.DNSError
+	return errors.As(err, &dns)
+}
+
 func isNetworkError(err error) bool {
 	var op *net.OpError
-	var dns *net.DNSError
-	return errors.As(err, &op) || errors.As(err, &dns) ||
+	return errors.As(err, &op) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET)
 }

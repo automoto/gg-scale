@@ -62,9 +62,14 @@ const (
 	idleConnTimeout     = 90 * time.Second
 	maxIdleConnsPerHost = 4
 	maxHeaderBytes      = 65536
-	// maxResponseBytes caps the body of one answer of a cluster, a watch
-	// stream too.
-	maxResponseBytes = 33554432
+	// maxObjectBytes caps the body of an answer with one object: allocate,
+	// status, delete, the version of a health check and the access reviews.
+	// The plugin process is shared, so a cluster cannot make it hold a
+	// large answer.
+	maxObjectBytes = 1048576
+	// maxListBytes caps the body of a list of game servers and of a whole
+	// watch stream.
+	maxListBytes = 33554432
 )
 
 // Fields are the values of a connection: the address of the API server,
@@ -124,7 +129,9 @@ var (
 // errNoConnection is a connection test without a connection.
 var errNoConnection = fmt.Errorf("agones: a connection test needs a connection: %w", fleet.ErrConnectionPlugin)
 
-// TestConnection checks a connection with a client that is not cached: the
+// TestConnection checks a connection with a client that is not cached (a
+// forget or a newer version closes it too), within the total time limit
+// of a call: the
 // address (the address policy), TLS with the CA of the connection, the
 // credentials, and each permission that a game server start needs in the
 // namespace. A missing permission is in the result; each other failure is
@@ -133,11 +140,13 @@ func (b *Backend) TestConnection(ctx context.Context, conn *fleet.Connection) (f
 	if conn == nil {
 		return fleet.TestResult{}, errNoConnection
 	}
-	c, err := b.conns.build(conn)
+	c, release, err := b.conns.acquireTest(conn)
 	if err != nil {
 		return fleet.TestResult{}, err
 	}
-	defer c.close()
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, b.callTime)
+	defer cancel()
 	if err := c.api.Ping(ctx); err != nil {
 		return fleet.TestResult{}, connError("test", err)
 	}
@@ -267,17 +276,31 @@ func newClientShell(conn *fleet.Connection, tr *http.Transport) *connClient {
 	}
 }
 
+// dialFunc opens a network connection.
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
 // newConnClient builds the client of conn from its values only.
 func newConnClient(conn *fleet.Connection) (*connClient, error) {
+	return buildConnClient(conn, nil)
+}
+
+// buildConnClient builds the client of conn. wrap, when not nil, gets the
+// dialer with the address check and returns the dial function of the
+// transport: tests use it to connect only to a loopback listener.
+func buildConnClient(conn *fleet.Connection, wrap func(*net.Dialer) dialFunc) (*connClient, error) {
 	s, err := parseConnection(conn)
 	if err != nil {
 		return nil, err
 	}
 	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second, Control: s.policy.Control}
+	dial := dialer.DialContext
+	if wrap != nil {
+		dial = wrap(dialer)
+	}
 	tr := &http.Transport{
 		// Never a proxy: the dialer check would see only the proxy address.
 		Proxy:                  nil,
-		DialContext:            dialer.DialContext,
+		DialContext:            dial,
 		TLSClientConfig:        &tls.Config{RootCAs: s.roots, MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2:      true,
 		TLSHandshakeTimeout:    tlsHandshakeTimeout,
@@ -356,8 +379,18 @@ func (t *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		_ = resp.Body.Close()
 		return nil, errRedirect
 	}
-	resp.Body = &cappedBody{rc: resp.Body, left: maxResponseBytes}
+	limit := int64(maxObjectBytes)
+	if isListOrWatch(req) {
+		limit = maxListBytes
+	}
+	resp.Body = &cappedBody{rc: resp.Body, left: limit}
 	return resp, nil
+}
+
+// isListOrWatch reports whether req lists or watches game servers: the only
+// requests whose answer can be long.
+func isListOrWatch(req *http.Request) bool {
+	return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/gameservers")
 }
 
 // Format prints no value of the transport: it holds the token.

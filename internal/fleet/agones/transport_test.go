@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -76,6 +77,12 @@ func TestConnClient_should_check_tls_with_the_ca_of_the_connection(t *testing.T)
 
 	tlsCfg := c.transport.TLSClientConfig
 	assert.Equal(t, []any{false, true}, []any{tlsCfg.InsecureSkipVerify, tlsCfg.RootCAs != nil})
+}
+
+func TestConnClient_should_refuse_tls_below_version_1_2(t *testing.T) {
+	c := buildClient(t, transportConn(t, 1))
+
+	assert.Equal(t, uint16(tls.VersionTLS12), c.transport.TLSClientConfig.MinVersion)
 }
 
 func TestConnClient_should_check_each_dialed_address(t *testing.T) {

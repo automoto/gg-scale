@@ -41,6 +41,55 @@ func TestForgetConnection_should_close_the_watch_streams_of_the_connection(t *te
 	assert.True(t, closedBefore(ch, ctx), "the watch still runs after the connection was forgotten")
 }
 
+// A watch of an older version than the cached client would run on replaced
+// credentials: it is refused before it sends a request.
+func TestWatch_should_refuse_a_version_older_than_the_cached_client(t *testing.T) {
+	c := newCluster(t)
+	be, _ := connBackend(t)
+	require.NoError(t, be.HealthCheck(t.Context(), connTo(c, 9, 2, "tok-new", "tenant-ns")))
+
+	_, err := be.Watch(t.Context(), connTo(c, 9, 1, "tok-old", "tenant-ns"), 1, "tenant-ns/gs-1")
+
+	assert.Equal(t, []any{fleet.ErrConnectionPlugin, 1}, []any{classOf(err), len(c.snapshot())})
+}
+
+// otherValues is conn with one more allow-list entry: the same server, other
+// values, so the call gets a client that is not cached.
+func otherValues(conn *fleet.Connection) *fleet.Connection {
+	conn.AllowedCIDRs = append(conn.AllowedCIDRs, "192.0.2.0/24")
+	return conn
+}
+
+func TestForgetConnection_should_close_a_watch_on_a_client_that_is_not_cached(t *testing.T) {
+	c := newCluster(t)
+	be, _ := connBackend(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, be.HealthCheck(ctx, connTo(c, 9, 1, tenantToken, "tenant-ns")))
+	ch, err := be.Watch(ctx, otherValues(connTo(c, 9, 1, tenantToken, "tenant-ns")), 1, "tenant-ns/gs-1")
+	require.NoError(t, err)
+	<-ch
+
+	require.NoError(t, be.ForgetConnection(ctx, 9))
+
+	assert.True(t, closedBefore(ch, ctx), "the watch still runs after the connection was forgotten")
+}
+
+func TestConnection_newer_version_should_close_a_watch_on_a_client_that_is_not_cached(t *testing.T) {
+	c := newCluster(t)
+	be, _ := connBackend(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, be.HealthCheck(ctx, connTo(c, 9, 1, tenantToken, "tenant-ns")))
+	ch, err := be.Watch(ctx, otherValues(connTo(c, 9, 1, tenantToken, "tenant-ns")), 1, "tenant-ns/gs-1")
+	require.NoError(t, err)
+	<-ch
+
+	require.NoError(t, be.HealthCheck(ctx, connTo(c, 9, 2, "tok-new", "tenant-ns")))
+
+	assert.True(t, closedBefore(ch, ctx), "the watch of the replaced values still runs")
+}
+
 // closedBefore reports whether ch closes within 5 seconds and before ctx
 // ends. The fake cluster holds a watch open for longer.
 func closedBefore(ch <-chan fleet.StatusUpdate, ctx context.Context) bool {

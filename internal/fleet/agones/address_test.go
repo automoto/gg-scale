@@ -2,13 +2,16 @@ package agones_test
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/fleet"
 )
@@ -49,15 +52,55 @@ func TestConnection_should_not_take_the_allow_list_from_the_settings(t *testing.
 	assert.Equal(t, []any{fleet.ErrConnectionAddressRefused, 0}, []any{classOf(err), c.connCount()})
 }
 
-// A metadata address is refused also when the host opens its network.
+// loopbackListener counts the connections that it accepts and closes each.
+type loopbackListener struct {
+	l        net.Listener
+	mu       sync.Mutex
+	accepted int
+}
+
+func newLoopbackListener(t *testing.T) *loopbackListener {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	ll := &loopbackListener{l: l}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			ll.mu.Lock()
+			ll.accepted++
+			ll.mu.Unlock()
+			_ = c.Close()
+		}
+	}()
+	return ll
+}
+
+func (ll *loopbackListener) addr() string { return ll.l.Addr().String() }
+
+func (ll *loopbackListener) count() int {
+	ll.mu.Lock()
+	defer ll.mu.Unlock()
+	return ll.accepted
+}
+
+// A metadata address is refused also when the host opens its network. The
+// backend dials only a loopback listener of the test, so a broken check
+// sends no packet to the real address.
 func TestConnection_should_refuse_a_metadata_address_also_when_its_network_is_allowed(t *testing.T) {
+	ll := newLoopbackListener(t)
 	be, _ := connBackend(t)
+	be.DialOnlyTo(ll.addr())
 	conn := withURL(connTo(newCluster(t), 9, 1, tenantToken, "tenant-ns"), "https://169.254.169.254")
 	conn.AllowedCIDRs = []string{"169.254.0.0/16"}
 
 	err := be.HealthCheck(t.Context(), conn)
 
-	assert.Equal(t, fleet.ErrConnectionAddressRefused, classOf(err))
+	assert.Equal(t, []any{fleet.ErrConnectionAddressRefused, 0}, []any{classOf(err), ll.count()})
 }
 
 // The check is on the address that a name resolves to when it connects, not
@@ -74,13 +117,57 @@ func TestConnection_should_refuse_a_name_that_resolves_to_a_refused_address(t *t
 }
 
 func TestConnection_should_refuse_a_private_address(t *testing.T) {
+	ll := newLoopbackListener(t)
 	be, _ := connBackend(t)
+	be.DialOnlyTo(ll.addr())
 	conn := withURL(connTo(newCluster(t), 9, 1, tenantToken, "tenant-ns"), "https://10.255.255.1:6443")
 	conn.AllowedCIDRs = nil
 
 	err := be.HealthCheck(t.Context(), conn)
 
-	assert.Equal(t, fleet.ErrConnectionAddressRefused, classOf(err))
+	assert.Equal(t, []any{fleet.ErrConnectionAddressRefused, 0}, []any{classOf(err), ll.count()})
+}
+
+// Outside the allow-list a tenant must not learn whether an internal name
+// exists. A name under .invalid never resolves; the error is the same as
+// the error of a refused address.
+func TestConnection_should_refuse_a_name_that_does_not_resolve_as_a_refused_address(t *testing.T) {
+	c := newCluster(t)
+	be, _ := connBackend(t)
+	refused := connTo(c, 8, 1, tenantToken, "tenant-ns")
+	refused.AllowedCIDRs = nil
+	refusedErr := be.HealthCheck(t.Context(), refused)
+	require.Error(t, refusedErr)
+	missing := withURL(connTo(c, 9, 1, tenantToken, "tenant-ns"), "https://no-such-cluster.invalid:6443")
+	missing.AllowedCIDRs = nil
+
+	err := be.HealthCheck(t.Context(), missing)
+
+	assert.EqualError(t, err, refusedErr.Error())
+}
+
+// A redirect to the same host is refused too: no other-host check is in
+// play, so only the redirect checks refuse it.
+func TestConnection_should_refuse_a_redirect_to_the_same_host(t *testing.T) {
+	var mu sync.Mutex
+	moved := 0
+	c := clusterOf(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/moved/") {
+			http.Redirect(w, r, "/moved"+r.URL.Path, http.StatusFound)
+			return
+		}
+		mu.Lock()
+		moved++
+		mu.Unlock()
+		writeJSON(w, map[string]string{"major": "1", "minor": "30"})
+	})
+	be, _ := connBackend(t)
+
+	err := be.HealthCheck(t.Context(), connTo(c, 9, 1, tenantToken, "tenant-ns"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []any{fleet.ErrConnectionAddressRefused, 0}, []any{classOf(err), moved})
 }
 
 // A redirect is not followed, also to a server that the allow-list opens:

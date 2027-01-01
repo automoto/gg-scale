@@ -46,6 +46,26 @@ type cluster struct {
 	denied map[string]bool
 	// hang blocks each request until the request context ends.
 	hang bool
+	// answer, when set, changes the status of each allocation answer.
+	answer func(s *allocationv1.GameServerAllocationStatus)
+	// protocol, when set, is the port protocol of each game server.
+	protocol corev1.Protocol
+	// items, when set, are the game servers of each list answer.
+	items []agonesv1.GameServer
+	// pad, when more than 0, adds this many bytes to each answer whose
+	// path holds padPath (each answer when padPath is empty).
+	pad     int
+	padPath string
+}
+
+// padding is the annotations that make an answer to r longer, or nil.
+func (c *cluster) padding(r *http.Request) map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pad == 0 || !strings.Contains(r.URL.Path, c.padPath) {
+		return nil
+	}
+	return map[string]string{"pad": strings.Repeat("a", c.pad)}
 }
 
 type recorded struct {
@@ -100,8 +120,8 @@ func (c *cluster) set(f func(c *cluster)) {
 
 func (c *cluster) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]string{"major": "1", "minor": "30", "gitVersion": "v1.30.0"})
+	mux.HandleFunc("GET /version", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]string{"major": "1", "minor": "30", "gitVersion": "v1.30.0", "pad": c.padding(r)["pad"]})
 	})
 	mux.HandleFunc("POST /apis/allocation.agones.dev/v1/namespaces/{ns}/gameserverallocations", c.allocate)
 	mux.HandleFunc("GET /apis/agones.dev/v1/namespaces/{ns}/gameservers/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -109,10 +129,17 @@ func (c *cluster) handler() http.Handler {
 			writeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
 			return
 		}
-		writeJSON(w, gameServer(r.PathValue("name"), r.PathValue("ns"), agonesv1.GameServerStateAllocated, nil))
+		gs := gameServer(r.PathValue("name"), r.PathValue("ns"), agonesv1.GameServerStateAllocated, nil)
+		gs.Annotations = c.padding(r)
+		c.mu.Lock()
+		if c.protocol != "" {
+			gs.Spec.Ports[0].Protocol = c.protocol
+		}
+		c.mu.Unlock()
+		writeJSON(w, gs)
 	})
-	mux.HandleFunc("DELETE /apis/agones.dev/v1/namespaces/{ns}/gameservers/{name}", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusSuccess})
+	mux.HandleFunc("DELETE /apis/agones.dev/v1/namespaces/{ns}/gameservers/{name}", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusSuccess, Message: c.padding(r)["pad"]})
 	})
 	mux.HandleFunc("GET /apis/agones.dev/v1/namespaces/{ns}/gameservers", c.listOrWatch)
 	mux.HandleFunc("POST /apis/authorization.k8s.io/v1/selfsubjectaccessreviews", c.review)
@@ -167,19 +194,28 @@ func (c *cluster) allocate(w http.ResponseWriter, r *http.Request) {
 		rec.selector = gsa.Spec.Selectors[0].MatchLabels
 	})
 	gsa.TypeMeta = metav1.TypeMeta{Kind: "GameServerAllocation", APIVersion: "allocation.agones.dev/v1"}
+	gsa.Annotations = c.padding(r)
 	gsa.Status = allocationv1.GameServerAllocationStatus{
 		State:          allocationv1.GameServerAllocationAllocated,
 		GameServerName: "gs-1",
 		Address:        "203.0.113.5",
 		Ports:          []agonesv1.GameServerStatusPort{{Name: "default", Port: 7777}},
 	}
+	c.mu.Lock()
+	answer := c.answer
+	c.mu.Unlock()
+	if answer != nil {
+		answer(&gsa.Status)
+	}
 	writeJSON(w, gsa)
 }
 
 func (c *cluster) listOrWatch(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("watch") == "true" {
+		gs := gameServer("gs-1", r.PathValue("ns"), agonesv1.GameServerStateReady, nil)
+		gs.Annotations = c.padding(r)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"type": "MODIFIED", "object": gameServer("gs-1", r.PathValue("ns"), agonesv1.GameServerStateReady, nil)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "MODIFIED", "object": gs})
 		w.(http.Flusher).Flush()
 		select {
 		case <-r.Context().Done():
@@ -187,11 +223,17 @@ func (c *cluster) listOrWatch(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	gs := gameServer("gs-2", r.PathValue("ns"), agonesv1.GameServerStateReady, map[string]string{fleet.ResolutionLabel: "mm_1"})
+	gs.Annotations = c.padding(r)
+	items := []agonesv1.GameServer{gs}
+	c.mu.Lock()
+	if c.items != nil {
+		items = c.items
+	}
+	c.mu.Unlock()
 	writeJSON(w, agonesv1.GameServerList{
 		TypeMeta: metav1.TypeMeta{Kind: "GameServerList", APIVersion: "agones.dev/v1"},
-		Items: []agonesv1.GameServer{
-			gameServer("gs-2", r.PathValue("ns"), agonesv1.GameServerStateReady, map[string]string{fleet.ResolutionLabel: "mm_1"}),
-		},
+		Items:    items,
 	})
 }
 
@@ -207,6 +249,7 @@ func (c *cluster) review(w http.ResponseWriter, r *http.Request) {
 	c.requests[len(c.requests)-1].namespace = attrs.Namespace
 	c.mu.Unlock()
 	review.TypeMeta = metav1.TypeMeta{Kind: "SelfSubjectAccessReview", APIVersion: "authorization.k8s.io/v1"}
+	review.Annotations = c.padding(r)
 	review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: !denied}
 	writeJSON(w, review)
 }
