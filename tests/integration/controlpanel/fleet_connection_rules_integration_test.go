@@ -320,9 +320,9 @@ func TestFleetConnectionsGrant_removed_should_lock_the_pages_refuse_a_start_and_
 	// Assert
 	allocated, deleted := g.cluster.started()
 	assert.Equal(t,
-		[]any{true, true, true, allocatedBefore, []string{"tenant-ns/gs-1"}, "true", 0},
+		[]any{true, true, http.StatusForbidden, true, allocatedBefore, []string{"tenant-ns/gs-1"}, "true", 0},
 		[]any{strings.Contains(listBody, "Backend connections are locked"), strings.Contains(detailBody, "Backend connections are locked"),
-			start.status >= http.StatusBadRequest, allocated, deleted,
+			start.status, strings.Contains(start.body, "This fleet backend is not enabled for this Account Tenant."), allocated, deleted,
 			g.text(`SELECT (released_at IS NOT NULL)::text FROM game_server_allocations WHERE id = $1`, g.allocID), len(jobErrors)},
 		start.body)
 }

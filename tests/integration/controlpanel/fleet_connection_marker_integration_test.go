@@ -121,10 +121,18 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 		return w.text(`SELECT credentials::text FROM fleet_connections WHERE id = $1`, id)
 	}
 	sealed := []string{credentialsColumn()}
-	rec.get(t, owner, "list page", w.connectionsURL(""))
-	rec.get(t, owner, "detail page", detail)
-	rec.get(t, owner, "new page", w.connectionsURL("/new"))
-	rec.get(t, owner, "fields fragment", w.connectionsURL("/new/form?plugin=agones"))
+	// page reads a page that must answer 200, so a refused page is not
+	// searched as if it were the page.
+	page := func(c *http.Client, label, rawURL string) exchange {
+		t.Helper()
+		e := rec.get(t, c, label, rawURL)
+		require.Equal(t, http.StatusOK, e.status, label)
+		return e
+	}
+	page(owner, "list page", w.connectionsURL(""))
+	page(owner, "detail page", detail)
+	page(owner, "new page", w.connectionsURL("/new"))
+	page(owner, "fields fragment", w.connectionsURL("/new/form?plugin=agones"))
 
 	// Act: the test of the saved connection, on the page and in the API.
 	cluster.set(func(k *kubeAPI) { k.fail = http.StatusInternalServerError })
@@ -152,7 +160,7 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 	second := rec.api(t, w, "allocate again", apiToken, http.MethodPost, allocPath, `{"fleet":"arena","region":"eu"}`)
 	require.Equal(t, http.StatusOK, second.status, second.body)
 	secondID := allocationID(t, second)
-	rec.get(t, owner, "allocations page", w.srv.URL+pathControlPanel+"/tenants/"+idString(w.tenantA)+"/projects/"+idString(w.a1)+"/allocations")
+	page(owner, "allocations page", w.srv.URL+pathControlPanel+"/tenants/"+idString(w.tenantA)+"/projects/"+idString(w.a1)+"/allocations")
 
 	// Act: the cleanup job. First its stop fails at the cluster (the server
 	// looks gone and the delete answers 500); then each call answers 401, so
@@ -168,10 +176,12 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 	adminID := createPlatformAdminUser(t, w.raw, "platform-admin@example.com")
 	admin, adminCSRF := loginAsAdmin(t, w.srv, w.raw, adminID, "platform-admin@example.com")
 	releasePage := w.srv.URL + pathControlPanel + "/admin/fleet-release"
-	rec.get(t, admin, "release page", releasePage)
+	releaseBefore := page(admin, "release page", releasePage)
+	require.Contains(t, releaseBefore.body, "/fleet-release/tenants/"+idString(w.tenantA)+"/allocations/"+secondID+`"`,
+		"the release page lists the server whose stop failed")
 	cluster.normal()
 	cluster.set(func(k *kubeAPI) { k.stopFails = true })
-	rec.post(t, admin, "release", releasePage+"/tenants/"+idString(w.tenantA)+"/allocations/"+secondID, url.Values{"_csrf": {adminCSRF}})
+	require.Equal(t, http.StatusSeeOther, status(rec.post(t, admin, "release", releasePage+"/tenants/"+idString(w.tenantA)+"/allocations/"+secondID, url.Values{"_csrf": {adminCSRF}})))
 	require.Equal(t, "true", w.text(`SELECT (released_at IS NOT NULL)::text FROM game_server_allocations WHERE id = $1`, secondID), "the admin released the row")
 	cluster.normal()
 
@@ -192,7 +202,7 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 	wrongForm.Set("secret_service_account_token", wrong)
 	require.Equal(t, http.StatusUnprocessableEntity, status(rec.post(t, owner, "test only with a wrong value", detail+"/test-values", wrongForm)))
 	require.Equal(t, http.StatusUnprocessableEntity, status(rec.post(t, owner, "save of a wrong value", detail, wrongForm)))
-	rec.get(t, owner, "detail page after the changes", detail)
+	page(owner, "detail page after the changes", detail)
 
 	// Act: the errors that the calls return, and a print of an opened
 	// connection, with %v and with slog.
@@ -243,9 +253,9 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 		"the job ended each failed start")
 	require.Less(t, status(rec.api(t, w, "delete fleet", apiToken, http.MethodDelete, "/v1/project/fleets/"+idString(fleetID), "")), 300)
 	require.Equal(t, http.StatusSeeOther, status(rec.post(t, owner, "delete", detail+"/delete", url.Values{"_csrf": {csrf}})))
-	rec.get(t, owner, "list page after the delete", w.connectionsURL(""))
-	rec.get(t, admin, "release page after the release", releasePage)
-	metrics := rec.get(t, noRedirectHTTPClient(), "metrics", w.srv.URL+"/metrics")
+	page(owner, "list page after the delete", w.connectionsURL(""))
+	page(admin, "release page after the release", releasePage)
+	metrics := page(noRedirectHTTPClient(), "metrics", w.srv.URL+"/metrics")
 
 	// Act: the plugin stops, so the supervisor logs the last bytes of its
 	// stderr.
