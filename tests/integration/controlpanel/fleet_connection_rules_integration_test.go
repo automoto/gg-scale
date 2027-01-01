@@ -134,10 +134,12 @@ type operatorWorld struct {
 	opToken  string
 }
 
-func newOperatorWorld(t *testing.T) operatorWorld {
+// newOperatorWorld makes the world with the test budget of the project;
+// 0 is no limit. The create of the connection uses one test of it.
+func newOperatorWorld(t *testing.T, testsPerMinute int) operatorWorld {
 	t.Helper()
 	token := newMarker(t, "OPERATOR")
-	w := newAgonesWorld(t, agonesWorldOptions{tokens: []string{token}})
+	w := newAgonesWorld(t, agonesWorldOptions{tokens: []string{token}, testsPerMinute: testsPerMinute})
 	owner, ownerCSRF := w.owner()
 	resp, body := tfPostForm(t, owner, w.connectionsURL(""), w.agonesForm(ownerCSRF, "eu", w.cluster.srv.URL, token))
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode, body)
@@ -152,7 +154,7 @@ func newOperatorWorld(t *testing.T) operatorWorld {
 // no answer holds the stored token.
 func TestFleetOperator_should_read_the_connections_and_no_secret(t *testing.T) {
 	// Arrange
-	w := newOperatorWorld(t)
+	w := newOperatorWorld(t, 0)
 	rec := &recorder{}
 	detail := w.connectionsURL("/" + idString(w.id))
 
@@ -181,7 +183,7 @@ func TestFleetOperator_should_read_the_connections_and_no_secret(t *testing.T) {
 // A fleet operator cannot create, change, test or delete a connection on
 // the pages: each write is 403, with no plugin call and no change.
 func TestFleetOperator_should_not_write_or_test_a_connection_on_the_pages(t *testing.T) {
-	w := newOperatorWorld(t)
+	w := newOperatorWorld(t, 0)
 	state := func() string {
 		return w.text(`SELECT version || ' ' || (deleted_at IS NULL) || ' ' || settings::text || ' ' || credentials::text FROM fleet_connections WHERE id = $1`, w.id)
 	}
@@ -215,11 +217,15 @@ func TestFleetOperator_should_not_write_or_test_a_connection_on_the_pages(t *tes
 		[]any{state(), w.plugin.tests.Load(), w.scalar(`SELECT count(*) FROM fleet_connections`)})
 }
 
-// A token that a fleet operator made on the token page cannot run the test
-// of a connection either: the test is not a read.
-func TestFleetOperator_token_should_not_test_a_connection_through_the_api(t *testing.T) {
+// The scope fleet_connections:read is "read and test": a token that a fleet
+// operator made on the token page lists the connections, reads their health
+// and runs the test of a saved connection inside the test budget of the
+// project. It has no create, change or delete route, and no answer holds a
+// secret.
+func TestFleetOperator_token_should_list_read_health_and_test_inside_the_test_budget(t *testing.T) {
 	// Arrange
-	w := newOperatorWorld(t)
+	// The page keeps the test behind the manage right; the scope does not.
+	w := newOperatorWorld(t, 2)
 	resp, page := tfPostForm(t, w.operator,
 		w.srv.URL+pathControlPanel+"/tenants/"+idString(w.tenantA)+"/projects/"+idString(w.a1)+"/management-tokens",
 		url.Values{"_csrf": {w.csrf}, "label": {"operator"}, "access_fleet_connections": {"read"}})
@@ -229,12 +235,34 @@ func TestFleetOperator_token_should_not_test_a_connection_through_the_api(t *tes
 	opToken := page[start : start+len(managementtoken.TokenPrefix)+43]
 	calls := w.plugin.tests.Load()
 	rec := &recorder{}
+	connPath := "/v1/project/fleet-connections"
+	one := connPath + "/" + idString(w.id)
 
 	// Act
-	e := rec.api(t, w.agonesWorld, "api test", opToken, http.MethodPost, "/v1/project/fleet-connections/"+idString(w.id)+"/test", "")
+	reads := []int{
+		rec.api(t, w.agonesWorld, "list", opToken, http.MethodGet, connPath, "").status,
+		rec.api(t, w.agonesWorld, "health", opToken, http.MethodGet, one+"/health", "").status,
+		rec.api(t, w.agonesWorld, "test", opToken, http.MethodPost, one+"/test", "").status,
+		rec.api(t, w.agonesWorld, "test over the budget", opToken, http.MethodPost, one+"/test", "").status,
+	}
+	writes := []int{
+		rec.api(t, w.agonesWorld, "create", opToken, http.MethodPost, connPath, `{"name":"other","plugin":"agones"}`).status,
+		rec.api(t, w.agonesWorld, "change put", opToken, http.MethodPut, one, `{"name":"renamed"}`).status,
+		rec.api(t, w.agonesWorld, "change patch", opToken, http.MethodPatch, one, `{"name":"renamed"}`).status,
+		rec.api(t, w.agonesWorld, "delete", opToken, http.MethodDelete, one, "").status,
+	}
 
 	// Assert
-	assert.Equal(t, []any{http.StatusForbidden, calls}, []any{e.status, w.plugin.tests.Load()}, e.body)
+	answers, _ := rec.all()
+	var noRoute []bool
+	for _, s := range writes {
+		noRoute = append(noRoute, s == http.StatusNotFound || s == http.StatusMethodNotAllowed)
+	}
+	assert.Equal(t,
+		[]any{[]int{200, 200, 200, 429}, []bool{true, true, true, true}, calls + 1, false, "eu"},
+		[]any{reads, noRoute, w.plugin.tests.Load(), holdsMarker(answers, w.token),
+			w.text(`SELECT name FROM fleet_connections WHERE id = $1 AND deleted_at IS NULL`, w.id)},
+		writes)
 }
 
 // An owner without the fleet_connections grant gets 403 with the grant text
@@ -327,8 +355,9 @@ func TestFleetConnectionsGrant_removed_should_lock_the_pages_refuse_a_start_and_
 		start.body)
 }
 
-// With only the dedicated_servers grant removed, a start through the API
-// and through the allocate form is refused with the fixed text.
+// With only the dedicated_servers grant removed, a start through the API is
+// refused with the fixed text. The allocate form answers the plain 403 of the
+// control panel feature gate, as for each feature that is off.
 func TestDedicatedServersGrant_removed_should_refuse_a_start_with_its_text(t *testing.T) {
 	g := newGrantWorld(t)
 	allocatedBefore, _ := g.cluster.started()
@@ -349,7 +378,7 @@ func TestDedicatedServersGrant_removed_should_refuse_a_start_with_its_text(t *te
 			url.Values{"_csrf": {g.csrf}, "fleet": {"arena"}, "region": {"eu"}})
 
 		// Assert
-		assert.Equal(t, []any{http.StatusForbidden, true}, []any{resp.StatusCode, strings.Contains(body, fleet.DedicatedServersOffText)}, body)
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, body)
 	})
 	allocated, _ := g.cluster.started()
 	assert.Equal(t, allocatedBefore, allocated, "a start reached the cluster")

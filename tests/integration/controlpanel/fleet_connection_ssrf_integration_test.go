@@ -6,6 +6,7 @@ package controlpanel_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -164,16 +166,22 @@ func TestConnectionRoutes_should_refuse_each_bad_address_before_a_plugin_call(t 
 	})
 }
 
-// A row saved before the allow-list changed (or by any path that missed the
-// check) holds a bad address. The test route of the management API must
-// refuse it before a plugin call, as the save paths do.
-func TestConnectionAPITest_should_refuse_a_stored_bad_address_before_a_plugin_call(t *testing.T) {
-	// Arrange
+// storedBadWorld is an agonesWorld with one saved connection for each bad
+// address. Each row is written to the store with no check, as a row saved
+// before the operator made the allow-list or the port list narrower.
+type storedBadWorld struct {
+	*agonesWorld
+	open, closed, v6 *tcpCounter
+	stored           []badAddress
+	ids              map[string]int64
+}
+
+func newStoredBadWorld(t *testing.T) storedBadWorld {
+	t.Helper()
 	open, closed, v6 := newTCPCounter(t, "127.0.0.1:0"), newTCPCounter(t, "127.0.0.1:0"), newTCPCounter(t, "[::1]:0")
 	w := newAgonesWorld(t, agonesWorldOptions{ports: []uint16{open.port(), v6.port()}, tokens: []string{"tok-api"}})
-	w.owner()
-	apiToken := w.token(w.ownerID, allScopes...)
-	stored := []badAddress{
+	s := storedBadWorld{agonesWorld: w, open: open, closed: closed, v6: v6, ids: map[string]int64{}}
+	s.stored = []badAddress{
 		{"http URL", "http://127.0.0.1:" + open.portText()},
 		{"URL with user info", "https://user:pass@127.0.0.1:" + open.portText()},
 		{"loopback address outside the allow-list", "https://[::1]:" + v6.portText()},
@@ -181,16 +189,36 @@ func TestConnectionAPITest_should_refuse_a_stored_bad_address_before_a_plugin_ca
 		{"metadata address", "https://169.254.169.254:" + open.portText()},
 		{"private address", "https://10.20.30.40:" + open.portText()},
 	}
-	ids := map[string]int64{}
-	for i, bad := range stored {
+	for i, bad := range s.stored {
 		c, err := w.conns.Create(context.Background(), w.tenantA, fleet.ConnectionCreate{
 			ProjectID: w.a1, Name: "stored-" + strconv.Itoa(i), Plugin: "agones",
 			Settings: map[string]string{"api_url": bad.url, "namespace": "tenant-ns", "ca_certificate": w.cluster.caPEM()},
 			Secrets:  fleet.Secrets{"service_account_token": "tok-api"},
 		})
 		require.NoError(t, err)
-		ids[bad.name] = c.ID
+		s.ids[bad.name] = c.ID
 	}
+	return s
+}
+
+// connections returns the connections that the three listeners accepted.
+func (s storedBadWorld) connections() []int64 {
+	return []int64{s.open.count.Load(), s.closed.count.Load(), s.v6.count.Load()}
+}
+
+func (s storedBadWorld) health(name string) string {
+	return s.text(`SELECT coalesce(health_class, '') FROM fleet_connections WHERE id = $1`, s.ids[name])
+}
+
+// A row saved before the allow-list changed (or by any path that missed the
+// check) holds a bad address. The test route of the management API must
+// refuse it before a plugin call, as the save paths do.
+func TestConnectionAPITest_should_refuse_a_stored_bad_address_before_a_plugin_call(t *testing.T) {
+	// Arrange
+	s := newStoredBadWorld(t)
+	w, stored, ids := s.agonesWorld, s.stored, s.ids
+	w.owner()
+	apiToken := w.token(w.ownerID, allScopes...)
 	rec := &recorder{}
 
 	for _, bad := range stored {
@@ -205,8 +233,75 @@ func TestConnectionAPITest_should_refuse_a_stored_bad_address_before_a_plugin_ca
 		})
 	}
 	t.Run("should_open_no_connection", func(t *testing.T) {
-		assert.Equal(t, []int64{0, 0, 0}, []int64{open.count.Load(), closed.count.Load(), v6.count.Load()})
+		assert.Equal(t, []int64{0, 0, 0}, s.connections())
 	})
+}
+
+// The test of a saved connection on its page refuses a stored bad address
+// before a plugin call, and stores the health of a refused address.
+func TestConnectionPageTest_should_refuse_a_stored_bad_address_before_a_plugin_call(t *testing.T) {
+	s := newStoredBadWorld(t)
+	owner, csrf := s.owner()
+
+	for _, bad := range s.stored {
+		t.Run(bad.name, func(t *testing.T) {
+			calls := s.plugin.tests.Load()
+
+			// Act
+			resp, body := tfPostForm(t, owner, s.connectionsURL("/"+idString(s.ids[bad.name])+"/test"), url.Values{"_csrf": {csrf}})
+
+			// Assert
+			assert.Equal(t,
+				[]any{http.StatusUnprocessableEntity, true, calls, "address_refused"},
+				[]any{resp.StatusCode, strings.Contains(body, fleet.ErrConnectionAddressRefused.Error()), s.plugin.tests.Load(), s.health(bad.name)})
+		})
+	}
+	assert.Equal(t, []int64{0, 0, 0}, s.connections())
+}
+
+// The health probe of the cleanup job refuses a stored bad address before a
+// plugin call, and stores the health of a refused address.
+func TestProbeConnection_should_refuse_a_stored_bad_address_before_a_plugin_call(t *testing.T) {
+	s := newStoredBadWorld(t)
+	admin := s.mgr.ConnectionAdmin()
+
+	for _, bad := range s.stored {
+		t.Run(bad.name, func(t *testing.T) {
+			calls := s.plugin.tests.Load()
+
+			// Act
+			err := admin.ProbeConnection(context.Background(), s.tenantA, s.a1, s.ids[bad.name], 20*time.Second)
+
+			// Assert
+			assert.Equal(t,
+				[]any{true, calls, "address_refused"},
+				[]any{errors.Is(err, fleet.ErrConnectionAddressRefused), s.plugin.tests.Load(), s.health(bad.name)}, err)
+		})
+	}
+	assert.Equal(t, []int64{0, 0, 0}, s.connections())
+}
+
+// This test records what a start does today on a connection whose stored
+// address the host no longer allows. The host checks no address at a start;
+// the Agones plugin refuses the address at connect, and the backend gets no
+// connection.
+func TestAllocate_records_today_a_start_on_a_stored_address_that_is_no_longer_allowed_with_the_agones_plugin(t *testing.T) {
+	// Arrange
+	s := newStoredBadWorld(t)
+	s.owner()
+	apiToken := s.token(s.ownerID, allScopes...)
+	s.fleetOn("arena", s.ids["loopback address outside the allow-list"])
+	rec := &recorder{}
+
+	// Act
+	e := rec.api(t, s.agonesWorld, "allocate", apiToken, http.MethodPost, "/v1/project/allocations", `{"fleet":"arena","region":"eu"}`)
+
+	// Assert
+	rows := s.text(`SELECT coalesce(string_agg(status || ' released=' || (released_at IS NOT NULL)::text, ', '), '') FROM game_server_allocations`)
+	t.Logf("start on a stored refused address: status %d, body %s, rows %s", e.status, e.body, rows)
+	assert.Equal(t,
+		[]any{http.StatusBadGateway, true, "failed released=false", []int64{0, 0, 0}},
+		[]any{e.status, strings.Contains(e.body, fleet.ErrConnectionAddressRefused.Error()), rows, s.connections()}, e.body)
 }
 
 // The save check resolves the name to a public address; at connect time the

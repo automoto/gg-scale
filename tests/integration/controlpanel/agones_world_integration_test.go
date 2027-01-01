@@ -340,6 +340,8 @@ type agonesWorldOptions struct {
 	resolver netguard.Resolver
 	// tokens are the tokens that the cluster takes.
 	tokens []string
+	// testsPerMinute is FLEET_CONNECTION_TESTS_PER_MINUTE; 0 is no limit.
+	testsPerMinute int
 }
 
 // agonesWorld is the whole server with the real Agones plugin as a project
@@ -429,7 +431,7 @@ func newAgonesWorld(t *testing.T, o agonesWorldOptions) *agonesWorld {
 	w.conns, err = fleet.NewConnectionStore(w.pool, cipher)
 	require.NoError(t, err)
 	admin := fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
-		Plugins: plugins, Grants: w.authz, MaxPerProject: 5,
+		Plugins: plugins, Grants: w.authz, MaxPerProject: 5, TestsPerMinute: o.testsPerMinute,
 		TestTimeout: 20 * time.Second, ForgetTimeout: 5 * time.Second,
 		Policy: w.policy, Resolver: o.resolver,
 	})
