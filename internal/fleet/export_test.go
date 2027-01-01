@@ -13,4 +13,6 @@ var (
 	OpenCredentialsForTest = openCredentials
 
 	ConnectionRowToModelForTest = connectionRowToModel
+
+	CheckConnectionValuesForTest = checkConnectionValues
 )
