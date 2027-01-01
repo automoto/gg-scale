@@ -47,6 +47,7 @@ import (
 	"github.com/automoto/gg-scale/internal/matchmaker"
 	"github.com/automoto/gg-scale/internal/middleware"
 	migraterunner "github.com/automoto/gg-scale/internal/migrate"
+	"github.com/automoto/gg-scale/internal/netguard"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/party"
 	"github.com/automoto/gg-scale/internal/players"
@@ -519,7 +520,7 @@ func run() error {
 	// never cancels.
 	relayMonitor := relaynode.NewMonitor(relayNodes, relaynode.NewProber(cfg.RelayProbeToken, relaynode.DefaultProbeTimeout), logger).
 		WithDrainNotifier(relayDrainBroadcaster{hub: hub, logger: logger})
-	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, fleetMgr, cfg, m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
+	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, fleetMgr, fleetConnectionJobs(cfg, fleetMgr, authorizer), cfg, m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
 	if stopRiver != nil {
 		defer stopRiver()
 	}
@@ -892,14 +893,14 @@ func riverPeriodicJobs() []*river.PeriodicJob {
 // nil if River couldn't start. River runs under the app DB role via the
 // pool's SET ROLE; its tables are granted in migration 0055. Failures are
 // logged and swallowed so a River problem never blocks boot.
-func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, fleetMgr *fleet.Manager, cfg *config.Config, m mailer.Mailer, mailFrom string, resetDeps jobs.PasswordResetDeps, deleteGrace time.Duration, relayProber jobs.RelayNodeProber, logger *slog.Logger) (*river.Client[pgx.Tx], func()) {
+func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, fleetMgr *fleet.Manager, fleetConns jobs.FleetConnectionOptions, cfg *config.Config, m mailer.Mailer, mailFrom string, resetDeps jobs.PasswordResetDeps, deleteGrace time.Duration, relayProber jobs.RelayNodeProber, logger *slog.Logger) (*river.Client[pgx.Tx], func()) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, jobs.NewGameSessionGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewTrustedDeviceGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewRealtimeTicketGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewConnectionGrantGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewMatchmakerGCWorker(appPool, matchReleaser(fleetMgr), cfg.FleetAllocationRetention))
-	river.AddWorker(workers, jobs.NewFleetCleanupWorker(appPool, fleetMgr, cfg.MatchmakerUnclaimedServerTTL))
+	river.AddWorker(workers, jobs.NewFleetCleanupWorker(appPool, fleetMgr, cfg.MatchmakerUnclaimedServerTTL, fleetConns))
 	river.AddWorker(workers, jobs.NewStorageWarnWorker(appPool, m, mailFrom))
 	river.AddWorker(workers, jobs.NewPasswordResetEmailWorker(resetDeps))
 	river.AddWorker(workers, jobs.NewPasswordResetGCWorker(appPool))
@@ -1035,10 +1036,46 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, au
 		}
 		opts.ProjectBackends = backends.Project
 		opts.Connections = conns
+		opts.ConnectionAdmin = fleet.NewConnectionAdmin(conns, fleet.ConnectionAdminOptions{
+			Plugins:        backends.Project,
+			Grants:         authorizerOrNil(authorizer),
+			MaxPerProject:  cfg.FleetMaxConnectionsPerProject,
+			TestTimeout:    cfg.FleetConnectionTestTimeout,
+			ForgetTimeout:  cfg.FleetConnectionForgetTimeout,
+			TestsPerMinute: cfg.FleetConnectionTestsPerMinute,
+			Policy:         netguard.Policy{Allowed: cfg.FleetConnectionAllowedPrefixes()},
+		})
 	}
 	fleets := fleet.NewPostgresFleetStore(pool, cipher)
 	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation
+	fleets.Grants = authorizerOrNil(authorizer)
 	return fleet.NewManager(store, fleets, backends.Default, opts), backends, nil
+}
+
+// authorizerOrNil returns authorizer as a grant reader, or a nil interface
+// when there is none, so that a fleet write that needs the grant refuses.
+func authorizerOrNil(authorizer *rbac.Authorizer) fleet.TxGrantReader {
+	if authorizer == nil {
+		return nil
+	}
+	return authorizer
+}
+
+// fleetConnectionJobs are the settings of the connection work of the fleet
+// cleanup job.
+func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, authorizer *rbac.Authorizer) jobs.FleetConnectionOptions {
+	o := jobs.FleetConnectionOptions{
+		Grants:           authorizerOrNil(authorizer),
+		Budget:           cfg.FleetConnectionJobBudget,
+		StopsPerRun:      cfg.FleetConnectionStopsPerRun,
+		ProbesPerRun:     cfg.FleetConnectionProbesPerRun,
+		ProbeConcurrency: cfg.FleetConnectionProbeConcurrency,
+		ProbeTimeout:     cfg.FleetConnectionProbeTimeout,
+	}
+	if fleetMgr != nil {
+		o.Connections = fleetMgr.ConnectionAdmin()
+	}
+	return o
 }
 
 // fleetAllowedCIDRs is the address allow-list that the host sends in each

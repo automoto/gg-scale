@@ -104,11 +104,8 @@ func (s *PostgresStore) recheckConnection(ctx context.Context, tx pgx.Tx, req Al
 	if err != nil {
 		return nil, err
 	}
-	if c.TenantID != req.TenantID || c.ProjectID != req.ProjectID {
-		return nil, ErrConnectionGone
-	}
-	if c.LockedVersion != ref.LockedVersion {
-		return nil, ErrConnectionChanged
+	if err := checkRechecked(c, req, ref); err != nil {
+		return nil, err
 	}
 	if s.Grants == nil {
 		return nil, fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)
@@ -121,6 +118,19 @@ func (s *PostgresStore) recheckConnection(ctx context.Context, tx pgx.Tx, req Al
 		return nil, fmt.Errorf("%w: %s", ErrFeatureRevoked, rbac.FeatureFleetConnections)
 	}
 	return c, nil
+}
+
+// checkRechecked compares the connection of the second read with the start:
+// the tenant and the project again (the query and row level security filter
+// them too), and the locked version of the first read.
+func checkRechecked(c *Connection, req AllocationRequest, ref ConnectionRef) error {
+	if c.TenantID != req.TenantID || c.ProjectID != req.ProjectID {
+		return ErrConnectionGone
+	}
+	if c.LockedVersion != ref.LockedVersion {
+		return ErrConnectionChanged
+	}
+	return nil
 }
 
 type commitHookKey struct{}
@@ -168,6 +178,14 @@ func (s *PostgresStore) MarkReady(ctx context.Context, id AllocationID, backendR
 func (s *PostgresStore) MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error {
 	return s.pool.Q(ctx, func(tx pgx.Tx) error {
 		return sqlcgen.New(tx).MarkAllocationFailed(ctx, sqlcgen.MarkAllocationFailedParams{ID: int64(id), BackendRef: backendRef, MayRun: mayRun})
+	})
+}
+
+// MarkNotUsed keeps the row failed and live with the reference, with the mark
+// of a start that did not use its connection.
+func (s *PostgresStore) MarkNotUsed(ctx context.Context, id AllocationID, backendRef string) error {
+	return s.pool.Q(ctx, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).MarkAllocationNotUsed(ctx, sqlcgen.MarkAllocationNotUsedParams{ID: int64(id), BackendRef: backendRef})
 	})
 }
 

@@ -157,15 +157,6 @@ WHERE c.tenant_id = current_setting('app.tenant_id', true)::bigint
         AND a.released_at IS NULL)
 ORDER BY c.health_checked_at NULLS FIRST, c.id;
 
--- name: ListTenantsWithConnectionAllocations :many
--- Bootstrap read across tenants: the tenants with a row on a connection that
--- is not released.
-SELECT DISTINCT tenant_id
-FROM game_server_allocations
-WHERE connection_id IS NOT NULL
-  AND released_at IS NULL
-ORDER BY tenant_id;
-
 -- name: ListProjectsWithConnectionAllocations :many
 SELECT DISTINCT project_id
 FROM game_server_allocations
@@ -188,11 +179,12 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
 ORDER BY id;
 
 -- name: ListConnectionsToProbe :many
--- Bootstrap read across tenants: live connections whose health is older than
--- five minutes or not known, oldest first.
+-- The live connections of the tenant whose health is older than five minutes
+-- or not known, oldest first.
 SELECT id, tenant_id, project_id
 FROM fleet_connections
-WHERE deleted_at IS NULL
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND deleted_at IS NULL
   AND (health_checked_at IS NULL OR health_checked_at < now() - interval '5 minutes')
 ORDER BY health_checked_at NULLS FIRST, id
 LIMIT sqlc.arg(row_limit);

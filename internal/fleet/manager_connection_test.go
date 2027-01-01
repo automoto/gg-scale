@@ -94,6 +94,11 @@ func (b *connBackend) CleanupResolution(_ context.Context, conn *fleet.Connectio
 	return nil
 }
 
+func (b *connBackend) ListServers(_ context.Context, conn *fleet.Connection) ([]fleet.RunningServer, error) {
+	b.record("list", conn)
+	return nil, nil
+}
+
 func (b *connBackend) ConnectionFields() ([]fleet.ConnectionField, error) {
 	if b.fieldsErr != nil {
 		return nil, b.fieldsErr
@@ -107,6 +112,9 @@ type fakeConnections struct {
 	rows    map[int64]*fleet.Connection
 	secrets map[int64]fleet.Secrets
 	openErr error
+	// forStop is the row that GetForStop returns for each id, as a reader
+	// without the filters of the query could.
+	forStop *fleet.Connection
 }
 
 func (f *fakeConnections) row(id int64) (*fleet.Connection, bool) {
@@ -129,6 +137,10 @@ func (f *fakeConnections) Get(_ context.Context, projectID, id int64) (*fleet.Co
 }
 
 func (f *fakeConnections) GetForStop(_ context.Context, projectID, id int64) (*fleet.Connection, error) {
+	if f.forStop != nil {
+		cp := *f.forStop
+		return &cp, nil
+	}
 	c, ok := f.row(id)
 	if !ok || c.ProjectID != projectID {
 		return nil, fleet.ErrConnectionNotFound
@@ -658,4 +670,170 @@ func TestWatch_should_use_the_connection_of_the_row(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []connCall{{call: "watch", connID: 7, version: 1, token: conMarker + "-7"}}, w.backend.recorded())
+}
+
+// The row of a start that the plugin did not run on its connection carries a
+// mark, so the cleanup job and the stop after a grant removal leave it.
+func TestAllocate_should_mark_the_row_of_an_answer_that_did_not_use_the_connection(t *testing.T) {
+	w := newConnWorld()
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return &fleet.Allocation{BackendRef: "ns/elsewhere-1"}, fleet.ErrConnectionNotUsed
+	}
+
+	_, _ = w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	require.Len(t, w.store.markFailedIDs, 1)
+	row, err := w.store.Get(t.Context(), w.store.markFailedIDs[0])
+	require.NoError(t, err)
+	assert.Equal(t, "true", row.Metadata[fleet.ConnectionNotUsedLabel])
+}
+
+// No stop goes out for a marked row: its reference can name a server of
+// another cluster.
+func TestDeallocate_should_send_no_call_for_a_row_that_did_not_use_its_connection(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.store.setLabel(id, fleet.ConnectionNotUsedLabel, "true")
+
+	err := mgr.Deallocate(t.Context(), id)
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrRowNotStoppable), len(w.backend.recorded())})
+}
+
+func TestServerStatus_should_ask_on_the_connection_of_the_row(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+
+	_, err := mgr.ServerStatus(t.Context(), id)
+
+	require.NoError(t, err)
+	assert.Equal(t, []connCall{{call: "status", connID: 7, version: 1, token: conMarker + "-7"}}, w.backend.recorded())
+}
+
+func TestStopRowServer_should_stop_on_the_connection_of_the_row(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+
+	err := mgr.StopRowServer(t.Context(), id, "ns/gs-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, []connCall{{call: "deallocate", connID: 7, version: 1, token: conMarker + "-7"}}, w.backend.recorded())
+}
+
+func TestConnectionServers_should_list_on_the_connection(t *testing.T) {
+	w := newConnWorld()
+
+	_, err := w.manager().ConnectionServers(t.Context(), 2, 8)
+
+	require.NoError(t, err)
+	assert.Equal(t, []connCall{{call: "list", connID: 8, version: 1, token: conMarker + "-8"}}, w.backend.recorded())
+}
+
+// The query of the stop filters on the project, and row level security on
+// the tenant; the host compares both again, and the plugin of the
+// connection with the backend of the row, so a changed row never sends its
+// credentials elsewhere.
+func TestDeallocate_should_refuse_a_connection_row_that_does_not_match_the_allocation(t *testing.T) {
+	cases := map[string]func(c *fleet.Connection){
+		"another tenant":  func(c *fleet.Connection) { c.TenantID = 99 },
+		"another project": func(c *fleet.Connection) { c.ProjectID = 99 },
+		"another plugin":  func(c *fleet.Connection) { c.Plugin = "other" },
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			mgr := w.manager()
+			id := startOnConnection(t, w, mgr, nil)
+			row, _ := w.conns.row(7)
+			change(row)
+			w.conns.forStop = row
+
+			err := mgr.Deallocate(t.Context(), id)
+
+			assert.Equal(t, []any{true, 0}, []any{err != nil, len(w.backend.recorded())})
+		})
+	}
+}
+
+// A call slot is given back after a failed call: with a limit of 1, the next
+// call on the connection is not refused as busy.
+func TestLimiter_should_give_the_slot_back_after_a_failed_call(t *testing.T) {
+	t.Run("start", func(t *testing.T) {
+		w := newConnWorld()
+		w.opts.MaxConnectionCallsInFlight = 1
+		w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+			return nil, fleet.ErrConnectionUnreachable
+		}
+		mgr := w.manager()
+		_, _ = mgr.Allocate(t.Context(), connReq(connFleetID))
+
+		_, err := mgr.Allocate(t.Context(), connReq(connFleetID))
+
+		assert.False(t, errors.Is(err, fleet.ErrConnectionBusy), "got %v", err)
+	})
+	t.Run("stop", func(t *testing.T) {
+		w := newConnWorld()
+		w.opts.MaxConnectionCallsInFlight = 1
+		mgr := w.manager()
+		id := startOnConnection(t, w, mgr, nil)
+		w.backend.stopErr = fleet.ErrConnectionUnreachable
+		first, cancelFirst := context.WithTimeout(t.Context(), time.Second)
+		defer cancelFirst()
+		_ = mgr.Deallocate(first, id)
+		w.backend.stopErr = nil
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		err := mgr.Deallocate(ctx, id)
+
+		assert.NoError(t, err)
+	})
+}
+
+// The limiter keeps an entry only while a call uses the connection, so the
+// map does not keep one for each connection id for all time.
+func TestLimiter_should_drop_the_entry_of_a_connection_with_no_call(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	require.NoError(t, mgr.Deallocate(t.Context(), id))
+
+	assert.Equal(t, 0, fleet.LimiterEntriesForTest(mgr))
+}
+
+func TestCheckRecheckedConnection(t *testing.T) {
+	req := fleet.AllocationRequest{TenantID: 1, ProjectID: 2}
+	ref := fleet.ConnectionRef{ID: 7, LockedVersion: 3}
+	cases := map[string]struct {
+		c    fleet.Connection
+		want error
+	}{
+		"same":            {c: fleet.Connection{ID: 7, TenantID: 1, ProjectID: 2, LockedVersion: 3}},
+		"another tenant":  {c: fleet.Connection{ID: 7, TenantID: 9, ProjectID: 2, LockedVersion: 3}, want: fleet.ErrConnectionGone},
+		"another project": {c: fleet.Connection{ID: 7, TenantID: 1, ProjectID: 9, LockedVersion: 3}, want: fleet.ErrConnectionGone},
+		"a locked change": {c: fleet.Connection{ID: 7, TenantID: 1, ProjectID: 2, LockedVersion: 4}, want: fleet.ErrConnectionChanged},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := fleet.CheckRecheckedForTest(&tc.c, req, ref)
+
+			if tc.want == nil {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+func TestConnectionServers_should_refuse_a_deleted_connection(t *testing.T) {
+	w := newConnWorld()
+	w.conns.update(8, func(c *fleet.Connection) { c.DeletedAt = ptr(time.Now()) })
+
+	_, err := w.manager().ConnectionServers(t.Context(), 2, 8)
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrConnectionNotFound), len(w.backend.recorded())})
 }

@@ -271,7 +271,8 @@ func (q *Queries) ListConnectionAllocationsOfProject(ctx context.Context, projec
 const listConnectionsToProbe = `-- name: ListConnectionsToProbe :many
 SELECT id, tenant_id, project_id
 FROM fleet_connections
-WHERE deleted_at IS NULL
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND deleted_at IS NULL
   AND (health_checked_at IS NULL OR health_checked_at < now() - interval '5 minutes')
 ORDER BY health_checked_at NULLS FIRST, id
 LIMIT $1
@@ -283,8 +284,8 @@ type ListConnectionsToProbeRow struct {
 	ProjectID int64
 }
 
-// Bootstrap read across tenants: live connections whose health is older than
-// five minutes or not known, oldest first.
+// The live connections of the tenant whose health is older than five minutes
+// or not known, oldest first.
 func (q *Queries) ListConnectionsToProbe(ctx context.Context, rowLimit int32) ([]ListConnectionsToProbeRow, error) {
 	rows, err := q.db.Query(ctx, listConnectionsToProbe, rowLimit)
 	if err != nil {
@@ -414,36 +415,6 @@ func (q *Queries) ListProjectsWithConnectionAllocations(ctx context.Context) ([]
 			return nil, err
 		}
 		items = append(items, project_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTenantsWithConnectionAllocations = `-- name: ListTenantsWithConnectionAllocations :many
-SELECT DISTINCT tenant_id
-FROM game_server_allocations
-WHERE connection_id IS NOT NULL
-  AND released_at IS NULL
-ORDER BY tenant_id
-`
-
-// Bootstrap read across tenants: the tenants with a row on a connection that
-// is not released.
-func (q *Queries) ListTenantsWithConnectionAllocations(ctx context.Context) ([]int64, error) {
-	rows, err := q.db.Query(ctx, listTenantsWithConnectionAllocations)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var tenant_id int64
-		if err := rows.Scan(&tenant_id); err != nil {
-			return nil, err
-		}
-		items = append(items, tenant_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -20,7 +20,16 @@ var (
 	MergeConnectionValuesForTest = mergeConnectionValues
 	LockedFieldChangedForTest    = lockedFieldChanged
 	HealthClassForTest           = healthClass
+	CheckRecheckedForTest        = checkRechecked
 )
+
+// LimiterEntriesForTest is the number of connections that the call limiter
+// of m keeps an entry for.
+func LimiterEntriesForTest(m *Manager) int {
+	m.limiter.mu.Lock()
+	defer m.limiter.mu.Unlock()
+	return len(m.limiter.slots)
+}
 
 // LimitAllowsForTest runs one test of project 1 at each time of at and
 // returns the answer of each.

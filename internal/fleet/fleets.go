@@ -71,6 +71,9 @@ type FleetCreate struct {
 	Name      string
 	Backend   string
 	Config    map[string]string
+	// ConnectionID is a live connection of the project whose plugin is the
+	// backend; nil is the platform default.
+	ConnectionID *int64
 }
 
 // FleetStore persists fleet templates. Implementations live below
@@ -98,6 +101,10 @@ type PostgresFleetStore struct {
 	// and UpdateFleet refuse the Agones plugin config keys that the server
 	// sets.
 	AgonesProjectIsolation bool
+	// Grants reads the fleet_connections grant in the transaction of a
+	// fleet write that points to a connection. With none, such a write is
+	// refused.
+	Grants TxGrantReader
 }
 
 // NewPostgresFleetStore returns a FleetStore bound to the given pool. cipher

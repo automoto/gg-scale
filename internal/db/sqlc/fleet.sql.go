@@ -665,13 +665,14 @@ func (q *Queries) ListEndedAllocationLabels(ctx context.Context, arg ListEndedAl
 }
 
 const listOperatorReleaseCandidates = `-- name: ListOperatorReleaseCandidates :many
-SELECT a.id, a.tenant_id, a.project_id, a.backend, COALESCE(a.backend_ref, '')::text AS backend_ref,
+SELECT a.id, a.tenant_id, a.project_id, a.backend, a.backend_ref,
        a.status::text AS status, a.connection_id, a.requested_at,
        (a.metadata ? 'ggscale.dev/connection-not-used')::boolean AS not_used,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 FROM game_server_allocations a
-LEFT JOIN fleet_connections c ON c.id = a.connection_id
-WHERE a.released_at IS NULL
+LEFT JOIN fleet_connections c ON c.id = a.connection_id AND c.tenant_id = a.tenant_id
+WHERE a.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND a.released_at IS NULL
   AND a.id > $1
   AND (
       (a.connection_id IS NULL AND NOT (a.backend = ANY($2::text[])))
@@ -702,7 +703,7 @@ type ListOperatorReleaseCandidatesRow struct {
 	ConnectionDeleted bool
 }
 
-// Bootstrap read across tenants for the platform admin view: rows that are
+// For the platform admin view, in a transaction of the tenant: rows that are
 // not released and that this server may not be able to stop. The server
 // decides each row again before a release; this list only narrows it.
 func (q *Queries) ListOperatorReleaseCandidates(ctx context.Context, arg ListOperatorReleaseCandidatesParams) ([]ListOperatorReleaseCandidatesRow, error) {

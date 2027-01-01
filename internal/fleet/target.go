@@ -267,6 +267,11 @@ func (m *Manager) stopTarget(ctx context.Context, a *Allocation) (target, error)
 	if c.TenantID != a.TenantID || c.ProjectID != a.ProjectID {
 		return target{}, goneForStop(a, ErrConnectionNotFound)
 	}
+	// The credentials of the connection go only to the plugin that started
+	// the row.
+	if "plugin:"+c.Plugin != a.Backend {
+		return target{}, fmt.Errorf("%w: the connection of allocation %d is of another plugin", ErrStartedByOtherBackend, a.ID)
+	}
 	if err := m.opts.Connections.Open(c); err != nil {
 		if errors.Is(err, ErrConnectionDeleted) {
 			return target{}, goneForStop(a, err)
@@ -320,22 +325,47 @@ func (m *Manager) limited(ctx context.Context, t target, call func(ctx context.C
 type connLimiter struct {
 	max   int
 	mu    sync.Mutex
-	slots map[int64]chan struct{}
+	slots map[int64]*connSlots
+}
+
+// connSlots are the call slots of one connection. users counts the calls
+// that hold or wait for a slot; the entry goes when it is 0, so the map
+// keeps only the connections in use.
+type connSlots struct {
+	ch    chan struct{}
+	users int
 }
 
 func newConnLimiter(maxCalls int) *connLimiter {
-	return &connLimiter{max: maxCalls, slots: map[int64]chan struct{}{}}
+	return &connLimiter{max: maxCalls, slots: map[int64]*connSlots{}}
 }
 
-func (l *connLimiter) sem(id int64) chan struct{} {
+func (l *connLimiter) take(id int64) *connSlots {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s, ok := l.slots[id]
 	if !ok {
-		s = make(chan struct{}, l.max)
+		s = &connSlots{ch: make(chan struct{}, l.max)}
 		l.slots[id] = s
 	}
+	s.users++
 	return s
+}
+
+func (l *connLimiter) drop(id int64, s *connSlots) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s.users--
+	if s.users == 0 {
+		delete(l.slots, id)
+	}
+}
+
+func (l *connLimiter) releaser(id int64, s *connSlots) func() {
+	return func() {
+		<-s.ch
+		l.drop(id, s)
+	}
 }
 
 // tryAcquire takes a slot of the connection at once or reports false.
@@ -343,11 +373,12 @@ func (l *connLimiter) tryAcquire(id int64) (release func(), ok bool) {
 	if l.max <= 0 {
 		return func() {}, true
 	}
-	s := l.sem(id)
+	s := l.take(id)
 	select {
-	case s <- struct{}{}:
-		return func() { <-s }, true
+	case s.ch <- struct{}{}:
+		return l.releaser(id, s), true
 	default:
+		l.drop(id, s)
 		return nil, false
 	}
 }
@@ -357,11 +388,12 @@ func (l *connLimiter) acquire(ctx context.Context, id int64) (release func(), er
 	if l.max <= 0 {
 		return func() {}, nil
 	}
-	s := l.sem(id)
+	s := l.take(id)
 	select {
-	case s <- struct{}{}:
-		return func() { <-s }, nil
+	case s.ch <- struct{}{}:
+		return l.releaser(id, s), nil
 	case <-ctx.Done():
+		l.drop(id, s)
 		return nil, fmt.Errorf("%w: %w", ErrConnectionBusy, ctx.Err())
 	}
 }

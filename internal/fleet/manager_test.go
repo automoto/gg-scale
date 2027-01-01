@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -185,6 +186,40 @@ func (s *fakeStore) DeletePendingWithoutRef(_ context.Context, id fleet.Allocati
 		delete(s.allocations, id)
 	}
 	return nil
+}
+
+// MarkNotUsed keeps the row failed and live with the reference, with the
+// mark of a start that did not use its connection.
+func (s *fakeStore) MarkNotUsed(_ context.Context, id fleet.AllocationID, ref string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.markFailedIDs = append(s.markFailedIDs, id)
+	s.markFailedMayRun = true
+	a, ok := s.allocations[id]
+	if !ok {
+		return fleet.ErrNotFound
+	}
+	a.Status = fleet.StatusFailed
+	if ref != "" {
+		a.BackendRef = ref
+	}
+	a.Metadata = maps.Clone(a.Metadata)
+	if a.Metadata == nil {
+		a.Metadata = map[string]string{}
+	}
+	a.Metadata[fleet.ConnectionNotUsedLabel] = "true"
+	return nil
+}
+
+func (s *fakeStore) setLabel(id fleet.AllocationID, key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.allocations[id]
+	a.Metadata = maps.Clone(a.Metadata)
+	if a.Metadata == nil {
+		a.Metadata = map[string]string{}
+	}
+	a.Metadata[key] = value
 }
 
 func (s *fakeStore) Get(_ context.Context, id fleet.AllocationID) (*fleet.Allocation, error) {

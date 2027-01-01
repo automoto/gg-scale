@@ -41,11 +41,12 @@ type FleetCleanupWorker struct {
 	pool         *db.Pool
 	fleet        *fleet.Manager
 	unclaimedTTL time.Duration
+	conns        FleetConnectionOptions
 }
 
 // NewFleetCleanupWorker returns a worker that does nothing when m is nil.
-func NewFleetCleanupWorker(pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration) *FleetCleanupWorker {
-	return &FleetCleanupWorker{pool: pool, fleet: m, unclaimedTTL: unclaimedTTL}
+func NewFleetCleanupWorker(pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration, conns FleetConnectionOptions) *FleetCleanupWorker {
+	return &FleetCleanupWorker{pool: pool, fleet: m, unclaimedTTL: unclaimedTTL, conns: conns}
 }
 
 // Work implements river.Worker.
@@ -53,19 +54,26 @@ func (w *FleetCleanupWorker) Work(ctx context.Context, _ *river.Job[FleetCleanup
 	if w.fleet == nil {
 		return nil
 	}
-	return SweepFleet(ctx, w.pool, w.fleet, w.unclaimedTTL)
+	return SweepFleetWith(ctx, w.pool, w.fleet, w.unclaimedTTL, w.conns)
 }
 
-// SweepFleet stops the match servers that no player asked for in unclaimedTTL
-// (0 keeps them for the life of the match), then makes the rows and the servers
-// agree: a row whose server is gone ends, and a server whose row has ended
-// stops.
+// SweepFleet is SweepFleetWith with no grant reader, no probe and no budget.
 func SweepFleet(ctx context.Context, pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration) error {
+	return SweepFleetWith(ctx, pool, m, unclaimedTTL, FleetConnectionOptions{})
+}
+
+// SweepFleetWith stops the match servers that no player asked for in
+// unclaimedTTL (0 keeps them for the life of the match), then makes the rows
+// and the servers agree: a row whose server is gone ends, and a server whose
+// row has ended stops. The work of the platform default runs first; the work
+// of the project connections runs after it, inside the budget of conns.
+func SweepFleetWith(ctx context.Context, pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration, conns FleetConnectionOptions) error {
 	expireErr := expireUnclaimedMatches(ctx, pool, unclaimedTTL)
 	return errors.Join(expireErr,
 		releaseUnclaimedMatches(ctx, pool, m),
 		sweepMatchmakerResolutions(ctx, pool, m),
-		reconcileServers(ctx, pool, m))
+		reconcileServers(ctx, pool, m),
+		sweepConnections(ctx, pool, m, conns))
 }
 
 func expireUnclaimedMatches(ctx context.Context, pool *db.Pool, ttl time.Duration) error {
@@ -158,7 +166,7 @@ func reconcileTenant(ctx context.Context, pool *db.Pool, m *fleet.Manager, backe
 		if running[r.BackendRef] && r.Status != fleet.StatusFailed.String() {
 			continue
 		}
-		errs = append(errs, endGoneServer(ctx, m, backend, r))
+		errs = append(errs, endGoneServer(ctx, m, checkRow{ID: r.ID, Status: r.Status, BackendRef: r.BackendRef}))
 	}
 	for _, s := range servers {
 		if id, ok := ended[s.Label]; ok {
@@ -171,14 +179,21 @@ func reconcileTenant(ctx context.Context, pool *db.Pool, m *fleet.Manager, backe
 	return errors.Join(errs...)
 }
 
+// checkRow is a row that the reconcile checks.
+type checkRow struct {
+	ID         int64
+	Status     string
+	BackendRef string
+}
+
 // endGoneServer ends the row of a server that is gone, that never started, or
-// that an earlier stop left on. A list can miss a server, so the backend is
-// asked for this one first.
-func endGoneServer(ctx context.Context, m *fleet.Manager, backend fleet.Backend, r sqlcgen.ListAllocationsToCheckRow) error {
+// that an earlier stop left on. A list can miss a server, so the backend of
+// the row, on the connection of the row, is asked for this one first.
+func endGoneServer(ctx context.Context, m *fleet.Manager, r checkRow) error {
 	return withReleaseTimeout(ctx, func(ctx context.Context) error {
 		id := fleet.AllocationID(r.ID)
 		if r.Status != fleet.StatusPending.String() && r.Status != fleet.StatusFailed.String() {
-			status, err := backend.Status(ctx, nil, id, r.BackendRef)
+			status, err := m.ServerStatus(ctx, id)
 			if errors.Is(err, fleet.ErrUnsupported) {
 				return nil
 			}

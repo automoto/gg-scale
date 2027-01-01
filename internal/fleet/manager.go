@@ -28,6 +28,10 @@ type Store interface {
 	// an empty one keeps the stored ref. With mayRun the row stays live, so
 	// that it counts for the limit and the cleanup job stops the server.
 	MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error
+	// MarkNotUsed keeps the row failed and live with backendRef, and marks
+	// it with ConnectionNotUsedLabel: the plugin did not run the start on
+	// the connection, so no stop of this server reaches its server.
+	MarkNotUsed(ctx context.Context, id AllocationID, backendRef string) error
 	// MarkReady and Release must run the commit hook of ctx (see
 	// WithCommitHook) in the transaction of the row change.
 	Release(ctx context.Context, id AllocationID) error
@@ -108,6 +112,9 @@ type ManagerOptions struct {
 	// connection at the same time on this host
 	// (FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT). Zero means no limit.
 	MaxConnectionCallsInFlight int
+	// ConnectionAdmin is the connection writes that ConnectionAdmin returns
+	// to the control panel and the management API. nil: none.
+	ConnectionAdmin *ConnectionAdmin
 }
 
 // Manager is the matchmaker-facing entry point to the fleet subsystem. It
@@ -301,9 +308,13 @@ func (m *Manager) endNotUsed(ctx context.Context, t target, id AllocationID, all
 	slog.Error("fleet: the plugin did not use the connection of a start; a server can run on another cluster",
 		"allocation_id", int64(id), "connection_id", connID, "backend_ref", ref)
 	err := fmt.Errorf("fleet: allocate: %w", t.safe(cause))
-	if markErr := m.markFailed(ctx, t, id, ref, true, cause); markErr != nil {
+	// The row must still be marked after the caller is gone.
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
+	defer cancel()
+	if markErr := m.store.MarkNotUsed(markCtx, id, ref); markErr != nil {
 		return errors.Join(err, fmt.Errorf("fleet: mark failed: %w", markErr))
 	}
+	m.appendEvent(markCtx, id, StatusFailed, "", t.text(cause))
 	return err
 }
 
@@ -444,6 +455,9 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 	label := a.Metadata[ResolutionLabel]
 	if a.Status == StatusShutdown || (a.Status == StatusFailed && label == "" && a.BackendRef == "") {
 		return nil
+	}
+	if notUsed(a) {
+		return fmt.Errorf("%w: allocation %d", ErrRowNotStoppable, id)
 	}
 	t, err := m.stopTarget(ctx, a)
 	if err != nil {
@@ -604,6 +618,10 @@ func (m *Manager) BackendsForTenant(ctx context.Context) ([]BackendStats, error)
 func (m *Manager) DefaultBackend() Backend {
 	return m.backend
 }
+
+// ConnectionAdmin returns the connection writes of the project plugins. It
+// is nil when this server loads no project plugin.
+func (m *Manager) ConnectionAdmin() *ConnectionAdmin { return m.opts.ConnectionAdmin }
 
 // Fleets exposes the fleet template store. Used by the matchmaker HTTP
 // handler to resolve a fleet name to an id, and by the control panel fleets
