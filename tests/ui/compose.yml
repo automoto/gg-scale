@@ -8,6 +8,14 @@ services:
   ggscale-server:
     environment:
       FEATURE_FLEET_ENABLED: "true"
+      # The fleet connection pages: the image has the agones plugin in
+      # /etc/ggscale/plugins. With no FLEET_BACKEND the plugin starts with no
+      # platform cluster. The fleet pages of the stack then show the configured
+      # state, with no default backend.
+      FLEET_PROJECT_PLUGINS: agones
+      # A test-only key for this throwaway stack: never use it anywhere else.
+      # The connection credentials are sealed under the data key.
+      SERVER_ENC_KEY: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
       FEATURE_MANAGEMENT_API_ENABLED: "true"
       RBAC_POLICY_RELOAD_INTERVAL: 1s
       # The distroless server user cannot write a host-owned bind mount.

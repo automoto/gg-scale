@@ -1,46 +1,64 @@
 import { test, expect } from '../lib/guard';
 import { openPage, scanPage } from '../lib/design';
+import type { Page } from '@playwright/test';
 
-// The connection pages need FLEET_PROJECT_PLUGINS (for example "agones") and
-// SERVER_ENC_KEY in the UI stack. Without them the server answers 404 and
-// these tests skip.
-const connections = '/v1/control-panel/tenants/1/projects/1/fleets/connections';
+// The UI stack sets FLEET_PROJECT_PLUGINS=agones and a test SERVER_ENC_KEY
+// (tests/ui/compose.yml), so the connection pages are on: a 404 fails these
+// tests. The seed gives "PixelForge Games" both grants and "Voidwalkers LLC"
+// only dedicated_servers (scripts/ggscale-seed/main.go).
+const granted = { tenant: 'PixelForge Games', project: 'Pixel Dungeons' };
+const locked = { tenant: 'Voidwalkers LLC', project: 'Void Hunter' };
 const isPhone = (info: { project: { name: string } }) => info.project.name.endsWith('phone');
+
+// Returns the base path of a seeded project, found by the tenant name on the
+// tenant list and the project name on the project list of that tenant.
+async function projectPath(page: Page, names: { tenant: string; project: string }): Promise<string> {
+  await openPage(page, '/v1/control-panel');
+  const tenantHref = await page.locator('main a', { hasText: names.tenant }).first().getAttribute('href');
+  const projects = tenantHref?.match(/^\/v1\/control-panel\/tenants\/\d+\/projects$/)?.[0];
+  expect(projects, `link of ${names.tenant}`).toBeTruthy();
+  await openPage(page, projects!);
+  const href = await page.locator('main a', { hasText: names.project }).first().getAttribute('href');
+  const base = href?.match(/^\/v1\/control-panel\/tenants\/\d+\/projects\/\d+/)?.[0];
+  expect(base, `link of ${names.project}`).toBeTruthy();
+  return base!;
+}
 
 test.describe('fleet backend connections', () => {
   test.use({ storageState: '.auth/admin.json' });
 
-  test.beforeEach(async ({ page }) => {
-    const response = await page.request.get(connections);
-    test.skip(response.status() === 404, 'fleet connections are off in this stack');
-  });
+  test('should list the connections of a tenant with the grant', async ({ page }, info) => {
+    const connections = (await projectPath(page, granted)) + '/fleets/connections';
 
-  test('should show the list or the locked section with the design rules', async ({ page }, info) => {
     await openPage(page, connections);
 
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/Backend connections/);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Backend connections');
+    await expect(page.getByText('Backend connections are locked')).toHaveCount(0);
     expect(await scanPage(page, { phone: isPhone(info) })).toEqual([]);
   });
 
-  test('should offer a change request when the grant is missing', async ({ page }) => {
-    await openPage(page, connections);
-    const locked = page.getByText('Backend connections are locked');
-    test.skip((await locked.count()) === 0, 'the tenant has the grant');
+  test('should show the locked section with a change request to a tenant without the grant', async ({ page }, info) => {
+    const connections = (await projectPath(page, locked)) + '/fleets/connections';
 
+    await openPage(page, connections);
+
+    await expect(page.getByText('Backend connections are locked')).toHaveCount(1);
     await expect(page.locator('form[action$="/settings/change-requests"] input[name=feature][value=fleet_connections]')).toHaveCount(1);
+    expect(await scanPage(page, { phone: isPhone(info) })).toEqual([]);
   });
 
   test('should render each secret input empty on the new form', async ({ page }, info) => {
+    const connections = (await projectPath(page, granted)) + '/fleets/connections';
     await openPage(page, connections + '/new');
-    const plugin = page.locator('select[name=plugin]');
-    test.skip((await plugin.count()) === 0, 'the tenant has no grant, so the form is locked');
+    await expect(page.locator('select[name=plugin] option[value=agones]')).toHaveCount(1);
 
     // The page renders the fields of the first plugin; a change loads them again.
     const loaded = page.waitForResponse((r) => r.url().includes('/connections/new/form'));
-    await plugin.dispatchEvent('change');
-    await loaded;
+    await page.locator('select[name=plugin]').selectOption('agones');
+    expect((await loaded).status()).toBe(200);
 
     const secrets = page.locator('#connection-fields input[type=password]');
+    await expect(secrets).not.toHaveCount(0);
     for (const input of await secrets.all()) {
       await expect(input).toHaveValue('');
       await expect(input).toHaveAttribute('autocomplete', 'new-password');
@@ -49,8 +67,10 @@ test.describe('fleet backend connections', () => {
   });
 
   test('should link the connections from the fleets page', async ({ page }) => {
-    await openPage(page, '/v1/control-panel/tenants/1/projects/1/fleets');
+    const base = await projectPath(page, granted);
 
-    await expect(page.getByRole('button', { name: 'Backend connections' })).toHaveAttribute('href', connections);
+    await openPage(page, base + '/fleets');
+
+    await expect(page.getByRole('button', { name: 'Backend connections' })).toHaveAttribute('href', base + '/fleets/connections');
   });
 });

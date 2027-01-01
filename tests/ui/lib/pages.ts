@@ -57,8 +57,8 @@ export const pages: PageDef[] = [
   page('rate limits as admin', `${tenant}/rate-limits`, 'admin', 'tenant', false),
 
   // The link player dialog is an htmx fragment: see fragments.spec.ts and visual.spec.ts.
-  // The UI stack has no fleet backend, so the fleet pages show their "not configured" states
-  // (the fleet and allocation detail pages answer 503).
+  // The UI stack has project fleet plugins (FLEET_PROJECT_PLUGINS) but no default fleet backend,
+  // so the fleet pages show the configured state and no fleet is active.
   page('players', `${project}/players`, 'owner', 'project'),
   page('player detail', `${project}/players/1`, 'owner', 'project'),
   page('bans', `${project}/players/bans`, 'owner', 'project', false),
@@ -74,10 +74,10 @@ export const pages: PageDef[] = [
   page('players page 2', `${project}/players?page=2`, 'owner', 'project', false),
   page('management tokens', `${project}/management-tokens`, 'owner', 'project', false),
   page('fleets', `${project}/fleets`, 'owner', 'project', false),
-  page('fleet detail', `${project}/fleets/1`, 'owner', 'project', false, 503),
+  page('fleet detail', `${project}/fleets/1`, 'owner', 'project', false),
   page('new fleet', `${project}/fleets/new`, 'owner', 'project', false),
   page('allocations', `${project}/allocations`, 'owner', 'project', false),
-  page('allocation detail', `${project}/allocations/1`, 'owner', 'project', false, 503),
+  page('allocation detail', `${project}/allocations/1`, 'owner', 'project', false),
   page('new allocation', `${project}/allocations/new`, 'owner', 'project', false),
   page('matchmaker', `${project}/matchmaker`, 'owner', 'project', false),
   // The long-name project's players and leaderboards pages (empty states) are in
