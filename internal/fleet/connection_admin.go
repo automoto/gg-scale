@@ -52,6 +52,11 @@ var (
 	// tests that this host allows in one minute
 	// (FLEET_CONNECTION_TESTS_PER_MINUTE).
 	ErrConnectionTestLimit = errors.New("fleet: too many connection tests; wait a minute")
+	// ErrConnectionStale means the version of the change is not the stored
+	// version: another write changed the connection after the caller read
+	// it, also while the change ran its test. It is an ErrConnectionChanged,
+	// which alone means a change of the connection during a start.
+	ErrConnectionStale = fmt.Errorf("fleet: the connection changed after it was read; read it again: %w", ErrConnectionChanged)
 	// ErrConnectionNameInvalid means the name is empty, too long or not
 	// valid text.
 	ErrConnectionNameInvalid = ConnectionFieldError("The connection name is required, at most 64 characters of text.")
@@ -396,7 +401,7 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 		return nil, TestResult{}, err
 	}
 	if cur.Version != expectedVersion {
-		return nil, TestResult{}, ErrConnectionChanged
+		return nil, TestResult{}, ErrConnectionStale
 	}
 	cb, fields, err := a.plugin(cur.Plugin)
 	if err != nil {
@@ -439,7 +444,7 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 			return err
 		}
 		if row.Version != expectedVersion {
-			return ErrConnectionChanged
+			return ErrConnectionStale
 		}
 		if locked {
 			if err := noUnreleasedRows(ctx, q, id); err != nil {
@@ -569,6 +574,67 @@ func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, pro
 		return res, err
 	}
 	return res, testErr
+}
+
+// TestCreateValues tests the values of a create form, in the order of the
+// create: the project and the grant, the values and their addresses, the
+// test limit, then the plugin test. It saves nothing and writes no health.
+// As TestSavedConnection, a test that did not pass is the result, or the
+// connection error of the plugin.
+func (a *ConnectionAdmin) TestCreateValues(ctx context.Context, tenantID int64, in ConnectionCreate) (TestResult, error) {
+	if err := a.checkProjectAndGrant(ctx, tenantID, in.ProjectID); err != nil {
+		return TestResult{}, fmt.Errorf("fleet: test connection values: %w", err)
+	}
+	settings, secrets := nonEmpty(in.Settings), nonEmpty(in.Secrets)
+	cb, fields, err := a.plugin(in.Plugin)
+	if err != nil {
+		return TestResult{}, err
+	}
+	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
+		return TestResult{}, err
+	}
+	return a.testUnsaved(ctx, cb, &Connection{TenantID: tenantID, ProjectID: in.ProjectID, Plugin: in.Plugin, Settings: settings, Secrets: secrets})
+}
+
+// TestChangeValues tests a change of a saved connection, in the order of the
+// update: the typed values over the stored ones (an empty secret keeps the
+// stored secret, and ClearSecrets applies with the rules of the update). It
+// saves nothing and writes no health.
+func (a *ConnectionAdmin) TestChangeValues(ctx context.Context, tenantID, projectID, id int64, ch ConnectionChange) (TestResult, error) {
+	if err := a.checkProjectAndGrant(ctx, tenantID, projectID); err != nil {
+		return TestResult{}, fmt.Errorf("fleet: test connection values: %w", err)
+	}
+	cur, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
+	if err != nil {
+		return TestResult{}, err
+	}
+	cb, fields, err := a.plugin(cur.Plugin)
+	if err != nil {
+		return TestResult{}, err
+	}
+	if err := checkClearSecrets(fields, ch); err != nil {
+		return TestResult{}, err
+	}
+	if err := a.store.Open(cur); err != nil {
+		return TestResult{}, err
+	}
+	settings, secrets := mergeConnectionValues(fields, cur, ch)
+	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
+		return TestResult{}, err
+	}
+	return a.testUnsaved(ctx, cb, &Connection{
+		ID: cur.ID, Version: cur.Version, TenantID: tenantID, ProjectID: projectID,
+		Name: cur.Name, Plugin: cur.Plugin, Settings: settings, Secrets: secrets,
+	})
+}
+
+// testUnsaved runs the test of values that are not saved, with the test
+// limit and timeout, and stores nothing.
+func (a *ConnectionAdmin) testUnsaved(ctx context.Context, cb ConnectionBackend, c *Connection) (TestResult, error) {
+	if !a.tests.allow(c.ProjectID) {
+		return TestResult{}, ErrConnectionTestLimit
+	}
+	return a.runTest(ctx, cb, c, a.opts.TestTimeout)
 }
 
 // ProbeConnection is the health probe of the cleanup job: a test of the

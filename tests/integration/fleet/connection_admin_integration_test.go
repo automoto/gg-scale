@@ -213,6 +213,17 @@ func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_ca
 			_, err := admin.TestSavedConnection(context.Background(), w.tenantA, c.ProjectID, c.ID)
 			return err
 		},
+		"test of create values": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+			in := exampleCreate(c.ProjectID, "second")
+			in.Settings["api_url"] = "https://backend.example.net"
+			_, err := admin.TestCreateValues(context.Background(), w.tenantA, in)
+			return err
+		},
+		"test of change values": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+			_, err := admin.TestChangeValues(context.Background(), w.tenantA, c.ProjectID, c.ID,
+				fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://backend.example.net"}})
+			return err
+		},
 	}
 	refusals := map[string]func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection{
 		"project of another tenant": func(_ *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
@@ -358,7 +369,7 @@ func TestUpdateConnection_should_refuse_an_old_version(t *testing.T) {
 	_, _, err = w.admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
 		fleet.ConnectionChange{Secrets: fleet.Secrets{"token": exampleToken}}, w.actor)
 
-	assert.ErrorIs(t, err, fleet.ErrConnectionChanged)
+	assert.ErrorIs(t, err, fleet.ErrConnectionStale)
 }
 
 // A change that another write made while this change ran its test is found
@@ -379,7 +390,7 @@ func TestUpdateConnection_should_refuse_a_change_made_during_its_test(t *testing
 
 	require.NoError(t, lock.Commit(context.Background()))
 
-	assert.ErrorIs(t, <-errs, fleet.ErrConnectionChanged)
+	assert.ErrorIs(t, <-errs, fleet.ErrConnectionStale)
 }
 
 func TestUpdateConnection_should_wait_for_the_project_lock(t *testing.T) {
