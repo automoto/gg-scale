@@ -54,6 +54,28 @@ func TestLoad_should_default_the_fleet_connection_values(t *testing.T) {
 			cfg.FleetPluginClientCacheSize, cfg.FleetPluginClientIdleTTL})
 }
 
+func TestLoad_should_give_the_connection_forget_timeout_a_default(t *testing.T) {
+	fleetEnv(t)
+
+	cfg, err := config.Load()
+
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Second, cfg.FleetConnectionForgetTimeout)
+}
+
+func TestLoad_should_refuse_a_connection_forget_timeout_out_of_range(t *testing.T) {
+	for _, v := range []string{"0s", "-1s", "31s"} {
+		t.Run(v, func(t *testing.T) {
+			fleetEnv(t)
+			t.Setenv("FLEET_CONNECTION_FORGET_TIMEOUT", v)
+
+			_, err := config.Load()
+
+			assert.ErrorContains(t, err, "FLEET_CONNECTION_FORGET_TIMEOUT")
+		})
+	}
+}
+
 func TestLoad_should_give_the_plugin_field_list_timeout_a_default(t *testing.T) {
 	fleetEnv(t)
 

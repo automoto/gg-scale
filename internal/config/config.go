@@ -183,6 +183,9 @@ type Config struct {
 	FleetConnectionCallTimeout time.Duration `env:"FLEET_CONNECTION_CALL_TIMEOUT" envDefault:"30s"`
 	// FleetConnectionTestTimeout limits one test of a connection.
 	FleetConnectionTestTimeout time.Duration `env:"FLEET_CONNECTION_TEST_TIMEOUT" envDefault:"15s"`
+	// FleetConnectionForgetTimeout limits the call that tells a plugin to
+	// drop its client of a connection after a change or a delete.
+	FleetConnectionForgetTimeout time.Duration `env:"FLEET_CONNECTION_FORGET_TIMEOUT" envDefault:"5s"`
 	// FleetConnectionTestsPerMinute is the number of connection tests that
 	// one project may run each minute, on each host.
 	FleetConnectionTestsPerMinute int `env:"FLEET_CONNECTION_TESTS_PER_MINUTE" envDefault:"6"`

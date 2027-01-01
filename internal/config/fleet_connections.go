@@ -45,6 +45,7 @@ const (
 	maxFleetConnectionCallTimeout      = 2 * time.Minute
 	maxFleetConnectionTestTimeout      = time.Minute
 	maxFleetConnectionProbeTimeout     = 30 * time.Second
+	maxFleetConnectionForgetTimeout    = 30 * time.Second
 	maxFleetPluginClientIdleTTL        = 24 * time.Hour
 	maxFleetPluginManifestTimeout      = time.Minute
 )
@@ -114,6 +115,7 @@ func (c *Config) checkFleetConnectionFields() error {
 		{"FLEET_CONNECTION_CALL_TIMEOUT", c.FleetConnectionCallTimeout, maxFleetConnectionCallTimeout},
 		{"FLEET_CONNECTION_TEST_TIMEOUT", c.FleetConnectionTestTimeout, maxFleetConnectionTestTimeout},
 		{"FLEET_CONNECTION_PROBE_TIMEOUT", c.FleetConnectionProbeTimeout, maxFleetConnectionProbeTimeout},
+		{"FLEET_CONNECTION_FORGET_TIMEOUT", c.FleetConnectionForgetTimeout, maxFleetConnectionForgetTimeout},
 		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL, maxFleetPluginClientIdleTTL},
 		{"FLEET_PLUGIN_MANIFEST_TIMEOUT", c.FleetPluginManifestTimeout, maxFleetPluginManifestTimeout},
 	} {
