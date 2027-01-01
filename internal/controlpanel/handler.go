@@ -85,6 +85,9 @@ type Deps struct {
 	// backend is a plugin). nil when not a plugin backend; the admin
 	// plugins page renders "no plugin backend" in that case.
 	PluginInfo func() *PluginSnapshot
+	// OperatorRelease releases, for a platform admin, a server that no
+	// backend of this server can stop. nil = the page says it is off.
+	OperatorRelease *fleet.OperatorRelease
 	// TwoFactor encrypts TOTP secrets and signs the 2FA pending cookie.
 	// nil = 2FA enrollment unavailable; already-enrolled logins fail closed.
 	TwoFactor *twofactor.Cipher
@@ -145,6 +148,7 @@ type Handler struct {
 	fleet            *fleet.Manager
 	rbac             *rbac.Authorizer
 	pluginInfo       func() *PluginSnapshot
+	operatorRelease  *fleet.OperatorRelease
 	now              func() time.Time
 	proxyTrust       *ratelimit.ProxyTrust
 	metrics          *observability.Metrics
@@ -382,6 +386,8 @@ func New(d Deps) http.Handler {
 			r.Post("/player-accounts/{accountID}/disable", h.disablePlayerAccountHandler)
 			r.Post("/player-accounts/{accountID}/enable", h.enablePlayerAccountHandler)
 			r.Get("/plugins", h.platformPluginsPage)
+			r.Get("/fleet-release", h.operatorReleasePage)
+			r.Post("/fleet-release/tenants/{tenantID}/allocations/{allocationID}", h.operatorReleaseHandler)
 			r.Get("/settings", h.serverSettingsPage)
 		})
 		r.Post("/logout", h.logout)
@@ -466,6 +472,7 @@ func newHandler(d Deps) *Handler {
 		fleet:                d.Fleet,
 		rbac:                 d.RBAC,
 		pluginInfo:           d.PluginInfo,
+		operatorRelease:      d.OperatorRelease,
 		now:                  time.Now,
 		proxyTrust:           d.ProxyTrust,
 		metrics:              d.Metrics,

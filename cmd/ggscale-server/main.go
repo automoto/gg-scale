@@ -728,6 +728,7 @@ func run() error {
 		},
 		ControlPanelBootstrap:           controlPanelBootstrap,
 		ControlPanelPluginInfo:          pluginInfo,
+		FleetOperatorRelease:            operatorRelease(cfg, appPool, fleetMgr),
 		CORSAllowedOrigins:              cfg.CORSAllowedOrigins,
 		MetricsAuthToken:                cfg.MetricsAuthToken,
 		EntitlementAPIToken:             entitlementToken,
@@ -1097,6 +1098,24 @@ func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, grants fle
 		o.Connections = fleetMgr.ConnectionAdmin()
 	}
 	return o
+}
+
+// operatorRelease is the release of a server that no backend of this server
+// can stop, for the platform admin page, or nil with no fleet manager.
+func operatorRelease(cfg *config.Config, pool *db.Pool, fleetMgr *fleet.Manager) *fleet.OperatorRelease {
+	if fleetMgr == nil {
+		return nil
+	}
+	return fleet.NewOperatorRelease(pool, fleetMgr, operatorReleaseOptions(cfg))
+}
+
+// operatorReleaseOptions are the limits of the operator release:
+// FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS and FLEET_RELEASE_CANDIDATES_MAX.
+func operatorReleaseOptions(cfg *config.Config) fleet.OperatorReleaseOptions {
+	return fleet.OperatorReleaseOptions{
+		ReleaseAfterFailedStops: cfg.FleetConnectionReleaseAfterFailedStops,
+		CandidatesMax:           cfg.FleetReleaseCandidatesMax,
+	}
 }
 
 // fleetAllowedCIDRs is the address allow-list that the host sends in each

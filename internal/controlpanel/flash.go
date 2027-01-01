@@ -113,7 +113,9 @@ const (
 	flashConnectionSaved         flashCode = "connection_saved"
 	flashConnectionTestPassed    flashCode = "connection_test_passed"
 	flashConnectionDeleted       flashCode = "connection_deleted"
-	flashAllocationCreated       flashCode = "allocation_created"
+	flashServerReleased          flashCode = "server_released"
+	flashServerStopped           flashCode = "server_stopped"
+	flashAllocationCreated      flashCode = "allocation_created"
 	flashAllocationDeallocated   flashCode = "allocation_deallocated"
 	flashManagementTokenRevoked  flashCode = "management_token_revoked"
 	flashVerifyCodeSent          flashCode = "verify_code_sent"
@@ -223,6 +225,8 @@ var flashMessages = map[flashCode]string{ //nolint:gosec // page message texts, 
 	flashConnectionSaved:        "Connection saved. Its test passed.",
 	flashConnectionTestPassed:   "The connection test passed.",
 	flashConnectionDeleted:      "Connection deleted.",
+	flashServerReleased:         "The server is released. It no longer counts for its project.",
+	flashServerStopped:          "The stop before the release worked, so the server stopped in the normal way.",
 	flashAllocationCreated:      "Allocation created.",
 	flashAllocationDeallocated:  "Allocation deallocated.",
 	flashManagementTokenRevoked: "Management token revoked.",

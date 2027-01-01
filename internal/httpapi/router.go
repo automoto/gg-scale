@@ -225,6 +225,9 @@ type Deps struct {
 	// snapshot the running fleet plugin. nil when no plugin backend is
 	// configured — the page renders "no plugin backend" in that case.
 	ControlPanelPluginInfo func() *controlpanel.PluginSnapshot
+	// FleetOperatorRelease is the release of a server that no backend of this
+	// server can stop, for the platform admin page. nil = no fleet.
+	FleetOperatorRelease *fleet.OperatorRelease
 
 	// Players controls whether the player-facing /v1/players/p/{projectID}/
 	// site is mounted.
@@ -449,6 +452,7 @@ func NewRouter(d Deps) http.Handler {
 				Fleet:                d.Fleet,
 				RBAC:                 d.RBAC,
 				PluginInfo:           d.ControlPanelPluginInfo,
+				OperatorRelease:      d.FleetOperatorRelease,
 				TwoFactor:            d.TwoFactor,
 				CredentialCipher:     d.CredentialCipher,
 				VerifySigningKey:     d.EmailVerifySigningKey,

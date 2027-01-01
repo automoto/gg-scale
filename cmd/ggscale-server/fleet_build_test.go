@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/automoto/gg-scale/internal/config"
+	"github.com/automoto/gg-scale/internal/fleet"
 	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
 	"github.com/automoto/gg-scale/internal/rbac"
 )
@@ -21,6 +22,20 @@ func TestBuildFleet_should_build_no_manager_with_no_backend_and_no_project_plugi
 	mgr, closer, err := buildFleet(cfg, nil, nil, nil, slog.New(slog.DiscardHandler))
 
 	assert.Equal(t, []any{true, nil, nil}, []any{mgr == nil, closer, err})
+}
+
+func TestOperatorReleaseOptions_should_pass_both_release_settings(t *testing.T) {
+	cfg := &config.Config{FleetConnectionReleaseAfterFailedStops: 7, FleetReleaseCandidatesMax: 3}
+
+	got := operatorReleaseOptions(cfg)
+
+	assert.Equal(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 7, CandidatesMax: 3}, got)
+}
+
+func TestOperatorRelease_should_be_nil_with_no_fleet_manager(t *testing.T) {
+	got := operatorRelease(&config.Config{}, nil, nil)
+
+	assert.Nil(t, got)
 }
 
 type fakePluginState struct {

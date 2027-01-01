@@ -207,6 +207,7 @@ const (
 	navPlatformTeam    navDestination = "platform-team"
 	navServerSettings  navDestination = "server-settings"
 	navPlugins         navDestination = "plugins"
+	navOperatorRelease navDestination = "operator-release"
 	navHelp            navDestination = "help"
 	navAccount         navDestination = "account"
 )
@@ -1190,6 +1191,32 @@ type PlatformPluginsView struct {
 	UserEmail string
 	CSRFToken string
 	Snapshot  *PluginSnapshot
+}
+
+// OperatorReleaseView is the data rendered by /admin/fleet-release.
+type OperatorReleaseView struct {
+	UserEmail string
+	CSRFToken string
+	Message   string
+	// Off means this server has no fleet backend.
+	Off  bool
+	Rows []OperatorReleaseRowView
+}
+
+// OperatorReleaseRowView is one server that no backend of this server may
+// be able to stop. It has ids, the backend name, the status and the reason
+// only: no connection setting, no address, no backend reference and no
+// secret.
+type OperatorReleaseRowView struct {
+	AllocationID int64
+	TenantID     int64
+	ProjectID    int64
+	ConnectionID *int64
+	Backend      string
+	Status       string
+	Reason       string
+	RequestedAt  time.Time
+	Age          string
 }
 
 func stringFromInt(n int64) string {

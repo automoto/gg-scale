@@ -105,6 +105,9 @@ templ sidebarLinks(userEmail, csrfToken string, nav AppNav) {
 				if nav.pluginsEnabled(ctx) {
 					<li>@navLink("/v1/control-panel/admin/plugins", "Plugins", nav.IsActive(navPlugins))</li>
 				}
+				if navFactsFromContext(ctx).ReleaseEnabled {
+					<li>@navLink(operatorReleasePath, "Server release", nav.IsActive(navOperatorRelease))</li>
+				}
 			</ul>
 		}
 	</div>
@@ -2371,6 +2374,74 @@ templ PlatformPluginsPage(vm PlatformPluginsView) {
 				} else {
 					<p class="flash-success">Health probe OK.</p>
 				}
+			}
+		</section>
+	}
+}
+
+// OperatorReleasePage lists the servers that no backend of this server may be
+// able to stop. Each row shows ids, the backend name, the status, the reason
+// and the age only: no connection setting, address, backend reference or
+// secret.
+templ OperatorReleasePage(vm OperatorReleaseView) {
+	@appLayout("Server release — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navOperatorRelease, IsPlatformAdmin: true}) {
+		<div class="breadcrumb">Platform admin / Server release</div>
+		<div class="page-header">
+			<div>
+				<h1>Servers that no backend can stop</h1>
+				<p class="subtitle">Release a server only when you know that it is gone. A released server no longer counts for the live limit of its project and does not block the delete of its connection.</p>
+			</div>
+		</div>
+		@flashSuccess(vm.Message)
+		<section class="card">
+			if vm.Off {
+				<p>{ textReleaseOff }</p>
+			} else if len(vm.Rows) == 0 {
+				<p>No server needs a release.</p>
+			} else {
+				<div>
+					<table role="table" class="data-table">
+						<thead>
+							<tr>
+								<th>Allocation</th>
+								<th>Account Tenant</th>
+								<th>Game Project</th>
+								<th>Connection</th>
+								<th>Backend</th>
+								<th>Status</th>
+								<th>Reason</th>
+								<th>Age</th>
+								<th></th>
+							</tr>
+						</thead>
+						<tbody>
+							for _, row := range vm.Rows {
+								<tr>
+									<td>{ stringFromInt(row.AllocationID) }</td>
+									<td>{ stringFromInt(row.TenantID) }</td>
+									<td>{ stringFromInt(row.ProjectID) }</td>
+									<td>
+										if row.ConnectionID != nil {
+											{ stringFromInt(*row.ConnectionID) }
+										} else {
+											Platform default
+										}
+									</td>
+									<td><code>{ row.Backend }</code></td>
+									<td>{ row.Status }</td>
+									<td><code>{ row.Reason }</code></td>
+									<td title={ timeString(row.RequestedAt) }>{ row.Age }</td>
+									<td>
+										<form method="post" action={ templ.URL(operatorReleasePath + "/tenants/" + stringFromInt(row.TenantID) + "/allocations/" + stringFromInt(row.AllocationID)) } data-confirm="Release this server? Do this only when you know that it is gone.">
+											<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+											<button type="submit" class="btn-inline contrast outline">Release</button>
+										</form>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
 			}
 		</section>
 	}

@@ -63,6 +63,8 @@ const navFactsContextKey contextKey = "control-panel-nav-facts"
 type navFacts struct {
 	IsPlatformAdmin bool
 	PluginsEnabled  bool
+	// ReleaseEnabled shows the link of the operator release page.
+	ReleaseEnabled bool
 }
 
 // sessionContext installs the session and the nav facts every authenticated
@@ -72,6 +74,7 @@ func (h *Handler) sessionContext(ctx context.Context, session controlPanelSessio
 	return context.WithValue(ctx, navFactsContextKey, navFacts{
 		IsPlatformAdmin: session.User.IsPlatformAdmin,
 		PluginsEnabled:  h.pluginInfo != nil,
+		ReleaseEnabled:  h.operatorRelease != nil,
 	})
 }
 
