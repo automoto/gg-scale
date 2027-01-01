@@ -108,25 +108,27 @@ func TestInsertPending_should_refuse_a_connection_deleted_after_it_was_read(t *t
 	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrConnectionGone), s.countRows(t)})
 }
 
-func TestInsertPending_should_refuse_when_a_locked_field_changed_after_it_was_read(t *testing.T) {
+// The address is a locked field: its change, as the connection write stores
+// it (a new locked version), stops the start.
+func TestInsertPending_should_refuse_when_the_address_changed_after_it_was_read(t *testing.T) {
 	s := startPendingSetup(t)
-	s.asOwner(t, `UPDATE fleet_connections SET locked_version = locked_version + 1, version = version + 1 WHERE id = $1`, s.conn.ID)
+	s.asOwner(t, `UPDATE fleet_connections SET settings = '{"api_url":"https://k8s-new.example.com"}', locked_version = locked_version + 1, version = version + 1 WHERE id = $1`, s.conn.ID)
 
 	_, _, err := s.store.InsertPending(s.ctx(), s.request(0), "plugin:agones", s.ref())
 
 	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrConnectionChanged), s.countRows(t)})
 }
 
-// A change of a field that is not locked (a credential replace) does not stop
-// the start, and the start gets the values that the second read found.
+// A change of a field that is not locked (the name) does not stop the start,
+// and the start gets the values that the second read found.
 func TestInsertPending_should_return_the_row_of_the_second_read(t *testing.T) {
 	s := startPendingSetup(t)
-	s.asOwner(t, `UPDATE fleet_connections SET settings = '{"api_url":"https://k8s-new.example.com"}', version = version + 1 WHERE id = $1`, s.conn.ID)
+	s.asOwner(t, `UPDATE fleet_connections SET name = 'renamed', version = version + 1 WHERE id = $1`, s.conn.ID)
 
 	_, conn, err := s.store.InsertPending(s.ctx(), s.request(0), "plugin:agones", s.ref())
 
 	require.NoError(t, err)
-	assert.Equal(t, []any{s.conn.Version + 1, "https://k8s-new.example.com"}, []any{conn.Version, conn.Settings["api_url"]})
+	assert.Equal(t, []any{s.conn.Version + 1, "renamed"}, []any{conn.Version, conn.Name})
 }
 
 // The cache of the authorizer still says granted after the removal. The

@@ -219,8 +219,9 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 	if ref != nil {
 		// From here on the start uses only the row that the insert read again
 		// under the project lock, never the row of the first read. A delete or
-		// a change of a locked field takes the same lock and refuses while
-		// this row is unreleased, so the row stays what the plugin gets.
+		// a change of a locked field (DeleteConnection, UpdateConnection)
+		// takes the same lock and refuses while this row is unreleased, so
+		// the locked fields stay what the plugin gets.
 		if err := m.openForStart(conn, req.TenantID, f); err != nil {
 			return nil, errors.Join(fmt.Errorf("fleet: allocate on fleet %d: %w", req.FleetID, err), m.deleteWithoutServer(ctx, id))
 		}

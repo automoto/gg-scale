@@ -24,8 +24,12 @@ linters:
       forbid:
         # The generated forms print every field, the opened secrets of a
         # connection too. Only redact.go may call them, on a redacted copy.
-        # A call through an interface (fmt.Stringer, proto.Message) is not
-        # seen here; fmt and slog use the redacted forms first.
+        # This rule does not catch: String through a fmt.Stringer or
+        # proto.Message variable, the plain map of GetSecrets() passed to fmt
+        # or slog, or the bytes of proto.Marshal. The host keeps the opened
+        # secrets in fleet.Secrets, whose String, GoString, Format, LogValue
+        # and MarshalJSON write only the keys, so printing the Go value of a
+        # connection never shows them.
         - pattern: ^fleetpb\.(Connection|AllocateRequest|DeallocateRequest|StatusRequest|WatchRequest|HealthCheckRequest|CleanupResolutionRequest|ListServersRequest|TestConnectionRequest)\.String$
           pkg: ^github\.com/automoto/gg-scale/internal/fleet/plugin/proto$
           msg: the generated String prints the secrets of a connection; use fmt or slog, which call the redacted forms in redact.go
