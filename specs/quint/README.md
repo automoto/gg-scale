@@ -26,7 +26,10 @@ is a small model to start from.
 | `secret_seal.qnt` | `internal/secretseal/store.go`, `datakey.go`, `internal/secretconvert/secretconvert.go`, `tables.go`, `internal/db/queries/server_secrets.sql`, `secret_conversion.sql` | The first start of the release that seals the secrets: two new hosts, one host of the old release, requests, crashes, a wrong root key and a backup. |
 | `key_rotation.qnt` | `internal/secretseal/store.go` (`checkRootKey`, `reseal`), `internal/db/queries/server_secrets.sql` (`ResealServerSecret`) | A change of the root key in two deploys, with the same or another new key on the second host, and the design choices that the code did not take. |
 | `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `auth_password_reset.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
-| `fleet_connection.qnt` | `internal/fleet/manager.go` (`Allocate`, `endNotUsed`, `cleanupTry`, `cleanupAfterMarkReadyFailure`, `Deallocate`, `stopByLabel`, `release`), `target.go` (`startTarget`, `checkGrant`, `stopTarget`), `store.go` (`InsertPending`, `recheckConnection`), `plugin/errors.go` (`checkEcho`), `internal/rbac/rbac.go` (`FeatureEnabled`, `FeatureGrantedTx`), `internal/db/queries/fleet.sql` (`LockProjectForAllocationCap`, `CountUnreleasedAllocationsForProject`, `MarkAllocationReady`, `MarkAllocationFailed`, `ReleasePendingAllocationWithoutRef`), `internal/fleet/admin.go` (`DeleteFleet`) | Two starts on a project fleet connection, a stop of the allocation row, lost and unnamed plugin answers, the grant cache, the delete of the fleet, and from the design (code not yet written) the delete and the change of the connection, the move of the fleet, the stop after the removal of the grant and the release of a row by a platform admin. |
+| `fleet_connection.qnt` | `internal/fleet/manager.go` (`Allocate`, `endNotUsed`, `openForStart`, `cleanupTry`, `cleanupAfterMarkReadyFailure`, `markFailed`, `Deallocate`, `stopServer`, `release`), `target.go` (`startTarget`, `checkGrant`, `stopTarget`), `store.go` (`InsertPending`, `recheckConnection`, `MarkFailed`, `MarkNotUsed`), `plugin/errors.go` (`checkEcho`), `internal/rbac/rbac.go` (`FeatureEnabled`, `FeatureGrantedTx`), `connection_admin.go` (`UpdateConnection`, `TestChangeValues`, `checkLockedFree`, `DeleteConnection`, `lockForChange`), `admin.go` (`UpdateFleetWithConnection`, `checkConnectionTarget`, `DeleteFleet`, `RestoreFleet`), `operator_release.go` (`OperatorRelease.Release`), `internal/jobs/fleet_connections.go` (`stopRevokedConnections`, `revokedRows`), `internal/db/queries/fleet.sql`, `fleet_connections.sql` | Two starts on a project fleet connection, the stop of the allocation row, lost and unnamed plugin answers, the two grants and their cache, the change and the delete of the connection, the move, delete and restore of the fleet, the stop after the removal of the fleet_connections grant and the release of a row that did not use its connection. |
+| `fleet_release.qnt` | `internal/fleet/manager.go` (`Deallocate`, `stopServer`, `release`), `store.go` (`Release`, `runCommitHook`), `admin.go` (`DeallocateServer`), `operator_release.go` (`OperatorRelease.Release`, `tryStop`, `stillUnstoppable`, `unstoppable`), `job_calls.go` (`noted`, `notePluginEnd`, `StopFailedAtPlugin`), `internal/jobs/fleet_connections.go` (`stopRow`), `internal/db/queries/fleet.sql` (`ReleaseAllocation`, `MarkAllocationNotUsed`, `ReleaseAllocationByOperator`), `fleet_connections.sql` (`RecordAllocationStopFailure`, `ResetConnectionStopFailures`) | The end of one allocation row: two owners and the cleanup job stop it, a platform admin releases it, the cluster stops answering, and a plugin update makes the stored values unfit. |
+| `connection_secret.qnt` | `internal/fleet/connection_admin.go` (`UpdateConnection`, `TestChangeValues`, `mergeConnectionValues`, `settingChanged`, `secretsForAddress`, `checkClearSecrets`), `internal/db/queries/fleet_connections.sql` (`UpdateFleetConnection`) | The secret rule of a change of a connection: two owners change one connection at the same time. |
+| `fleet_lanes.qnt` | `internal/jobs/fleet_lanes.go` (`runLanes`, `pickTenant`, `othersWait`, `runLane`, `orderLanes`, `compareTurns`), `fleet_connections.go` (`sweepConnections`, `partEnds`), `tenants.go` (`shuffledTenantIDs`) | The order of the connection work of the cleanup job in one part, over three runs, with clusters that do not answer. |
 
 ## Run
 
@@ -36,12 +39,14 @@ make quint
 
 This runs `specs/quint/check.sh`. It needs Node.js and Java 21 or later. The
 first run downloads Quint 0.35.0 and the Apalache distribution, which contains
-the TLC model checker. `check.sh` runs four checks at the same time (set
-`JOBS` to change that), and `tlc.json` gives each check a heap of 2 GB and 2
-worker threads. A full run takes about 15 minutes on 8 cores;
-`account_link_current` alone takes about 7 minutes.
+the TLC model checker. `check.sh` runs four checks at the same time, and
+`tlc.json` gives each check a heap of 2 GB and 2 worker threads.
+`make quint QUINT_JOBS=2` runs two checks at the same time (4 cores).
+A full run (360 checks) takes about 45 minutes with `QUINT_JOBS=2`;
+`account_link_current` alone takes about 7 minutes. The four fleet models
+take about 3 minutes of it.
 `make quint-docker` runs the same checks in Docker, on a computer that has no
-Node.js and no Java.
+Node.js and no Java. It takes `QUINT_JOBS` too.
 `./check.sh matchmaker` runs only the modules whose name contains that word.
 
 Each line of `check.sh` has an expected result. `ok` means that TLC visited
@@ -67,8 +72,8 @@ full state after each step.
 
 Each finding has a test in Go that replays the counterexample against the
 real code, except finding 19 and the two open findings of the fleet
-connections. The tests of the open findings fail today, so they are skipped
-with a `known gap` message. This is the same convention as the skipped tests
+connections, which have no test yet. The tests of the other open findings
+fail today, so they are skipped with a `known gap` message. This is the same convention as the skipped tests
 for the open email takeover paths. A fixed finding keeps its number and says
 how it was fixed. Its test runs, and a module with the constant of the fix
 off keeps the code before the fix.
@@ -578,46 +583,60 @@ guard. Tests:
   `TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrote_again`
   and `TestConvertConfig_should_repair_only_a_value_of_its_own_row_that_an_old_host_sealed_again`
   replay it.
-- `noStartAfterRevokeBeforeCommit` fails in each fleet connection module
-  (8 states): a removal of the fleet_connections grant commits between the
-  grant read of `InsertPending` (`FeatureGrantedTx`) and the commit, because
-  no grant writer takes the project lock. The start then runs after the
-  removal. The stop after the removal (design) takes the project lock, so it
-  waits for that commit and finds the row: `noServerAfterRevokeSweep` holds
-  in `fleet_connection_fixed`.
-- A start whose answer does not name the connection (`endNotUsed`) leaves a
-  failed row that stays live. The server may run on a cluster that the host
-  does not know. No stop can end this row: the plugin answers the stop with
-  no echo either, and `checkEcho` refuses that answer. So "a stop reaches
-  each server that can run" does not hold for this row. The row counts for
-  the live limit and refuses a delete of the connection, and the stop after
-  the grant removal cannot end while it is live. The design adds a release
-  by a platform admin as the only way out (`adminRelease`, code not yet
-  written). The admin first stops the server on the other cluster outside
-  ggscale, or finds that it does not run; the model takes this as done.
-  `eachServerCanBeEnded` states what is true: a server on a connection has
-  a live row whose stop reaches it, and a server on another cluster has a
-  failed live row until the admin releases it. It holds in
-  `fleet_connection_fixed`. `neverAdminReleased` fails in 8 states.
+- `noStartAfterRevokeBeforeCommit` fails in `fleet_connection_current_grants`
+  (7 steps): a grant removal commits between the grant reads of
+  `InsertPending` (`FeatureGrantedTx`) and the commit, because no grant
+  writer takes the project lock. The start then runs after the removal.
+  `revokedRows` reads the grant again under the project lock, so it waits
+  for that commit and finds the row: `noInsertAfterSweepRead` and
+  `noServerAfterRevokeSweep` hold.
+- No job stops a server when only the dedicated_servers grant is removed.
+  A start reads both grants, but `stopRevokedConnections` reads only
+  fleet_connections. `noServerAfterDedicatedServersRemoval` fails in 7
+  steps (a server starts, then `revokeDs`). This is a known property that
+  does not hold; the server runs until a stop or the fleet_connections
+  removal.
+- The fleet config does not follow a move. `UpdateFleetWithConnection`
+  moves the fleet in one transaction; a change with no new config keeps the
+  stored sealed config, which was written for the old connection, with no
+  second check. `fleetConfigWrittenForConnection` fails in 7 steps
+  (`moveFleet("c2", no config)`, then a start). This is a known property
+  that does not hold, not a checked invariant. The model does not say what
+  a plugin does with such a config.
+- A start whose answer does not name the connection (`endNotUsed`), and a
+  stop whose answer has no echo (`stopServer`), leave a failed row that
+  stays live and is marked not used (`MarkNotUsed`). `Manager.Deallocate`
+  refuses it (`ErrRowNotStoppable`), and the cleanup job does not list it.
+  Only the operator release ends it (`OperatorRelease.Release`, reason
+  `connection_not_used`); the model takes it that the admin stopped the
+  server on the other cluster first. `eachServerCanBeEnded` states what is
+  true: each server that can run has a live row whose stop reaches it, or a
+  live row marked not used.
 - `InsertPending` does not read the fleet again. When the owner moves the
-  fleet to another connection (design) or deletes the fleet (`DeleteFleet`,
-  a soft delete with no project lock) after the first read, the start goes
-  on with the connection of the first read, and the row records that
-  connection. The second read still checks that connection under the
-  project lock, and a stop uses the connection of the row. The properties
-  hold with this order: `neverCallAfterFleetMoved` and
-  `neverCallAfterFleetDeleted` fail in 8 states, so the model reaches a
-  start call after each change. The model takes it that a delete of a
-  connection counts only fleets that are not deleted. The delete of the
-  fleet is on in `fleet_connection_current_no_limit` and
-  `fleet_connection_fixed`, and off in `fleet_connection_current`, where it
-  made the check about four times longer.
-- The design of the stop after the grant removal stops each live row that
-  has a `backend_ref`. The row of a lost answer that may run has no
-  reference, so that stop never stops it and never ends while the row is
-  live. A stop from the API still ends the row. The model keeps this filter
-  (`sweepStop`); no safety property fails, but the sweep does not end. A
-  filter of "not pending" in place of "has a `backend_ref`" ends it.
+  fleet (`UpdateFleetWithConnection`) or deletes it (`DeleteFleet`, a soft
+  delete with no project lock) after the first read, the start goes on with
+  the connection of the first read, and the row records that connection.
+  The second read checks that connection under the project lock, and a stop
+  uses the connection of the row. `neverCallAfterFleetMoved` and
+  `neverCallAfterFleetDeleted` fail, so the model reaches a start call after
+  each change.
+- `checkLockedFree` counts the rows with no lock before the test call. A
+  start can insert a row of the connection between that count and the test,
+  so the test call can get a new locked value while a row is live
+  (`noLockedTestWhileRowLive` fails in 7 steps). The comment of
+  `checkLockedFree` says that the plugin never gets such a value; that is
+  true only for the save, which counts again under the lock
+  (`addressLockedWhileActive` holds). The test call opens a client that is
+  not cached, so nothing else keeps the value.
+- A healthy tenant behind tenants with clusters that do not answer is not
+  always served in the next run. `fleet_lanes_current_many` breaks
+  `healthyServedByNextRun` in 2 runs: with 4 lanes that hang and 2 workers,
+  two lanes that run 1 did not try have no turn, and they tie with the
+  healthy lane in run 2. The bound: the hanging lanes of other tenants that
+  run 1 did not try must be fewer than one part can serve (about the
+  workers times the part time over the call timeout, also limited by the
+  call budget; about 16 lanes with the defaults). The tenant order changes
+  in each run, so the wait ends: `everyLaneServed` holds in 3 runs.
 - `oldBackupOpensNoCurrentSecret` fails when the legacy key was a row of
   `server_secrets`: a backup from before the conversion holds that key and
   the rows, and a TOTP secret changes only at a new setup. The operator guide
@@ -706,25 +725,66 @@ and finds no violation of these properties in the current code:
   then gets 410. No host starts to write its token after an admin exists.
   The modules reach a completed setup, a refused request and a served setup
   page (finding 22).
-- Fleet connections (`fleet_connection_current`, about 2 minutes): no start
-  call goes to a connection that was deleted, or whose locked fields
-  changed, before the insert committed. A start whose first grant read (a
-  stale cache) or whose grant read in the insert came after the removal of
-  the grant sends no start call. The live rows never pass the live limit,
-  also with failed rows that may run. A stop of a live row reaches its server
-  on the connection of the row, also after the fleet moved. A connection
-  with a live row is not deleted, and its locked fields do not change. The
-  start sends the credentials that were stored at the commit of the insert,
-  also after a replace. A ready row names the place of its server. The
-  module reaches a ready server, a failed row that may run on the connection
-  and on another cluster, a delete, a move and a replace while a server
-  runs, a stale cache read, a refusal by the second read, by the grant read
-  and by the limit, a stop after the grant removal that ends, a start call
-  after the fleet moved, and a release by a platform admin.
-  `fleet_connection_current_no_limit` reaches a start call after the delete
-  of the fleet. With the proposed rule (`fleet_connection_fixed`, about one
-  minute) each server that can run has a way to end it
-  (`eachServerCanBeEnded`).
+- Fleet connections (`fleet_connection_current`, 328,256 states, about 1
+  minute; `fleet_connection_current_grants`, 8,142 states;
+  `fleet_connection_current_no_limit`, 832 states): each invariant in one
+  line.
+  - `noCallOnConnectionGoneBeforeInsert`: no start call goes to a connection
+    that was deleted or whose locked fields changed before the insert.
+  - `noCallOnGoneConnection`: no start call goes to a connection that is
+    deleted or changed at the time of the call.
+  - `noStartAfterRevoke`: a start whose cached first read came after a
+    grant removal sends no call.
+  - `noStartAfterRevokeBeforeGrantRead`: a start whose grant reads in the
+    insert came after a removal sends no call.
+  - `liveRowsUnderLimit`, `serversUnderLimit`: the live rows and the
+    servers that can run stay at or below the live limit.
+  - `stopReachesServerOfLiveRow`: a stop of a live row that is not marked
+    reaches its server, also after the fleet moved.
+  - `serverOnConnectionHasLiveRow`: each server on a connection has a live
+    row.
+  - `eachServerCanBeEnded`: each server has a live row whose stop reaches
+    it, or a live row marked not used.
+  - `liveRowHasConnection`, `serverHasConnection`: a connection with a live
+    row or a server is not deleted.
+  - `addressLockedWhileActive`: the locked fields do not change while a row
+    is live.
+  - `readyRowNamesItsServer`: a ready row names the place of its server.
+  - `noStaleCredentialCall`: the start sends the values stored at the
+    commit of the insert.
+  - `noInsertAfterSweepRead`, `noServerAfterRevokeSweep` (grants module):
+    no insert commits after the locked grant read of the cleanup job, and
+    after a run with no more work no server runs on a connection.
+
+  The modules reach a ready server, a failed row that may run, a row marked
+  not used (by a start and by a stop), a delete, a move and a change while a
+  server runs, a saved locked change, a stale cache read, a refusal by the
+  second read, the grant reads and the limit, a run of the cleanup job with
+  no more work, a start call after the fleet moved or was deleted, and an
+  operator release.
+- Release of a row (`fleet_release_current`, 36,355 states, 6 seconds):
+  `oneRelease`: two owners, the cleanup job and the operator release
+  release the row once. `oneAuditPerRelease`: each release by an owner or
+  the operator release writes one audit row, and a release that changed no
+  row writes none. `noReleaseWhileStoppable`: the operator release never
+  ends a row that a backend can stop, unless its own stop reached the
+  plugin and failed. `fleet_release_started_call` (35,091 states) also
+  keeps `failuresOnlyFromPluginCalls`.
+- Secret rule of a change (`connection_secret_current`, 730,493 states,
+  26 seconds): `secretSentWithItsSettings`: a stored secret is never sent
+  with a setting value that was not stored with it, except a marked field.
+  `keyPairKeepsItsKeyId`: a secret key is stored with its key id.
+  `requiredSecretStored`: each required secret stays stored.
+  `noLostUpdate`: no save writes over a save that it did not read.
+  `connection_secret_current_unmarked` and
+  `connection_secret_mark_only_on_plain` (37,201 states each) also keep
+  `secretSentWithItsAddress`: no secret is sent with an address that was
+  not stored with it.
+- Cleanup job lanes (`fleet_lanes_current`, 9 states): with 3 lanes that
+  hang and 2 workers, `healthyServedByNextRun` (a healthy lane is served at
+  the latest in the second run), `everyLaneServed` (each lane gets a worker
+  in 3 runs) and `tenantCapHolds` (one tenant holds at most half the
+  workers while other tenants wait) hold.
 
 ### 21. Fixed: a sign-in that was open during a password reset got a session
 
@@ -963,10 +1023,10 @@ Tests: `TestOpenStore_should_make_the_data_key_before_the_marker`,
 `TestOpenStore_should_recover_from_each_stop_of_a_first_start`,
 `TestOpenStore_should_give_two_hosts_that_start_together_one_data_key`.
 
-### Open: a stop of a pending row on a project connection can leave a server with no live row
+### Fixed: a stop of a pending row on a project connection left a server with no live row
 
-`fleet_connection_current` breaks `serverOnConnectionHasLiveRow` in 8
-states:
+`fleet_connection_before_start_guard` is the code before the fix. It breaks
+`serverOnConnectionHasLiveRow` in 7 steps (61 states):
 
 1. `Manager.Allocate` commits the pending row (`InsertPending`).
 2. A stop of the row runs: `DeallocateServer` from the control panel or the
@@ -985,52 +1045,79 @@ stop in `cleanupAfterMarkReadyFailure` fails: `MarkFailed` with `mayRun`
 changes no shutdown row. An answer that does not name the connection
 (`endNotUsed`) does the same.
 
-Effect: a server can run on the connection, and no live row names it. No stop
-goes to it. It does not count for the live limit (`serversUnderLimit`, 14
-states: a second start gets a server). The owner can delete the connection
-(`serverHasConnection`, 10 states). The stop after the removal of the grant
-ends while the server runs (`noServerAfterRevokeSweep`, 10 states), and
-`eachServerCanBeEnded` fails. On the
-platform default the cleanup job finds such a server by its label
-(`ListEndedAllocationLabels`). The job has no reconcile for a connection yet,
-and the design reconciles only the connections that have a live row.
+Effect: a server can run on the connection, and no live row names it. No
+stop goes to it, and it does not count for the live limit
+(`serversUnderLimit`: a second start gets a server). With no fault, the
+owner could change a locked field or delete the connection after step 2,
+and the start call then went to the old address.
 
-With no fault, `noCallOnGoneConnection` fails in 9 states: after step 2 the
-owner changes a locked field of the connection (or moves the fleet and
-deletes the connection), and the start call then goes to the old address
-with the credentials that the start opened. `noCallOnConnectionGoneBeforeInsert`
-holds, because the change comes after the insert.
+Fixed two ways. `Manager.Deallocate` refuses a pending row with no
+reference while its start can still run (`ErrStartInProgress`,
+`START_IN_PROGRESS_REFUSED`). A row older than the stale start age plus a
+clock margin can be stopped, because the start call has ended by then; the
+model has no crash, so it leaves this case out. And `MarkAllocationFailed`
+with `may_run`, and `MarkAllocationNotUsed`, make a row that was released
+with no reference live again (`REVIVE_RELEASED_ROW`). The revive alone does
+not cover the gap: `fleet_connection_revive_only` breaks
+`noCallOnGoneConnection` (the owner moves the fleet and deletes the
+connection after step 2), `eachServerCanBeEnded` (the revived row names a
+deleted connection) and `serverOnConnectionHasLiveRow` (the owner changes
+the address after step 2; the stop of the revived row goes to the new
+address, finds nothing and releases the row). Tests:
+`TestManager_Deallocate_should_refuse_a_pending_row_whose_start_can_still_run`,
+`TestManager_StaleRowAge_should_add_the_clock_margin_to_the_stale_start_age`.
 
-No replay test: the delete and the change of a connection are not written
-yet. Proposed rule (`PENDING_STOP_WAITS`): `Manager.Deallocate` does not
-release a row on a connection that is pending with no reference while its
-start can still run. A row of a start whose process stopped then needs the
-cleanup job, as `ListAllocationsToCheck` does for a row pending for 15
-minutes on the platform default. `fleet_connection_fixed` has the rule and
-passes each property except `noStartAfterRevokeBeforeCommit` (a design
-decision below). A `MarkAllocationFailed` that clears `released_at` of a
-shutdown row when `may_run` is set covers the faults, but not the call to a
-changed connection.
+### Fixed: a project plugin with no label search released the row of a lost start
 
-### Open: a project plugin with no label search releases the row of a lost start
+A lost answer, a `CleanupResolution` that answered `Unimplemented`, and
+`Allocate` marked the row failed with `mayRun` false: a server could run
+with a released row. `GetManifest` now refuses a project plugin that cannot
+find a server by its label (`ErrNoLabelSearch`). The model takes it that
+each project plugin has a label search, so the module of this gap is gone.
+Test: `TestGetManifest_should_refuse_a_plugin_that_cannot_find_a_server_by_its_label`.
 
-`fleet_connection_fixed_no_label_search` breaks
-`serverOnConnectionHasLiveRow`: the answer of a start is lost,
-`CleanupResolution` answers `Unimplemented`, `cleanupTry` returns
-`ErrUnsupported`, and `Allocate` marks the row failed with `mayRun` false
-(`manager.go`, the assignment of `mayRun` after `cleanupTry`). A server can
-run on the connection with a released row. `servesConnections` and
-`checkProjectPlugin` check only the field list, so a project plugin with no
-`CleanupResolution` starts. The Agones plugin and the example plugin have a
-label search. Two possible rules: `checkProjectPlugin` requires a label
-search, or `Allocate` keeps `mayRun` for a connection.
+### Open: a stop that did not reach the plugin counts as a failed stop
 
-### Rules of the fleet connection model
+`fleet_release_current` breaks `failuresOnlyFromPluginCalls` in 4 steps:
+`stopRead("j") breakFields stopCall("j", HostRefusedLate) jobCount`.
+
+1. The cleanup job reads a live row and starts its stop (`stopRow`).
+2. A plugin update changes the field list, and the stored values of the
+   connection no longer fit it.
+3. The plugin client refuses the call on the host (`grpcClient.connection`,
+   `internal/fleet/plugin/grpc.go:523-526`, before `fleet.NotePluginCall`),
+   after the context of the call ended.
+4. `notePluginEnd` (`internal/fleet/job_calls.go:101-108`) sets the failed
+   flag for each error once the context has ended, and `StopFailedAtPlugin`
+   (`job_calls.go:154-156`) does not check that a call started. The job
+   counts a failed stop (`RecordAllocationStopFailure`).
+
+Effect: the count of failed stops can reach
+`FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS` with no plugin failure. The
+operator release then takes the row as "stops failing". The row is unfit,
+so no backend can stop it in either case, and the release itself still
+needs its own stop to fail. The effect is a wrong reason in the audit row
+and a count that does not measure the plugin. `fleet_release_started_call`
+has the rule of the next change (`COUNT_NEEDS_STARTED_CALL`: count only
+when a call started) and passes each property. No replay test yet.
+
+### Open: a URL field marked not_address keeps the secrets when it changes
+
+`connection_secret_current` breaks `secretSentWithItsAddress` in 2 steps:
+one owner changes the URL of the cluster and types no secret, and the save
+keeps each stored secret. `settingChanged` and `secretsForAddress`
+(`internal/fleet/connection_admin.go:972-979`, `1008-1019`) skip each field
+that the plugin marks `not_address`, also a URL, a certificate or a key
+pair id. A plugin that marks its URL field so lets a change of the address
+keep the token. The other secret properties hold.
+`connection_secret_mark_only_on_plain` has the rule of the next change (the
+mark counts only on a plain setting) and passes each property. No replay
+test yet.
+
+### Rules of the fleet models
 
 Each module turns off one rule and keeps only the actions that its
-counterexample needs. A module name with `fixed` turns the rule off on
-`fleet_connection_fixed`, because the code as built already breaks that
-property.
+counterexample needs.
 
 | Module | Rule turned off | Property that fails |
 | --- | --- | --- |
@@ -1041,15 +1128,26 @@ property.
 | `fleet_connection_first_read_row` | the start call sends the row of the second read (`START_USES_SECOND_READ`) | `noStaleCredentialCall` |
 | `fleet_connection_stop_by_fleet` | a stop uses the connection of the row (`STOP_USES_ROW_CONNECTION`) | `stopReachesServerOfLiveRow` |
 | `fleet_connection_no_echo_check` | `checkEcho` (`ECHO_CHECK`) | `readyRowNamesItsServer` |
-| `fleet_connection_fixed_not_used_released` | `endNotUsed` keeps the row live (`NOT_USED_KEEPS_ROW`) | `serversUnderLimit` |
-| `fleet_connection_owner_no_lock` | design: the delete and the change take the project lock (`OWNER_TAKES_PROJECT_LOCK`) | `liveRowHasConnection` |
-| `fleet_connection_owner_counts_ready_rows` | design: the delete and the change count each row with `released_at IS NULL` (`OWNER_COUNTS_UNRELEASED`) | `liveRowHasConnection` |
-| `fleet_connection_fixed_sweep_no_lock` | design: the stop after the grant removal reads the rows under the project lock (`SWEEP_TAKES_PROJECT_LOCK`) | `noServerAfterRevokeSweep` |
+| `fleet_connection_not_used_released` | `endNotUsed` keeps the row live (`NOT_USED_KEEPS_ROW`) | `serversUnderLimit`, `eachServerCanBeEnded` |
+| `fleet_connection_owner_no_lock` | `DeleteConnection` and the save of `UpdateConnection` take the project lock (`lockForChange`, `OWNER_TAKES_PROJECT_LOCK`) | `liveRowHasConnection` |
+| `fleet_connection_owner_counts_ready_rows` | the delete and the locked change count each row with `released_at IS NULL` (`CountUnreleasedAllocationsForConnection`, `OWNER_COUNTS_UNRELEASED`) | `liveRowHasConnection` |
+| `fleet_connection_sweep_no_lock` | `revokedRows` reads the grant and lists the rows under the project lock (`SWEEP_TAKES_PROJECT_LOCK`) | `noInsertAfterSweepRead`, `noServerAfterRevokeSweep` |
+| `fleet_connection_before_start_guard` | `ErrStartInProgress` and the revive of a released row | `serverOnConnectionHasLiveRow`, `serversUnderLimit` |
+| `fleet_connection_revive_only` | `ErrStartInProgress` | `serverOnConnectionHasLiveRow`, `noCallOnGoneConnection`, `eachServerCanBeEnded` |
+| `fleet_release_hook_on_zero_rows` | the commit hook runs only when `ReleaseAllocation` changed one row (`HOOK_ONLY_ON_CHANGE`) | `oneAuditPerRelease` |
+| `fleet_release_release_any_row` | `ReleaseAllocation` has `released_at IS NULL` (`RELEASE_ONLY_LIVE`) | `oneRelease` |
+| `fleet_release_no_try_stop` | the operator release of failing stops runs its own stop first (`tryStop`, `OPERATOR_TRIES_STOP`) | `noReleaseWhileStoppable` |
+| `connection_secret_keeps_secret` | a setting change needs each required secret again (`RETYPE_AFTER_CHANGE`) | `secretSentWithItsSettings` |
+| `connection_secret_key_id_keeps_key` | a new key id needs its secret key (`NEW_KEY_ID_NEEDS_KEY`) | `keyPairKeepsItsKeyId` |
+| `connection_secret_no_version_check` | the save compares the version (`ErrConnectionStale`, `VERSION_CHECK`) | `noLostUpdate` |
+| `fleet_lanes_no_turns` | the lane order by the stored turns (`orderLanes`) | `healthyServedByNextRun` |
+| `fleet_lanes_no_tenant_cap` | the cap of half the workers for one tenant (`othersWait`) | `tenantCapHolds` |
 
 `noCallOnConnectionGoneBeforeInsert` and `liveRowHasConnection` need the
-second read and the project lock of the owner together: the owner steps are
-design, so these properties hold for the code only when the delete and the
-change are written with the lock and the count.
+second read and the project lock of the owner together.
+`connection_secret_no_version_check` keeps each secret property (51,585
+states): each save writes one consistent set of values, so the version
+check is needed only against a lost update.
 
 ## Limits
 
@@ -1084,15 +1182,39 @@ change are written with the lock and the count.
   release clears the column only when it still holds its own stamp, and
   before the stamp the value was empty or older than the cooldown, so the
   cooldown check gives the same answer as before the stamp.
-- `fleet_connection.qnt` has two starts, two connections, one change of
-  `c1` (a locked field or a credential) and one fault (a lost answer, an
-  answer with no echo, or a failed stop). The delete, the change, the move
-  and the stop after the grant removal follow the design: that code is not
-  written. The release by a platform admin is design too, and the model
-  takes it that the admin stopped the server on the other cluster before the
-  release. The model has no retry of `Allocate`, no crash, no cleanup job,
-  no call limit, no `Watch`, no grant that is given back, and one grant cache
-  for all hosts. `Manager.Deallocate` is one step.
+- `fleet_connection.qnt` has two starts, two connections, one owner change
+  at a time, and only of `c1` (a locked field or another field, at most one
+  save), and one fault (a lost answer, an answer with no echo, or a failed
+  stop). A lost answer always has a label search that fails too; a label
+  search that ends the server is left out. The model has no retry of
+  `Allocate`, no crash (so no stop of a stale pending row, no reconcile of
+  the cleanup job), no start refused with no server, no call limit, no
+  `Watch`, no grant that is given back, and one grant cache for all hosts.
+  `Manager.Deallocate` is one step. The checks of `UpdateConnection` before
+  the test (grant, version, locked count) are one step, because the save
+  checks each of them again. The secret rule is in `connection_secret.qnt`,
+  the failed stops and the audit rows in `fleet_release.qnt`. The owner
+  steps and the fleet delete are not in one module: together the check took
+  about 7 minutes (1.7 million states) and found no violation.
+- `fleet_release.qnt` has one ready row with a reference and its server,
+  two owners, the cleanup job and one operator release, a failed-stop limit
+  of 2, and at most two faults (the cluster down or up, an answer with no
+  echo, a late refusal on the host). It leaves out the start, the label
+  search, a deleted connection, the other release reasons (the backend not
+  loaded, a plugin change of the connection), the platform check of the
+  admin, the list of candidates (`OperatorRelease.List`, one row of each
+  tenant in turn and a flag when the list is cut) and the call slots.
+- `connection_secret.qnt` has one connection with five fields (a URL, a
+  marked plain setting, a key pair, a required and an optional secret), two
+  owners, two values for each setting and at most three saves. The test
+  call, the address check, the locked check and the grant read are left
+  out: they refuse a change or not and write no value.
+- `fleet_lanes.qnt` has one part of the cleanup job over 2 or 3 runs, 4 or
+  5 lanes in 2 or 3 tenants, and time in ticks. A run is one step with a
+  chosen tenant order. It leaves out the call budget (it only lowers the
+  lanes of a run), the rows in a lane and their order by failures, a cut
+  stop that counts, a failed state call that moves the row back, and the
+  database writes of the turns.
 - When you change a function that a model names, change the model in the same
   pull request.
 - `quint run` (random simulation) found only the shortest counterexample.
