@@ -51,3 +51,37 @@ func TestWatchPluginCall_should_not_report_a_stop_that_the_host_refuses(t *testi
 
 	assert.Equal(t, []bool{true, false}, []bool{err != nil, started()})
 }
+
+// cancelThenRefuseBackend refuses each stop on the host, with no request to
+// the plugin, at the moment its context ends (the end of a job part).
+type cancelThenRefuseBackend struct {
+	*connBackend
+	cancel context.CancelFunc
+}
+
+func (cancelThenRefuseBackend) NotesPluginCalls() {}
+
+func (b cancelThenRefuseBackend) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	b.cancel()
+	return fleet.ErrPluginTooOld
+}
+
+// A host refusal is no plugin call, so it never counts as a failed stop at
+// the plugin, also when the context ends during the refusal.
+func TestStopFailedAtPlugin_should_not_count_a_host_refusal_when_the_context_ends(t *testing.T) {
+	// Arrange
+	w := newConnWorld()
+	alloc, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
+	require.NoError(t, err)
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.opts.ProjectBackends = map[string]fleet.Backend{"plugin:agones": cancelThenRefuseBackend{w.backend, cancel}}
+	mgr := w.manager()
+	callCtx, started := fleet.WithJobCall(parent, 0)
+
+	// Act
+	err = mgr.Deallocate(callCtx, alloc.ID)
+
+	// Assert
+	assert.Equal(t, []bool{false, false}, []bool{started(), fleet.StopFailedAtPlugin(callCtx, err)})
+}

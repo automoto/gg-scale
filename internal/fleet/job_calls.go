@@ -86,12 +86,24 @@ func notePluginCallOf(ctx context.Context, backend any) {
 }
 
 // noted runs one call of backend and records it under ctx: its start, and
-// its end (notePluginEnd).
+// its end (notePluginEnd) only when a request went to the plugin. A refusal
+// on the host, also one during which ctx ends, is no failed plugin call.
 func noted(ctx context.Context, backend any, call func(ctx context.Context) error) error {
+	before := startedCalls(ctx)
 	notePluginCallOf(ctx, backend)
 	err := call(ctx)
-	notePluginEnd(ctx, err)
+	if startedCalls(ctx) > before {
+		notePluginEnd(ctx, err)
+	}
 	return err
+}
+
+// startedCalls is the count of the plugin calls that started under ctx.
+func startedCalls(ctx context.Context) int32 {
+	if jc := jobCallOf(ctx); jc != nil {
+		return jc.started.Load()
+	}
+	return 0
 }
 
 // notePluginEnd records the end of a plugin call under ctx, the context of
@@ -124,10 +136,11 @@ func NotePluginFailure(ctx context.Context) { notePluginFailure(ctx) }
 
 // JobPluginCallFailed reports whether a plugin call under ctx, a context of
 // WithJobCall, failed, timed out or was cut by the end of its context. A
-// database step before or after the plugin call never sets it.
+// database step before or after the plugin call never sets it, and it is
+// false when no plugin call started under ctx.
 func JobPluginCallFailed(ctx context.Context) bool {
 	jc := jobCallOf(ctx)
-	return jc != nil && jc.failed.Load()
+	return jc != nil && jc.started.Load() > 0 && jc.failed.Load()
 }
 
 // PluginCallFailed reports whether err is the error of a call that reached
