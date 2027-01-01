@@ -184,7 +184,7 @@ func (p tokenPanel) onlyTokenScopes(t *testing.T) []string {
 	return scopes
 }
 
-var checkedRadio = regexp.MustCompile(`name="(access_[a-z]+)" value="([a-z]+)"[^>]*checked`)
+var checkedRadio = regexp.MustCompile(`name="(access_[a-z_]+)" value="([a-z]+)"[^>]*checked`)
 
 // checkedAccess returns the access_<resource> values that the form in body
 // sends as it is.
