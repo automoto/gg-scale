@@ -239,21 +239,28 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND stop_failures > 0;
 
 -- name: ListConnectionTurns :many
--- The place of each live connection of the tenant in the connection work of
--- the cleanup job: failed_at is the last failed call of any part within
--- failure_memory (NULL: no recent failure), attempted_at the start of the
--- last job call.
+-- The place of each live connection of the tenant in one part (stop,
+-- reconcile or probe) of the connection work of the cleanup job: failed_at
+-- is the last failed call of that part within failure_memory (NULL: no
+-- recent failure), attempted_at the start of the last job call.
+WITH turns AS (
+    SELECT id, job_attempted_at,
+           CASE sqlc.arg(part)::text
+               WHEN 'stop' THEN job_stop_failed_at
+               WHEN 'reconcile' THEN job_reconcile_failed_at
+               WHEN 'probe' THEN job_probe_failed_at
+           END AS part_failed_at
+    FROM fleet_connections
+    WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND deleted_at IS NULL
+)
 SELECT id,
-       CASE WHEN GREATEST(job_stop_failed_at, job_reconcile_failed_at, job_probe_failed_at)
-                 > now() - sqlc.arg(failure_memory)::interval
-            THEN GREATEST(job_stop_failed_at, job_reconcile_failed_at, job_probe_failed_at)
+       CASE WHEN part_failed_at > now() - sqlc.arg(failure_memory)::interval
+            THEN part_failed_at
        END::timestamptz AS failed_at,
        job_attempted_at AS attempted_at
-FROM fleet_connections
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL
-  AND (job_attempted_at IS NOT NULL OR job_stop_failed_at IS NOT NULL
-       OR job_reconcile_failed_at IS NOT NULL OR job_probe_failed_at IS NOT NULL);
+FROM turns
+WHERE job_attempted_at IS NOT NULL OR part_failed_at IS NOT NULL;
 
 -- name: MarkConnectionJobAttempt :exec
 -- The job starts a call on the connection. No version change: the values of

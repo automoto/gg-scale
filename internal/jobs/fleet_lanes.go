@@ -331,7 +331,7 @@ func (d dbTurns) turns(ctx context.Context, lanes []lane) map[int64]turn {
 		seen[l.tenant] = true
 		tctx := db.WithTenant(ctx, l.tenant)
 		err := d.pool.Q(tctx, func(tx pgx.Tx) error {
-			rows, err := sqlcgen.New(tx).ListConnectionTurns(tctx, interval(d.memory))
+			rows, err := sqlcgen.New(tx).ListConnectionTurns(tctx, sqlcgen.ListConnectionTurnsParams{FailureMemory: interval(d.memory), Part: d.part})
 			for _, r := range rows {
 				out[r.ID] = turn{failedAt: r.FailedAt.Time, attemptedAt: r.AttemptedAt.Time}
 			}
