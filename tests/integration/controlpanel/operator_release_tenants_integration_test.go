@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -118,10 +120,38 @@ func (w *twoTenantRelease) url(tenant, alloc string) string {
 
 func (w *twoTenantRelease) admin(t *testing.T) (*http.Client, string) {
 	t.Helper()
-	id := createPlatformAdminUser(t, w.raw, "padmin@example.com")
+	c, csrf, _ := w.namedAdmin(t, "padmin@example.com")
+	return c, csrf
+}
+
+// namedAdmin signs in a new platform admin with email.
+func (w *twoTenantRelease) namedAdmin(t *testing.T, email string) (*http.Client, string, int64) {
+	t.Helper()
+	id := createPlatformAdminUser(t, w.raw, email)
 	require.NoError(t, w.authz.ReloadPolicy())
-	c := signedInBrowser(t, w.srv.URL, "padmin@example.com")
-	return c, latestCSRF(t, w.raw, id)
+	c := signedInBrowser(t, w.srv.URL, email)
+	return c, latestCSRF(t, w.raw, id), id
+}
+
+// postTwice sends two releases of the same row at once and returns their
+// statuses.
+func (w *twoTenantRelease) postTwice(t *testing.T, c *http.Client, csrf string, id int64) []int {
+	t.Helper()
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := c.PostForm(w.url(idString(w.tenantA), idString(id)), url.Values{"_csrf": {csrf}})
+			if err == nil {
+				codes[i] = resp.StatusCode
+				_ = resp.Body.Close()
+			}
+		}()
+	}
+	wg.Wait()
+	return codes
 }
 
 // The tenant of the URL decides which rows the release can read: an
@@ -156,6 +186,7 @@ func TestOperatorRelease_should_refuse_a_bad_id_in_the_url(t *testing.T) {
 	for _, p := range [][2]string{
 		{"0", idString(a1)}, {"-1", idString(a1)}, {"abc", idString(a1)}, {"99999999999999999999", idString(a1)},
 		{idString(w.tenantA), "0"}, {idString(w.tenantA), "-5"}, {idString(w.tenantA), "1.5"}, {idString(w.tenantA), "9223372036854775807"},
+		{idString(w.tenantA), "99999999999999999999"},
 	} {
 		resp, _ := tfPostForm(t, c, w.url(p[0], p[1]), url.Values{"_csrf": {csrf}})
 		if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusNotFound {
@@ -201,6 +232,104 @@ func TestOperatorReleasePage_should_show_the_count_of_failed_stops(t *testing.T)
 
 	// Assert
 	assert.Equal(t, []bool{true, true}, []bool{strings.Contains(body, "Failed stops"), strings.Contains(body, "<td>7</td>")})
+}
+
+// A GET of the release URL releases nothing.
+func TestOperatorRelease_should_refuse_a_get(t *testing.T) {
+	// Arrange
+	w := newTwoTenantRelease(t, panelPlugin{}, fleet.OperatorReleaseOptions{})
+	a1 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
+	c, _ := w.admin(t)
+
+	// Act
+	resp, _ := tfGet(t, c, w.url(idString(w.tenantA), idString(a1)))
+
+	// Assert
+	assert.Equal(t, []any{http.StatusMethodNotAllowed, "ready false"}, []any{resp.StatusCode, w.state(t, a1)})
+}
+
+// The CSRF token of another session is refused.
+func TestOperatorRelease_should_refuse_the_csrf_token_of_another_session(t *testing.T) {
+	// Arrange
+	w := newTwoTenantRelease(t, panelPlugin{}, fleet.OperatorReleaseOptions{})
+	a1 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
+	c, _ := w.admin(t)
+	_, otherCSRF, _ := w.namedAdmin(t, "padmin2@example.com")
+
+	// Act
+	resp, _ := tfPostForm(t, c, w.url(idString(w.tenantA), idString(a1)), url.Values{"_csrf": {otherCSRF}})
+
+	// Assert
+	assert.Equal(t, []any{http.StatusForbidden, "ready false"}, []any{resp.StatusCode, w.state(t, a1)})
+}
+
+// An admin who is disabled or no longer a platform admin cannot release
+// with a session that was live before the change.
+func TestOperatorRelease_should_refuse_a_live_session_after_the_admin_changes(t *testing.T) {
+	cases := map[string]struct {
+		change   string
+		status   int
+		location string
+	}{
+		"disabled": {`UPDATE control_panel_users SET disabled_at = now() WHERE id = $1`, http.StatusSeeOther, pathControlPanel + "/login"},
+		"demoted":  {`UPDATE control_panel_users SET is_platform_admin = false WHERE id = $1`, http.StatusForbidden, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newTwoTenantRelease(t, panelPlugin{}, fleet.OperatorReleaseOptions{})
+			a1 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
+			c, csrf, id := w.namedAdmin(t, "padmin@example.com")
+			_, err := w.raw.Exec(context.Background(), tc.change, id)
+			require.NoError(t, err)
+
+			// Act
+			resp, _ := tfPostForm(t, c, w.url(idString(w.tenantA), idString(a1)), url.Values{"_csrf": {csrf}})
+
+			// Assert
+			assert.Equal(t, []any{tc.status, tc.location, "ready false", 0},
+				[]any{resp.StatusCode, resp.Header.Get("Location"), w.state(t, a1), w.audits(t)})
+		})
+	}
+}
+
+// Two releases of one row at once: one release and one audit row; the
+// other finds the row ended (404).
+func TestOperatorRelease_should_release_once_for_two_releases_at_once(t *testing.T) {
+	// Arrange
+	w := newTwoTenantRelease(t, panelPlugin{}, fleet.OperatorReleaseOptions{})
+	id := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
+	c, csrf := w.admin(t)
+
+	// Act
+	codes := w.postTwice(t, c, csrf, id)
+
+	// Assert
+	assert.Equal(t, []any{[]int{http.StatusSeeOther, http.StatusNotFound}, 1, "shutdown true"},
+		[]any{sorted(codes), w.audits(t), w.state(t, id)})
+}
+
+// Two releases at once of a row at the count, whose normal stop works: one
+// normal stop; the other finds the row ended (404), never a second "stopped
+// normally".
+func TestOperatorRelease_should_stop_once_for_two_releases_at_the_count(t *testing.T) {
+	// Arrange
+	w := newTwoTenantRelease(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2})
+	id := w.row(t, w.tenantA, w.a1, "plugin:demo", 2)
+	c, csrf := w.admin(t)
+
+	// Act
+	codes := w.postTwice(t, c, csrf, id)
+
+	// Assert
+	assert.Equal(t, []any{[]int{http.StatusSeeOther, http.StatusNotFound}, false},
+		[]any{sorted(codes), strings.HasPrefix(w.state(t, id), "ready")})
+}
+
+// sorted returns a sorted copy of codes.
+func sorted(codes []int) []int {
+	out := slices.Clone(codes)
+	slices.Sort(out)
+	return out
 }
 
 // Below the count of failed stops, a row whose stops fail is refused, runs
