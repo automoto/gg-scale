@@ -2,6 +2,10 @@
 // Postgres server that the test package shares. The server holds a migrated
 // template database; each test gets a copy of it (CREATE DATABASE ...
 // TEMPLATE), so no test sees the rows of another test.
+//
+// Roles, server settings and the server-wide views (pg_stat_activity,
+// pg_locks) stay shared. A test that counts lock waits in those views is
+// correct only while no other test of the package runs at the same time.
 package pgtemplate
 
 import (
