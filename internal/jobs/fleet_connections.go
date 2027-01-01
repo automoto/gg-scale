@@ -291,6 +291,11 @@ func stopRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnec
 	case !stopped && (err == nil || errors.Is(err, fleet.ErrUnsupported)):
 		return nil
 	case !stopped:
+		// A state call that failed at the plugin moves the row back in the
+		// order, so the rows behind it get their turn.
+		if fleet.JobPluginCallFailed(callCtx) {
+			recordRowCallFailure(ctx, pool, o.writeTimeout(), tenant, id)
+		}
 		return fmt.Errorf("fleet connections: state of allocation %d: %w", id, err)
 	case err == nil || skipRow(err):
 		return nil
@@ -301,6 +306,17 @@ func stopRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnec
 		recordStopFailure(ctx, pool, o.writeTimeout(), tenant, conn, id)
 	}
 	return fmt.Errorf("fleet connections: stop allocation %d: %w", id, err)
+}
+
+// recordRowCallFailure sets the time of the last failed job call on the row,
+// with no count, so the row comes after the others of its connection.
+func recordRowCallFailure(ctx context.Context, pool *db.Pool, write time.Duration, tenant, id int64) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), write)
+	defer cancel()
+	wctx = db.WithTenant(wctx, tenant)
+	if err := pool.Q(wctx, func(tx pgx.Tx) error { return sqlcgen.New(tx).RecordAllocationCallFailure(wctx, id) }); err != nil {
+		slog.WarnContext(ctx, "fleet connections: the failed state call cannot be stored", "allocation_id", id, "error", err)
+	}
 }
 
 // skipRow reports a stop error that leaves the row for later with no call

@@ -749,6 +749,21 @@ func (q *Queries) NextFleetConnectionID(ctx context.Context) (int64, error) {
 	return id, err
 }
 
+const recordAllocationCallFailure = `-- name: RecordAllocationCallFailure :exec
+UPDATE game_server_allocations
+SET stop_failed_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+  AND released_at IS NULL
+`
+
+// A job state call of the row reached the plugin and failed. No count: only
+// the order of the rows of the connection changes.
+func (q *Queries) RecordAllocationCallFailure(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, recordAllocationCallFailure, id)
+	return err
+}
+
 const recordAllocationStopFailure = `-- name: RecordAllocationStopFailure :one
 UPDATE game_server_allocations
 SET stop_failures = stop_failures + 1,

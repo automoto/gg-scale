@@ -218,6 +218,15 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND released_at IS NULL
 RETURNING stop_failures;
 
+-- name: RecordAllocationCallFailure :exec
+-- A job state call of the row reached the plugin and failed. No count: only
+-- the order of the rows of the connection changes.
+UPDATE game_server_allocations
+SET stop_failed_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = sqlc.arg(id)
+  AND released_at IS NULL;
+
 -- name: ResetConnectionStopFailures :exec
 -- An owner saved the connection again with a test that passed: the count of
 -- failed stops of its live rows starts again from 0.
