@@ -121,6 +121,37 @@ func TestLoad_should_refuse_a_connection_forget_timeout_out_of_range(t *testing.
 	}
 }
 
+func TestLoad_should_give_the_connection_job_limits_a_default(t *testing.T) {
+	fleetEnv(t)
+
+	cfg, err := config.Load()
+
+	require.NoError(t, err)
+	assert.Equal(t, []any{5 * time.Minute, 10, 1000},
+		[]any{cfg.FleetConnectionProbeAge, cfg.FleetConnectionReleaseAfterFailedStops, cfg.FleetReleaseCandidatesMax})
+}
+
+func TestLoad_should_refuse_a_connection_job_limit_out_of_range(t *testing.T) {
+	cases := map[string][2]string{
+		"probe age zero":           {"FLEET_CONNECTION_PROBE_AGE", "0s"},
+		"probe age of two days":    {"FLEET_CONNECTION_PROBE_AGE", "48h"},
+		"failed stops zero":        {"FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS", "0"},
+		"failed stops 1001":        {"FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS", "1001"},
+		"release candidates zero":  {"FLEET_RELEASE_CANDIDATES_MAX", "0"},
+		"release candidates 10001": {"FLEET_RELEASE_CANDIDATES_MAX", "10001"},
+	}
+	for name, kv := range cases {
+		t.Run(name, func(t *testing.T) {
+			fleetEnv(t)
+			t.Setenv(kv[0], kv[1])
+
+			_, err := config.Load()
+
+			assert.ErrorContains(t, err, kv[0])
+		})
+	}
+}
+
 func TestLoad_should_give_the_plugin_field_list_timeout_a_default(t *testing.T) {
 	fleetEnv(t)
 
@@ -296,7 +327,7 @@ func TestLoad_should_refuse_a_fleet_connection_value_above_its_limit(t *testing.
 		{"FLEET_CONNECTION_TESTS_PER_MINUTE", "61", "60", "60"},
 		{"FLEET_CONNECTION_CALL_TIMEOUT", "121s", "120s", "2m0s"},
 		{"FLEET_CONNECTION_TEST_TIMEOUT", "61s", "60s", "1m0s"},
-		{"FLEET_CONNECTION_PROBE_TIMEOUT", "31s", "30s", "30s"},
+		{"FLEET_CONNECTION_PROBE_TIMEOUT", "16s", "15s", "15s"},
 		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", "25h", "24h", "24h0m0s"},
 	}
 	for _, tt := range tests {
@@ -322,12 +353,12 @@ func TestLoad_should_refuse_a_fleet_connection_value_above_its_limit(t *testing.
 	}
 }
 
-// A probe that may run longer than the whole connection work of one run
-// cannot finish inside it.
-func TestLoad_should_refuse_a_probe_timeout_above_the_job_budget(t *testing.T) {
+// Each of the three parts of the connection work gets one third of the
+// budget, so a call that may run longer cannot finish inside its part.
+func TestLoad_should_refuse_a_probe_timeout_above_a_third_of_the_job_budget(t *testing.T) {
 	// Arrange
 	fleetEnv(t)
-	t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "10s")
+	t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "30s")
 	t.Setenv("FLEET_CONNECTION_PROBE_TIMEOUT", "11s")
 
 	// Act
@@ -346,9 +377,9 @@ func TestLoad_job_budget_of_zero_should_be_refused_for_itself(t *testing.T) {
 	assert.EqualError(t, err, `FLEET_CONNECTION_JOB_BUDGET "0s": must be a positive duration`)
 }
 
-func TestLoad_should_accept_a_probe_timeout_equal_to_the_job_budget(t *testing.T) {
+func TestLoad_should_accept_a_probe_timeout_equal_to_a_third_of_the_job_budget(t *testing.T) {
 	fleetEnv(t)
-	t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "10s")
+	t.Setenv("FLEET_CONNECTION_JOB_BUDGET", "30s")
 	t.Setenv("FLEET_CONNECTION_PROBE_TIMEOUT", "10s")
 
 	_, err := config.Load()

@@ -45,10 +45,13 @@ const (
 	maxFleetConnectionTestsPerMinute   = 60
 	maxFleetConnectionCallTimeout      = 2 * time.Minute
 	maxFleetConnectionTestTimeout      = time.Minute
-	maxFleetConnectionProbeTimeout     = 30 * time.Second
+	maxFleetConnectionProbeTimeout     = 15 * time.Second
 	maxFleetConnectionForgetTimeout    = 30 * time.Second
 	maxFleetPluginClientIdleTTL        = 24 * time.Hour
 	maxFleetPluginManifestTimeout      = time.Minute
+	maxFleetConnectionProbeAge         = 24 * time.Hour
+	maxFleetReleaseAfterFailedStops    = 1000
+	maxFleetReleaseCandidates          = 10000
 )
 
 // fleetPluginName is the form of a plugin name in FLEET_PROJECT_PLUGINS, the
@@ -107,6 +110,8 @@ func (c *Config) checkFleetConnectionFields() error {
 		{"FLEET_PLUGIN_CLIENT_CACHE_SIZE", c.FleetPluginClientCacheSize, maxFleetPluginClientCacheSize},
 		{"FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT", c.FleetConnectionMaxCallsInFlight, maxFleetConnectionMaxCallsInFlight},
 		{"FLEET_CONNECTION_TESTS_PER_MINUTE", c.FleetConnectionTestsPerMinute, maxFleetConnectionTestsPerMinute},
+		{"FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS", c.FleetConnectionReleaseAfterFailedStops, maxFleetReleaseAfterFailedStops},
+		{"FLEET_RELEASE_CANDIDATES_MAX", c.FleetReleaseCandidatesMax, maxFleetReleaseCandidates},
 	} {
 		if n.val > n.max {
 			return fmt.Errorf("%s %q: must be %d or less", n.name, fmt.Sprint(n.val), n.max)
@@ -122,14 +127,15 @@ func (c *Config) checkFleetConnectionFields() error {
 		{"FLEET_CONNECTION_FORGET_TIMEOUT", c.FleetConnectionForgetTimeout, maxFleetConnectionForgetTimeout},
 		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL, maxFleetPluginClientIdleTTL},
 		{"FLEET_PLUGIN_MANIFEST_TIMEOUT", c.FleetPluginManifestTimeout, maxFleetPluginManifestTimeout},
+		{"FLEET_CONNECTION_PROBE_AGE", c.FleetConnectionProbeAge, maxFleetConnectionProbeAge},
 	} {
 		if d.val > d.max {
 			return fmt.Errorf("%s %q: must be %s or less", d.name, d.val, d.max)
 		}
 	}
 	// A budget that is not positive is refused for itself by checkFields.
-	if c.FleetConnectionJobBudget > 0 && c.FleetConnectionProbeTimeout > c.FleetConnectionJobBudget {
-		return fmt.Errorf("FLEET_CONNECTION_PROBE_TIMEOUT %q: must not be above FLEET_CONNECTION_JOB_BUDGET (%s), because each probe runs inside the job budget", c.FleetConnectionProbeTimeout, c.FleetConnectionJobBudget)
+	if c.FleetConnectionJobBudget > 0 && c.FleetConnectionProbeTimeout > c.FleetConnectionJobBudget/3 {
+		return fmt.Errorf("FLEET_CONNECTION_PROBE_TIMEOUT %q: must not be above one third of FLEET_CONNECTION_JOB_BUDGET (%s), because each of the three parts of the connection work gets one third of the budget", c.FleetConnectionProbeTimeout, c.FleetConnectionJobBudget)
 	}
 	return nil
 }

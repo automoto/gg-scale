@@ -573,6 +573,7 @@ func (c *Config) checkFields() error {
 		{"FLEET_CONNECTION_PROBE_TIMEOUT", c.FleetConnectionProbeTimeout},
 		{"FLEET_CONNECTION_FORGET_TIMEOUT", c.FleetConnectionForgetTimeout},
 		{"FLEET_CONNECTION_JOB_BUDGET", c.FleetConnectionJobBudget},
+		{"FLEET_CONNECTION_PROBE_AGE", c.FleetConnectionProbeAge},
 		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL},
 		{"FLEET_PLUGIN_MANIFEST_TIMEOUT", c.FleetPluginManifestTimeout},
 		{"MATCHMAKER_INTERVAL", c.MatchmakerInterval},
@@ -649,6 +650,8 @@ func (c *Config) checkFields() error {
 		{"FLEET_CONNECTION_PROBE_CONCURRENCY", int64(c.FleetConnectionProbeConcurrency)},
 		{"FLEET_CONNECTION_PROBES_PER_RUN", int64(c.FleetConnectionProbesPerRun)},
 		{"FLEET_CONNECTION_STOPS_PER_RUN", int64(c.FleetConnectionStopsPerRun)},
+		{"FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS", int64(c.FleetConnectionReleaseAfterFailedStops)},
+		{"FLEET_RELEASE_CANDIDATES_MAX", int64(c.FleetReleaseCandidatesMax)},
 		{"FLEET_PLUGIN_CLIENT_CACHE_SIZE", int64(c.FleetPluginClientCacheSize)},
 		{"SECRET_CONVERSION_BATCH_SIZE", int64(c.SecretConversionBatchSize)},
 	} {

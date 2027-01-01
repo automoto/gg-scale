@@ -208,6 +208,16 @@ type Config struct {
 	// FleetConnectionJobBudget is the time for all connection work in one run
 	// of the fleet cleanup job. At most 45s: the job stops after one minute.
 	FleetConnectionJobBudget time.Duration `env:"FLEET_CONNECTION_JOB_BUDGET" envDefault:"30s"`
+	// FleetConnectionProbeAge is the age of the stored health of a connection
+	// after which the fleet cleanup job probes it again. At most 24h.
+	FleetConnectionProbeAge time.Duration `env:"FLEET_CONNECTION_PROBE_AGE" envDefault:"5m"`
+	// FleetConnectionReleaseAfterFailedStops is the number of failed job
+	// stops of a row after which a platform admin may release it, when one
+	// more stop at the release fails too. At most 1000.
+	FleetConnectionReleaseAfterFailedStops int `env:"FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS" envDefault:"10"`
+	// FleetReleaseCandidatesMax is the largest number of rows in the platform
+	// admin view of the operator release. At most 10000.
+	FleetReleaseCandidatesMax int `env:"FLEET_RELEASE_CANDIDATES_MAX" envDefault:"1000"`
 	// FleetPluginClientCacheSize is the largest number of connection clients
 	// that a plugin keeps. The server passes it to the plugin as
 	// GGSCALE_PLUGIN_CLIENT_CACHE_SIZE.
