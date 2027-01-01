@@ -3,6 +3,7 @@ package fleet_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -182,13 +183,16 @@ func TestHealthClass(t *testing.T) {
 		"credentials refused": {res: fleet.TestResult{Reachable: true}, want: "credentials"},
 		"missing permissions": {res: fleet.TestResult{Reachable: true, CredentialsOK: true, MissingPermissions: []string{"list"}}, want: "permissions"},
 		"a class error":       {err: fleet.ErrConnectionTLS, want: "tls"},
+		"a wrapped class":     {err: fmt.Errorf("fleet: test: %w", fleet.ErrConnectionPermissions), want: "permissions"},
 		"a deadline":          {err: context.DeadlineExceeded, want: "timeout"},
+		"a wrapped deadline":  {err: fmt.Errorf("fleet: test: %w", context.DeadlineExceeded), want: "timeout"},
 		"a sealed value":      {err: fleet.ErrCredentialsNotOpened, want: "credentials"},
 		"another error":       {err: errors.New("plugin text"), want: "plugin"},
+		"an error and a pass": {res: fleet.TestResult{Reachable: true, CredentialsOK: true}, err: fleet.ErrConnectionTLS, want: "tls"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, fleet.HealthClassForTest(tc.res, tc.err))
+			assert.Equal(t, tc.want, fleet.HealthClass(tc.res, tc.err))
 		})
 	}
 }

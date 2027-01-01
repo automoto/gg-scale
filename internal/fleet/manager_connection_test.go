@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automoto/gg-scale/internal/fleet"
+	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
 	"github.com/automoto/gg-scale/internal/rbac"
 )
 
@@ -50,6 +51,8 @@ type connBackend struct {
 	watchOpen bool
 	// cleanupErr is the answer of a label cleanup.
 	cleanupErr error
+	// onStop sees the context of each stop.
+	onStop func(ctx context.Context)
 }
 
 func (b *connBackend) callNames() []string {
@@ -86,8 +89,11 @@ func (b *connBackend) Allocate(ctx context.Context, conn *fleet.Connection, _ fl
 	return &fleet.Allocation{BackendRef: "ns/gs-1", Address: "203.0.113.9:7777", Status: fleet.StatusReady}, nil
 }
 
-func (b *connBackend) Deallocate(_ context.Context, conn *fleet.Connection, _ fleet.AllocationID, _ string) error {
+func (b *connBackend) Deallocate(ctx context.Context, conn *fleet.Connection, _ fleet.AllocationID, _ string) error {
 	b.record("deallocate", conn)
+	if b.onStop != nil {
+		b.onStop(ctx)
+	}
 	return b.stopErr
 }
 
@@ -164,6 +170,44 @@ func TestUnstoppable_should_name_a_connection_whose_fields_changed(t *testing.T)
 			assert.Equal(t, []any{nil, fleet.ReasonConnectionFieldsChanged}, []any{err, reason})
 		})
 	}
+}
+
+// A plugin that cannot serve a project connection now gets no call with it,
+// the stop included, and the stop never reaches the plugin, so the job never
+// counts it: such a row has its own reason.
+func TestUnstoppable_should_name_a_plugin_that_cannot_serve_the_connection(t *testing.T) {
+	cases := map[string]error{
+		"plugin too old":            fleet.ErrPluginTooOld,
+		"field list refused":        fleetplugin.ErrCannotServeConnections,
+		"no label search in plugin": fmt.Errorf("fleet plugin: no label search: %w", fleet.ErrPluginNotAllowed),
+	}
+	for name, fieldsErr := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			mgr := w.manager()
+			id := startOnConnection(t, w, mgr, nil)
+			w.backend.fieldsErr = fieldsErr
+			a, err := w.store.Get(t.Context(), id)
+			require.NoError(t, err)
+
+			reason, err := fleet.UnstoppableForTest(t.Context(), mgr, a)
+
+			assert.Equal(t, []any{nil, fleet.ReasonPluginCannotServe}, []any{err, reason})
+		})
+	}
+}
+
+func TestUnstoppable_should_return_another_error_of_the_field_list(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.backend.fieldsErr = errors.New("read failed")
+	a, err := w.store.Get(t.Context(), id)
+	require.NoError(t, err)
+
+	_, err = fleet.UnstoppableForTest(t.Context(), mgr, a)
+
+	assert.Error(t, err)
 }
 
 func TestUnstoppable_should_leave_a_connection_whose_fields_fit(t *testing.T) {

@@ -1082,14 +1082,15 @@ func fleetParts(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 // cleanup job.
 func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, grants fleetGrants) jobs.FleetConnectionOptions {
 	o := jobs.FleetConnectionOptions{
-		Grants:           grants,
-		Budget:           cfg.FleetConnectionJobBudget,
-		StopsPerRun:      cfg.FleetConnectionStopsPerRun,
-		ProbesPerRun:     cfg.FleetConnectionProbesPerRun,
-		ProbeConcurrency: cfg.FleetConnectionJobConcurrency,
-		ProbeTimeout:     cfg.FleetConnectionJobCallTimeout,
-		ProbeAge:         cfg.FleetConnectionProbeAge,
-		Turns:            jobs.NewConnectionTurns(),
+		Grants:        grants,
+		Budget:        cfg.FleetConnectionJobBudget,
+		StopsPerRun:   cfg.FleetConnectionStopsPerRun,
+		ProbesPerRun:  cfg.FleetConnectionProbesPerRun,
+		Workers:       cfg.FleetConnectionJobConcurrency,
+		CallTimeout:   cfg.FleetConnectionJobCallTimeout,
+		ProbeAge:      cfg.FleetConnectionProbeAge,
+		WriteTimeout:  cfg.FleetConnectionResultWriteTimeout,
+		FailureMemory: cfg.FleetConnectionFailureMemory,
 	}
 	if fleetMgr != nil {
 		o.Connections = fleetMgr.ConnectionAdmin()

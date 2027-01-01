@@ -204,8 +204,8 @@ type Config struct {
 	FleetConnectionTestsPerMinute int `env:"FLEET_CONNECTION_TESTS_PER_MINUTE" envDefault:"6"`
 	// FleetConnectionJobCallTimeout limits each plugin call of the fleet
 	// cleanup job on a connection: a stop, a state or list call, and a health
-	// probe. The work of the job on one row (at most two plugin calls and the
-	// wait for a call slot) gets two of it. At most one third of
+	// probe. The work of the job on one row (at most three plugin calls and
+	// the wait for a call slot) gets three of it. At most one third of
 	// FLEET_CONNECTION_JOB_BUDGET.
 	FleetConnectionJobCallTimeout time.Duration `env:"FLEET_CONNECTION_JOB_CALL_TIMEOUT" envDefault:"5s"`
 	// FleetConnectionJobConcurrency is the number of connections that the

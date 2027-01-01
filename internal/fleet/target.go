@@ -289,12 +289,19 @@ func (m *Manager) defaultName() string {
 	return m.backend.Name()
 }
 
-// timed runs one plugin call with the call timeout of a connection.
+// timed runs one plugin call with the call timeout of a connection, or the
+// shorter limit of a call of the cleanup job (WithJobCall).
 func (m *Manager) timed(ctx context.Context, t target, call func(ctx context.Context) error) error {
-	if t.conn == nil || m.opts.ConnectionCallTimeout <= 0 {
+	notePluginCall(ctx)
+	base := m.opts.ConnectionCallTimeout
+	if t.conn == nil {
+		base = 0
+	}
+	timeout := pluginCallTimeout(ctx, base)
+	if timeout <= 0 {
 		return call(ctx)
 	}
-	ctx, cancel := context.WithTimeout(ctx, m.opts.ConnectionCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return call(ctx)
 }

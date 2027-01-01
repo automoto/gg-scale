@@ -449,6 +449,13 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 		if out, err = connectionRowToModel(updated); err != nil {
 			return err
 		}
+		// Each save passed a test, so the failed stops that the cleanup job
+		// counted may have been a fault that the owner has now repaired: an
+		// operator release needs a new count. The project lock that the
+		// release takes too keeps the two in order.
+		if err := q.ResetConnectionStopFailures(ctx, &id); err != nil {
+			return err
+		}
 		return actor.Audit(ctx, tx, tenantID, projectID, actionConnectionUpdate, strconv.FormatInt(id, 10), map[string]any{
 			"name": name, "plugin": cur.Plugin, "setting_keys": sortedKeys(settings),
 			"replaced_secret_keys": sortedKeys(nonEmpty(ch.Secrets)), "cleared_secret_keys": clearedKeys(ch.ClearSecrets),
@@ -544,7 +551,7 @@ func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, pro
 	if errors.Is(testErr, ErrConnectionBusy) {
 		return res, testErr // no test ran: the health stays
 	}
-	if err := a.storeHealth(ctx, c, healthClass(res, testErr)); err != nil {
+	if err := a.storeHealth(ctx, c, HealthClass(res, testErr)); err != nil {
 		return res, err
 	}
 	return res, testErr
@@ -552,7 +559,10 @@ func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, pro
 
 // ProbeConnection is the health probe of the cleanup job: a test of the
 // stored values with timeout and no test limit. It stores the result as the
-// health of the version that it tested.
+// health of the version that it tested. A test that did not pass returns
+// its connection error (PluginCallFailed is true for it), so the job counts
+// the failure; a busy connection, a connection that is gone, and values that
+// this host cannot open return nil with no plugin call.
 func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, projectID, id int64, timeout time.Duration) error {
 	c, cb, err := a.openSaved(ctx, tenantID, projectID, id)
 	if err != nil {
@@ -560,7 +570,7 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 			return nil
 		}
 		if c != nil {
-			return a.storeHealth(ctx, c, healthClass(TestResult{}, err))
+			return a.storeHealth(ctx, c, HealthClass(TestResult{}, err))
 		}
 		return err
 	}
@@ -572,7 +582,24 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 	// ended the context of the call at the same time.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.HealthWriteTimeout)
 	defer cancel()
-	return a.storeHealth(wctx, c, healthClass(res, testErr))
+	storeErr := a.storeHealth(wctx, c, HealthClass(res, testErr))
+	return errors.Join(probeError(res, testErr), storeErr)
+}
+
+// probeError is the error of a probe whose test did not pass: the fixed
+// error of the test, or the connection error of the check that failed.
+func probeError(res TestResult, testErr error) error {
+	switch {
+	case testErr != nil:
+		return testErr
+	case !res.Reachable:
+		return ErrConnectionUnreachable
+	case !res.CredentialsOK:
+		return ErrConnectionCredentials
+	case !res.Passed():
+		return ErrConnectionPermissions
+	}
+	return nil
 }
 
 // openSaved reads and opens a saved connection. On an error after the read,
@@ -603,9 +630,12 @@ func (a *ConnectionAdmin) storeHealth(ctx context.Context, c *Connection, class 
 	})
 }
 
-// healthClass is the stored health of a test: ok, the class of its error, or
-// the class of the first check that did not pass.
-func healthClass(res TestResult, err error) string {
+// HealthClass is the fixed class of a connection test: "ok", the class of
+// its error, or the class of the first check that did not pass. It is the
+// stored health of a test, and the class that the API and the control panel
+// show for a test that did not pass. A text of the plugin never reaches it:
+// an error with no class is "plugin".
+func HealthClass(res TestResult, err error) string {
 	switch {
 	case err == nil && res.Passed():
 		return "ok"
@@ -651,7 +681,8 @@ func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *
 		return TestResult{}, ErrConnectionBusy
 	}
 	defer release()
-	if timeout > 0 {
+	notePluginCall(ctx)
+	if timeout = pluginCallTimeout(ctx, timeout); timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()

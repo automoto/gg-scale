@@ -48,6 +48,11 @@ const (
 	// so the plugin client sends no call with the connection, the stop
 	// included. An owner who saves the connection again repairs it.
 	ReasonConnectionFieldsChanged ReleaseReason = "connection_fields_changed"
+	// ReasonPluginCannotServe: the plugin of the connection cannot serve a
+	// project connection now (it is too old, or its field list was refused,
+	// for example with no label search), so no call with the connection
+	// goes out. An operator who installs a plugin that can repairs it.
+	ReasonPluginCannotServe ReleaseReason = "plugin_cannot_serve_connection"
 	// ReasonStopsFailing: the cleanup job tried to stop the server at least
 	// FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS times and the plugin failed
 	// each time, and one more stop at the release failed too.
@@ -235,38 +240,19 @@ func (r *OperatorRelease) tryStop(ctx context.Context, tenantID int64, id Alloca
 			"allocation_id", int64(id), "tenant_id", tenantID, "admin_user_id", actor.UserID)
 		return ReasonStoppedNormally, nil
 	}
-	if !pluginStopFailed(ctx, stopErr) {
+	// The same rule as the count of the cleanup job.
+	if !StopFailedAtPlugin(ctx, stopErr) {
 		return "", fmt.Errorf("fleet: operator release of allocation %d: the stop did not reach the plugin: %w", id, stopErr)
 	}
 	slog.Warn("fleet: the stop before a release failed again", "allocation_id", int64(id), "tenant_id", tenantID, "failed_stops", failures)
 	return ReasonStopsFailing, nil
 }
 
-// pluginStopFailed reports a stop that reached the plugin and failed or
-// timed out: not the end of the caller, a busy connection, a start in
-// progress, a stop that this host refuses, or a connection that the plugin
-// client does not send.
-func pluginStopFailed(ctx context.Context, err error) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	if _, refused := StopRefusalText(err); refused {
-		return false
-	}
-	for _, local := range []error{
-		ErrConnectionBusy, ErrStartInProgress, ErrCredentialsNotOpened, ErrConfigNotOpened,
-		ErrPluginNotAllowed, ErrPluginTooOld, ErrConnectionSecretMissing,
-	} {
-		if errors.Is(err, local) {
-			return false
-		}
-	}
-	return true
-}
-
 // stillUnstoppable reads the reason again under the project lock. For
-// failing stops the count must still be reached; each other reason must
-// still be the reason of the row.
+// failing stops the count must still be reached: an owner who saves the
+// connection again with a test that passes sets it back to 0
+// (ResetConnectionStopFailures, under the same lock). Each other reason
+// must still be the reason of the row.
 func (r *OperatorRelease) stillUnstoppable(ctx context.Context, a *Allocation, reason ReleaseReason, failures int32) error {
 	if reason == ReasonStopsFailing {
 		if int(failures) < r.opts.failedStops() {
@@ -341,25 +327,106 @@ func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, li
 		if len(out) >= limit {
 			break
 		}
-		tctx := db.WithTenant(ctx, tenant)
-		var rows []sqlcgen.ListOperatorReleaseCandidatesRow
-		if err := r.pool.Q(tctx, func(tx pgx.Tx) error {
-			var err error
-			rows, err = sqlcgen.New(tx).ListOperatorReleaseCandidates(tctx, sqlcgen.ListOperatorReleaseCandidatesParams{
-				DefaultBackends: defaults, ProjectBackends: projects,
-				ReleaseAfterFailedStops: int32(r.opts.failedStops()), // #nosec G115 -- checked by the config, at most 1000
-				RowLimit:                int32(limit - len(out)),     // #nosec G115 -- bounded
-			})
-			return err
-		}); err != nil {
+		rows, err := r.tenantCandidates(db.WithTenant(ctx, tenant), defaults, projects, limit-len(out))
+		if err != nil {
 			return nil, fmt.Errorf("fleet: list release candidates of tenant %d: %w", tenant, err)
 		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}
+
+// tenantCandidates returns at most limit candidates of the tenant of ctx in
+// id order: the rows that the SQL filter finds, and the rows on a live
+// connection that does not fit its plugin now (connectionFit). Each row has
+// the reason that Release gives it first.
+func (r *OperatorRelease) tenantCandidates(ctx context.Context, defaults, projects []string, limit int) ([]ReleaseCandidate, error) {
+	byID := map[int64]ReleaseCandidate{}
+	err := r.pool.Q(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		rows, err := q.ListOperatorReleaseCandidates(ctx, sqlcgen.ListOperatorReleaseCandidatesParams{
+			DefaultBackends: defaults, ProjectBackends: projects,
+			ReleaseAfterFailedStops: int32(r.opts.failedStops()), // #nosec G115 -- checked by the config, at most 1000
+			RowLimit:                int32(limit),                // #nosec G115 -- bounded by the candidates limit
+		})
+		if err != nil {
+			return err
+		}
 		for _, row := range rows {
-			out = append(out, ReleaseCandidate{
+			byID[row.ID] = ReleaseCandidate{
 				ID: AllocationID(row.ID), TenantID: row.TenantID, ProjectID: row.ProjectID, Backend: row.Backend,
 				BackendRef: row.BackendRef, Status: row.Status, ConnectionID: row.ConnectionID,
 				RequestedAt: row.RequestedAt.Time, Reason: r.candidateReason(row, defaults, projects),
-			})
+			}
+		}
+		unfit, err := r.unfitConnections(ctx, q)
+		if err != nil || len(unfit) == 0 {
+			return err
+		}
+		live, err := q.ListLiveAllocationsOnConnections(ctx, sqlcgen.ListLiveAllocationsOnConnectionsParams{
+			ConnectionIds: slices.Sorted(maps.Keys(unfit)),
+			RowLimit:      int32(limit), // #nosec G115 -- bounded by the candidates limit
+		})
+		if err != nil {
+			return err
+		}
+		for _, row := range live {
+			// A row whose start did not use its connection keeps that
+			// reason: Release checks it first.
+			if c, ok := byID[row.ID]; ok && c.Reason == ReasonConnectionNotUsed {
+				continue
+			}
+			byID[row.ID] = ReleaseCandidate{
+				ID: AllocationID(row.ID), TenantID: row.TenantID, ProjectID: row.ProjectID, Backend: row.Backend,
+				BackendRef: row.BackendRef, Status: row.Status, ConnectionID: row.ConnectionID,
+				RequestedAt: row.RequestedAt.Time, Reason: unfit[*row.ConnectionID],
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ReleaseCandidate, 0, len(byID))
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		out = append(out, byID[id])
+	}
+	return out[:min(len(out), limit)], nil
+}
+
+// unfitConnections returns the live connections of the tenant with a row
+// that is not released and that do not fit their plugin now, with the
+// reason. A connection whose plugin this server does not run is a candidate
+// of the SQL filter already; one whose credentials do not open is no reason
+// of a release, as in Release.
+func (r *OperatorRelease) unfitConnections(ctx context.Context, q *sqlcgen.Queries) (map[int64]ReleaseReason, error) {
+	if r.m.opts.Connections == nil {
+		return nil, nil
+	}
+	conns, err := q.ListLiveConnectionsWithRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64]ReleaseReason{}
+	for _, row := range conns {
+		be, ok := r.m.opts.ProjectBackends["plugin:"+row.Plugin]
+		if !ok {
+			continue
+		}
+		c, err := connectionRowToModel(row)
+		if err != nil {
+			continue
+		}
+		if err := r.m.opts.Connections.Open(c); err != nil {
+			continue
+		}
+		reason, _, err := connectionFit(be, c)
+		c.Secrets = nil
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			out[c.ID] = reason
 		}
 	}
 	return out, nil
@@ -405,32 +472,48 @@ func (m *Manager) unstoppable(ctx context.Context, a *Allocation) (ReleaseReason
 	return "", err
 }
 
-// fieldsReason is ReasonConnectionFieldsChanged when the opened connection
-// of t does not fit the field list of its plugin now (a stored key of
-// another type, or a required secret with no value): the plugin client then
-// sends no call with it. It logs the connection and the key, never a value.
+// fieldsReason is why the opened connection of t cannot go to its plugin
+// now, or "": see connectionFit. It logs the connection and the key, never a
+// value.
 func fieldsReason(a *Allocation, t target) (ReleaseReason, error) {
 	if t.conn == nil {
 		return "", nil
 	}
-	lister, ok := t.backend.(interface {
+	reason, key, err := connectionFit(t.backend, t.conn)
+	if reason == ReasonConnectionFieldsChanged {
+		slog.Warn("fleet: the connection of a server does not fit the field list of its plugin; an owner must save it again, or a platform admin may release the server",
+			"allocation_id", int64(a.ID), "connection_id", t.conn.ID, "key", key)
+	}
+	return reason, err
+}
+
+// connectionFit checks the opened connection c against its plugin be, as
+// the plugin client does before each call with it. It is
+// ReasonPluginCannotServe when the plugin cannot serve a project connection
+// now, and ReasonConnectionFieldsChanged, with the key, when a stored key has
+// another type or a required secret has no value. In both cases no call with
+// c goes out, the stop included. Any other error of the field list is
+// returned.
+func connectionFit(be Backend, c *Connection) (ReleaseReason, string, error) {
+	lister, ok := be.(interface {
 		ConnectionFields() ([]ConnectionField, error)
 	})
 	if !ok {
-		return "", nil
+		return "", "", nil
 	}
 	fields, err := lister.ConnectionFields()
+	if errors.Is(err, ErrPluginNotAllowed) || errors.Is(err, ErrPluginTooOld) {
+		return ReasonPluginCannotServe, "", nil
+	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	key, changed := ChangedFieldKey(fields, t.conn.Settings, t.conn.Secrets)
+	key, changed := ChangedFieldKey(fields, c.Settings, c.Secrets)
 	if !changed {
-		key, changed = MissingRequiredSecret(fields, t.conn.Secrets)
+		key, changed = MissingRequiredSecret(fields, c.Secrets)
 	}
 	if !changed {
-		return "", nil
+		return "", "", nil
 	}
-	slog.Warn("fleet: the connection of a server does not fit the field list of its plugin; an owner must save it again, or a platform admin may release the server",
-		"allocation_id", int64(a.ID), "connection_id", t.conn.ID, "key", key)
-	return ReasonConnectionFieldsChanged, nil
+	return ReasonConnectionFieldsChanged, key, nil
 }

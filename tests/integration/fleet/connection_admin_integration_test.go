@@ -31,9 +31,10 @@ type adminWorld struct {
 	actor projectadmin.Actor
 }
 
-func startAdminWorld(t *testing.T, maxPerProject int) adminWorld {
+// startAdminWorld starts the admin world; env goes to the example plugin.
+func startAdminWorld(t *testing.T, maxPerProject int, env ...string) adminWorld {
 	t.Helper()
-	w := startExampleWorld(t)
+	w := startExampleWorld(t, env...)
 	var userID int64
 	require.NoError(t, w.owner.QueryRow(context.Background(),
 		`INSERT INTO control_panel_users (email, email_verified_at) VALUES ('owner@example.test', now()) RETURNING id`).Scan(&userID))
@@ -486,9 +487,9 @@ func TestProbeConnection_should_store_the_class_of_a_failed_test(t *testing.T) {
 	c := w.create(t, "own")
 	w.asOwner(t, `UPDATE fleet_connections SET settings = '{"api_url": "https://203.0.113.10/fail/tls"}' WHERE id = $1`, c.ID)
 
-	require.NoError(t, w.admin.ProbeConnection(context.Background(), w.tenantA, w.a1, c.ID, 5*time.Second))
+	probeErr := w.admin.ProbeConnection(context.Background(), w.tenantA, w.a1, c.ID, 5*time.Second)
 	got, err := w.admin.Get(context.Background(), w.tenantA, w.a1, c.ID)
 
 	require.NoError(t, err)
-	assert.Equal(t, "tls", got.HealthClass)
+	assert.Equal(t, []any{"tls", true}, []any{got.HealthClass, fleet.PluginCallFailed(probeErr)})
 }

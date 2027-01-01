@@ -25,7 +25,6 @@ var (
 	LockedFieldChangedForTest    = lockedFieldChanged
 	CheckClearSecretsForTest     = checkClearSecrets
 	ShownSettingsForTest         = shownSettings
-	HealthClassForTest           = healthClass
 	CheckRecheckedForTest        = checkRechecked
 	CheckConnectionConfigForTest = checkConnectionConfig
 )
