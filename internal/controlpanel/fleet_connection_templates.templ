@@ -221,13 +221,12 @@ templ ConnectionDetailPage(vm ConnectionFormView) {
 							Plugin
 							<input value={ vm.Plugin } readonly aria-readonly="true"/>
 						</label>
-						if vm.AddressHelp {
-							<p class="muted">{ textAddressHelp }</p>
-						}
 						@ConnectionFieldsFragment(vm.Fields)
 					</fieldset>
 					if vm.CanManage {
-						<p class="muted">An empty secret keeps the saved secret while the settings stay the same. When you change a setting, the server can ask you to enter each secret again. The server tests the new values before it saves them.</p>
+						if vm.SecretHelp {
+							<p class="muted">{ textSecretHelp }</p>
+						}
 						<div class="form-actions">
 							<a href={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Cancel</a>
 							<button type="submit" class="btn-inline">Test and save</button>

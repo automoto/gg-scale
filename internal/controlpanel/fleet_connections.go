@@ -26,9 +26,9 @@ const (
 	textPluginChoice       = "Pick a plugin from the list."
 	textValuesPassed       = "The connection test passed. Nothing was saved."
 	textCheckFields        = "A value is not valid. See the marked field."
-	// textAddressHelp is the help of the change form: a stored secret
-	// never goes to a new address.
-	textAddressHelp = "A change of an address (a URL or a certificate) needs each secret again."
+	// textSecretHelp is the help of a change form with a secret field: a
+	// stored secret never goes to a target that a changed setting chose.
+	textSecretHelp = "An empty secret keeps the saved secret while the settings stay the same. When you change a setting, the server can ask you to enter each secret again. The server tests the new values before it saves them."
 )
 
 // errPluginChoice is a plugin of a form that is not in the plugin list of
@@ -315,19 +315,16 @@ func (h *Handler) detailView(r *http.Request, s connectionScope, c *fleet.Connec
 		return view
 	}
 	view.Fields = connectionFieldViews(fields, c.Settings, c.SecretKeys, nil)
-	view.AddressHelp = hasAddressField(fields)
+	view.SecretHelp = hasSecretField(fields)
 	return view
 }
 
-// hasAddressField reports a field whose change needs each secret again: a
-// URL or a certificate, as the fleet package decides it.
-func hasAddressField(fields []fleet.ConnectionField) bool {
-	for _, f := range fields {
-		if f.Type == fleet.FieldURL || f.Type == fleet.FieldCertificate {
-			return true
-		}
-	}
-	return false
+// hasSecretField reports a secret or key pair field: a change form with one
+// shows the help of textSecretHelp.
+func hasSecretField(fields []fleet.ConnectionField) bool {
+	return slices.ContainsFunc(fields, func(f fleet.ConnectionField) bool {
+		return f.Type == fleet.FieldSecret || f.Type == fleet.FieldKeyPair
+	})
 }
 
 // connOutcome is the end of one call of the connection admin: the result of

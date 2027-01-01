@@ -1100,9 +1100,9 @@ type ConnectionFormView struct {
 	Error         string
 	// NameError is the field error of the name input.
 	NameError string
-	// AddressHelp shows that a change of an address field needs each
-	// secret again.
-	AddressHelp bool
+	// SecretHelp shows, on a form with a secret field, that a change of a
+	// setting can ask for each secret again.
+	SecretHelp bool
 }
 
 // ConnectionFieldView is one field of the connection form, from the field

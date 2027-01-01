@@ -1370,8 +1370,10 @@ func TestChangeForm_with_a_changed_address_and_an_empty_secret_should_show_the_s
 	}
 }
 
-// The change form says that a change of an address needs each secret again.
-func TestChangeForm_should_show_the_address_help(t *testing.T) {
+// The change form of a plugin with a secret field says that a change of a
+// setting can ask for each secret again, and no longer shows the old help
+// that named only a URL or a certificate.
+func TestChangeForm_should_show_the_secret_help_and_not_the_old_address_help(t *testing.T) {
 	// Arrange
 	p := newConnPanel(t, defaultConnOptions())
 	c, csrf := p.owner(t)
@@ -1381,7 +1383,10 @@ func TestChangeForm_should_show_the_address_help(t *testing.T) {
 	_, body := tfGet(t, c, p.url(p.tenantA, p.a1, "/"+idString(id)))
 
 	// Assert
-	assert.Contains(t, body, "A change of an address (a URL or a certificate) needs each secret again.")
+	assert.Equal(t, []bool{true, false}, []bool{
+		strings.Contains(body, "When you change a setting, the server can ask you to enter each secret again."),
+		strings.Contains(body, "A change of an address (a URL or a certificate) needs each secret again."),
+	})
 }
 
 // The test of the change form uses the typed values over the stored ones
