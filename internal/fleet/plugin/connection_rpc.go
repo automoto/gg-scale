@@ -2,6 +2,8 @@ package plugin
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"slices"
 
@@ -154,6 +156,14 @@ func (c *grpcClient) TestConnection(ctx context.Context, conn *fleet.Connection)
 	if conn == nil {
 		return fleet.TestResult{}, fleet.ErrConnectionNotFound
 	}
+	if conn.ID == 0 {
+		// An answer with no echo reads as id 0 and version 0. An unsaved
+		// connection gets a random version, so only a plugin that read it can
+		// name it back.
+		unsaved := *conn
+		unsaved.Version = unsavedVersion()
+		conn = &unsaved
+	}
 	pc, err := c.connection(conn)
 	if err != nil {
 		return fleet.TestResult{}, err
@@ -170,6 +180,14 @@ func (c *grpcClient) TestConnection(ctx context.Context, conn *fleet.Connection)
 		CredentialsOK:      resp.GetCredentialsOk(),
 		MissingPermissions: permissionNames(resp.GetMissingPermissions(), conn.Secrets),
 	}, nil
+}
+
+// unsavedVersion is a random positive version for the test of an unsaved
+// connection.
+func unsavedVersion() int64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return int64(binary.BigEndian.Uint64(b[:])>>1) + 1
 }
 
 // ForgetConnection asks the plugin to drop its cached client of the

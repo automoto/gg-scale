@@ -37,6 +37,32 @@ func TestGRPCClient_should_refuse_an_answer_that_does_not_name_the_connection(t 
 	}
 }
 
+// A test of values that are not saved yet has connection id 0. An answer
+// with no echo reads as id 0 and version 0, so the host must not let those
+// match: it would pass a test that ran on the cluster of the plugin.
+func TestGRPCClient_test_of_an_unsaved_connection_should_refuse_an_answer_with_no_echo(t *testing.T) {
+	conn := markerConnection()
+	conn.ID, conn.Version = 0, 0
+	c := newGRPCClient(context.Background(), &countingClient{}, 2)
+
+	_, err := c.TestConnection(context.Background(), conn)
+
+	assert.ErrorIs(t, err, fleet.ErrConnectionNotUsed)
+}
+
+// The plugin reads the connection of an unsaved test and names it back.
+func TestGRPCServer_test_of_an_unsaved_connection_should_pass_with_the_echo(t *testing.T) {
+	impl := &connectionImpl{fields: []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}}
+	c, cleanup := dialBufconn(t, impl)
+	defer cleanup()
+	conn := markerConnection()
+	conn.ID, conn.Version = 0, 0
+
+	_, err := c.TestConnection(context.Background(), conn)
+
+	assert.NoError(t, err)
+}
+
 // echoClient answers each call with a status, with or without the echo of
 // the marker connection.
 type echoClient struct {
