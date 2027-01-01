@@ -211,7 +211,7 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 
 	id, conn, err := m.store.InsertPending(ctx, req, t.name, ref)
 	if err != nil {
-		return nil, fmt.Errorf("fleet: insert pending: %w", err)
+		return nil, err // the store names the insert
 	}
 	// The insert checked the caller. A server can start now, so the writes that
 	// follow must work also when the session of the caller ends.
@@ -534,10 +534,25 @@ func (m *Manager) stopServer(ctx context.Context, t target, id AllocationID, ref
 	err := m.limited(ctx, t, func(ctx context.Context) error {
 		return t.backend.Deallocate(ctx, t.conn, id, ref)
 	})
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return fmt.Errorf("fleet: backend deallocate: %w", t.safe(err))
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return nil
 	}
-	return nil
+	out := fmt.Errorf("fleet: backend deallocate: %w", t.safe(err))
+	if t.conn == nil || !errors.Is(err, ErrConnectionNotUsed) {
+		return out
+	}
+	// The plugin answered the stop without the connection of the row, so no
+	// stop of this host can end the server. The mark keeps the later stops
+	// from sending calls; a platform admin ends the row.
+	slog.Error("fleet: the plugin answered a stop without the connection of the row; a platform operator must release it",
+		"allocation_id", int64(id), "connection_id", t.conn.ID, "backend_ref", ref)
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
+	defer cancel()
+	if markErr := m.store.MarkNotUsed(markCtx, id, ref); markErr != nil {
+		return errors.Join(out, fmt.Errorf("fleet: mark failed: %w", markErr))
+	}
+	m.appendEvent(markCtx, id, StatusFailed, "", t.text(err))
+	return out
 }
 
 // release marks the row shutdown after its backend resource is gone. A row

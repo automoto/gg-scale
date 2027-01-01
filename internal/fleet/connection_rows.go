@@ -16,6 +16,37 @@ const ConnectionNotUsedLabel = "ggscale.dev/connection-not-used"
 // the row.
 var ErrRowNotStoppable = errors.New("fleet: this server cannot stop the game server of the allocation; a platform admin must confirm that it is gone")
 
+// The stops that no backend of this server can do, one for each cause. Each
+// wraps ErrStartedByOtherBackend or ErrConnectionGone, so a caller that
+// checks those still sees them.
+var (
+	ErrDefaultBackendNotRun    = fmt.Errorf("fleet: this server does not run the backend that started the server (FLEET_BACKEND): %w", ErrStartedByOtherBackend)
+	ErrProjectPluginNotServed  = fmt.Errorf("fleet: the plugin of the connection of the server is not in FLEET_PROJECT_PLUGINS: %w", ErrStartedByOtherBackend)
+	ErrConnectionPluginChanged = fmt.Errorf("fleet: the connection of the server is of another plugin: %w", ErrStartedByOtherBackend)
+	ErrStopConnectionDeleted   = fmt.Errorf("fleet: the connection of the server was deleted: %w", ErrConnectionGone)
+)
+
+// StopRefusalText is the true fixed text for the owner of a stop that no
+// backend of this server can do, and false for any other error.
+func StopRefusalText(err error) (string, bool) {
+	const release = " A platform operator must release this server."
+	switch {
+	case err == nil:
+		return "", false
+	case errors.Is(err, ErrRowNotStoppable):
+		return "The plugin did not run this server on the connection of its row, so this server cannot stop it." + release, true
+	case errors.Is(err, ErrProjectPluginNotServed):
+		return "The plugin of the connection of this server is not in FLEET_PROJECT_PLUGINS, so this server cannot stop it." + release, true
+	case errors.Is(err, ErrConnectionPluginChanged):
+		return "The connection of this server is of another plugin now, so this server cannot stop it." + release, true
+	case errors.Is(err, ErrStopConnectionDeleted):
+		return "The connection of this server was deleted, so this server cannot stop it." + release, true
+	case errors.Is(err, ErrDefaultBackendNotRun):
+		return "Another fleet backend started this server, and this server does not run that backend (FLEET_BACKEND). A platform operator must set FLEET_BACKEND to that backend, or release this server.", true
+	}
+	return "", false
+}
+
 // notUsed reports whether a is the row of a start that did not use its
 // connection.
 func notUsed(a *Allocation) bool { return a.Metadata[ConnectionNotUsedLabel] != "" }

@@ -33,6 +33,11 @@ type connCluster struct {
 	listErr error
 	// block makes each server list wait for the end of its context.
 	block bool
+	// refuse are the references whose stop answer does not name the
+	// connection.
+	refuse map[string]bool
+	// statusErr is the answer of each state call, when set.
+	statusErr error
 }
 
 func (c *connCluster) record(call string, conn *fleet.Connection) {
@@ -64,6 +69,9 @@ func (c *connCluster) Deallocate(_ context.Context, conn *fleet.Connection, _ fl
 	if c.stopErr != nil {
 		return c.stopErr
 	}
+	if c.refuse[ref] {
+		return fleet.ErrConnectionNotUsed
+	}
 	delete(c.servers[conn.ID], ref)
 	return nil
 }
@@ -72,6 +80,9 @@ func (c *connCluster) Status(_ context.Context, conn *fleet.Connection, _ fleet.
 	c.record("status", conn)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.statusErr != nil {
+		return 0, c.statusErr
+	}
 	if c.servers[conn.ID][ref] {
 		return fleet.StatusAllocated, nil
 	}
@@ -266,6 +277,25 @@ func TestStopRevokedConnections_should_try_again_after_a_failed_stop(t *testing.
 	assert.True(t, w.released(t, id))
 }
 
+// A stop whose answer does not name the connection can never end the row on
+// this host: the row is marked after the first such stop, so it does not
+// take the stops of each later run, and it waits for the operator release.
+func TestStopRevokedConnections_should_not_spend_each_run_on_a_row_whose_stop_answer_is_refused(t *testing.T) {
+	w := newConnWorld(t)
+	c := w.connection(t, "own")
+	refused := w.row(t, c, "ready", "ref-a", false)
+	other := w.row(t, c, "ready", "ref-b", false)
+	w.revoke(t)
+	w.cluster.block = true // the reconcile lists nothing in this test
+	w.cluster.refuse = map[string]bool{"ref-a": true}
+	opts := jobs.FleetConnectionOptions{StopsPerRun: 1, Budget: 5 * time.Second}
+	_ = w.sweep(t, opts)
+
+	_ = w.sweep(t, opts)
+
+	assert.Equal(t, []bool{false, true}, []bool{w.released(t, refused), w.released(t, other)})
+}
+
 func TestStopRevokedConnections_should_stop_at_most_the_stops_of_one_run(t *testing.T) {
 	w := newConnWorld(t)
 	c := w.connection(t, "own")
@@ -331,6 +361,22 @@ func TestEndGoneServer_should_use_the_connection_of_the_row(t *testing.T) {
 	require.NoError(t, w.sweep(t, jobs.FleetConnectionOptions{}))
 
 	assert.Equal(t, []any{true, true}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("status:%d", c))})
+}
+
+// The gRPC client gives a not found answer with no echo as
+// ErrConnectionNotUsed; only with the echo is it ErrNotFound, the gone
+// server that the cleanup ends. So a plugin without the echo cannot make
+// the host release a row.
+func TestEndGoneServer_should_keep_the_row_when_the_state_answer_has_no_echo(t *testing.T) {
+	w := newConnWorld(t)
+	c := w.connection(t, "own")
+	id := w.row(t, c, "ready", "ref-gone", true)
+	w.cluster.statusErr = fleet.ErrConnectionNotUsed
+	w.cluster.refuse = map[string]bool{"ref-gone": true}
+
+	_ = w.sweep(t, jobs.FleetConnectionOptions{})
+
+	assert.False(t, w.released(t, id))
 }
 
 func TestReconcile_should_keep_the_rows_when_the_list_fails(t *testing.T) {

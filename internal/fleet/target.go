@@ -242,13 +242,13 @@ func checkConnection(c *Connection, tenantID int64, f *Fleet) error {
 func (m *Manager) stopTarget(ctx context.Context, a *Allocation) (target, error) {
 	if a.ConnectionID == nil {
 		if m.backend == nil || a.Backend != m.backend.Name() {
-			return target{}, fmt.Errorf("%w: allocation %d is of %q, manager runs %q", ErrStartedByOtherBackend, a.ID, a.Backend, m.defaultName())
+			return target{}, fmt.Errorf("%w: allocation %d is of %q, manager runs %q", ErrDefaultBackendNotRun, a.ID, a.Backend, m.defaultName())
 		}
 		return target{backend: m.backend, name: m.backend.Name()}, nil
 	}
 	be, ok := m.opts.ProjectBackends[a.Backend]
 	if !ok || m.opts.Connections == nil {
-		return target{}, fmt.Errorf("%w: allocation %d is of %q on a project connection, which this server does not serve", ErrStartedByOtherBackend, a.ID, a.Backend)
+		return target{}, fmt.Errorf("%w: allocation %d is of %q on a project connection", ErrProjectPluginNotServed, a.ID, a.Backend)
 	}
 	c, err := m.opts.Connections.GetForStop(ctx, a.ProjectID, *a.ConnectionID)
 	if errors.Is(err, ErrConnectionNotFound) {
@@ -263,7 +263,7 @@ func (m *Manager) stopTarget(ctx context.Context, a *Allocation) (target, error)
 	// The credentials of the connection go only to the plugin that started
 	// the row.
 	if "plugin:"+c.Plugin != a.Backend {
-		return target{}, fmt.Errorf("%w: the connection of allocation %d is of another plugin", ErrStartedByOtherBackend, a.ID)
+		return target{}, fmt.Errorf("%w: allocation %d", ErrConnectionPluginChanged, a.ID)
 	}
 	if err := m.opts.Connections.Open(c); err != nil {
 		if errors.Is(err, ErrConnectionDeleted) {
@@ -279,7 +279,7 @@ func (m *Manager) stopTarget(ctx context.Context, a *Allocation) (target, error)
 func goneForStop(a *Allocation, cause error) error {
 	slog.Error("fleet: a server on a deleted connection cannot be stopped; the row stays",
 		"allocation_id", int64(a.ID), "connection_id", *a.ConnectionID, "project_id", a.ProjectID)
-	return fmt.Errorf("%w: allocation %d cannot be stopped: %w", ErrConnectionGone, a.ID, cause)
+	return fmt.Errorf("%w: allocation %d cannot be stopped: %w", ErrStopConnectionDeleted, a.ID, cause)
 }
 
 func (m *Manager) defaultName() string {

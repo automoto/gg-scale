@@ -203,7 +203,7 @@ func TestManager_should_not_start_on_a_connection_written_between_the_reads(t *t
 			// Assert
 			var rows int
 			require.NoError(t, w.owner.QueryRow(context.Background(), `SELECT count(*) FROM game_server_allocations`).Scan(&rows))
-			assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, tt.want), len(w.calls(t)), rows})
+			assert.Equal(t, []any{true, 0, 0, 1}, []any{errors.Is(err, tt.want), len(w.calls(t)), rows, strings.Count(err.Error(), "insert pending")})
 		})
 	}
 }

@@ -666,7 +666,8 @@ func TestDeallocate_should_keep_the_row_when_the_plugin_did_not_use_the_connecti
 
 	row, getErr := w.store.Get(t.Context(), id)
 	require.NoError(t, getErr)
-	assert.Equal(t, []any{true, fleet.StatusReady}, []any{errors.Is(err, fleet.ErrConnectionPlugin), row.Status})
+	// Not released: failed and marked, so a platform operator ends it.
+	assert.Equal(t, []any{true, fleet.StatusFailed, "true"}, []any{errors.Is(err, fleet.ErrConnectionPlugin), row.Status, row.Metadata[fleet.ConnectionNotUsedLabel]})
 }
 
 func TestWatch_should_use_the_connection_of_the_row(t *testing.T) {
@@ -765,6 +766,87 @@ func TestDeallocate_should_refuse_a_connection_row_that_does_not_match_the_alloc
 			err := mgr.Deallocate(t.Context(), id)
 
 			assert.Equal(t, []any{true, 0}, []any{err != nil, len(w.backend.recorded())})
+		})
+	}
+}
+
+// A stop answer that does not name the connection marks the row: the next
+// stop sends no call, and only the operator release ends the row.
+func TestDeallocate_should_mark_a_row_whose_stop_answer_did_not_name_the_connection(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.backend.stopErr = fleet.ErrConnectionNotUsed
+	require.Error(t, mgr.Deallocate(t.Context(), id))
+	calls := len(w.backend.recorded())
+
+	err := mgr.Deallocate(t.Context(), id)
+
+	assert.Equal(t, []any{true, calls}, []any{errors.Is(err, fleet.ErrRowNotStoppable), len(w.backend.recorded())})
+}
+
+// Each stop that this server cannot do has a true fixed text for the owner,
+// which names the setting that is the cause and says that a platform
+// operator must release the server.
+func TestStopRefusalText_should_name_the_true_cause(t *testing.T) {
+	cases := map[string]struct {
+		arrange func(t *testing.T, w *connWorld) (*fleet.Manager, fleet.AllocationID)
+		want    []string
+		notWant string
+	}{
+		"FLEET_BACKEND changed": {
+			arrange: func(t *testing.T, w *connWorld) (*fleet.Manager, fleet.AllocationID) {
+				alloc, err := w.manager().Allocate(t.Context(), connReq(defaultFleetID))
+				require.NoError(t, err)
+				return fleet.NewManager(w.store, w.fleets, &connBackend{name: "plugin:new"}, w.opts), alloc.ID
+			},
+			want: []string{"FLEET_BACKEND", "platform operator"}, notWant: "FLEET_PROJECT_PLUGINS",
+		},
+		"FLEET_BACKEND emptied": {
+			arrange: func(t *testing.T, w *connWorld) (*fleet.Manager, fleet.AllocationID) {
+				alloc, err := w.manager().Allocate(t.Context(), connReq(defaultFleetID))
+				require.NoError(t, err)
+				return fleet.NewManager(w.store, w.fleets, nil, w.opts), alloc.ID
+			},
+			want: []string{"FLEET_BACKEND", "platform operator"}, notWant: "FLEET_PROJECT_PLUGINS",
+		},
+		"plugin left FLEET_PROJECT_PLUGINS": {
+			arrange: func(t *testing.T, w *connWorld) (*fleet.Manager, fleet.AllocationID) {
+				id := startOnConnection(t, w, w.manager(), nil)
+				opts := w.opts
+				opts.ProjectBackends = map[string]fleet.Backend{}
+				return fleet.NewManager(w.store, w.fleets, w.backend, opts), id
+			},
+			want: []string{"FLEET_PROJECT_PLUGINS", "platform operator"}, notWant: "FLEET_BACKEND",
+		},
+		"start that did not use the connection": {
+			arrange: func(t *testing.T, w *connWorld) (*fleet.Manager, fleet.AllocationID) {
+				mgr := w.manager()
+				id := startOnConnection(t, w, mgr, nil)
+				w.store.setLabel(id, fleet.ConnectionNotUsedLabel, "true")
+				return mgr, id
+			},
+			want: []string{"did not run", "platform operator"}, notWant: "FLEET_",
+		},
+		"connection deleted": {
+			arrange: func(t *testing.T, w *connWorld) (*fleet.Manager, fleet.AllocationID) {
+				mgr := w.manager()
+				id := startOnConnection(t, w, mgr, nil)
+				w.conns.update(7, func(c *fleet.Connection) { c.DeletedAt = ptr(time.Now()) })
+				return mgr, id
+			},
+			want: []string{"deleted", "platform operator"}, notWant: "FLEET_",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newConnWorld()
+			mgr, id := tc.arrange(t, w)
+
+			text, ok := fleet.StopRefusalText(mgr.Deallocate(t.Context(), id))
+
+			assert.Equal(t, []bool{true, true, true, false},
+				[]bool{ok, strings.Contains(text, tc.want[0]), strings.Contains(text, tc.want[1]), strings.Contains(text, tc.notWant)}, text)
 		})
 	}
 }

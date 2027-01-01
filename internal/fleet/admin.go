@@ -515,7 +515,7 @@ func (s *PostgresFleetStore) checkConnectionTarget(ctx context.Context, tx pgx.T
 
 // ErrLiveAllocationLimit means the project already has the largest number
 // of live allocations that the server allows.
-var ErrLiveAllocationLimit = errors.New("this Game Project has the most live allocations that this server allows (FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT); deallocate a server first")
+var ErrLiveAllocationLimit = errors.New("this Game Project has the most live allocations that this server allows (FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT); deallocate a server first, or ask a platform operator to release a server that this server cannot stop")
 
 // ServerAllocate is the input of AllocateServer. The fleet is a live fleet
 // of the project. A Capacity of 0 means 1.

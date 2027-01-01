@@ -401,8 +401,11 @@ func deallocateServer(ctx context.Context, d Deps, p managementtoken.Principal, 
 	if errors.Is(err, fleet.ErrNotFound) {
 		return projectAllocation{}, errProjectNotFound()
 	}
+	if text, ok := fleet.StopRefusalText(err); ok {
+		return projectAllocation{}, huma.Error409Conflict(text)
+	}
 	if errors.Is(err, fleet.ErrStartedByOtherBackend) {
-		return projectAllocation{}, huma.Error409Conflict("another fleet backend started this server, so this server cannot stop it")
+		return projectAllocation{}, huma.Error409Conflict("another fleet backend started this server, so this server cannot stop it. A platform operator must release this server.")
 	}
 	if err != nil {
 		return projectAllocation{}, fleetWriteError(err)
