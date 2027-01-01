@@ -155,6 +155,15 @@ type Config struct {
 	// FleetAllocationRetention is how long the row of an ended game server
 	// stays. 0 keeps it.
 	FleetAllocationRetention time.Duration `env:"FLEET_ALLOCATION_RETENTION" envDefault:"720h"`
+	// FleetStartTimeout limits the backend calls of one game server start,
+	// its tries included. At most 30m, and with two minutes for the cleanup
+	// after a start it must stay below FLEET_STALE_START_AGE.
+	FleetStartTimeout time.Duration `env:"FLEET_START_TIMEOUT" envDefault:"5m"`
+	// FleetStaleStartAge is the age of a pending row after which no live host
+	// still runs its start, so a stop may release the row. The cleanup job
+	// adds five minutes for clock difference between a host and the
+	// database. At most 2h.
+	FleetStaleStartAge time.Duration `env:"FLEET_STALE_START_AGE" envDefault:"10m"`
 
 	// Fleet backend connections of each project. A project with the
 	// fleet_connections grant can use its own backend connection of one of
@@ -193,17 +202,32 @@ type Config struct {
 	// FleetConnectionTestsPerMinute is the number of connection tests that
 	// one project may run each minute, on each host.
 	FleetConnectionTestsPerMinute int `env:"FLEET_CONNECTION_TESTS_PER_MINUTE" envDefault:"6"`
-	// FleetConnectionProbeTimeout limits one health probe or cleanup call of
-	// the fleet cleanup job on a connection.
-	FleetConnectionProbeTimeout time.Duration `env:"FLEET_CONNECTION_PROBE_TIMEOUT" envDefault:"5s"`
-	// FleetConnectionProbeConcurrency is the number of connection calls that
-	// the fleet cleanup job runs at the same time.
-	FleetConnectionProbeConcurrency int `env:"FLEET_CONNECTION_PROBE_CONCURRENCY" envDefault:"4"`
+	// FleetConnectionJobCallTimeout limits each plugin call of the fleet
+	// cleanup job on a connection: a stop, a state or list call, and a health
+	// probe. The work of the job on one row (at most two plugin calls and the
+	// wait for a call slot) gets two of it. At most one third of
+	// FLEET_CONNECTION_JOB_BUDGET.
+	FleetConnectionJobCallTimeout time.Duration `env:"FLEET_CONNECTION_JOB_CALL_TIMEOUT" envDefault:"5s"`
+	// FleetConnectionJobConcurrency is the number of connections that the
+	// fleet cleanup job works on at the same time; one tenant gets at most
+	// half of them while another tenant waits.
+	FleetConnectionJobConcurrency int `env:"FLEET_CONNECTION_JOB_CONCURRENCY" envDefault:"8"`
+	// FleetConnectionResultWriteTimeout limits each write of a result of the
+	// fleet cleanup job after a plugin call (a failed stop, the health, the
+	// turn of the connection), which also runs when the part of the run has
+	// just ended. At most 5s.
+	FleetConnectionResultWriteTimeout time.Duration `env:"FLEET_CONNECTION_RESULT_WRITE_TIMEOUT" envDefault:"2s"`
+	// FleetConnectionFailureMemory is how long a connection whose job call
+	// failed comes after the connections that did not fail, in each run on
+	// every host. At most 24h.
+	FleetConnectionFailureMemory time.Duration `env:"FLEET_CONNECTION_FAILURE_MEMORY" envDefault:"1h"`
 	// FleetConnectionProbesPerRun is the largest number of health probes in
 	// one run of the fleet cleanup job.
 	FleetConnectionProbesPerRun int `env:"FLEET_CONNECTION_PROBES_PER_RUN" envDefault:"20"`
-	// FleetConnectionStopsPerRun is the largest number of server stops after
-	// a grant removal in one run of the fleet cleanup job.
+	// FleetConnectionStopsPerRun is the largest number of job calls of all
+	// connections together in one run of the fleet cleanup job, once for the
+	// stops after a grant removal and once for the reconcile. One call is the
+	// work on one row, or one list of the servers of a connection.
 	FleetConnectionStopsPerRun int `env:"FLEET_CONNECTION_STOPS_PER_RUN" envDefault:"20"`
 	// FleetConnectionJobBudget is the time for all connection work in one run
 	// of the fleet cleanup job. At most 45s: the job stops after one minute.

@@ -1028,13 +1028,14 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 		opts.ProjectBackends = backends.Project
 		opts.Connections = conns
 		opts.ConnectionAdmin = fleet.NewConnectionAdmin(conns, fleet.ConnectionAdminOptions{
-			Plugins:        backends.Project,
-			Grants:         grants,
-			MaxPerProject:  cfg.FleetMaxConnectionsPerProject,
-			TestTimeout:    cfg.FleetConnectionTestTimeout,
-			ForgetTimeout:  cfg.FleetConnectionForgetTimeout,
-			TestsPerMinute: cfg.FleetConnectionTestsPerMinute,
-			Policy:         fleetConnectionPolicy(cfg),
+			Plugins:            backends.Project,
+			Grants:             grants,
+			MaxPerProject:      cfg.FleetMaxConnectionsPerProject,
+			TestTimeout:        cfg.FleetConnectionTestTimeout,
+			ForgetTimeout:      cfg.FleetConnectionForgetTimeout,
+			TestsPerMinute:     cfg.FleetConnectionTestsPerMinute,
+			HealthWriteTimeout: cfg.FleetConnectionResultWriteTimeout,
+			Policy:             fleetConnectionPolicy(cfg),
 			// NewManager shares its own limit of the same value.
 			MaxCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
 		})
@@ -1068,6 +1069,8 @@ func fleetParts(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 		MaxLiveAllocations:         cfg.FleetMaxLiveAllocationsPerProject,
 		ConnectionCallTimeout:      cfg.FleetConnectionCallTimeout,
 		MaxConnectionCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
+		StartTimeout:               cfg.FleetStartTimeout,
+		StaleStartAge:              cfg.FleetStaleStartAge,
 	}
 	fleets := fleet.NewPostgresFleetStore(pool, cipher)
 	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation
@@ -1083,8 +1086,8 @@ func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, grants fle
 		Budget:           cfg.FleetConnectionJobBudget,
 		StopsPerRun:      cfg.FleetConnectionStopsPerRun,
 		ProbesPerRun:     cfg.FleetConnectionProbesPerRun,
-		ProbeConcurrency: cfg.FleetConnectionProbeConcurrency,
-		ProbeTimeout:     cfg.FleetConnectionProbeTimeout,
+		ProbeConcurrency: cfg.FleetConnectionJobConcurrency,
+		ProbeTimeout:     cfg.FleetConnectionJobCallTimeout,
 		ProbeAge:         cfg.FleetConnectionProbeAge,
 		Turns:            jobs.NewConnectionTurns(),
 	}

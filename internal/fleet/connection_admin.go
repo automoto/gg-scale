@@ -97,7 +97,14 @@ type ConnectionAdminOptions struct {
 	// forget calls that run at one time on each connection. A manager that
 	// gets this admin shares its own limit with it. Zero means no limit.
 	MaxCallsInFlight int
+	// HealthWriteTimeout limits the write of the health after a probe
+	// (FLEET_CONNECTION_RESULT_WRITE_TIMEOUT). Zero means
+	// defaultHealthWriteTimeout.
+	HealthWriteTimeout time.Duration
 }
+
+// defaultHealthWriteTimeout is the HealthWriteTimeout of a zero option.
+const defaultHealthWriteTimeout = 2 * time.Second
 
 // ConnectionAdmin creates, changes, tests and deletes the fleet connections
 // of projects. It does no Casbin check: the caller checks the
@@ -117,6 +124,9 @@ type ConnectionAdmin struct {
 func NewConnectionAdmin(store *ConnectionStore, opts ConnectionAdminOptions) *ConnectionAdmin {
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.HealthWriteTimeout <= 0 {
+		opts.HealthWriteTimeout = defaultHealthWriteTimeout
 	}
 	return &ConnectionAdmin{
 		store: store, opts: opts,
@@ -560,13 +570,10 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 	}
 	// The health of a probe that timed out is stored too, also when the job
 	// ended the context of the call at the same time.
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthWriteTimeout)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.HealthWriteTimeout)
 	defer cancel()
 	return a.storeHealth(wctx, c, healthClass(res, testErr))
 }
-
-// healthWriteTimeout limits the write of the health after a probe.
-const healthWriteTimeout = 5 * time.Second
 
 // openSaved reads and opens a saved connection. On an error after the read,
 // it returns the connection too, so a probe can store the health.

@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -101,4 +102,12 @@ func TestFleetParts_should_read_the_grants_of_the_server(t *testing.T) {
 	store, fleets, opts := fleetParts(cfg, nil, nil, grants)
 
 	assert.Equal(t, []any{grants, grants, grants}, []any{store.Grants, fleets.Grants, opts.Grants})
+}
+
+func TestFleetParts_should_take_the_start_times_of_the_config(t *testing.T) {
+	cfg := &config.Config{FleetStartTimeout: 7 * time.Minute, FleetStaleStartAge: 20 * time.Minute}
+
+	_, _, opts := fleetParts(cfg, nil, nil, denyGrants{})
+
+	assert.Equal(t, []time.Duration{7 * time.Minute, 20 * time.Minute}, []time.Duration{opts.StartTimeout, opts.StaleStartAge})
 }

@@ -118,8 +118,14 @@ type ManagerOptions struct {
 	// to the control panel and the management API. nil: none.
 	ConnectionAdmin *ConnectionAdmin
 	// StartTimeout limits the backend calls of one start, its tries
-	// included. Zero means defaultStartTimeout.
+	// included (FLEET_START_TIMEOUT). Zero means defaultStartTimeout. With
+	// the cleanup after a start it must stay below StaleStartAge; config
+	// refuses a value that does not.
 	StartTimeout time.Duration
+	// StaleStartAge is the age of a pending row after which no live host
+	// still runs its start (FLEET_STALE_START_AGE). Zero means
+	// defaultStaleStartAge.
+	StaleStartAge time.Duration
 }
 
 // Manager is the matchmaker-facing entry point to the fleet subsystem. It
@@ -193,10 +199,10 @@ var ErrRowNotLive = errors.New("fleet: the row of a server that can still run is
 // tryCleanupTimeout), so a start with its cleanup ends in about 7 minutes.
 const defaultStartTimeout = 5 * time.Minute
 
-// staleStartAge is the age, on the host clock, of a pending row after which
-// no live host still runs its start: it is above defaultStartTimeout with the
-// cleanup steps.
-const staleStartAge = 10 * time.Minute
+// defaultStaleStartAge is the age, on the host clock, of a pending row after
+// which no live host still runs its start: it is above defaultStartTimeout
+// with the cleanup steps.
+const defaultStaleStartAge = 10 * time.Minute
 
 // staleClockMargin is added to the stale start age in the cleanup job
 // queries, which use the database clock: a row that the job reads as stale
@@ -204,10 +210,17 @@ const staleStartAge = 10 * time.Minute
 // between a host and the database.
 const staleClockMargin = 5 * time.Minute
 
+func (m *Manager) staleStartAge() time.Duration {
+	if m.opts.StaleStartAge > 0 {
+		return m.opts.StaleStartAge
+	}
+	return defaultStaleStartAge
+}
+
 // StaleRowAge is the age, on the database clock, of a pending row that the
 // cleanup job takes as a start that ended.
 func (m *Manager) StaleRowAge() time.Duration {
-	return staleStartAge + staleClockMargin
+	return m.staleStartAge() + staleClockMargin
 }
 
 const (
@@ -270,7 +283,8 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 	// follow must work also when the session of the caller ends.
 	ctx = db.WithoutTxCheck(ctx)
 	// The platform default has no call timeout: this limit keeps each start
-	// younger than staleStartAge, after which a stop may release its row.
+	// younger than the stale start age, after which a stop may release its
+	// row.
 	startTimeout := m.opts.StartTimeout
 	if startTimeout <= 0 {
 		startTimeout = defaultStartTimeout
@@ -577,7 +591,7 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 	if notUsed(a) {
 		return fmt.Errorf("%w: allocation %d", ErrRowNotStoppable, id)
 	}
-	if a.Status == StatusPending && a.BackendRef == "" && time.Since(a.RequestedAt) < staleStartAge {
+	if a.Status == StatusPending && a.BackendRef == "" && time.Since(a.RequestedAt) < m.staleStartAge() {
 		return fmt.Errorf("%w: allocation %d", ErrStartInProgress, id)
 	}
 	t, err := m.stopTarget(ctx, a)
