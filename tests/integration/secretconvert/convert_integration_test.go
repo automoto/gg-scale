@@ -19,6 +19,7 @@ import (
 	"github.com/automoto/gg-scale/internal/secretconvert"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/twofactor"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 func base64Std(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
@@ -206,7 +207,7 @@ func TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrot
 	require.NoError(t, err)
 	backend := &configRecorder{}
 	mgr := fleet.NewManager(fleet.NewPostgresStore(d.app), fleet.NewPostgresFleetStore(d.app, cred), backend,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{}})
 	_, err = mgr.Allocate(db.WithTenant(context.Background(), tenantID), fleet.AllocationRequest{
 		TenantID: tenantID, ProjectID: projectID, FleetID: id, Region: "local", Capacity: 1,
 	})

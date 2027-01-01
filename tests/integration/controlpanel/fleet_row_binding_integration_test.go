@@ -25,6 +25,7 @@ import (
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // panelPlugin is a plugin backend that the edit page needs. No test
@@ -77,7 +78,7 @@ func TestFleetEdit_should_keep_the_config_of_a_fleet_with_the_old_agones_name(t 
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Config: controlpanel.Config{Mount: true, FleetEnabled: true}, Mailer: noopMailer, RBAC: authorizer,
-		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{}),
+		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{Grants: testgrants.Allow{}}),
 		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv := httptest.NewServer(root)
@@ -140,7 +141,7 @@ func TestFleetEdit_should_not_open_a_value_copied_from_another_fleet_of_the_proj
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Config: controlpanel.Config{Mount: true, FleetEnabled: true}, Mailer: noopMailer, RBAC: authorizer,
-		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{}),
+		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{Grants: testgrants.Allow{}}),
 		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv := httptest.NewServer(root)

@@ -16,6 +16,7 @@ import (
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/fleet"
 	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // TestManager_allocates_on_the_example_plugin_for_stored_backend_names runs
@@ -38,7 +39,7 @@ func TestManager_allocates_on_the_example_plugin_for_stored_backend_names(t *tes
 	t.Cleanup(func() { _ = sup.Close() })
 
 	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, nil), sup, fleet.ManagerOptions{
-		Clock: func(int) time.Duration { return 0 },
+		Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{},
 	})
 
 	cases := []struct {

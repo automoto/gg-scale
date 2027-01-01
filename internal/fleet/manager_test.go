@@ -767,7 +767,7 @@ func TestManagerAllocate_plugin_backend_names(t *testing.T) {
 			backend := &fakeBackend{name: tc.running, allocateImpl: func(int) (*fleet.Allocation, error) {
 				return &fleet.Allocation{BackendRef: "ref", Address: "127.0.0.1:1", Status: fleet.StatusReady}, nil
 			}}
-			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(tc.stored), backend, fleet.ManagerOptions{Clock: zeroClock})
+			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(tc.stored), backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
 
 			_, err := mgr.Allocate(context.Background(), sampleReq())
 

@@ -23,6 +23,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/fleet"
 	fleetbuild "github.com/automoto/gg-scale/internal/fleet/build"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // agonesRows are the rows that a database of the previous release holds for
@@ -444,7 +445,7 @@ func TestAgonesPluginMigration_should_let_the_plugin_manage_the_old_rows(t *test
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.(interface{ Close() error }).Close() })
 	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, nil), backend,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{}})
 	ctx := db.WithTenant(context.Background(), r.tenantID)
 	queries := func(fn func(q *sqlcgen.Queries) error) {
 		t.Helper()

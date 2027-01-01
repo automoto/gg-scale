@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/automoto/gg-scale/internal/config"
 	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
+	"github.com/automoto/gg-scale/internal/rbac"
 )
 
 func TestBuildFleet_should_build_no_manager_with_no_backend_and_no_project_plugin(t *testing.T) {
@@ -57,7 +60,37 @@ func TestFleetAllowedCIDRs_should_send_the_checked_prefixes_of_the_config(t *tes
 func TestBuildFleet_should_refuse_a_start_when_a_project_plugin_does_not_start(t *testing.T) {
 	cfg := &config.Config{FeatureFleetEnabled: true, FleetPluginDir: t.TempDir(), FleetProjectPlugins: []string{"missing"}}
 
-	mgr, closer, err := buildFleet(cfg, nil, nil, nil, slog.New(slog.DiscardHandler))
+	mgr, closer, err := buildFleet(cfg, nil, nil, denyGrants{}, slog.New(slog.DiscardHandler))
 
 	assert.Equal(t, []any{true, io.Closer(nil), true}, []any{mgr == nil, closer, err != nil})
+}
+
+// A server with fleets never runs without a grant reader: every grant
+// check would have nothing to read.
+func TestBuildFleet_should_refuse_to_build_without_a_grant_reader(t *testing.T) {
+	cfg := &config.Config{FeatureFleetEnabled: true, FleetBackend: "example", FleetPluginDir: t.TempDir()}
+
+	_, _, err := buildFleet(cfg, nil, nil, nil, slog.New(slog.DiscardHandler))
+
+	assert.ErrorContains(t, err, "no grant reader")
+}
+
+type denyGrants struct{}
+
+func (denyGrants) FeatureEnabled(context.Context, int64, int64, rbac.Feature) (bool, error) {
+	return false, nil
+}
+
+func (denyGrants) FeatureGrantedTx(context.Context, pgx.Tx, int64, int64, rbac.Feature) (bool, error) {
+	return false, nil
+}
+
+// Every fleet part that reads a grant gets the reader of the server.
+func TestFleetParts_should_read_the_grants_of_the_server(t *testing.T) {
+	cfg := &config.Config{}
+	grants := denyGrants{}
+
+	store, fleets, opts := fleetParts(cfg, nil, nil, grants)
+
+	assert.Equal(t, []any{grants, grants, grants}, []any{store.Grants, fleets.Grants, opts.Grants})
 }

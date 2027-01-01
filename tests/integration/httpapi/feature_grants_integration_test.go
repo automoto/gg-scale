@@ -24,6 +24,7 @@ import (
 	"github.com/automoto/gg-scale/internal/relay"
 	"github.com/automoto/gg-scale/internal/relaynode"
 	"github.com/automoto/gg-scale/internal/tenant"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 func TestFeatureEnabled_disabledGrantOverridesEnabledGrantAfterCacheRefresh(t *testing.T) {
@@ -232,7 +233,7 @@ func newFleetMatchmakerServerForCluster(t *testing.T, c *cluster, backend fleet.
 		fleet.NewPostgresStore(pool),
 		fleet.NewPostgresFleetStore(pool, nil),
 		backend,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }},
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{}},
 	)
 
 	h := httpapi.NewRouter(httpapi.Deps{

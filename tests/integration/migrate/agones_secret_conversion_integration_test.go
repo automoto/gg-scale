@@ -27,6 +27,7 @@ import (
 	"github.com/automoto/gg-scale/internal/migrate"
 	"github.com/automoto/gg-scale/internal/secretconvert"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // appRolePool opens a pool that runs as ggscale_app, as the server does, so
@@ -140,7 +141,7 @@ func startAfterSecretConversion(t *testing.T) (*sql.DB, conversionRows) {
 func (r conversionRows) allocate(t *testing.T, backend *configRecorder, fleetID int64) error {
 	t.Helper()
 	mgr := fleet.NewManager(fleet.NewPostgresStore(r.pool), fleet.NewPostgresFleetStore(r.pool, r.cred), backend,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{}})
 	_, err := mgr.Allocate(db.WithTenant(context.Background(), r.tenantID), fleet.AllocationRequest{
 		TenantID: r.tenantID, ProjectID: r.projectID, FleetID: fleetID, Region: "local", Capacity: 1,
 	})

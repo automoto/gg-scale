@@ -159,7 +159,7 @@ func ConnectionErrorText(err error) (text string, status int, ok bool) {
 func (m *Manager) startTarget(ctx context.Context, req AllocationRequest, f *Fleet) (target, *ConnectionRef, error) {
 	onConnection := f.ConnectionID != nil
 	if feature, ok := rbac.BackendFeature(f.Backend); ok {
-		if err := m.checkGrant(ctx, req, feature, onConnection); err != nil {
+		if err := m.checkGrant(ctx, req, feature); err != nil {
 			return target{}, nil, err
 		}
 	}
@@ -177,7 +177,7 @@ func (m *Manager) startTarget(ctx context.Context, req AllocationRequest, f *Fle
 	if !ok || m.opts.Connections == nil {
 		return target{}, nil, fmt.Errorf("%w: %q is not a project plugin of this server", ErrPluginNotAllowed, f.Backend)
 	}
-	if err := m.checkGrant(ctx, req, rbac.FeatureFleetConnections, true); err != nil {
+	if err := m.checkGrant(ctx, req, rbac.FeatureFleetConnections); err != nil {
 		return target{}, nil, err
 	}
 	if err := servesConnections(be); err != nil {
@@ -196,14 +196,11 @@ func (m *Manager) startTarget(ctx context.Context, req AllocationRequest, f *Fle
 	return target{backend: be, name: f.Backend}, &ConnectionRef{ID: c.ID, LockedVersion: c.LockedVersion}, nil
 }
 
-// checkGrant is the cached grant read. With no grant reader, only a required
-// read fails.
-func (m *Manager) checkGrant(ctx context.Context, req AllocationRequest, feature rbac.Feature, required bool) error {
+// checkGrant is the cached grant read. With no grant reader, the grant is
+// off.
+func (m *Manager) checkGrant(ctx context.Context, req AllocationRequest, feature rbac.Feature) error {
 	if m.opts.Grants == nil {
-		if required {
-			return fmt.Errorf("%w: no grant reader for %s", ErrFeatureRevoked, feature)
-		}
-		return nil
+		return fmt.Errorf("%w: no grant reader for %s", ErrFeatureRevoked, feature)
 	}
 	enabled, err := m.opts.Grants.FeatureEnabled(ctx, req.TenantID, req.ProjectID, feature)
 	if err != nil {

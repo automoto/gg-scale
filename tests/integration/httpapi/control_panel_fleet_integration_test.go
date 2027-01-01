@@ -30,6 +30,7 @@ import (
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/tenant"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // stubBackend is the deterministic in-process fleet.Backend the fleet UI
@@ -118,13 +119,16 @@ func newControlPanelFleetServer(t *testing.T, c *cluster, backend fleet.Backend,
 func newControlPanelFleetServerWithCipher(t *testing.T, c *cluster, backend fleet.Backend, pluginInfo func() *controlpanel.PluginSnapshot, cipher *secretseal.Cipher) (*httptest.Server, *fleet.Manager) {
 	t.Helper()
 	return newControlPanelFleetServerWithOptions(t, c, backend, pluginInfo, cipher,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10, Grants: testgrants.Allow{}})
 }
 
 // newControlPanelFleetServerWithOptions is newControlPanelFleetServerWithCipher
 // with the given manager options.
 func newControlPanelFleetServerWithOptions(t *testing.T, c *cluster, backend fleet.Backend, pluginInfo func() *controlpanel.PluginSnapshot, cipher *secretseal.Cipher, opts fleet.ManagerOptions) (*httptest.Server, *fleet.Manager) {
 	t.Helper()
+	if opts.Grants == nil {
+		opts.Grants = testgrants.Allow{}
+	}
 	pool := db.NewPool(c.appPool)
 	mgr := fleet.NewManager(
 		fleet.NewPostgresStore(pool),
@@ -898,7 +902,7 @@ func newAllocateErrorServer(t *testing.T, store func(*db.Pool) fleet.Store, flee
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
 	pool := db.NewPool(c.appPool)
 	mgr := fleet.NewManager(store(pool), fleets(pool), newStubBackend("plugin:agones"),
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10, Grants: testgrants.Allow{}})
 	srv := newControlPanelFleetServerWithManager(t, c, mgr, nil, nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
 	name := seedFleetTemplate(t, c, tenantID, projectID, "plugin:agones")

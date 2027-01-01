@@ -140,7 +140,7 @@ func TestManagerAllocate_should_refuse_an_agones_fleet_with_a_value_in_the_data_
 	// Arrange
 	backend := &recordingBackend{fakeBackend: &fakeBackend{name: fleet.AgonesBackend}}
 	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", "ggseal2:typed")}
-	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: testDataCipher(t), row: row}, backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: testDataCipher(t), row: row}, backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
 
 	// Act
 	_, err := mgr.Allocate(context.Background(), sampleReq())
@@ -173,7 +173,7 @@ func TestManagerAllocate_should_refuse_an_agones_fleet_with_a_sealed_value(t *te
 	c := testCipher(t)
 	backend := &recordingBackend{fakeBackend: &fakeBackend{name: fleet.AgonesBackend}}
 	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: fleet.AgonesBackend, Config: configJSON(t, "fleet_name", sealedValue(t, c, sealMarker))}
-	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
 
 	_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -241,7 +241,7 @@ func TestManagerAllocate_should_give_the_plugin_the_plain_value_of_a_sealed_row(
 	require.NoError(t, err)
 	backend := &recordingBackend{fakeBackend: &fakeBackend{name: "plugin:x"}}
 	store := rowFleetStore{cipher: c, row: sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: "plugin:x", Config: sealed}}
-	mgr := fleet.NewManager(newFakeStore(), store, backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), store, backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
 
 	_, err = mgr.Allocate(context.Background(), sampleReq())
 
@@ -253,7 +253,7 @@ func TestManagerAllocate_should_refuse_a_plugin_value_that_does_not_open(t *test
 	c := testCipher(t)
 	backend := &recordingBackend{fakeBackend: &fakeBackend{name: "plugin:x"}}
 	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: "plugin:x", Config: configJSON(t, "api_token", sealedValue(t, testCipher(t), sealMarker))}
-	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
 
 	_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -268,7 +268,7 @@ func TestManagerAllocate_should_give_the_plugin_a_frame_typed_as_a_value_unchang
 	require.NoError(t, err)
 	backend := &recordingBackend{fakeBackend: &fakeBackend{name: "plugin:x"}}
 	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: "plugin:x", Config: stored}
-	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
 
 	_, err = mgr.Allocate(context.Background(), sampleReq())
 
@@ -291,7 +291,7 @@ func TestManagerDeallocate_should_not_clean_up_with_a_plugin_value_that_does_not
 	store := newFakeStore()
 	backend := &recordingCleaner{fakeBackend: &fakeBackend{name: "plugin:x"}}
 	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: "plugin:x", Config: configJSON(t, "api_token", sealedValue(t, testCipher(t), sealMarker))}
-	mgr := fleet.NewManager(store, rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, rowFleetStore{cipher: c, row: row}, backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_sealed"}
 	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)

@@ -19,6 +19,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/jobs"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // fakeCluster holds the running servers: reference -> label.
@@ -97,7 +98,7 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	w.tenant = w.scalar(t, `INSERT INTO tenants (name) VALUES ('fleet-cleanup') RETURNING id`)
 	w.project = w.scalar(t, `INSERT INTO projects (tenant_id, name) VALUES ($1, 'game') RETURNING id`, w.tenant)
 	w.fleet = w.scalar(t, `INSERT INTO fleets (tenant_id, project_id, name, backend) VALUES ($1, $2, 'f', 'fake') RETURNING id`, w.tenant, w.project)
-	w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{})
+	w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{Grants: testgrants.Allow{}})
 	return w
 }
 
@@ -289,7 +290,7 @@ func TestSweepFleet_should_stop_the_server_of_a_lost_start(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newFleetWorld(t)
 			b := &pluginLike{fakeCluster: w.cluster, late: late}
-			w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), b, fleet.ManagerOptions{MaxLiveAllocations: 1})
+			w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), b, fleet.ManagerOptions{MaxLiveAllocations: 1, Grants: testgrants.Allow{}})
 			_, err := w.manager.Allocate(db.WithTenant(t.Context(), w.tenant), fleet.AllocationRequest{TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet, Region: "eu"})
 			require.Error(t, err)
 			counted := w.scalar(t, `SELECT count(*) FROM game_server_allocations WHERE released_at IS NULL`)
@@ -315,7 +316,7 @@ func TestAllocate_should_count_the_unreleased_servers_of_another_backend(t *test
 	w.row(t, "old", "ready", time.Hour)
 	_, err := w.raw.Exec(t.Context(), `UPDATE game_server_allocations SET backend = 'plugin:other'`)
 	require.NoError(t, err)
-	m := fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{MaxLiveAllocations: 1})
+	m := fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{MaxLiveAllocations: 1, Grants: testgrants.Allow{}})
 	require.NoError(t, jobs.SweepFleet(t.Context(), w.pool, m, 5*time.Minute)) // the sweep does not end a row of another backend
 
 	_, err = m.Allocate(db.WithTenant(t.Context(), w.tenant), fleet.AllocationRequest{TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet, Region: "eu"})

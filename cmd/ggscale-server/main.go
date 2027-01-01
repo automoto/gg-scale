@@ -985,7 +985,7 @@ func newDBPool(ctx context.Context, url string, maxConns, minConns int, cfg *con
 //
 // Each backend is a plugin, so the io.Closer is non-nil; the caller defers
 // Close() so the subprocess is reaped on shutdown.
-func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, authorizer *rbac.Authorizer, logger *slog.Logger) (*fleet.Manager, io.Closer, error) {
+func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, grants fleetGrants, logger *slog.Logger) (*fleet.Manager, io.Closer, error) {
 	if !cfg.FeatureFleetEnabled {
 		logger.Warn("fleet disabled: FEATURE_FLEET_ENABLED=false; fleet tickets stay queued")
 		return nil, nil, nil
@@ -993,6 +993,9 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, au
 	if cfg.FleetBackend == "" && len(cfg.FleetProjectPlugins) == 0 {
 		logger.Warn("fleet disabled: FLEET_BACKEND unset; fleet tickets stay queued until a backend and a fleet are configured")
 		return nil, nil, nil
+	}
+	if grants == nil {
+		return nil, nil, errors.New("fleet: no grant reader: every grant check of a start would be refused")
 	}
 
 	backends, err := fleetbuild.NewBackends(fleetbuild.Config{
@@ -1015,20 +1018,7 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, au
 		return nil, nil, fmt.Errorf("fleet: %w", err)
 	}
 
-	store := fleet.NewPostgresStore(pool)
-	opts := fleet.ManagerOptions{
-		Retries:                    3,
-		MaxCapacity:                cfg.FleetAllocationMaxCapacity,
-		MaxLiveAllocations:         cfg.FleetMaxLiveAllocationsPerProject,
-		ConnectionCallTimeout:      cfg.FleetConnectionCallTimeout,
-		MaxConnectionCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
-	}
-	// The grant checks of a start: the backend grant of each fleet, and for a
-	// fleet on a connection the connection grant, read again under the lock.
-	if authorizer != nil {
-		store.Grants = authorizer
-		opts.Grants = authorizer
-	}
+	store, fleets, opts := fleetParts(cfg, pool, cipher, grants)
 	if len(backends.Project) > 0 {
 		conns, err := fleet.NewConnectionStore(pool, cipher)
 		if err != nil {
@@ -1038,7 +1028,7 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, au
 		opts.Connections = conns
 		opts.ConnectionAdmin = fleet.NewConnectionAdmin(conns, fleet.ConnectionAdminOptions{
 			Plugins:        backends.Project,
-			Grants:         authorizerOrNil(authorizer),
+			Grants:         grants,
 			MaxPerProject:  cfg.FleetMaxConnectionsPerProject,
 			TestTimeout:    cfg.FleetConnectionTestTimeout,
 			ForgetTimeout:  cfg.FleetConnectionForgetTimeout,
@@ -1046,26 +1036,42 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, au
 			Policy:         netguard.Policy{Allowed: cfg.FleetConnectionAllowedPrefixes()},
 		})
 	}
-	fleets := fleet.NewPostgresFleetStore(pool, cipher)
-	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation
-	fleets.Grants = authorizerOrNil(authorizer)
 	return fleet.NewManager(store, fleets, backends.Default, opts), backends, nil
 }
 
-// authorizerOrNil returns authorizer as a grant reader, or a nil interface
-// when there is none, so that a fleet write that needs the grant refuses.
-func authorizerOrNil(authorizer *rbac.Authorizer) fleet.TxGrantReader {
-	if authorizer == nil {
-		return nil
+// fleetGrants reads the feature grants of the fleet: cached for the first
+// read of a start, and in the transaction for the reads under a lock.
+type fleetGrants interface {
+	fleet.GrantReader
+	fleet.TxGrantReader
+}
+
+// fleetParts builds the stores and the manager options of the fleet. Each
+// part that reads a grant gets grants: the backend grant of each start, the
+// connection grant read again under the project lock, and the grants of a
+// fleet write.
+func fleetParts(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, grants fleetGrants) (*fleet.PostgresStore, *fleet.PostgresFleetStore, fleet.ManagerOptions) {
+	store := fleet.NewPostgresStore(pool)
+	store.Grants = grants
+	opts := fleet.ManagerOptions{
+		Grants:                     grants,
+		Retries:                    3,
+		MaxCapacity:                cfg.FleetAllocationMaxCapacity,
+		MaxLiveAllocations:         cfg.FleetMaxLiveAllocationsPerProject,
+		ConnectionCallTimeout:      cfg.FleetConnectionCallTimeout,
+		MaxConnectionCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
 	}
-	return authorizer
+	fleets := fleet.NewPostgresFleetStore(pool, cipher)
+	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation
+	fleets.Grants = grants
+	return store, fleets, opts
 }
 
 // fleetConnectionJobs are the settings of the connection work of the fleet
 // cleanup job.
-func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, authorizer *rbac.Authorizer) jobs.FleetConnectionOptions {
+func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, grants fleetGrants) jobs.FleetConnectionOptions {
 	o := jobs.FleetConnectionOptions{
-		Grants:           authorizerOrNil(authorizer),
+		Grants:           grants,
 		Budget:           cfg.FleetConnectionJobBudget,
 		StopsPerRun:      cfg.FleetConnectionStopsPerRun,
 		ProbesPerRun:     cfg.FleetConnectionProbesPerRun,

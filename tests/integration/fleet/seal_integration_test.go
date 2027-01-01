@@ -15,6 +15,7 @@ import (
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 const sealMarker = "tok-SEALMARKER-7f3a"
@@ -146,7 +147,7 @@ func TestManagerAllocate_should_give_the_plugin_the_plain_value(t *testing.T) {
 			}
 			backend := &recordingBackend{fakeBackend: fakeBackend{name: "plugin:x"}}
 			mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, c), backend, fleet.ManagerOptions{
-				Clock: func(int) time.Duration { return 0 },
+				Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{},
 			})
 
 			_, err := mgr.Allocate(ctx, fleet.AllocationRequest{

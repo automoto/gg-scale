@@ -371,6 +371,17 @@ func TestAllocate_should_refuse_a_platform_default_fleet_when_the_backend_grant_
 	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrFeatureRevoked), len(w.backend.recorded())})
 }
 
+// A server with no grant reader refuses every backend that needs a grant,
+// also on the platform default.
+func TestAllocate_should_refuse_a_platform_default_fleet_with_no_grant_reader(t *testing.T) {
+	w := newConnWorld()
+	w.opts.Grants = nil
+
+	_, err := w.manager().Allocate(t.Context(), connReq(defaultFleetID))
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrFeatureRevoked), len(w.backend.recorded())})
+}
+
 func TestAllocate_with_no_platform_default_should_refuse_a_fleet_without_a_connection(t *testing.T) {
 	w := newConnWorld()
 

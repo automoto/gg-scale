@@ -32,6 +32,7 @@ import (
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/relaynode"
 	"github.com/automoto/gg-scale/internal/serverlist"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // Every route with an id in its path is tried by a caller from another project
@@ -120,7 +121,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 		d.ControlPanel.FleetEnabled = true
 		d.ControlPanel.BaseURL = "https://app.example.test"
 		d.Fleet = fleet.NewManager(fleet.NewPostgresStore(d.Pool), fleet.NewPostgresFleetStore(d.Pool, nil),
-			isolationFleetBackend{}, fleet.ManagerOptions{MaxCapacity: 5})
+			isolationFleetBackend{}, fleet.ManagerOptions{MaxCapacity: 5, Grants: testgrants.Allow{}})
 	})
 	w.url = srv.URL
 	return w

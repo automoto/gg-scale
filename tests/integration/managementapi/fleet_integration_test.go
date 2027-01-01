@@ -19,6 +19,7 @@ import (
 	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/managementtoken"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // newFleetFixture serves the router with the fleet switch on and a fleet
@@ -46,6 +47,9 @@ func newFleetFixtureWithStore(t *testing.T, cipher *secretseal.Cipher, backend f
 // manager options.
 func newFleetFixtureWithOptions(t *testing.T, cipher *secretseal.Cipher, backend fleet.Backend, isolation bool, opts fleet.ManagerOptions) *fixture {
 	t.Helper()
+	if opts.Grants == nil {
+		opts.Grants = testgrants.Allow{}
+	}
 	var pool *db.Pool
 	f := newFixtureWith(t, func(d *httpapi.Deps) {
 		d.ControlPanel.FleetEnabled = true
