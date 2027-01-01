@@ -468,6 +468,9 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 		return nil, TestResult{}, err
 	}
 	settings, secrets := mergeConnectionValues(fields, cur, ch)
+	if secrets, err = secretsForAddress(fields, cur, settings, secrets, ch); err != nil {
+		return nil, TestResult{}, err
+	}
 	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
 		return nil, TestResult{}, err
 	}
@@ -668,6 +671,9 @@ func (a *ConnectionAdmin) TestChangeValues(ctx context.Context, tenantID, projec
 		return TestResult{}, err
 	}
 	settings, secrets := mergeConnectionValues(fields, cur, ch)
+	if secrets, err = secretsForAddress(fields, cur, settings, secrets, ch); err != nil {
+		return TestResult{}, err
+	}
 	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
 		return TestResult{}, err
 	}
@@ -924,6 +930,42 @@ func mergeConnectionValues(fields []ConnectionField, cur *Connection, ch Connect
 		delete(secrets, k)
 	}
 	return settings, secrets
+}
+
+// addressField reports a field whose value decides which server gets the
+// stored secrets: a URL, and a certificate (the server that TLS trusts).
+func addressField(t FieldType) bool { return t == FieldURL || t == FieldCertificate }
+
+// secretsForAddress keeps the stored secrets only while each address field
+// keeps its stored value. When an address changes, a stored secret is never
+// sent to the new address: each secret must be typed again in the change.
+// A required secret that is not typed is refused with a field error; an
+// optional one is removed.
+func secretsForAddress(fields []ConnectionField, cur *Connection, settings map[string]string, secrets Secrets, ch ConnectionChange) (Secrets, error) {
+	changed := false
+	for _, f := range fields {
+		if addressField(f.Type) && settings[f.Key] != cur.Settings[f.Key] {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return secrets, nil
+	}
+	out := Secrets{}
+	for _, f := range fields {
+		if !storedAsSecret(f.Type) {
+			continue
+		}
+		if v := ch.Secrets[f.Key]; v != "" {
+			out[f.Key] = v
+			continue
+		}
+		if f.Required {
+			return nil, fieldError(f.Key, "Enter this secret again, because the address changed.")
+		}
+	}
+	return out, nil
 }
 
 // lockedFieldChanged reports whether a field that is locked while servers

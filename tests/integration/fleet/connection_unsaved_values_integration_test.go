@@ -80,7 +80,7 @@ func TestTestChangeValues_should_test_the_typed_values_and_write_nothing(t *test
 	before := w.savedState(t, c.ID)
 
 	res, err := w.admin.TestChangeValues(context.Background(), w.tenantA, w.a1, c.ID,
-		fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.10/fail/tls"}})
+		fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.10/fail/tls"}, Secrets: fleet.Secrets{"token": replacedToken}})
 
 	assert.Equal(t, []any{"tls", before}, []any{fleet.HealthClass(res, err), w.savedState(t, c.ID)})
 }

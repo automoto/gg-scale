@@ -352,7 +352,7 @@ func TestUpdateConnection_should_refuse_a_locked_change_while_a_server_runs(t *t
 	w.insertRow(t, c.ID, "ready", false)
 
 	_, _, err := w.admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
-		fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.11"}}, w.actor)
+		fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.11"}, Secrets: fleet.Secrets{"token": replacedToken}}, w.actor)
 
 	assert.ErrorIs(t, err, fleet.ErrConnectionInUse)
 }
@@ -362,7 +362,7 @@ func TestUpdateConnection_should_bump_the_locked_version_of_a_locked_change(t *t
 	c := w.create(t, "own")
 
 	updated, _, err := w.admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
-		fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.11"}}, w.actor)
+		fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.11"}, Secrets: fleet.Secrets{"token": replacedToken}}, w.actor)
 
 	require.NoError(t, err)
 	assert.Equal(t, c.LockedVersion+1, updated.LockedVersion)
@@ -409,7 +409,7 @@ func TestUpdateConnection_should_wait_for_the_project_lock(t *testing.T) {
 	errs := make(chan error, 1)
 	go func() {
 		_, _, err := w.admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
-			fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.11"}}, w.actor)
+			fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.11"}, Secrets: fleet.Secrets{"token": replacedToken}}, w.actor)
 		errs <- err
 	}()
 	w.waitForLockWaits(t, 1)
