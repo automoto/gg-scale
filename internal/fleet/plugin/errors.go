@@ -21,6 +21,9 @@ const (
 	reasonPermissions = "permissions"
 	reasonTLS         = "tls"
 	reasonNoSecret    = "missing_secret"
+	// reasonNoPlatformDefault is a call with no connection to a plugin that
+	// has no platform cluster.
+	reasonNoPlatformDefault = "no_platform_default"
 )
 
 // pluginTextMax caps the plugin text that the host logs for a failed

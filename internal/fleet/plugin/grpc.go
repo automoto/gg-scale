@@ -157,6 +157,12 @@ func errToStatus(err error) error {
 		return status.Error(codes.Unimplemented, err.Error())
 	case errors.Is(err, fleet.ErrCapacity):
 		return status.Error(codes.ResourceExhausted, err.Error())
+	case errors.Is(err, fleet.ErrNoPlatformDefault):
+		st := status.New(codes.FailedPrecondition, err.Error())
+		if detailed, derr := st.WithDetails(&fleetpb.ErrorReason{Reason: reasonNoPlatformDefault}); derr == nil {
+			st = detailed
+		}
+		return st.Err()
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
@@ -185,6 +191,11 @@ func errFromStatus(ctx context.Context, err error) error {
 	case codes.Canceled, codes.DeadlineExceeded:
 		if ctxErr := callerErr(ctx); ctxErr != nil {
 			return fmt.Errorf("%w: %s", ctxErr, s.Message())
+		}
+		return errors.New(s.Message())
+	case codes.FailedPrecondition:
+		if reasonOf(s) == reasonNoPlatformDefault {
+			return fleet.ErrNoPlatformDefault
 		}
 		return errors.New(s.Message())
 	default:

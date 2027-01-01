@@ -108,6 +108,7 @@ func TestErrToStatusMapsSentinels(t *testing.T) {
 		{"not_found_maps_back", fleet.ErrNotFound, fleet.ErrNotFound},
 		{"unsupported_maps_back", fleet.ErrUnsupported, fleet.ErrUnsupported},
 		{"no_free_server_maps_back", fmt.Errorf("limit of the account: %w", fleet.ErrCapacity), fleet.ErrCapacity},
+		{"no_platform_default_maps_back", fmt.Errorf("plugin: %w", fleet.ErrNoPlatformDefault), fleet.ErrNoPlatformDefault},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,6 +117,15 @@ func TestErrToStatusMapsSentinels(t *testing.T) {
 			assert.True(t, errors.Is(got, tc.want), "expected %v, got %v", tc.want, got)
 		})
 	}
+}
+
+// "This plugin has no platform cluster" is a failed precondition, not an
+// internal error, and a failed precondition without the reason is not it.
+func TestErrToStatus_should_send_no_platform_default_as_a_failed_precondition(t *testing.T) {
+	s, _ := status.FromError(errToStatus(fleet.ErrNoPlatformDefault))
+	other := errFromStatus(context.Background(), status.Error(codes.FailedPrecondition, "other"))
+
+	assert.Equal(t, []any{codes.FailedPrecondition, false}, []any{s.Code(), errors.Is(other, fleet.ErrNoPlatformDefault)})
 }
 
 func TestErrFromStatus_should_return_the_context_error_when_the_caller_context_is_done(t *testing.T) {
