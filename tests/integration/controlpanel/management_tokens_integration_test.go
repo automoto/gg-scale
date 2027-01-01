@@ -203,9 +203,28 @@ func TestManagementTokens_default_form_should_make_a_read_only_token(t *testing.
 
 	p.create(t, c, csrf, checkedAccess(page))
 
-	// The fleets row is turned off on this server, so its read is not given.
-	want := slices.DeleteFunc(managementtoken.ReadScopes(), func(s string) bool { return s == managementtoken.ScopeFleetRead })
+	// The fleets row is turned off on this server, and the tenant has no
+	// fleet_connections grant, so their reads are not given.
+	want := slices.DeleteFunc(managementtoken.ReadScopes(), gatedRead)
 	assert.ElementsMatch(t, want, p.onlyTokenScopes(t))
+}
+
+// gatedRead reports whether s is the read scope of a row that the test
+// tenants cannot use: the fleets row without the switch or grant, and the
+// fleet connections row without its grant.
+func gatedRead(s string) bool {
+	return s == managementtoken.ScopeFleetRead || s == managementtoken.ScopeFleetConnectionsRead
+}
+
+func TestManagementTokens_fleet_connections_row_should_give_its_read_with_the_grant(t *testing.T) {
+	p := newTokenPanel(t, true)
+	_, err := p.raw.Exec(context.Background(), `INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES ($1, 'fleet_connections', true)`, p.tenantID)
+	require.NoError(t, err)
+	c, csrf, _ := p.member(t, "owner@example.com", "owner")
+
+	p.create(t, c, csrf, url.Values{"access_fleet_connections": {"read"}})
+
+	assert.ElementsMatch(t, []string{managementtoken.ScopeFleetConnectionsRead}, p.onlyTokenScopes(t))
 }
 
 func TestManagementTokens_fleets_row_should_give_fleet_read_with_the_switch_and_the_grant(t *testing.T) {
@@ -217,7 +236,9 @@ func TestManagementTokens_fleets_row_should_give_fleet_read_with_the_switch_and_
 
 	p.create(t, c, csrf, checkedAccess(page))
 
-	assert.ElementsMatch(t, managementtoken.ReadScopes(), p.onlyTokenScopes(t))
+	// The tenant has no fleet_connections grant, so that row gives nothing.
+	want := slices.DeleteFunc(managementtoken.ReadScopes(), func(s string) bool { return s == managementtoken.ScopeFleetConnectionsRead })
+	assert.ElementsMatch(t, want, p.onlyTokenScopes(t))
 }
 
 func TestManagementTokens_write_row_should_give_its_read_and_write_scopes(t *testing.T) {
@@ -234,7 +255,7 @@ var likeLink = regexp.MustCompile(`href="([^"]*)"[^>]*>New token like this<`)
 func TestManagementTokens_new_token_like_this_should_fill_the_same_access(t *testing.T) {
 	p := newTokenPanel(t, true)
 	c, csrf, _ := p.member(t, "owner@example.com", "owner")
-	access := url.Values{"access_config": {"write"}, "access_leaderboards": {"none"}, "access_keys": {"read"}, "access_matchmaking": {"none"}, "access_players": {"none"}, "access_limits": {"none"}, "access_fleets": {"none"}}
+	access := url.Values{"access_config": {"write"}, "access_leaderboards": {"none"}, "access_keys": {"read"}, "access_matchmaking": {"none"}, "access_players": {"none"}, "access_limits": {"none"}, "access_fleets": {"none"}, "access_fleet_connections": {"none"}}
 	p.create(t, c, csrf, access)
 	_, list := tfGet(t, c, p.tokensURL())
 	m := likeLink.FindStringSubmatch(list)
@@ -380,7 +401,7 @@ func TestManagementTokens_platform_admin_token_has_one_project_and_listed_scopes
 	require.NoError(t, p.raw.QueryRow(context.Background(),
 		`SELECT project_id, scopes FROM management_tokens WHERE created_by_user_id = $1`, id).Scan(&projectID, &scopes))
 	assert.Equal(t, p.project, projectID)
-	reads := slices.DeleteFunc(managementtoken.ReadScopes(), func(s string) bool { return s == managementtoken.ScopeFleetRead })
+	reads := slices.DeleteFunc(managementtoken.ReadScopes(), gatedRead)
 	assert.ElementsMatch(t, append([]string{"config:write", "leaderboards:write", "keys:create", "keys:write", "origins:write"}, reads...), scopes)
 }
 

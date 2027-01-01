@@ -38,8 +38,8 @@ const (
 	ScopeFleetWrite        = "fleet:write"
 	ScopeAllocationsWrite  = "allocations:write"
 	// ScopeFleetConnectionsRead lists the fleet connections of the project,
-	// reads their health and runs their test. It is not in Scopes until its
-	// routes exist, so no token page offers it yet.
+	// reads their health and runs their test. No operation writes a
+	// connection with it.
 	ScopeFleetConnectionsRead = "fleet_connections:read"
 )
 
@@ -89,7 +89,9 @@ func projectObject(int64) string { return rbac.ObjectProject }
 // pages check (fleet, read), so fleet:read uses it. The allocation reads
 // also check their own pair, (allocation, read), on each request. The
 // allocations:write scope uses the allocate pair; stopping a server also
-// checks (allocation, deallocate) on each request. The key
+// checks (allocation, deallocate) on each request. The fleet connection
+// pages check (fleet_connection, read), which the fleet glob does not
+// match, so fleet_connections:read uses it. The key
 // write scopes use the publishable key pair; each request also checks the
 // pair of the target key's type, so a secret key needs the secret key pair.
 var Scopes = []ScopePair{
@@ -141,6 +143,7 @@ var Scopes = []ScopePair{
 		Scope: ScopeAllocationsWrite, Class: ClassRisky, Pair: rbac.ProjectAllocationObject, Action: rbac.ActionAllocate, Resource: "fleets",
 		Label: "Start and stop game servers. Stopping ends a live match.", Needs: ScopeFleetRead,
 	},
+	{Scope: ScopeFleetConnectionsRead, Class: ClassNormal, Pair: rbac.ProjectFleetConnectionObject, Action: rbac.ActionRead, Resource: "fleet_connections"},
 }
 
 // Resource is one row of the access table on the token page.
@@ -167,6 +170,9 @@ var Resources = []Resource{
 	{Name: "players", Label: "Players (IDs and status)", Noun: "Players", Read: ScopePlayersRead},
 	{Name: "limits", Label: "Project limits", Read: ScopeLimitsRead},
 	{Name: "fleets", Label: "Fleets", Read: ScopeFleetRead, Feature: rbac.FeatureDedicatedServers},
+	// Each request also needs the dedicated_servers grant; the row shows
+	// the gate of the fleet_connections grant only.
+	{Name: "fleet_connections", Label: "Fleet connections", Read: ScopeFleetConnectionsRead, Feature: rbac.FeatureFleetConnections},
 }
 
 // WriteScopes returns the normal-class scopes of the row other than its read
