@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,28 +26,31 @@ type FleetConnectionOptions struct {
 	// Connections runs the health probes. nil: no probe.
 	Connections *fleet.ConnectionAdmin
 	// Budget is the time of the connection work in one run
-	// (FLEET_CONNECTION_JOB_BUDGET). Each of its three parts gets one third.
-	// Zero means no limit.
+	// (FLEET_CONNECTION_JOB_BUDGET). Each of its three parts gets one third
+	// (budgetParts). Zero means no limit.
 	Budget time.Duration
-	// StopsPerRun is FLEET_CONNECTION_STOPS_PER_RUN: the calls of the stops
-	// after a grant removal in one run, and the calls of the reconcile. Zero
-	// means no limit.
+	// StopsPerRun is FLEET_CONNECTION_STOPS_PER_RUN: the calls of all lanes
+	// together of the stops after a grant removal in one run, and the same
+	// again for the reconcile. Zero means no limit.
 	StopsPerRun int
 	// ProbesPerRun is FLEET_CONNECTION_PROBES_PER_RUN.
 	ProbesPerRun int
-	// ProbeConcurrency is FLEET_CONNECTION_PROBE_CONCURRENCY: the
-	// connections that have a call at the same time.
-	ProbeConcurrency int
-	// ProbeTimeout is FLEET_CONNECTION_PROBE_TIMEOUT: the time of each plugin
-	// call of the connection work (stop, state, list and probe). Zero means
-	// no limit.
-	ProbeTimeout time.Duration
+	// Workers is FLEET_CONNECTION_JOB_CONCURRENCY: the connections that have
+	// a call at the same time.
+	Workers int
+	// CallTimeout is FLEET_CONNECTION_JOB_CALL_TIMEOUT: the time of each
+	// plugin call of the connection work (stop, state, list and probe). One
+	// call of a lane gets rowPluginCalls of it. Zero means no limit.
+	CallTimeout time.Duration
 	// ProbeAge is FLEET_CONNECTION_PROBE_AGE: the age of the stored health
 	// after which a connection is probed again. Zero means five minutes.
 	ProbeAge time.Duration
-	// Turns keeps the failed connections of the last runs, so that they come
-	// after the others. nil: the order of the rows.
-	Turns *ConnectionTurns
+	// WriteTimeout is FLEET_CONNECTION_RESULT_WRITE_TIMEOUT: the time of each
+	// write after a plugin call (a failed stop, a turn). Zero means two
+	// seconds.
+	WriteTimeout time.Duration
+	// FailureMemory is FLEET_CONNECTION_FAILURE_MEMORY. Zero means one hour.
+	FailureMemory time.Duration
 }
 
 func (o FleetConnectionOptions) probeAge() time.Duration {
@@ -56,13 +60,41 @@ func (o FleetConnectionOptions) probeAge() time.Duration {
 	return 5 * time.Minute
 }
 
-func (o FleetConnectionOptions) lanes(calls int) laneSettings {
-	return laneSettings{workers: o.ProbeConcurrency, callTimeout: o.ProbeTimeout, calls: calls}
+func (o FleetConnectionOptions) writeTimeout() time.Duration {
+	if o.WriteTimeout > 0 {
+		return o.WriteTimeout
+	}
+	return 2 * time.Second
 }
 
-// stopFailureWriteTimeout limits the write of a failed stop, which also runs
-// when the part of the run has just ended.
-const stopFailureWriteTimeout = 5 * time.Second
+func (o FleetConnectionOptions) lanes(calls int) laneSettings {
+	return laneSettings{workers: o.Workers, callTimeout: o.CallTimeout, calls: calls}
+}
+
+// book returns the turns of one part, kept in the database.
+func (o FleetConnectionOptions) book(pool *db.Pool, part string) turnBook {
+	memory := o.FailureMemory
+	if memory <= 0 {
+		memory = time.Hour
+	}
+	return dbTurns{pool: pool, part: part, memory: memory, write: o.writeTimeout()}
+}
+
+// budgetParts is the number of parts of the connection work; each gets
+// Budget/budgetParts.
+const budgetParts = 3
+
+// partEnds returns the end of each part of a run that starts at start:
+// part i ends at start + (i+1) * budget/budgetParts. A part that runs past
+// its end (the writes after a call) takes the time from the next part, so
+// the run ends at start + budget plus the writes of the last part.
+func partEnds(start time.Time, budget time.Duration) [budgetParts]time.Time {
+	var out [budgetParts]time.Time
+	for i := range out {
+		out[i] = start.Add(time.Duration(i+1) * (budget / budgetParts))
+	}
+	return out
+}
 
 // sweepConnections is the connection work of one run, after the work of the
 // platform default: the stops after a grant removal, the reconcile of each
@@ -70,33 +102,62 @@ const stopFailureWriteTimeout = 5 * time.Second
 // so no part uses the time of another. Inside a part the calls run in lanes
 // (runLanes): one connection has at most one call, a tenant at most half of
 // the workers while another tenant waits, and a connection that fails leaves
-// the run. Work that the budget cuts off waits for the next run: each query
-// starts from the rows.
+// the run and comes after the others in the next runs on every host. Each
+// row gets at most one stop in a run. Work that the budget cuts off waits
+// for the next run: each query starts from the rows.
 func sweepConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnectionOptions) error {
 	tenants, err := shuffledTenantIDs(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("fleet connections: %w", err)
 	}
-	stopErr := runPart(ctx, o.Budget, func(ctx context.Context) error {
-		return stopRevokedConnections(ctx, pool, m, tenants, o)
+	ends := partEnds(time.Now(), o.Budget)
+	tried := newRowSet()
+	stopErr := runPart(ctx, o.Budget, ends[0], func(ctx context.Context) error {
+		return stopRevokedConnections(ctx, pool, m, tenants, o, tried)
 	})
-	reconcileErr := runPart(ctx, o.Budget, func(ctx context.Context) error {
-		return reconcileConnections(ctx, pool, m, tenants, o)
+	reconcileErr := runPart(ctx, o.Budget, ends[1], func(ctx context.Context) error {
+		return reconcileConnections(ctx, pool, m, tenants, o, tried)
 	})
-	probeErr := runPart(ctx, o.Budget, func(ctx context.Context) error {
+	probeErr := runPart(ctx, o.Budget, ends[2], func(ctx context.Context) error {
 		return probeConnections(ctx, pool, tenants, o)
 	})
 	return errors.Join(stopErr, reconcileErr, probeErr)
 }
 
-// runPart runs one part of the connection work with one third of the budget.
-func runPart(ctx context.Context, budget time.Duration, fn func(context.Context) error) error {
+// runPart runs one part of the connection work until end. With no budget it
+// has no end.
+func runPart(ctx context.Context, budget time.Duration, end time.Time, fn func(context.Context) error) error {
 	if budget > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, budget/3)
+		ctx, cancel = context.WithDeadline(ctx, end)
 		defer cancel()
 	}
 	return fn(ctx)
+}
+
+// rowSet holds the rows that got a stop in this run.
+type rowSet struct {
+	mu  sync.Mutex
+	ids map[int64]bool
+}
+
+func newRowSet() *rowSet { return &rowSet{ids: map[int64]bool{}} }
+
+// add records id and reports whether it was new.
+func (s *rowSet) add(id int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ids[id] {
+		return false
+	}
+	s.ids[id] = true
+	return true
+}
+
+func (s *rowSet) has(id int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ids[id]
 }
 
 // stopRevokedConnections stops the servers on the connections of projects
@@ -106,7 +167,7 @@ func runPart(ctx context.Context, budget time.Duration, fn func(context.Context)
 // (by its reference or by its label). A start after the removal is refused
 // under the same lock. A pending row whose start can still run is not in the
 // list; the next run handles it.
-func stopRevokedConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenants []int64, o FleetConnectionOptions) error {
+func stopRevokedConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenants []int64, o FleetConnectionOptions, tried *rowSet) error {
 	if o.Grants == nil {
 		return nil
 	}
@@ -129,21 +190,21 @@ func stopRevokedConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager
 			continue
 		}
 		for _, project := range projects {
-			rows, err := revokedRows(tctx, pool, o.Grants, tenant, project)
+			rows, err := revokedRows(tctx, pool, o.Grants, tenant, project, m.StaleRowAge())
 			if err != nil {
 				errs = append(errs, fmt.Errorf("fleet connections: project %d: %w", project, err))
 				continue
 			}
-			lanes = append(lanes, stopLanes(tctx, pool, m, tenant, project, rows)...)
+			lanes = append(lanes, stopLanes(tctx, pool, m, o, tenant, project, rows, tried)...)
 		}
 	}
-	errs = append(errs, runLanes(ctx, lanes, o.lanes(o.StopsPerRun), o.Turns))
+	errs = append(errs, runLanes(ctx, lanes, o.lanes(o.StopsPerRun), o.book(pool, partStop)))
 	return errors.Join(errs...)
 }
 
 // stopLanes makes one lane for the rows of each connection, in the order of
 // the rows.
-func stopLanes(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenant, project int64, rows []sqlcgen.ListConnectionAllocationsOfProjectRow) []lane {
+func stopLanes(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnectionOptions, tenant, project int64, rows []sqlcgen.ListConnectionAllocationsOfProjectRow, tried *rowSet) []lane {
 	var order []int64
 	byConn := map[int64][]sqlcgen.ListConnectionAllocationsOfProjectRow{}
 	for _, r := range rows {
@@ -163,8 +224,8 @@ func stopLanes(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenant, pro
 			var errs []error
 			for _, r := range connRows {
 				slog.InfoContext(ctx, "fleet connections: stop a server after the grant removal", "allocation_id", r.ID, "project_id", project, "connection_id", conn)
-				err := stopRow(ctx, pool, m, tenant, conn, r.ID, call)
-				if errors.Is(err, errLaneFull) {
+				err := stopRow(ctx, pool, m, o, tenant, conn, r.ID, call, tried, false)
+				if laneEnded(err) {
 					break
 				}
 				if err != nil {
@@ -180,6 +241,12 @@ func stopLanes(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenant, pro
 	return lanes
 }
 
+// laneEnded reports the end of the calls of a lane with no call: its share
+// or the calls of the part are made, or the part has ended.
+func laneEnded(err error) bool {
+	return errors.Is(err, errLaneFull) || errors.Is(err, errPartEnded)
+}
+
 // endsLane reports an error after which the lane makes no more calls in
 // this run: the part ended, the connection is busy, or it does not answer in
 // time. After another failed stop, the next row is tried.
@@ -189,18 +256,45 @@ func endsLane(err error) bool {
 		errors.Is(err, fleet.ErrConnectionUnreachable)
 }
 
-// stopRow stops the server of one row in one call. A row that this host
-// cannot stop, or whose start is still in progress, is skipped. A stop that
-// reached the plugin and failed is counted on the row.
-func stopRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenant, conn, id int64, call laneCall) error {
-	err := call(func(cctx context.Context) error {
-		return m.Deallocate(db.WithTenant(cctx, tenant), fleet.AllocationID(id))
-	})
-	if err == nil || skipRow(err) {
+// stopRow stops the server of one row in one call, once in a run. A row that
+// this host cannot stop, or whose start is still in progress, is skipped. A
+// stop that reached the plugin and failed is counted on the row.
+//
+// With askState the plugin is first asked for the state of the server, in
+// the same call of the lane, and the stop runs only when the server has
+// ended or is not found.
+func stopRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnectionOptions, tenant, conn, id int64, call laneCall, tried *rowSet, askState bool) error {
+	if tried.has(id) {
 		return nil
 	}
-	if stopFailed(ctx, err) {
-		recordStopFailure(ctx, pool, tenant, conn, id)
+	stopped := false
+	err := call(func(cctx context.Context) error {
+		cctx = db.WithTenant(cctx, tenant)
+		if askState {
+			status, err := m.ServerStatus(cctx, fleet.AllocationID(id))
+			if err != nil && !errors.Is(err, fleet.ErrNotFound) {
+				return err
+			}
+			if err == nil && !status.IsTerminal() {
+				return nil
+			}
+		}
+		stopped = true
+		tried.add(id)
+		return m.Deallocate(cctx, fleet.AllocationID(id))
+	})
+	switch {
+	case laneEnded(err):
+		return err
+	case !stopped && (err == nil || errors.Is(err, fleet.ErrUnsupported)):
+		return nil
+	case !stopped:
+		return fmt.Errorf("fleet connections: state of allocation %d: %w", id, err)
+	case err == nil || skipRow(err):
+		return nil
+	}
+	if fleet.StopFailedAtPlugin(ctx, err) {
+		recordStopFailure(ctx, pool, o.writeTimeout(), tenant, conn, id)
 	}
 	return fmt.Errorf("fleet connections: stop allocation %d: %w", id, err)
 }
@@ -216,18 +310,11 @@ func skipRow(err error) bool {
 	return refused
 }
 
-// stopFailed reports a stop that reached the plugin and failed or timed out.
-// The end of the part, a busy connection and the end of the calls of the
-// lane are not failures of the stop.
-func stopFailed(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && !errors.Is(err, errLaneFull) && !errors.Is(err, fleet.ErrConnectionBusy) && !skipRow(err)
-}
-
 // recordStopFailure counts a failed stop on the row, and logs the connection
 // and the count. After FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS failed
 // stops, a platform admin may release the row if one more stop fails.
-func recordStopFailure(ctx context.Context, pool *db.Pool, tenant, conn, id int64) {
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopFailureWriteTimeout)
+func recordStopFailure(ctx context.Context, pool *db.Pool, write time.Duration, tenant, conn, id int64) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), write)
 	defer cancel()
 	wctx = db.WithTenant(wctx, tenant)
 	var failures int32
@@ -251,7 +338,7 @@ func recordStopFailure(ctx context.Context, pool *db.Pool, tenant, conn, id int6
 // is not granted is read again under the project lock, so a start that
 // commits after the list is refused, and a start that committed before is
 // in the list.
-func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader, tenant, project int64) ([]sqlcgen.ListConnectionAllocationsOfProjectRow, error) {
+func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader, tenant, project int64, staleAge time.Duration) ([]sqlcgen.ListConnectionAllocationsOfProjectRow, error) {
 	var granted bool
 	if err := pool.Q(ctx, func(tx pgx.Tx) error {
 		var err error
@@ -270,7 +357,7 @@ func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader,
 		if err != nil || granted {
 			return err
 		}
-		rows, err = q.ListConnectionAllocationsOfProject(ctx, project)
+		rows, err = q.ListConnectionAllocationsOfProject(ctx, sqlcgen.ListConnectionAllocationsOfProjectParams{ProjectID: project, StaleAge: interval(staleAge)})
 		return err
 	})
 	return rows, err
@@ -280,7 +367,7 @@ func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader,
 // the connection agree, as reconcileServers does for the platform default.
 // A connection whose servers cannot be listed leaves the run: its rows never
 // end on a failed list.
-func reconcileConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenants []int64, o FleetConnectionOptions) error {
+func reconcileConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenants []int64, o FleetConnectionOptions, tried *rowSet) error {
 	var (
 		lanes []lane
 		errs  []error
@@ -301,15 +388,15 @@ func reconcileConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager, 
 		}
 		for _, c := range conns {
 			lanes = append(lanes, lane{tenant: tenant, conn: c.ID, run: func(call laneCall) error {
-				return reconcileConnection(tctx, pool, m, tenant, c, call)
+				return reconcileConnection(tctx, pool, m, o, tenant, c, call, tried)
 			}})
 		}
 	}
-	errs = append(errs, runLanes(ctx, lanes, o.lanes(o.StopsPerRun), o.Turns))
+	errs = append(errs, runLanes(ctx, lanes, o.lanes(o.StopsPerRun), o.book(pool, partReconcile)))
 	return errors.Join(errs...)
 }
 
-func reconcileConnection(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenant int64, c sqlcgen.ListConnectionsWithLiveAllocationsRow, call laneCall) error {
+func reconcileConnection(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnectionOptions, tenant int64, c sqlcgen.ListConnectionsWithLiveAllocationsRow, call laneCall, tried *rowSet) error {
 	var servers []fleet.RunningServer
 	err := call(func(cctx context.Context) error {
 		var err error
@@ -320,8 +407,11 @@ func reconcileConnection(ctx context.Context, pool *db.Pool, m *fleet.Manager, t
 		}
 		return err
 	})
+	if laneEnded(err) {
+		return nil
+	}
 	if err != nil {
-		if ctx.Err() == nil && !errors.Is(err, errLaneFull) {
+		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "fleet connections: the servers of a connection cannot be listed; its rows stay", "connection_id", c.ID, "error", err)
 		}
 		return fmt.Errorf("fleet connections: list the servers of connection %d: %w", c.ID, err)
@@ -337,7 +427,7 @@ func reconcileConnection(ctx context.Context, pool *db.Pool, m *fleet.Manager, t
 	if err := pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		var err error
-		if rows, err = q.ListConnectionAllocationsToCheck(ctx, &c.ID); err != nil || len(labels) == 0 {
+		if rows, err = q.ListConnectionAllocationsToCheck(ctx, sqlcgen.ListConnectionAllocationsToCheckParams{ConnectionID: &c.ID, StaleAge: interval(m.StaleRowAge())}); err != nil || len(labels) == 0 {
 			return err
 		}
 		found, err := q.ListConnectionEndedAllocationLabels(ctx, sqlcgen.ListConnectionEndedAllocationLabelsParams{ConnectionID: &c.ID, Labels: labels})
@@ -351,29 +441,35 @@ func reconcileConnection(ctx context.Context, pool *db.Pool, m *fleet.Manager, t
 	var errs []error
 	// keep records a failed call and reports whether the lane goes on.
 	keep := func(err error) bool {
-		if err != nil && !errors.Is(err, errLaneFull) {
+		if laneEnded(err) {
+			return false
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
-		return !errors.Is(err, errLaneFull) && !endsLane(err)
+		return !endsLane(err)
 	}
 	for _, r := range rows {
 		if running[r.BackendRef] && r.Status != fleet.StatusFailed.String() {
 			continue
 		}
-		if !keep(endGoneRow(ctx, pool, m, tenant, c.ID, r, call)) {
+		if tried.has(r.ID) {
+			continue // the stop part stopped it in this run
+		}
+		if !keep(endGoneRow(ctx, pool, m, o, tenant, c.ID, r, call, tried)) {
 			return errors.Join(errs...)
 		}
 	}
 	for _, s := range servers {
 		id, ok := ended[s.Label]
-		if !ok {
+		if !ok || !tried.add(id) {
 			continue
 		}
 		slog.WarnContext(ctx, "fleet connections: stop a server whose allocation has ended", "allocation_id", id, "connection_id", c.ID)
 		err := call(func(cctx context.Context) error {
 			return m.StopRowServer(db.WithTenant(cctx, tenant), fleet.AllocationID(id), s.BackendRef)
 		})
-		if err != nil {
+		if err != nil && !laneEnded(err) {
 			err = fmt.Errorf("fleet connections: stop the server of ended allocation %d: %w", id, err)
 		}
 		if !keep(err) {
@@ -386,31 +482,17 @@ func reconcileConnection(ctx context.Context, pool *db.Pool, m *fleet.Manager, t
 // endGoneRow ends the row of a server that is gone, that never started, or
 // that an earlier stop left on, as endGoneServer does for the platform
 // default. A list can miss a server, so the plugin is asked for the state of
-// this one first; each call is one call of the lane.
-func endGoneRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, tenant, conn int64, r sqlcgen.ListConnectionAllocationsToCheckRow, call laneCall) error {
-	id := fleet.AllocationID(r.ID)
-	if r.Status != fleet.StatusPending.String() && r.Status != fleet.StatusFailed.String() {
-		var status fleet.Status
-		err := call(func(cctx context.Context) error {
-			var err error
-			status, err = m.ServerStatus(db.WithTenant(cctx, tenant), id)
-			return err
-		})
-		switch {
-		case errors.Is(err, fleet.ErrUnsupported):
-			return nil
-		case err != nil && !errors.Is(err, fleet.ErrNotFound):
-			return fmt.Errorf("fleet connections: state of allocation %d: %w", r.ID, err)
-		case err == nil && !status.IsTerminal():
-			return nil
-		}
-	}
-	return stopRow(ctx, pool, m, tenant, conn, r.ID, call)
+// this one first, in the same call of the lane as the stop: the work on one
+// row is one call.
+func endGoneRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnectionOptions, tenant, conn int64, r sqlcgen.ListConnectionAllocationsToCheckRow, call laneCall, tried *rowSet) error {
+	askState := r.Status != fleet.StatusPending.String() && r.Status != fleet.StatusFailed.String()
+	return stopRow(ctx, pool, m, o, tenant, conn, r.ID, call, tried, askState)
 }
 
 // probeConnections tests the live connections whose health is older than
 // the probe age or not known, oldest first in each tenant, of the projects
-// with the grant, at most ProbesPerRun in one run.
+// with the grant, at most ProbesPerRun in one run. A test that does not pass
+// is a failure of the probe part.
 func probeConnections(ctx context.Context, pool *db.Pool, tenants []int64, o FleetConnectionOptions) error {
 	if o.Connections == nil || o.Grants == nil || o.ProbesPerRun <= 0 {
 		return nil
@@ -450,16 +532,19 @@ func probeConnections(ctx context.Context, pool *db.Pool, tenants []int64, o Fle
 			}
 			left--
 			lanes = append(lanes, lane{tenant: tenant, conn: c.ID, run: func(call laneCall) error {
-				return call(func(cctx context.Context) error {
-					if err := o.Connections.ProbeConnection(cctx, tenant, c.ProjectID, c.ID, o.ProbeTimeout); err != nil {
-						return fmt.Errorf("fleet connections: probe connection %d: %w", c.ID, err)
-					}
-					return nil
+				err := call(func(cctx context.Context) error {
+					return o.Connections.ProbeConnection(cctx, tenant, c.ProjectID, c.ID, o.CallTimeout)
 				})
+				// A test that did not pass is stored as the health and counted
+				// as a failure of the part by runLane; it is no error of the job.
+				if err == nil || laneEnded(err) || fleet.PluginCallFailed(err) {
+					return nil
+				}
+				return fmt.Errorf("fleet connections: probe connection %d: %w", c.ID, err)
 			}})
 		}
 	}
-	errs = append(errs, runLanes(ctx, lanes, o.lanes(0), o.Turns))
+	errs = append(errs, runLanes(ctx, lanes, o.lanes(o.ProbesPerRun), o.book(pool, partProbe)))
 	return errors.Join(errs...)
 }
 

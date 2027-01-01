@@ -151,7 +151,7 @@ func reconcileTenant(ctx context.Context, pool *db.Pool, m *fleet.Manager, backe
 	if err := pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		var err error
-		if rows, err = q.ListAllocationsToCheck(ctx, backend.Name()); err != nil || len(labels) == 0 {
+		if rows, err = q.ListAllocationsToCheck(ctx, sqlcgen.ListAllocationsToCheckParams{Backend: backend.Name(), StaleAge: interval(m.StaleRowAge())}); err != nil || len(labels) == 0 {
 			return err
 		}
 		found, err := q.ListEndedAllocationLabels(ctx, sqlcgen.ListEndedAllocationLabelsParams{Backend: backend.Name(), Labels: labels})

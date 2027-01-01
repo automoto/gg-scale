@@ -1029,13 +1029,14 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 		opts.ProjectBackends = backends.Project
 		opts.Connections = conns
 		opts.ConnectionAdmin = fleet.NewConnectionAdmin(conns, fleet.ConnectionAdminOptions{
-			Plugins:        backends.Project,
-			Grants:         grants,
-			MaxPerProject:  cfg.FleetMaxConnectionsPerProject,
-			TestTimeout:    cfg.FleetConnectionTestTimeout,
-			ForgetTimeout:  cfg.FleetConnectionForgetTimeout,
-			TestsPerMinute: cfg.FleetConnectionTestsPerMinute,
-			Policy:         fleetConnectionPolicy(cfg),
+			Plugins:            backends.Project,
+			Grants:             grants,
+			MaxPerProject:      cfg.FleetMaxConnectionsPerProject,
+			TestTimeout:        cfg.FleetConnectionTestTimeout,
+			ForgetTimeout:      cfg.FleetConnectionForgetTimeout,
+			TestsPerMinute:     cfg.FleetConnectionTestsPerMinute,
+			HealthWriteTimeout: cfg.FleetConnectionResultWriteTimeout,
+			Policy:             fleetConnectionPolicy(cfg),
 			// NewManager shares its own limit of the same value.
 			MaxCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
 		})
@@ -1069,6 +1070,8 @@ func fleetParts(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 		MaxLiveAllocations:         cfg.FleetMaxLiveAllocationsPerProject,
 		ConnectionCallTimeout:      cfg.FleetConnectionCallTimeout,
 		MaxConnectionCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
+		StartTimeout:               cfg.FleetStartTimeout,
+		StaleStartAge:              cfg.FleetStaleStartAge,
 	}
 	fleets := fleet.NewPostgresFleetStore(pool, cipher)
 	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation
@@ -1080,14 +1083,15 @@ func fleetParts(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 // cleanup job.
 func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, grants fleetGrants) jobs.FleetConnectionOptions {
 	o := jobs.FleetConnectionOptions{
-		Grants:           grants,
-		Budget:           cfg.FleetConnectionJobBudget,
-		StopsPerRun:      cfg.FleetConnectionStopsPerRun,
-		ProbesPerRun:     cfg.FleetConnectionProbesPerRun,
-		ProbeConcurrency: cfg.FleetConnectionProbeConcurrency,
-		ProbeTimeout:     cfg.FleetConnectionProbeTimeout,
-		ProbeAge:         cfg.FleetConnectionProbeAge,
-		Turns:            jobs.NewConnectionTurns(),
+		Grants:        grants,
+		Budget:        cfg.FleetConnectionJobBudget,
+		StopsPerRun:   cfg.FleetConnectionStopsPerRun,
+		ProbesPerRun:  cfg.FleetConnectionProbesPerRun,
+		Workers:       cfg.FleetConnectionJobConcurrency,
+		CallTimeout:   cfg.FleetConnectionJobCallTimeout,
+		ProbeAge:      cfg.FleetConnectionProbeAge,
+		WriteTimeout:  cfg.FleetConnectionResultWriteTimeout,
+		FailureMemory: cfg.FleetConnectionFailureMemory,
 	}
 	if fleetMgr != nil {
 		o.Connections = fleetMgr.ConnectionAdmin()

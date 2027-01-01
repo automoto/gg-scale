@@ -50,7 +50,7 @@ func startExampleWorld(t *testing.T, env ...string) exampleWorld {
 	require.NoError(t, err)
 	t.Cleanup(authz.Close)
 	for _, tenant := range []int64{d.tenantA, d.tenantB} {
-		for _, feature := range []string{"fleet_plugin_backend", "fleet_connections"} {
+		for _, feature := range []string{"dedicated_servers", "fleet_plugin_backend", "fleet_connections"} {
 			d.asOwner(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, $2, true, 'set by the test')`, tenant, feature)
 		}
 	}

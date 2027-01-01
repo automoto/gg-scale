@@ -21,6 +21,8 @@ type noopBackend struct {
 	// callLog is the file that gets one line for each call, or "" for none.
 	callLog string
 	logMu   sync.Mutex
+	// optionalSecret adds the optional secret field region_key.
+	optionalSecret bool
 }
 
 func newNoopBackend(callLog string) *noopBackend { return &noopBackend{callLog: callLog} }

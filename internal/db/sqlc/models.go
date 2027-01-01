@@ -347,20 +347,24 @@ type FleetAllocationEvent struct {
 }
 
 type FleetConnection struct {
-	ID              int64
-	TenantID        int64
-	ProjectID       int64
-	Name            string
-	Plugin          string
-	Settings        []byte
-	Credentials     []byte
-	Version         int64
-	LockedVersion   int64
-	HealthClass     *string
-	HealthCheckedAt pgtype.Timestamptz
-	CreatedAt       pgtype.Timestamptz
-	UpdatedAt       pgtype.Timestamptz
-	DeletedAt       pgtype.Timestamptz
+	ID                   int64
+	TenantID             int64
+	ProjectID            int64
+	Name                 string
+	Plugin               string
+	Settings             []byte
+	Credentials          []byte
+	Version              int64
+	LockedVersion        int64
+	HealthClass          *string
+	HealthCheckedAt      pgtype.Timestamptz
+	JobAttemptedAt       pgtype.Timestamptz
+	JobStopFailedAt      pgtype.Timestamptz
+	JobReconcileFailedAt pgtype.Timestamptz
+	JobProbeFailedAt     pgtype.Timestamptz
+	CreatedAt            pgtype.Timestamptz
+	UpdatedAt            pgtype.Timestamptz
+	DeletedAt            pgtype.Timestamptz
 }
 
 type FriendEdge struct {

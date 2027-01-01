@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
@@ -52,10 +53,53 @@ var (
 	// tests that this host allows in one minute
 	// (FLEET_CONNECTION_TESTS_PER_MINUTE).
 	ErrConnectionTestLimit = errors.New("fleet: too many connection tests; wait a minute")
+	// ErrConnectionStale means the version of the change is not the stored
+	// version: another write changed the connection after the caller read
+	// it, also while the change ran its test. It is an ErrConnectionChanged,
+	// which alone means a change of the connection during a start.
+	ErrConnectionStale = fmt.Errorf("fleet: the connection changed after it was read; read it again: %w", ErrConnectionChanged)
 	// ErrConnectionNameInvalid means the name is empty, too long or not
 	// valid text.
 	ErrConnectionNameInvalid = ConnectionFieldError("The connection name is required, at most 64 characters of text.")
+	// ErrConnectionNameTaken means another live connection of the project has
+	// the name.
+	ErrConnectionNameTaken = ConnectionFieldError("Another connection of this project has this name.")
 )
+
+const (
+	// connectionNameIndex is the unique index of the live names of a project.
+	connectionNameIndex = "fleet_connections_project_name_live_uidx"
+	// uniqueViolation is the SQLSTATE of a unique index refusal.
+	uniqueViolation = "23505"
+)
+
+// connectionNameError gives ErrConnectionNameTaken for a unique violation of
+// the name index: a write that ran at the same time took the name after the
+// check. Another error is returned as it is.
+func connectionNameError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == connectionNameIndex {
+		return ErrConnectionNameTaken
+	}
+	return err
+}
+
+// checkNameFree refuses a name that another live connection of the project
+// has. except is the id of the connection that is changed, or 0.
+func (a *ConnectionAdmin) checkNameFree(ctx context.Context, tenantID, projectID, except int64, name string) error {
+	return a.store.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
+		taken, err := sqlcgen.New(tx).FleetConnectionNameTaken(ctx, sqlcgen.FleetConnectionNameTakenParams{
+			ProjectID: projectID, Name: name, ExceptID: except,
+		})
+		if err != nil {
+			return err
+		}
+		if taken {
+			return ErrConnectionNameTaken
+		}
+		return nil
+	})
+}
 
 // Passed reports whether a test result lets the values be saved: the
 // backend answered, took the credentials, and has every permission.
@@ -97,7 +141,14 @@ type ConnectionAdminOptions struct {
 	// forget calls that run at one time on each connection. A manager that
 	// gets this admin shares its own limit with it. Zero means no limit.
 	MaxCallsInFlight int
+	// HealthWriteTimeout limits the write of the health after a probe
+	// (FLEET_CONNECTION_RESULT_WRITE_TIMEOUT). Zero means
+	// defaultHealthWriteTimeout.
+	HealthWriteTimeout time.Duration
 }
+
+// defaultHealthWriteTimeout is the HealthWriteTimeout of a zero option.
+const defaultHealthWriteTimeout = 2 * time.Second
 
 // ConnectionAdmin creates, changes, tests and deletes the fleet connections
 // of projects. It does no Casbin check: the caller checks the
@@ -117,6 +168,9 @@ type ConnectionAdmin struct {
 func NewConnectionAdmin(store *ConnectionStore, opts ConnectionAdminOptions) *ConnectionAdmin {
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.HealthWriteTimeout <= 0 {
+		opts.HealthWriteTimeout = defaultHealthWriteTimeout
 	}
 	return &ConnectionAdmin{
 		store: store, opts: opts,
@@ -186,7 +240,8 @@ func connectionPlugin(be Backend) (ConnectionBackend, error) {
 	return cb, nil
 }
 
-// List returns the live connections of the project, credentials sealed.
+// List returns the live connections of the project, credentials sealed, with
+// the settings that Get shows.
 func (a *ConnectionAdmin) List(ctx context.Context, tenantID, projectID int64) ([]*Connection, error) {
 	var out []*Connection
 	err := a.store.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
@@ -211,8 +266,9 @@ func (a *ConnectionAdmin) List(ctx context.Context, tenantID, projectID int64) (
 }
 
 // Get returns a live connection of the project, credentials sealed. A
-// setting whose field the plugin now declares secret is left out; the update
-// reads the stored values itself.
+// setting whose field the plugin now declares secret is left out, and with no
+// field list no setting is shown (hideSecretSettings); the update reads the
+// stored values itself.
 func (a *ConnectionAdmin) Get(ctx context.Context, tenantID, projectID, id int64) (*Connection, error) {
 	c, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
 	if err != nil {
@@ -224,22 +280,34 @@ func (a *ConnectionAdmin) Get(ctx context.Context, tenantID, projectID, id int64
 
 // hideSecretSettings leaves out the settings of c that the current field
 // list of its plugin declares secret, as after a plugin update that made a
-// plain field secret. With no field list it keeps the settings: they were
-// stored as plain values and no list says otherwise.
+// plain field secret. With no field list (the plugin is not loaded, or its
+// list cannot be read, for example during a restart) the host cannot tell
+// which settings are secret now, so it shows none: c.Settings is empty.
 func (a *ConnectionAdmin) hideSecretSettings(c *Connection) {
-	be, ok := a.opts.Plugins["plugin:"+c.Plugin]
+	fields, ok := a.currentFields(c.Plugin)
 	if !ok {
-		return
-	}
-	cf, ok := be.(connectionFielder)
-	if !ok {
-		return
-	}
-	fields, err := cf.ConnectionFields()
-	if err != nil {
+		c.Settings = map[string]string{}
 		return
 	}
 	c.Settings = shownSettings(fields, c.Settings)
+}
+
+// currentFields returns the field list of the plugin now, and false when
+// there is none.
+func (a *ConnectionAdmin) currentFields(plugin string) ([]ConnectionField, bool) {
+	be, ok := a.opts.Plugins["plugin:"+plugin]
+	if !ok {
+		return nil, false
+	}
+	cf, ok := be.(connectionFielder)
+	if !ok {
+		return nil, false
+	}
+	fields, err := cf.ConnectionFields()
+	if err != nil {
+		return nil, false
+	}
+	return fields, true
 }
 
 // shownSettings returns the settings without the keys of secret fields.
@@ -270,6 +338,9 @@ func (a *ConnectionAdmin) CreateConnection(ctx context.Context, tenantID int64, 
 	}
 	if err := a.checkProjectAndGrant(ctx, tenantID, in.ProjectID); err != nil {
 		return nil, TestResult{}, fmt.Errorf("fleet: create connection: %w", err)
+	}
+	if err := a.checkNameFree(ctx, tenantID, in.ProjectID, 0, in.Name); err != nil {
+		return nil, TestResult{}, err
 	}
 	in.Settings, in.Secrets = nonEmpty(in.Settings), nonEmpty(in.Secrets)
 	cb, fields, err := a.plugin(in.Plugin)
@@ -372,7 +443,19 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 		return nil, TestResult{}, err
 	}
 	if cur.Version != expectedVersion {
-		return nil, TestResult{}, ErrConnectionChanged
+		return nil, TestResult{}, ErrConnectionStale
+	}
+	name := cur.Name
+	if ch.Name != nil {
+		name = *ch.Name
+	}
+	if err := validConnectionName(name); err != nil {
+		return nil, TestResult{}, err
+	}
+	if name != cur.Name {
+		if err := a.checkNameFree(ctx, tenantID, projectID, id, name); err != nil {
+			return nil, TestResult{}, err
+		}
 	}
 	cb, fields, err := a.plugin(cur.Plugin)
 	if err != nil {
@@ -382,13 +465,6 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 		return nil, TestResult{}, err
 	}
 	if err := a.store.Open(cur); err != nil {
-		return nil, TestResult{}, err
-	}
-	name := cur.Name
-	if ch.Name != nil {
-		name = *ch.Name
-	}
-	if err := validConnectionName(name); err != nil {
 		return nil, TestResult{}, err
 	}
 	settings, secrets := mergeConnectionValues(fields, cur, ch)
@@ -415,7 +491,7 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 			return err
 		}
 		if row.Version != expectedVersion {
-			return ErrConnectionChanged
+			return ErrConnectionStale
 		}
 		if locked {
 			if err := noUnreleasedRows(ctx, q, id); err != nil {
@@ -434,9 +510,16 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 			ID: id, Name: name, Settings: rawSettings, Credentials: credentials, LockedChanged: locked,
 		})
 		if err != nil {
-			return err
+			return connectionNameError(err)
 		}
 		if out, err = connectionRowToModel(updated); err != nil {
+			return err
+		}
+		// Each save passed a test, so the failed stops that the cleanup job
+		// counted may have been a fault that the owner has now repaired: an
+		// operator release needs a new count. The project lock that the
+		// release takes too keeps the two in order.
+		if err := q.ResetConnectionStopFailures(ctx, &id); err != nil {
 			return err
 		}
 		return actor.Audit(ctx, tx, tenantID, projectID, actionConnectionUpdate, strconv.FormatInt(id, 10), map[string]any{
@@ -456,7 +539,9 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 // uses. Under the project lock it locks the row, counts the rows that are not
 // released (a failed row that may run included) and the live fleets, then
 // removes the credentials and marks the row deleted. After the commit it
-// tells the plugin to drop its client of the connection.
+// tells the plugin to drop its client of the connection. It reads no grant on
+// purpose: an owner whose grant was removed can still delete the connection
+// and its sealed credentials.
 func (a *ConnectionAdmin) DeleteConnection(ctx context.Context, tenantID, projectID, id int64, actor projectadmin.Actor) error {
 	var plugin string
 	err := a.store.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
@@ -534,15 +619,79 @@ func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, pro
 	if errors.Is(testErr, ErrConnectionBusy) {
 		return res, testErr // no test ran: the health stays
 	}
-	if err := a.storeHealth(ctx, c, healthClass(res, testErr)); err != nil {
+	if err := a.storeHealth(ctx, c, HealthClass(res, testErr)); err != nil {
 		return res, err
 	}
 	return res, testErr
 }
 
+// TestCreateValues tests the values of a create form, in the order of the
+// create: the project and the grant, the values and their addresses, the
+// test limit, then the plugin test. It saves nothing and writes no health.
+// As TestSavedConnection, a test that did not pass is the result, or the
+// connection error of the plugin.
+func (a *ConnectionAdmin) TestCreateValues(ctx context.Context, tenantID int64, in ConnectionCreate) (TestResult, error) {
+	if err := a.checkProjectAndGrant(ctx, tenantID, in.ProjectID); err != nil {
+		return TestResult{}, fmt.Errorf("fleet: test connection values: %w", err)
+	}
+	settings, secrets := nonEmpty(in.Settings), nonEmpty(in.Secrets)
+	cb, fields, err := a.plugin(in.Plugin)
+	if err != nil {
+		return TestResult{}, err
+	}
+	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
+		return TestResult{}, err
+	}
+	return a.testUnsaved(ctx, cb, &Connection{TenantID: tenantID, ProjectID: in.ProjectID, Plugin: in.Plugin, Settings: settings, Secrets: secrets})
+}
+
+// TestChangeValues tests a change of a saved connection, in the order of the
+// update: the typed values over the stored ones (an empty secret keeps the
+// stored secret, and ClearSecrets applies with the rules of the update). It
+// saves nothing and writes no health.
+func (a *ConnectionAdmin) TestChangeValues(ctx context.Context, tenantID, projectID, id int64, ch ConnectionChange) (TestResult, error) {
+	if err := a.checkProjectAndGrant(ctx, tenantID, projectID); err != nil {
+		return TestResult{}, fmt.Errorf("fleet: test connection values: %w", err)
+	}
+	cur, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
+	if err != nil {
+		return TestResult{}, err
+	}
+	cb, fields, err := a.plugin(cur.Plugin)
+	if err != nil {
+		return TestResult{}, err
+	}
+	if err := checkClearSecrets(fields, ch); err != nil {
+		return TestResult{}, err
+	}
+	if err := a.store.Open(cur); err != nil {
+		return TestResult{}, err
+	}
+	settings, secrets := mergeConnectionValues(fields, cur, ch)
+	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
+		return TestResult{}, err
+	}
+	return a.testUnsaved(ctx, cb, &Connection{
+		ID: cur.ID, Version: cur.Version, TenantID: tenantID, ProjectID: projectID,
+		Name: cur.Name, Plugin: cur.Plugin, Settings: settings, Secrets: secrets,
+	})
+}
+
+// testUnsaved runs the test of values that are not saved, with the test
+// limit and timeout, and stores nothing.
+func (a *ConnectionAdmin) testUnsaved(ctx context.Context, cb ConnectionBackend, c *Connection) (TestResult, error) {
+	if !a.tests.allow(c.ProjectID) {
+		return TestResult{}, ErrConnectionTestLimit
+	}
+	return a.runTest(ctx, cb, c, a.opts.TestTimeout)
+}
+
 // ProbeConnection is the health probe of the cleanup job: a test of the
 // stored values with timeout and no test limit. It stores the result as the
-// health of the version that it tested.
+// health of the version that it tested. A test that did not pass returns
+// its connection error (PluginCallFailed is true for it), so the job counts
+// the failure; a busy connection, a connection that is gone, and values that
+// this host cannot open return nil with no plugin call.
 func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, projectID, id int64, timeout time.Duration) error {
 	c, cb, err := a.openSaved(ctx, tenantID, projectID, id)
 	if err != nil {
@@ -550,7 +699,7 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 			return nil
 		}
 		if c != nil {
-			return a.storeHealth(ctx, c, healthClass(TestResult{}, err))
+			return a.storeHealth(ctx, c, HealthClass(TestResult{}, err))
 		}
 		return err
 	}
@@ -560,13 +709,27 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 	}
 	// The health of a probe that timed out is stored too, also when the job
 	// ended the context of the call at the same time.
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthWriteTimeout)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.HealthWriteTimeout)
 	defer cancel()
-	return a.storeHealth(wctx, c, healthClass(res, testErr))
+	storeErr := a.storeHealth(wctx, c, HealthClass(res, testErr))
+	return errors.Join(probeError(res, testErr), storeErr)
 }
 
-// healthWriteTimeout limits the write of the health after a probe.
-const healthWriteTimeout = 5 * time.Second
+// probeError is the error of a probe whose test did not pass: the fixed
+// error of the test, or the connection error of the check that failed.
+func probeError(res TestResult, testErr error) error {
+	switch {
+	case testErr != nil:
+		return testErr
+	case !res.Reachable:
+		return ErrConnectionUnreachable
+	case !res.CredentialsOK:
+		return ErrConnectionCredentials
+	case !res.Passed():
+		return ErrConnectionPermissions
+	}
+	return nil
+}
 
 // openSaved reads and opens a saved connection. On an error after the read,
 // it returns the connection too, so a probe can store the health.
@@ -596,9 +759,12 @@ func (a *ConnectionAdmin) storeHealth(ctx context.Context, c *Connection, class 
 	})
 }
 
-// healthClass is the stored health of a test: ok, the class of its error, or
-// the class of the first check that did not pass.
-func healthClass(res TestResult, err error) string {
+// HealthClass is the fixed class of a connection test: "ok", the class of
+// its error, or the class of the first check that did not pass. It is the
+// stored health of a test, and the class that the API and the control panel
+// show for a test that did not pass. A text of the plugin never reaches it:
+// an error with no class is "plugin".
+func HealthClass(res TestResult, err error) string {
 	switch {
 	case err == nil && res.Passed():
 		return "ok"
@@ -644,7 +810,8 @@ func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *
 		return TestResult{}, ErrConnectionBusy
 	}
 	defer release()
-	if timeout > 0 {
+	notePluginCall(ctx)
+	if timeout = pluginCallTimeout(ctx, timeout); timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -696,16 +863,23 @@ func (a *ConnectionAdmin) checkProjectAndGrant(ctx context.Context, tenantID, pr
 	})
 }
 
+// connectionFeatures are the grants that a connection write and a test need:
+// the fleets of the project and the connections of the tenant.
+var connectionFeatures = []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetConnections}
+
+// checkGrant reads each grant of connectionFeatures in tx, with no cache.
 func (a *ConnectionAdmin) checkGrant(ctx context.Context, tx pgx.Tx, tenantID, projectID int64) error {
 	if a.opts.Grants == nil {
 		return fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)
 	}
-	ok, err := a.opts.Grants.FeatureGrantedTx(ctx, tx, tenantID, projectID, rbac.FeatureFleetConnections)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrFeatureRevoked, rbac.FeatureFleetConnections)
+	for _, feature := range connectionFeatures {
+		ok, err := a.opts.Grants.FeatureGrantedTx(ctx, tx, tenantID, projectID, feature)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrFeatureRevoked, feature)
+		}
 	}
 	return nil
 }

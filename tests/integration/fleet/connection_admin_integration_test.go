@@ -20,6 +20,7 @@ import (
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/netguard"
 	"github.com/automoto/gg-scale/internal/projectadmin"
+	"github.com/automoto/gg-scale/internal/rbac"
 )
 
 const replacedToken = "tok-REPLACEDMARKER-77d0"
@@ -31,9 +32,10 @@ type adminWorld struct {
 	actor projectadmin.Actor
 }
 
-func startAdminWorld(t *testing.T, maxPerProject int) adminWorld {
+// startAdminWorld starts the admin world; env goes to the example plugin.
+func startAdminWorld(t *testing.T, maxPerProject int, env ...string) adminWorld {
 	t.Helper()
-	w := startExampleWorld(t)
+	w := startExampleWorld(t, env...)
 	var userID int64
 	require.NoError(t, w.owner.QueryRow(context.Background(),
 		`INSERT INTO control_panel_users (email, email_verified_at) VALUES ('owner@example.test', now()) RETURNING id`).Scan(&userID))
@@ -212,6 +214,17 @@ func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_ca
 			_, err := admin.TestSavedConnection(context.Background(), w.tenantA, c.ProjectID, c.ID)
 			return err
 		},
+		"test of create values": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+			in := exampleCreate(c.ProjectID, "second")
+			in.Settings["api_url"] = "https://backend.example.net"
+			_, err := admin.TestCreateValues(context.Background(), w.tenantA, in)
+			return err
+		},
+		"test of change values": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+			_, err := admin.TestChangeValues(context.Background(), w.tenantA, c.ProjectID, c.ID,
+				fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://backend.example.net"}})
+			return err
+		},
 	}
 	refusals := map[string]func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection{
 		"project of another tenant": func(_ *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
@@ -221,6 +234,14 @@ func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_ca
 		},
 		"no grant": func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
 			w.asOwner(t, `UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = 'fleet_connections'`, w.tenantA)
+			return c
+		},
+		// The cache still says on: the check reads the grant with no cache.
+		"no dedicated_servers grant, cache on": func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
+			on, err := w.authz.FeatureEnabled(context.Background(), w.tenantA, c.ProjectID, rbac.FeatureDedicatedServers)
+			require.NoError(t, err)
+			require.True(t, on)
+			w.asOwner(t, `UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = 'dedicated_servers'`, w.tenantA)
 			return c
 		},
 	}
@@ -243,7 +264,7 @@ func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_ca
 				err := run(w, admin, target)
 
 				// Assert
-				w.asOwner(t, `UPDATE feature_grants SET enabled = true WHERE tenant_id = $1 AND feature = 'fleet_connections'`, w.tenantA)
+				w.asOwner(t, `UPDATE feature_grants SET enabled = true WHERE tenant_id = $1 AND feature IN ('fleet_connections', 'dedicated_servers')`, w.tenantA)
 				_, budgetErr := admin.TestSavedConnection(context.Background(), w.tenantA, w.a1, c.ID)
 				assert.Equal(t, []any{true, int32(0), callsBefore + 1, nil},
 					[]any{err != nil, lookups.Load(), len(w.calls(t)), budgetErr})
@@ -357,7 +378,7 @@ func TestUpdateConnection_should_refuse_an_old_version(t *testing.T) {
 	_, _, err = w.admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
 		fleet.ConnectionChange{Secrets: fleet.Secrets{"token": exampleToken}}, w.actor)
 
-	assert.ErrorIs(t, err, fleet.ErrConnectionChanged)
+	assert.ErrorIs(t, err, fleet.ErrConnectionStale)
 }
 
 // A change that another write made while this change ran its test is found
@@ -378,7 +399,7 @@ func TestUpdateConnection_should_refuse_a_change_made_during_its_test(t *testing
 
 	require.NoError(t, lock.Commit(context.Background()))
 
-	assert.ErrorIs(t, <-errs, fleet.ErrConnectionChanged)
+	assert.ErrorIs(t, <-errs, fleet.ErrConnectionStale)
 }
 
 func TestUpdateConnection_should_wait_for_the_project_lock(t *testing.T) {
@@ -486,9 +507,9 @@ func TestProbeConnection_should_store_the_class_of_a_failed_test(t *testing.T) {
 	c := w.create(t, "own")
 	w.asOwner(t, `UPDATE fleet_connections SET settings = '{"api_url": "https://203.0.113.10/fail/tls"}' WHERE id = $1`, c.ID)
 
-	require.NoError(t, w.admin.ProbeConnection(context.Background(), w.tenantA, w.a1, c.ID, 5*time.Second))
+	probeErr := w.admin.ProbeConnection(context.Background(), w.tenantA, w.a1, c.ID, 5*time.Second)
 	got, err := w.admin.Get(context.Background(), w.tenantA, w.a1, c.ID)
 
 	require.NoError(t, err)
-	assert.Equal(t, "tls", got.HealthClass)
+	assert.Equal(t, []any{"tls", true}, []any{got.HealthClass, fleet.PluginCallFailed(probeErr)})
 }

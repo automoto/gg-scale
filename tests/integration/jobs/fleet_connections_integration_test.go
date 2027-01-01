@@ -45,6 +45,20 @@ type connCluster struct {
 	labels bool
 	// stopErrRef are the references whose stop fails.
 	stopErrRef map[string]bool
+	// testFail makes each connection test answer that the cluster is not
+	// reachable.
+	testFail bool
+}
+
+// stops counts the stop calls on conn.
+func (c *connCluster) stops(conn int64) int {
+	n := 0
+	for _, call := range c.called() {
+		if call == fmt.Sprintf("stop:%d", conn) {
+			n++
+		}
+	}
+	return n
 }
 
 // hangs waits for the end of ctx when the calls of conn hang.
@@ -159,6 +173,11 @@ func (c *connCluster) TestConnection(ctx context.Context, conn *fleet.Connection
 	c.record("test", conn)
 	if err := c.hangs(ctx, conn); err != nil {
 		return fleet.TestResult{}, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.testFail {
+		return fleet.TestResult{}, nil
 	}
 	return fleet.TestResult{Reachable: true, CredentialsOK: true}, nil
 }
@@ -496,7 +515,7 @@ func TestProbeConnections_should_store_the_health_of_a_granted_tenant_only(t *te
 	oc, err := w.conns.Create(t.Context(), other, fleet.ConnectionCreate{ProjectID: otherProject, Name: "x", Plugin: "fakeconn", Secrets: fleet.Secrets{"token": "tok-JOBMARKER-x"}})
 	require.NoError(t, err)
 
-	require.NoError(t, w.sweep(t, jobs.FleetConnectionOptions{Connections: w.admin, ProbesPerRun: 20, ProbeConcurrency: 2, ProbeTimeout: 5 * time.Second}))
+	require.NoError(t, w.sweep(t, jobs.FleetConnectionOptions{Connections: w.admin, ProbesPerRun: 20, Workers: 2, CallTimeout: 5 * time.Second}))
 
 	var classes []*string
 	require.NoError(t, w.raw.QueryRow(t.Context(),
@@ -511,7 +530,7 @@ func TestProbeConnections_should_store_the_health_of_a_granted_tenant_only(t *te
 func hangOptions(w *connWorld) jobs.FleetConnectionOptions {
 	return jobs.FleetConnectionOptions{
 		Connections: w.admin, Budget: 6 * time.Second, StopsPerRun: 20, ProbesPerRun: 20,
-		ProbeConcurrency: 4, ProbeTimeout: 300 * time.Millisecond,
+		Workers: 4, CallTimeout: 300 * time.Millisecond,
 	}
 }
 
@@ -554,9 +573,10 @@ func TestSweepConnections_should_not_let_four_hanging_connections_delay_another_
 	assert.Equal(t, []any{true, "ok", true}, []any{w.released(t, gone), w.health(t, y), time.Since(begin) < 3*time.Second})
 }
 
-// Each part of the run gets its own third of the budget: stops that hang
-// with no call timeout use only the time of the stop part, and the
-// reconcile and the probes of another tenant still run.
+// Each part of the run gets its own third of the budget: a stop that hangs
+// with no call timeout uses only the time of the stop part (2s of 6s), and
+// the reconcile and the probes of another tenant still run. The run ends at
+// the budget and the writes after the last part.
 func TestSweepConnections_should_give_each_part_its_own_time(t *testing.T) {
 	w := newConnWorld(t)
 	x := w.connection(t, "hanging")
@@ -567,11 +587,14 @@ func TestSweepConnections_should_give_each_part_its_own_time(t *testing.T) {
 	y := w.connectionOf(t, yTenant, yProject, "y")
 	gone := w.rowOf(t, yTenant, yProject, y, "ready", "ref-y", true)
 	opts := hangOptions(w)
-	opts.ProbeTimeout = 0
+	opts.CallTimeout = 0
+	begin := time.Now()
 
 	_ = w.sweep(t, opts)
 
-	assert.Equal(t, []any{true, "ok"}, []any{w.released(t, gone), w.health(t, y)})
+	took := time.Since(begin)
+	assert.Equal(t, []any{true, "ok", true, true},
+		[]any{w.released(t, gone), w.health(t, y), took >= 2*time.Second, took < 6*time.Second+4*time.Second}, took)
 }
 
 // A stop that fails is counted on its row, and the next row of the

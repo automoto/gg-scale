@@ -836,6 +836,37 @@ func TestManager_Deallocate_should_refuse_a_pending_row_whose_start_can_still_ru
 	assert.Equal(t, []any{true, 0, fleet.StatusPending}, []any{errors.Is(err, fleet.ErrStartInProgress), len(backend.deallocateRefs), a.Status})
 }
 
+// FLEET_STALE_START_AGE decides when a start can no longer run.
+func TestManager_Deallocate_should_take_the_stale_start_age_of_the_options(t *testing.T) {
+	tests := map[string]struct {
+		age        time.Duration
+		inProgress bool
+	}{
+		"row younger than the age": {age: 3 * time.Minute, inProgress: true},
+		"row older than the age":   {age: time.Minute, inProgress: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeStore()
+			backend := &fakeBackend{name: "fake"}
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock, StaleStartAge: tt.age})
+			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
+			require.NoError(t, err)
+			store.allocations[id].RequestedAt = time.Now().Add(-2 * time.Minute)
+
+			err = mgr.Deallocate(t.Context(), id)
+
+			assert.Equal(t, tt.inProgress, errors.Is(err, fleet.ErrStartInProgress))
+		})
+	}
+}
+
+func TestManager_StaleRowAge_should_add_the_clock_margin_to_the_stale_start_age(t *testing.T) {
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), &fakeBackend{name: "fake"}, fleet.ManagerOptions{StaleStartAge: 20 * time.Minute})
+
+	assert.Equal(t, 25*time.Minute, mgr.StaleRowAge())
+}
+
 // A pending row with no backend ref whose start is stale still gets its
 // backend call (a plugin can track the server by allocation id), then it is
 // released only while it is still pending with no ref.

@@ -150,6 +150,34 @@ func ConnectionErrorText(err error) (text string, status int, ok bool) {
 	return "", 0, false
 }
 
+// ConnectionWriteText returns the fixed text and HTTP status that a tenant
+// sees for an error of a connection write or test: a server that can still
+// run, a fleet that uses the connection, the connection limit, a change since
+// the read (ErrConnectionStale) or during a start (ErrConnectionChanged), a
+// busy connection, the test limit, or a test that did not pass. ok is false
+// for other errors; ConnectionErrorText covers the errors of the target.
+func ConnectionWriteText(err error) (text string, status int, ok bool) {
+	switch {
+	case errors.Is(err, ErrConnectionInUse):
+		return "A game server on this connection can still run. Stop it first.", http.StatusConflict, true
+	case errors.Is(err, ErrConnectionHasFleets):
+		return "A fleet uses this connection. Move or delete the fleet first.", http.StatusConflict, true
+	case errors.Is(err, ErrConnectionLimit):
+		return "This Game Project has the most backend connections that this server allows.", http.StatusConflict, true
+	case errors.Is(err, ErrConnectionStale):
+		return "Someone changed this connection after you opened it. Open it again and repeat your change.", http.StatusConflict, true
+	case errors.Is(err, ErrConnectionChanged):
+		return "The backend connection of the fleet changed during the start. Try again.", http.StatusConflict, true
+	case errors.Is(err, ErrConnectionBusy):
+		return "The backend connection has too many calls in progress. Try again in a moment.", http.StatusServiceUnavailable, true
+	case errors.Is(err, ErrConnectionTestLimit):
+		return "Too many connection tests. Wait a minute and try again.", http.StatusTooManyRequests, true
+	case errors.Is(err, ErrConnectionTestFailed):
+		return "The connection test did not pass, so nothing was saved.", http.StatusUnprocessableEntity, true
+	}
+	return "", 0, false
+}
+
 // startTarget is the first read of a start: the cached grants, the backend,
 // and for a fleet on a connection the connection row. It returns the
 // reference that the insert checks again under the project lock. A fleet on
@@ -289,12 +317,19 @@ func (m *Manager) defaultName() string {
 	return m.backend.Name()
 }
 
-// timed runs one plugin call with the call timeout of a connection.
+// timed runs one plugin call with the call timeout of a connection, or the
+// shorter limit of a call of the cleanup job (WithJobCall).
 func (m *Manager) timed(ctx context.Context, t target, call func(ctx context.Context) error) error {
-	if t.conn == nil || m.opts.ConnectionCallTimeout <= 0 {
+	notePluginCall(ctx)
+	base := m.opts.ConnectionCallTimeout
+	if t.conn == nil {
+		base = 0
+	}
+	timeout := pluginCallTimeout(ctx, base)
+	if timeout <= 0 {
 		return call(ctx)
 	}
-	ctx, cancel := context.WithTimeout(ctx, m.opts.ConnectionCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return call(ctx)
 }

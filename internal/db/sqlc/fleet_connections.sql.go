@@ -69,7 +69,8 @@ WHERE p.tenant_id = current_setting('app.tenant_id', true)::bigint
   AND p.id = $6
   AND p.deleted_at IS NULL
 RETURNING id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-          health_class, health_checked_at, created_at, updated_at, deleted_at
+          health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 `
 
 type CreateFleetConnectionParams struct {
@@ -106,6 +107,10 @@ func (q *Queries) CreateFleetConnection(ctx context.Context, arg CreateFleetConn
 		&i.LockedVersion,
 		&i.HealthClass,
 		&i.HealthCheckedAt,
+		&i.JobAttemptedAt,
+		&i.JobStopFailedAt,
+		&i.JobReconcileFailedAt,
+		&i.JobProbeFailedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -113,9 +118,36 @@ func (q *Queries) CreateFleetConnection(ctx context.Context, arg CreateFleetConn
 	return i, err
 }
 
+const fleetConnectionNameTaken = `-- name: FleetConnectionNameTaken :one
+SELECT EXISTS (
+    SELECT 1 FROM fleet_connections
+    WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND project_id = $1
+      AND name = $2
+      AND id <> $3
+      AND deleted_at IS NULL
+)::bool
+`
+
+type FleetConnectionNameTakenParams struct {
+	ProjectID int64
+	Name      string
+	ExceptID  int64
+}
+
+// True when a live connection of the project other than except_id has the
+// name. Read before the connection test; the unique index still decides.
+func (q *Queries) FleetConnectionNameTaken(ctx context.Context, arg FleetConnectionNameTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, fleetConnectionNameTaken, arg.ProjectID, arg.Name, arg.ExceptID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getFleetConnection = `-- name: GetFleetConnection :one
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -144,6 +176,10 @@ func (q *Queries) GetFleetConnection(ctx context.Context, arg GetFleetConnection
 		&i.LockedVersion,
 		&i.HealthClass,
 		&i.HealthCheckedAt,
+		&i.JobAttemptedAt,
+		&i.JobStopFailedAt,
+		&i.JobReconcileFailedAt,
+		&i.JobProbeFailedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -153,7 +189,8 @@ func (q *Queries) GetFleetConnection(ctx context.Context, arg GetFleetConnection
 
 const getFleetConnectionForShare = `-- name: GetFleetConnectionForShare :one
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -185,6 +222,10 @@ func (q *Queries) GetFleetConnectionForShare(ctx context.Context, arg GetFleetCo
 		&i.LockedVersion,
 		&i.HealthClass,
 		&i.HealthCheckedAt,
+		&i.JobAttemptedAt,
+		&i.JobStopFailedAt,
+		&i.JobReconcileFailedAt,
+		&i.JobProbeFailedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -194,7 +235,8 @@ func (q *Queries) GetFleetConnectionForShare(ctx context.Context, arg GetFleetCo
 
 const getFleetConnectionForStop = `-- name: GetFleetConnectionForStop :one
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -224,6 +266,10 @@ func (q *Queries) GetFleetConnectionForStop(ctx context.Context, arg GetFleetCon
 		&i.LockedVersion,
 		&i.HealthClass,
 		&i.HealthCheckedAt,
+		&i.JobAttemptedAt,
+		&i.JobStopFailedAt,
+		&i.JobReconcileFailedAt,
+		&i.JobProbeFailedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -254,9 +300,14 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND connection_id IS NOT NULL
   AND released_at IS NULL
   AND NOT metadata ? 'ggscale.dev/connection-not-used'
-  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+  AND (status <> 'pending' OR requested_at < now() - $2::interval)
 ORDER BY stop_failed_at NULLS FIRST, id
 `
+
+type ListConnectionAllocationsOfProjectParams struct {
+	ProjectID int64
+	StaleAge  pgtype.Interval
+}
 
 type ListConnectionAllocationsOfProjectRow struct {
 	ID           int64
@@ -271,8 +322,8 @@ type ListConnectionAllocationsOfProjectRow struct {
 // is stale (the start of a live host is still in progress). A row that the
 // plugin did not run on its connection is left out: no stop can reach its
 // server. The row that failed least recently comes first.
-func (q *Queries) ListConnectionAllocationsOfProject(ctx context.Context, projectID int64) ([]ListConnectionAllocationsOfProjectRow, error) {
-	rows, err := q.db.Query(ctx, listConnectionAllocationsOfProject, projectID)
+func (q *Queries) ListConnectionAllocationsOfProject(ctx context.Context, arg ListConnectionAllocationsOfProjectParams) ([]ListConnectionAllocationsOfProjectRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionAllocationsOfProject, arg.ProjectID, arg.StaleAge)
 	if err != nil {
 		return nil, err
 	}
@@ -286,6 +337,50 @@ func (q *Queries) ListConnectionAllocationsOfProject(ctx context.Context, projec
 			&i.BackendRef,
 			&i.StopFailures,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listConnectionTurns = `-- name: ListConnectionTurns :many
+SELECT id,
+       CASE WHEN GREATEST(job_stop_failed_at, job_reconcile_failed_at, job_probe_failed_at)
+                 > now() - $1::interval
+            THEN GREATEST(job_stop_failed_at, job_reconcile_failed_at, job_probe_failed_at)
+       END::timestamptz AS failed_at,
+       job_attempted_at AS attempted_at
+FROM fleet_connections
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND deleted_at IS NULL
+  AND (job_attempted_at IS NOT NULL OR job_stop_failed_at IS NOT NULL
+       OR job_reconcile_failed_at IS NOT NULL OR job_probe_failed_at IS NOT NULL)
+`
+
+type ListConnectionTurnsRow struct {
+	ID          int64
+	FailedAt    pgtype.Timestamptz
+	AttemptedAt pgtype.Timestamptz
+}
+
+// The place of each live connection of the tenant in the connection work of
+// the cleanup job: failed_at is the last failed call of any part within
+// failure_memory (NULL: no recent failure), attempted_at the start of the
+// last job call.
+func (q *Queries) ListConnectionTurns(ctx context.Context, failureMemory pgtype.Interval) ([]ListConnectionTurnsRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionTurns, failureMemory)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConnectionTurnsRow
+	for rows.Next() {
+		var i ListConnectionTurnsRow
+		if err := rows.Scan(&i.ID, &i.FailedAt, &i.AttemptedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -387,7 +482,8 @@ func (q *Queries) ListConnectionsWithLiveAllocations(ctx context.Context) ([]Lis
 
 const listFleetConnections = `-- name: ListFleetConnections :many
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -417,6 +513,124 @@ func (q *Queries) ListFleetConnections(ctx context.Context, projectID int64) ([]
 			&i.LockedVersion,
 			&i.HealthClass,
 			&i.HealthCheckedAt,
+			&i.JobAttemptedAt,
+			&i.JobStopFailedAt,
+			&i.JobReconcileFailedAt,
+			&i.JobProbeFailedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveAllocationsOnConnections = `-- name: ListLiveAllocationsOnConnections :many
+SELECT id, tenant_id, project_id, backend, backend_ref, status::text AS status,
+       connection_id, requested_at, stop_failures
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = ANY($1::bigint[])
+  AND released_at IS NULL
+ORDER BY id
+LIMIT $2
+`
+
+type ListLiveAllocationsOnConnectionsParams struct {
+	ConnectionIds []int64
+	RowLimit      int32
+}
+
+type ListLiveAllocationsOnConnectionsRow struct {
+	ID           int64
+	TenantID     int64
+	ProjectID    int64
+	Backend      string
+	BackendRef   string
+	Status       string
+	ConnectionID *int64
+	RequestedAt  pgtype.Timestamptz
+	StopFailures int32
+}
+
+func (q *Queries) ListLiveAllocationsOnConnections(ctx context.Context, arg ListLiveAllocationsOnConnectionsParams) ([]ListLiveAllocationsOnConnectionsRow, error) {
+	rows, err := q.db.Query(ctx, listLiveAllocationsOnConnections, arg.ConnectionIds, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLiveAllocationsOnConnectionsRow
+	for rows.Next() {
+		var i ListLiveAllocationsOnConnectionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.Backend,
+			&i.BackendRef,
+			&i.Status,
+			&i.ConnectionID,
+			&i.RequestedAt,
+			&i.StopFailures,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveConnectionsWithRows = `-- name: ListLiveConnectionsWithRows :many
+SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
+FROM fleet_connections c
+WHERE c.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND c.deleted_at IS NULL
+  AND EXISTS (
+      SELECT 1 FROM game_server_allocations a
+      WHERE a.tenant_id = c.tenant_id
+        AND a.connection_id = c.id
+        AND a.released_at IS NULL)
+ORDER BY c.id
+`
+
+// The live connections of the tenant with a row that is not released, for
+// the admin view of the rows that this server cannot stop.
+func (q *Queries) ListLiveConnectionsWithRows(ctx context.Context) ([]FleetConnection, error) {
+	rows, err := q.db.Query(ctx, listLiveConnectionsWithRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FleetConnection
+	for rows.Next() {
+		var i FleetConnection
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.Name,
+			&i.Plugin,
+			&i.Settings,
+			&i.Credentials,
+			&i.Version,
+			&i.LockedVersion,
+			&i.HealthClass,
+			&i.HealthCheckedAt,
+			&i.JobAttemptedAt,
+			&i.JobStopFailedAt,
+			&i.JobReconcileFailedAt,
+			&i.JobProbeFailedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
@@ -462,7 +676,8 @@ func (q *Queries) ListProjectsWithConnectionAllocations(ctx context.Context) ([]
 
 const lockFleetConnectionForChange = `-- name: LockFleetConnectionForChange :one
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-       health_class, health_checked_at, created_at, updated_at, deleted_at
+       health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 FROM fleet_connections
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -493,11 +708,29 @@ func (q *Queries) LockFleetConnectionForChange(ctx context.Context, arg LockFlee
 		&i.LockedVersion,
 		&i.HealthClass,
 		&i.HealthCheckedAt,
+		&i.JobAttemptedAt,
+		&i.JobStopFailedAt,
+		&i.JobReconcileFailedAt,
+		&i.JobProbeFailedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const markConnectionJobAttempt = `-- name: MarkConnectionJobAttempt :exec
+UPDATE fleet_connections
+SET job_attempted_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+`
+
+// The job starts a call on the connection. No version change: the values of
+// the connection stay as they are.
+func (q *Queries) MarkConnectionJobAttempt(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, markConnectionJobAttempt, id)
+	return err
 }
 
 const nextFleetConnectionID = `-- name: NextFleetConnectionID :one
@@ -532,6 +765,49 @@ func (q *Queries) RecordAllocationStopFailure(ctx context.Context, id int64) (in
 	var stop_failures int32
 	err := row.Scan(&stop_failures)
 	return stop_failures, err
+}
+
+const recordConnectionJobResult = `-- name: RecordConnectionJobResult :exec
+UPDATE fleet_connections
+SET job_stop_failed_at = CASE WHEN $1::text = 'stop'
+        THEN CASE WHEN $2::boolean THEN now() END ELSE job_stop_failed_at END,
+    job_reconcile_failed_at = CASE WHEN $1::text = 'reconcile'
+        THEN CASE WHEN $2::boolean THEN now() END ELSE job_reconcile_failed_at END,
+    job_probe_failed_at = CASE WHEN $1::text = 'probe'
+        THEN CASE WHEN $2::boolean THEN now() END ELSE job_probe_failed_at END
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $3
+`
+
+type RecordConnectionJobResultParams struct {
+	Part   string
+	Failed bool
+	ID     int64
+}
+
+// The result of the calls of one part (stop, reconcile or probe) on the
+// connection: a failure sets the time of that part, a call that worked sets
+// it back to NULL. The other parts keep theirs.
+func (q *Queries) RecordConnectionJobResult(ctx context.Context, arg RecordConnectionJobResultParams) error {
+	_, err := q.db.Exec(ctx, recordConnectionJobResult, arg.Part, arg.Failed, arg.ID)
+	return err
+}
+
+const resetConnectionStopFailures = `-- name: ResetConnectionStopFailures :exec
+UPDATE game_server_allocations
+SET stop_failures = 0,
+    stop_failed_at = NULL
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = $1
+  AND released_at IS NULL
+  AND stop_failures > 0
+`
+
+// An owner saved the connection again with a test that passed: the count of
+// failed stops of its live rows starts again from 0.
+func (q *Queries) ResetConnectionStopFailures(ctx context.Context, connectionID *int64) error {
+	_, err := q.db.Exec(ctx, resetConnectionStopFailures, connectionID)
+	return err
 }
 
 const setFleetConnectionHealth = `-- name: SetFleetConnectionHealth :execrows
@@ -571,7 +847,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
   AND deleted_at IS NULL
 RETURNING id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-          health_class, health_checked_at, created_at, updated_at, deleted_at
+          health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 `
 
 // The row stays for the allocation rows that name it; its credentials go.
@@ -590,6 +867,10 @@ func (q *Queries) SoftDeleteFleetConnection(ctx context.Context, id int64) (Flee
 		&i.LockedVersion,
 		&i.HealthClass,
 		&i.HealthCheckedAt,
+		&i.JobAttemptedAt,
+		&i.JobStopFailedAt,
+		&i.JobReconcileFailedAt,
+		&i.JobProbeFailedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -609,7 +890,8 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $5
   AND deleted_at IS NULL
 RETURNING id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
-          health_class, health_checked_at, created_at, updated_at, deleted_at
+          health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,
+       job_probe_failed_at, created_at, updated_at, deleted_at
 `
 
 type UpdateFleetConnectionParams struct {
@@ -643,6 +925,10 @@ func (q *Queries) UpdateFleetConnection(ctx context.Context, arg UpdateFleetConn
 		&i.LockedVersion,
 		&i.HealthClass,
 		&i.HealthCheckedAt,
+		&i.JobAttemptedAt,
+		&i.JobStopFailedAt,
+		&i.JobReconcileFailedAt,
+		&i.JobProbeFailedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,

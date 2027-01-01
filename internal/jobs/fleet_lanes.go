@@ -3,9 +3,18 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/automoto/gg-scale/internal/db"
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+	"github.com/automoto/gg-scale/internal/fleet"
 )
 
 // lane is the work of one connection in one part of a run of the fleet
@@ -14,51 +23,97 @@ import (
 type lane struct {
 	tenant int64
 	conn   int64
-	// run makes the plugin calls of the lane with call, and returns at the
-	// first error that ends the work of the connection for this run.
+	// run makes the calls of the lane with call, and returns at the first
+	// error that ends the work of the connection for this run. It never
+	// returns errLaneFull or errPartEnded joined with another error.
 	run func(call laneCall) error
 }
 
-// laneCall runs one plugin call with the call timeout. It returns the error
-// of the context of the part when the part has ended, and errLaneFull when
-// the lane has made its share of the calls of the part.
+// laneCall runs one call of a lane: the work on one row, or one list of the
+// servers of the connection. It returns errPartEnded when the part has ended
+// and errLaneFull when the lane or the part has made its calls, with no call.
 type laneCall func(fn func(ctx context.Context) error) error
 
-// errLaneFull ends a lane that has made its share of the calls; the rest of
-// its work waits for the next run.
-var errLaneFull = errors.New("fleet connections: the calls of this connection for this run are made")
+var (
+	// errLaneFull ends a lane that has made its share of the calls, or whose
+	// part has made all of its calls; the rest waits for the next run.
+	errLaneFull = errors.New("fleet connections: the calls of this connection for this run are made")
+	// errPartEnded ends a lane whose part ended before its next call.
+	errPartEnded = errors.New("fleet connections: the part of the run has ended")
+)
+
+// rowPluginCalls is the largest number of plugin calls of one call of a
+// lane: the state of the server, a stop by the saved reference and a stop by
+// the label. The call gets this many call timeouts, the wait for a call slot
+// included.
+const rowPluginCalls = 3
+
+// minLaneShare is the smallest share of the calls of a part that a lane
+// gets: the list of the servers of a connection and the work on one row. With
+// less, the reconcile of a connection could list its servers in each run and
+// never end a row.
+const minLaneShare = 2
+
+// tenantWorkerDivisor divides the workers: while another tenant has lanes
+// that wait, one tenant runs at most workers/tenantWorkerDivisor of them.
+const tenantWorkerDivisor = 2
 
 type laneSettings struct {
 	// workers is the number of lanes that run at the same time.
 	workers int
-	// callTimeout limits each call. Zero means no limit.
+	// callTimeout limits each plugin call. One call of a lane gets
+	// rowPluginCalls of it. Zero means no limit.
 	callTimeout time.Duration
-	// calls is the largest number of calls of all lanes of the part; each
-	// lane gets an equal share. Zero means no limit.
+	// calls is the largest number of calls of all lanes of the part
+	// together; each lane also gets at most an equal share of it. Zero means
+	// no limit.
 	calls int
+}
+
+// turn is the place of a connection in the order of a part: when a job
+// call on it last failed (in the failure memory; zero for none) and when the
+// job last tried it (zero for never).
+type turn struct {
+	failedAt    time.Time
+	attemptedAt time.Time
+}
+
+// turnBook keeps the turns of the connections across runs and hosts.
+type turnBook interface {
+	// turns returns the turn of each connection of lanes that has one.
+	turns(ctx context.Context, lanes []lane) map[int64]turn
+	// attempted records that the first call of l starts.
+	attempted(ctx context.Context, l lane)
+	// finished records the end of a lane that reached the plugin: failed
+	// sets the failure of the part, otherwise it clears it.
+	finished(ctx context.Context, l lane, failed bool)
 }
 
 // runLanes runs the lanes of one part with s.workers at the same time, until
 // all have ended or ctx ends; after ctx ends no lane starts, and the lanes
 // that run end with their calls. It is fair across tenants and connections:
-//   - the tenants take turns in the order of lanes, a tenant whose every
-//     connection failed in the last run after the others;
-//   - while another tenant has lanes that wait, one tenant runs at most half
-//     of the workers;
-//   - in a tenant, a connection that failed in the last run comes after the
-//     others, and one that failed earlier before one that failed later;
-//   - each lane makes at most its share of s.calls.
-func runLanes(ctx context.Context, lanes []lane, s laneSettings, turns *ConnectionTurns) error {
+//   - the connections that did not fail in the failure memory come first,
+//     the least recently tried first; the failed ones follow, the oldest
+//     failure first; the tenants take turns in the order of their first lane;
+//   - while another tenant has lanes that wait, one tenant runs at most
+//     workers/tenantWorkerDivisor of the workers;
+//   - all lanes together make at most s.calls calls, and each lane at most
+//     its share.
+func runLanes(ctx context.Context, lanes []lane, s laneSettings, book turnBook) error {
 	if len(lanes) == 0 {
 		return nil
 	}
+	if book == nil {
+		book = noTurns{}
+	}
 	workers := max(s.workers, 1)
-	perTenant := max(1, workers/2)
+	perTenant := max(1, workers/tenantWorkerDivisor)
 	share := 0
 	if s.calls > 0 {
-		share = max(1, s.calls/min(workers, len(lanes)))
+		share = max(minLaneShare, s.calls/min(workers, len(lanes)))
 	}
-	tenants, queues := turns.queues(lanes)
+	total := newCallBudget(s.calls)
+	tenants, queues := orderLanes(lanes, book.turns(ctx, lanes))
 	var (
 		mu   sync.Mutex
 		errs []error
@@ -77,7 +132,7 @@ func runLanes(ctx context.Context, lanes []lane, s laneSettings, turns *Connecti
 			inFlight[t]++
 			running++
 			go func() {
-				if err := runLane(ctx, l, s.callTimeout, share, turns); err != nil {
+				if err := runLane(ctx, l, s.callTimeout, share, total, book); err != nil {
 					mu.Lock()
 					errs = append(errs, err)
 					mu.Unlock()
@@ -93,6 +148,26 @@ func runLanes(ctx context.Context, lanes []lane, s laneSettings, turns *Connecti
 		running--
 	}
 	return errors.Join(errs...)
+}
+
+// callBudget counts the calls of all lanes of a part.
+type callBudget struct {
+	max  int64
+	used atomic.Int64
+}
+
+func newCallBudget(calls int) *callBudget { return &callBudget{max: int64(calls)} }
+
+// take reports whether one more call may run, and counts it.
+func (b *callBudget) take() bool {
+	if b.max <= 0 {
+		return true
+	}
+	if b.used.Add(1) <= b.max {
+		return true
+	}
+	b.used.Add(-1)
+	return false
 }
 
 // pickTenant returns the next tenant in turn with a lane that may start.
@@ -121,129 +196,171 @@ func othersWait(tenants []int64, queues map[int64][]lane, tenant int64) bool {
 	return false
 }
 
-// runLane runs one lane. A call gets callTimeout, and the lane ends at its
-// share of calls. The turn of the connection records whether the lane
-// failed; a lane that the end of the part cut off did not fail.
-func runLane(ctx context.Context, l lane, callTimeout time.Duration, share int, turns *ConnectionTurns) error {
+// runLane runs one lane. Each call gets rowPluginCalls call timeouts, and
+// each plugin call in it one call timeout (fleet.WithJobCall). The first
+// call records the attempt. When the lane reached the plugin, its end
+// records whether a plugin call failed: a failure also when the end of the
+// part cut a call, because the write has its own short time.
+func runLane(ctx context.Context, l lane, callTimeout time.Duration, share int, total *callBudget, book turnBook) error {
 	calls := 0
+	var failed, worked bool
 	err := l.run(func(fn func(ctx context.Context) error) error {
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errPartEnded, err)
 		}
 		if share > 0 && calls >= share {
 			return errLaneFull
 		}
+		if !total.take() {
+			return errLaneFull
+		}
+		if calls == 0 {
+			book.attempted(ctx, l)
+		}
 		calls++
 		cctx, cancel := ctx, context.CancelFunc(func() {})
 		if callTimeout > 0 {
-			cctx, cancel = context.WithTimeout(ctx, callTimeout)
+			cctx, cancel = context.WithTimeout(ctx, rowPluginCalls*callTimeout)
 		}
 		defer cancel()
-		return fn(cctx)
+		cctx, started := fleet.WithJobCall(cctx, callTimeout)
+		err := fn(cctx)
+		if started() {
+			switch {
+			case fleet.PluginCallFailed(err):
+				failed = true
+			case err == nil || errors.Is(err, fleet.ErrNotFound) || errors.Is(err, fleet.ErrUnsupported):
+				worked = true
+			}
+		}
+		return err
 	})
-	if errors.Is(err, errLaneFull) {
-		err = nil
+	if failed || worked {
+		book.finished(ctx, l, failed)
 	}
-	if ctx.Err() == nil {
-		turns.record(l.conn, err != nil)
+	if errors.Is(err, errLaneFull) || errors.Is(err, errPartEnded) {
+		err = nil
 	}
 	return err
 }
 
-// turnMemory is how long a failed connection keeps its place after the
-// others.
-const turnMemory = time.Hour
-
-// ConnectionTurns keeps, across the runs of the fleet cleanup job on this
-// host, when the work on each connection last failed: a connection that
-// failed gives its turn to the others in the next run. A nil ConnectionTurns
-// keeps the order of the lanes.
-type ConnectionTurns struct {
-	mu     sync.Mutex
-	failed map[int64]time.Time
-}
-
-// NewConnectionTurns returns turns with no failure.
-func NewConnectionTurns() *ConnectionTurns {
-	return &ConnectionTurns{failed: map[int64]time.Time{}}
-}
-
-func (t *ConnectionTurns) record(conn int64, failed bool) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if failed {
-		t.failed[conn] = time.Now()
-		return
-	}
-	delete(t.failed, conn)
-}
-
-// queues returns the tenants in their turn order and the lanes of each
-// tenant in order.
-func (t *ConnectionTurns) queues(lanes []lane) ([]int64, map[int64][]lane) {
-	failedAt := t.snapshot()
-	ordered := slices.Clone(lanes)
-	slices.SortStableFunc(ordered, func(a, b lane) int {
-		fa, aFailed := failedAt[a.conn]
-		fb, bFailed := failedAt[b.conn]
-		switch {
-		case !aFailed && !bFailed:
-			return 0
-		case !aFailed:
-			return -1
-		case !bFailed:
-			return 1
-		}
-		return fa.Compare(fb)
-	})
-	var healthy, failing []int64
-	queues := map[int64][]lane{}
-	for _, l := range ordered {
-		if _, seen := queues[l.tenant]; !seen {
-			// The first lane of a tenant is its best: it failed only if all did.
-			if _, failed := failedAt[l.conn]; failed {
-				failing = append(failing, l.tenant)
-			} else {
-				healthy = append(healthy, l.tenant)
-			}
-		}
-		queues[l.tenant] = append(queues[l.tenant], l)
-	}
-	return keepInputOrder(lanes, healthy, failing), queues
-}
-
-// keepInputOrder returns the healthy tenants, then the failing ones, each in
-// the order of their first lane in lanes.
-func keepInputOrder(lanes []lane, healthy, failing []int64) []int64 {
+// orderLanes returns the tenants in their turn order and the lanes of each
+// tenant in order: the connections that did not fail first, the least
+// recently tried first, then the failed ones, the oldest failure first. A
+// tenant takes the place of its first lane; ties keep the order of lanes.
+func orderLanes(lanes []lane, turns map[int64]turn) ([]int64, map[int64][]lane) {
 	pos := map[int64]int{}
 	for i, l := range lanes {
 		if _, ok := pos[l.tenant]; !ok {
 			pos[l.tenant] = i
 		}
 	}
-	byPos := func(a, b int64) int { return pos[a] - pos[b] }
-	slices.SortFunc(healthy, byPos)
-	slices.SortFunc(failing, byPos)
-	return append(healthy, failing...)
+	ordered := slices.Clone(lanes)
+	slices.SortStableFunc(ordered, func(a, b lane) int { return compareTurns(turns[a.conn], turns[b.conn]) })
+	var tenants []int64
+	first := map[int64]turn{}
+	queues := map[int64][]lane{}
+	for _, l := range ordered {
+		if _, seen := queues[l.tenant]; !seen {
+			tenants = append(tenants, l.tenant)
+			first[l.tenant] = turns[l.conn]
+		}
+		queues[l.tenant] = append(queues[l.tenant], l)
+	}
+	slices.SortStableFunc(tenants, func(a, b int64) int {
+		if c := compareTurns(first[a], first[b]); c != 0 {
+			return c
+		}
+		return pos[a] - pos[b]
+	})
+	return tenants, queues
 }
 
-// snapshot returns the recent failures, and forgets the old ones.
-func (t *ConnectionTurns) snapshot() map[int64]time.Time {
-	out := map[int64]time.Time{}
-	if t == nil {
-		return out
+// compareTurns orders a connection with no recent failure before one with
+// a failure; with no failure, the one tried less recently (or never) first;
+// with failures, the older failure first.
+func compareTurns(a, b turn) int {
+	aFailed, bFailed := !a.failedAt.IsZero(), !b.failedAt.IsZero()
+	switch {
+	case aFailed != bFailed && !aFailed:
+		return -1
+	case aFailed != bFailed:
+		return 1
+	case aFailed:
+		return a.failedAt.Compare(b.failedAt)
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for conn, at := range t.failed {
-		if time.Since(at) > turnMemory {
-			delete(t.failed, conn)
+	return a.attemptedAt.Compare(b.attemptedAt)
+}
+
+// noTurns keeps the order of the lanes and records nothing.
+type noTurns struct{}
+
+func (noTurns) turns(context.Context, []lane) map[int64]turn { return nil }
+func (noTurns) attempted(context.Context, lane)              {}
+func (noTurns) finished(context.Context, lane, bool)         {}
+
+// The parts of the connection work, as RecordConnectionJobResult names them.
+const (
+	partStop      = "stop"
+	partReconcile = "reconcile"
+	partProbe     = "probe"
+)
+
+// dbTurns keeps the turns in fleet_connections, so every host of every
+// region takes the same order. Each part has its own failure column: a call
+// of one part that works clears only the failure of that part.
+type dbTurns struct {
+	pool *db.Pool
+	part string
+	// memory is how long a failure keeps its connection after the others
+	// (FLEET_CONNECTION_FAILURE_MEMORY).
+	memory time.Duration
+	// write limits each write (FLEET_CONNECTION_RESULT_WRITE_TIMEOUT); it
+	// runs also after the part has ended.
+	write time.Duration
+}
+
+func (d dbTurns) turns(ctx context.Context, lanes []lane) map[int64]turn {
+	out := map[int64]turn{}
+	seen := map[int64]bool{}
+	for _, l := range lanes {
+		if seen[l.tenant] {
 			continue
 		}
-		out[conn] = at
+		seen[l.tenant] = true
+		tctx := db.WithTenant(ctx, l.tenant)
+		err := d.pool.Q(tctx, func(tx pgx.Tx) error {
+			rows, err := sqlcgen.New(tx).ListConnectionTurns(tctx, interval(d.memory))
+			for _, r := range rows {
+				out[r.ID] = turn{failedAt: r.FailedAt.Time, attemptedAt: r.AttemptedAt.Time}
+			}
+			return err
+		})
+		if err != nil {
+			slog.WarnContext(ctx, "fleet connections: the turns of a tenant cannot be read; its connections keep the order of the rows", "tenant_id", l.tenant, "error", err)
+		}
 	}
 	return out
+}
+
+func (d dbTurns) attempted(ctx context.Context, l lane) {
+	d.store(ctx, l, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return q.MarkConnectionJobAttempt(ctx, l.conn)
+	})
+}
+
+func (d dbTurns) finished(ctx context.Context, l lane, failed bool) {
+	d.store(ctx, l, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return q.RecordConnectionJobResult(ctx, sqlcgen.RecordConnectionJobResultParams{ID: l.conn, Part: d.part, Failed: failed})
+	})
+}
+
+// store runs one write with its own short time, also after ctx has ended.
+func (d dbTurns) store(ctx context.Context, l lane, fn func(context.Context, *sqlcgen.Queries) error) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.write)
+	defer cancel()
+	wctx = db.WithTenant(wctx, l.tenant)
+	if err := d.pool.Q(wctx, func(tx pgx.Tx) error { return fn(wctx, sqlcgen.New(tx)) }); err != nil {
+		slog.WarnContext(ctx, "fleet connections: the turn of a connection cannot be stored", "connection_id", l.conn, "part", d.part, "error", err)
+	}
 }

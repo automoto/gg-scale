@@ -25,9 +25,9 @@ var (
 	LockedFieldChangedForTest    = lockedFieldChanged
 	CheckClearSecretsForTest     = checkClearSecrets
 	ShownSettingsForTest         = shownSettings
-	HealthClassForTest           = healthClass
 	CheckRecheckedForTest        = checkRechecked
 	CheckConnectionConfigForTest = checkConnectionConfig
+	ConnectionNameErrorForTest   = connectionNameError
 )
 
 // UnstoppableForTest is why no backend of m can stop a, or "".
