@@ -131,6 +131,34 @@ var (
 // failed with its reference and sends no more call for it.
 var ErrConnectionNotUsed = fmt.Errorf("fleet: the plugin answer does not name the connection of the request: %w", ErrConnectionPlugin)
 
+// classErrors are the errors whose class and fixed text a stored health
+// class names. ErrConnectionSecretMissing shares the credentials class and
+// gives it no text of its own.
+var classErrors = []*ConnectionError{
+	ErrConnectionAddressRefused, ErrConnectionUnreachable, ErrConnectionCredentials, ErrConnectionPermissions,
+	ErrConnectionTLS, ErrConnectionTimeout, ErrConnectionPlugin,
+}
+
+// ConnectionClassText returns the fixed user text of a health class (the
+// stored health, or HealthClass of a test): "ok" is a test that passed, a
+// class of a connection error gives the text of that error, "" (no test yet)
+// gives "", and another value gives the text of the plugin class. A value of
+// the class is never shown as it is.
+func ConnectionClassText(class string) string {
+	switch class {
+	case "":
+		return ""
+	case "ok":
+		return "The connection test passed."
+	}
+	for _, e := range classErrors {
+		if e.class == class {
+			return e.text
+		}
+	}
+	return ErrConnectionPlugin.text
+}
+
 // ConnectionErrorClass returns the health class of a connection error, or ""
 // for another error.
 func ConnectionErrorClass(err error) string {

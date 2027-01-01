@@ -14,7 +14,9 @@
 -- 4. The columns of the connection work of the cleanup job:
 --    game_server_allocations.stop_failures counts the job stops of a row
 --    that reached the plugin and failed, and stop_failed_at is the time of
---    the last one (the operator release takes a row whose count reached
+--    the last failed job call of the row, a stop or a state call, which
+--    puts the row after the others of its connection (the operator release
+--    takes a row whose count reached
 --    FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS). On fleet_connections,
 --    job_attempted_at is the start of the last job call on the connection,
 --    and job_stop_failed_at, job_reconcile_failed_at and job_probe_failed_at

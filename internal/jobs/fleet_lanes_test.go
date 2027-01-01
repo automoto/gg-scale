@@ -59,6 +59,7 @@ func hanging(log *callLog, tenant, conn int64) lane {
 				fleet.NotePluginCall(ctx)
 				log.add(conn)
 				<-ctx.Done()
+				fleet.NotePluginFailure(ctx)
 				return ctx.Err()
 			}); err != nil {
 				return err
@@ -72,6 +73,7 @@ func failing(tenant, conn int64) lane {
 	return lane{tenant: tenant, conn: conn, run: func(call laneCall) error {
 		return call(func(ctx context.Context) error {
 			fleet.NotePluginCall(ctx)
+			fleet.NotePluginFailure(ctx)
 			return fleet.ErrConnectionUnreachable
 		})
 	}}
@@ -194,6 +196,7 @@ func TestRunLanes_should_end_a_lane_after_its_first_failed_call(t *testing.T) {
 		for range 3 {
 			if err := call(func(ctx context.Context) error {
 				fleet.NotePluginCall(ctx)
+				fleet.NotePluginFailure(ctx)
 				log.add(10)
 				return fleet.ErrConnectionUnreachable
 			}); err != nil {

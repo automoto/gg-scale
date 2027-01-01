@@ -348,18 +348,30 @@ func (q *Queries) ListConnectionAllocationsOfProject(ctx context.Context, arg Li
 }
 
 const listConnectionTurns = `-- name: ListConnectionTurns :many
+WITH turns AS (
+    SELECT id, job_attempted_at,
+           CASE $2::text
+               WHEN 'stop' THEN job_stop_failed_at
+               WHEN 'reconcile' THEN job_reconcile_failed_at
+               WHEN 'probe' THEN job_probe_failed_at
+           END AS part_failed_at
+    FROM fleet_connections
+    WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND deleted_at IS NULL
+)
 SELECT id,
-       CASE WHEN GREATEST(job_stop_failed_at, job_reconcile_failed_at, job_probe_failed_at)
-                 > now() - $1::interval
-            THEN GREATEST(job_stop_failed_at, job_reconcile_failed_at, job_probe_failed_at)
+       CASE WHEN part_failed_at > now() - $1::interval
+            THEN part_failed_at
        END::timestamptz AS failed_at,
        job_attempted_at AS attempted_at
-FROM fleet_connections
-WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
-  AND deleted_at IS NULL
-  AND (job_attempted_at IS NOT NULL OR job_stop_failed_at IS NOT NULL
-       OR job_reconcile_failed_at IS NOT NULL OR job_probe_failed_at IS NOT NULL)
+FROM turns
+WHERE job_attempted_at IS NOT NULL OR part_failed_at IS NOT NULL
 `
+
+type ListConnectionTurnsParams struct {
+	FailureMemory pgtype.Interval
+	Part          string
+}
 
 type ListConnectionTurnsRow struct {
 	ID          int64
@@ -367,12 +379,12 @@ type ListConnectionTurnsRow struct {
 	AttemptedAt pgtype.Timestamptz
 }
 
-// The place of each live connection of the tenant in the connection work of
-// the cleanup job: failed_at is the last failed call of any part within
-// failure_memory (NULL: no recent failure), attempted_at the start of the
-// last job call.
-func (q *Queries) ListConnectionTurns(ctx context.Context, failureMemory pgtype.Interval) ([]ListConnectionTurnsRow, error) {
-	rows, err := q.db.Query(ctx, listConnectionTurns, failureMemory)
+// The place of each live connection of the tenant in one part (stop,
+// reconcile or probe) of the connection work of the cleanup job: failed_at
+// is the last failed call of that part within failure_memory (NULL: no
+// recent failure), attempted_at the start of the last job call.
+func (q *Queries) ListConnectionTurns(ctx context.Context, arg ListConnectionTurnsParams) ([]ListConnectionTurnsRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionTurns, arg.FailureMemory, arg.Part)
 	if err != nil {
 		return nil, err
 	}
@@ -747,6 +759,21 @@ func (q *Queries) NextFleetConnectionID(ctx context.Context) (int64, error) {
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const recordAllocationCallFailure = `-- name: RecordAllocationCallFailure :exec
+UPDATE game_server_allocations
+SET stop_failed_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+  AND released_at IS NULL
+`
+
+// A job state call of the row reached the plugin and failed. No count: only
+// the order of the rows of the connection changes.
+func (q *Queries) RecordAllocationCallFailure(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, recordAllocationCallFailure, id)
+	return err
 }
 
 const recordAllocationStopFailure = `-- name: RecordAllocationStopFailure :one

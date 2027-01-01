@@ -143,6 +143,22 @@ func TestCheckClearSecrets_should_refuse_a_key_that_may_not_be_cleared(t *testin
 	}
 }
 
+// A key that is not in the field list is text of the caller: the error names
+// no key, in ClearSecrets and in the settings and secrets.
+func TestConnectionValues_should_not_name_an_unknown_key_in_the_error(t *testing.T) {
+	const unknown = "zzz_key"
+	errs := map[string]error{
+		"clear secrets": fleet.CheckClearSecretsForTest(clearFields(), fleet.ConnectionChange{ClearSecrets: []string{unknown}}),
+		"setting":       checkValues(map[string]string{unknown: "value"}, nil),
+		"secret":        checkValues(nil, fleet.Secrets{unknown: valueMarker}),
+	}
+	for name, err := range errs {
+		t.Run(name, func(t *testing.T) {
+			assert.EqualError(t, err, "A field is not a field of the plugin.")
+		})
+	}
+}
+
 func TestCheckClearSecrets_should_accept_an_optional_secret(t *testing.T) {
 	err := fleet.CheckClearSecretsForTest(clearFields(), fleet.ConnectionChange{ClearSecrets: []string{"hook_secret"}})
 

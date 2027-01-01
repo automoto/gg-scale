@@ -11,7 +11,6 @@ import (
 
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
-	"github.com/automoto/gg-scale/internal/rbac"
 )
 
 // PostgresStore is the production Store. It reads tenant_id from context via
@@ -20,8 +19,9 @@ import (
 // keep out of the API.
 type PostgresStore struct {
 	pool *db.Pool
-	// Grants reads the fleet_connections grant in the insert transaction of
-	// a start on a connection. With none, such a start is refused.
+	// Grants reads the dedicated_servers and fleet_connections grants in the
+	// insert transaction of a start on a connection. With none, such a start
+	// is refused.
 	Grants TxGrantReader
 }
 
@@ -90,8 +90,9 @@ func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest
 
 // recheckConnection is the second read of a start, under the project lock:
 // the connection must still be live in the project and tenant, with the
-// locked version that the first read found, and the fleet_connections grant
-// row must still be on. The grant is read in tx with no cache.
+// locked version that the first read found, and the dedicated_servers and
+// fleet_connections grants must still be on. The grants are read in tx with
+// no cache.
 func (s *PostgresStore) recheckConnection(ctx context.Context, tx pgx.Tx, req AllocationRequest, ref ConnectionRef) (*Connection, error) {
 	row, err := sqlcgen.New(tx).GetFleetConnection(ctx, sqlcgen.GetFleetConnectionParams{ProjectID: req.ProjectID, ID: ref.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -110,12 +111,14 @@ func (s *PostgresStore) recheckConnection(ctx context.Context, tx pgx.Tx, req Al
 	if s.Grants == nil {
 		return nil, fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)
 	}
-	granted, err := s.Grants.FeatureGrantedTx(ctx, tx, req.TenantID, req.ProjectID, rbac.FeatureFleetConnections)
-	if err != nil {
-		return nil, err
-	}
-	if !granted {
-		return nil, fmt.Errorf("%w: %s", ErrFeatureRevoked, rbac.FeatureFleetConnections)
+	for _, feature := range connectionFeatures {
+		granted, err := s.Grants.FeatureGrantedTx(ctx, tx, req.TenantID, req.ProjectID, feature)
+		if err != nil {
+			return nil, err
+		}
+		if !granted {
+			return nil, fmt.Errorf("%w: %s", ErrFeatureRevoked, feature)
+		}
 	}
 	return c, nil
 }

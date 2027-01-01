@@ -28,6 +28,10 @@ func fieldError(key, reason string) error {
 // named: it is text of the caller in no known form.
 const errBadFieldKey = ConnectionFieldError("A field key is not valid.")
 
+// errUnknownFieldKey is a valid key that is not in the field list. The key is
+// not named: only a key of the field list comes back in an error text.
+const errUnknownFieldKey = ConnectionFieldError("A field is not a field of the plugin.")
+
 // defaultMaxLength is the longest value in bytes of a field whose MaxLength
 // is 0. A key pair uses it for the key id and for the secret key.
 func defaultMaxLength(t FieldType) int {
@@ -134,7 +138,7 @@ func fieldOf(byKey map[string]ConnectionField, key string) (ConnectionField, err
 	}
 	f, ok := byKey[key]
 	if !ok {
-		return ConnectionField{}, fieldError(key, "is not a field of the plugin.")
+		return ConnectionField{}, errUnknownFieldKey
 	}
 	return f, nil
 }

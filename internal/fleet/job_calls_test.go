@@ -46,6 +46,37 @@ func TestWithJobCall_should_report_no_plugin_call_for_a_row_with_nothing_to_stop
 	assert.False(t, started())
 }
 
+// A request handler learns whether a plugin call started, with no change of
+// the call timeout of the connection.
+func TestWatchPluginCall_should_report_a_plugin_call_and_keep_the_call_timeout(t *testing.T) {
+	w := newConnWorld()
+	w.opts.ConnectionCallTimeout = 30 * time.Second
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	var limit time.Duration
+	w.backend.onStop = func(ctx context.Context) {
+		deadline, _ := ctx.Deadline()
+		limit = time.Until(deadline)
+	}
+	ctx, started := fleet.WatchPluginCall(t.Context())
+
+	require.NoError(t, mgr.Deallocate(ctx, id))
+
+	assert.Equal(t, []bool{true, true}, []bool{started(), limit > 20*time.Second}, limit)
+}
+
+func TestWatchPluginCall_should_report_no_plugin_call_when_none_started(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.store.allocations[id].Status = fleet.StatusShutdown
+	ctx, started := fleet.WatchPluginCall(t.Context())
+
+	require.NoError(t, mgr.Deallocate(ctx, id))
+
+	assert.False(t, started())
+}
+
 // One predicate decides for the job and for the operator release whether a
 // stop reached the plugin and failed.
 func TestPluginCallFailed(t *testing.T) {
@@ -81,6 +112,37 @@ func TestPluginCallFailed(t *testing.T) {
 			assert.Equal(t, tt.want, fleet.PluginCallFailed(tt.err))
 		})
 	}
+}
+
+// A stop that reached the plugin and that the end of the caller cut is a
+// failed stop: the plugin did not stop the server in time.
+func TestStopFailedAtPlugin_should_be_true_for_a_stop_that_the_end_of_the_caller_cut(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.backend.onStop = func(ctx context.Context) { <-ctx.Done() }
+	w.backend.stopErr = errors.New("the transport closed") // no error class of its own
+	part, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	ctx, _ := fleet.WithJobCall(part, time.Second)
+
+	err := mgr.Deallocate(ctx, id)
+
+	assert.True(t, fleet.StopFailedAtPlugin(ctx, err), "%v", err)
+}
+
+// A database step that times out after a stop that worked is no failed
+// stop: the plugin stopped the server.
+func TestStopFailedAtPlugin_should_be_false_for_a_database_timeout_after_a_stop_that_worked(t *testing.T) {
+	w := newConnWorld()
+	mgr := w.manager()
+	id := startOnConnection(t, w, mgr, nil)
+	w.store.releaseErr = fmt.Errorf("fleet: release: %w", context.DeadlineExceeded)
+	ctx, _ := fleet.WithJobCall(t.Context(), time.Second)
+
+	err := mgr.Deallocate(ctx, id)
+
+	assert.Equal(t, []bool{true, false}, []bool{err != nil, fleet.StopFailedAtPlugin(ctx, err)})
 }
 
 func TestStopFailedAtPlugin_should_be_false_when_the_caller_has_ended(t *testing.T) {

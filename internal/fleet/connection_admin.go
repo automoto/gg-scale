@@ -430,8 +430,9 @@ func checkClearSecrets(fields []ConnectionField, ch ConnectionChange) error {
 // merged values are checked and tested before the transaction; the
 // transaction stores them only while the connection still has that version.
 // A change of a field that is locked while servers run needs no row of the
-// connection that is not released. After the commit it tells the plugin to
-// drop its client of the connection.
+// connection that is not released: checked before the address check, the
+// test limit and the plugin test, and again in the transaction. After the
+// commit it tells the plugin to drop its client of the connection.
 func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projectID, id, expectedVersion int64, ch ConnectionChange, actor projectadmin.Actor) (*Connection, TestResult, error) {
 	if err := a.checkProjectAndGrant(ctx, tenantID, projectID); err != nil {
 		return nil, TestResult{}, fmt.Errorf("fleet: update connection: %w", err)
@@ -468,10 +469,16 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 		return nil, TestResult{}, err
 	}
 	settings, secrets := mergeConnectionValues(fields, cur, ch)
-	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
+	if secrets, err = secretsForAddress(fields, cur, settings, secrets, ch); err != nil {
 		return nil, TestResult{}, err
 	}
 	locked := lockedFieldChanged(fields, cur, settings, secrets)
+	if err := a.checkLockedFree(ctx, tenantID, id, locked); err != nil {
+		return nil, TestResult{}, err
+	}
+	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
+		return nil, TestResult{}, err
+	}
 	candidate := &Connection{
 		ID: cur.ID, Version: cur.Version, TenantID: tenantID, ProjectID: projectID,
 		Name: name, Plugin: cur.Plugin, Settings: settings, Secrets: secrets,
@@ -591,6 +598,20 @@ func lockForChange(ctx context.Context, q *sqlcgen.Queries, projectID, id int64)
 	return row, err
 }
 
+// checkLockedFree refuses a change of a field that is locked while servers
+// run when a row of the connection is not released (ErrConnectionInUse). It
+// runs before the address check, the test limit and the plugin call, so the
+// plugin never gets a locked value that the save must refuse. The save reads
+// the rows again under the project lock.
+func (a *ConnectionAdmin) checkLockedFree(ctx context.Context, tenantID, id int64, locked bool) error {
+	if !locked {
+		return nil
+	}
+	return a.store.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
+		return noUnreleasedRows(ctx, sqlcgen.New(tx), id)
+	})
+}
+
 func noUnreleasedRows(ctx context.Context, q *sqlcgen.Queries, id int64) error {
 	n, err := q.CountUnreleasedAllocationsForConnection(ctx, &id)
 	if err != nil {
@@ -619,8 +640,10 @@ func (a *ConnectionAdmin) TestSavedConnection(ctx context.Context, tenantID, pro
 	if errors.Is(testErr, ErrConnectionBusy) {
 		return res, testErr // no test ran: the health stays
 	}
+	// A failed health write never hides the result of the test: the caller
+	// gets the test, and the log names the connection only.
 	if err := a.storeHealth(ctx, c, HealthClass(res, testErr)); err != nil {
-		return res, err
+		slog.WarnContext(ctx, "fleet: the health of a connection test cannot be stored", "connection_id", c.ID, "error", err)
 	}
 	return res, testErr
 }
@@ -647,8 +670,10 @@ func (a *ConnectionAdmin) TestCreateValues(ctx context.Context, tenantID int64, 
 
 // TestChangeValues tests a change of a saved connection, in the order of the
 // update: the typed values over the stored ones (an empty secret keeps the
-// stored secret, and ClearSecrets applies with the rules of the update). It
-// saves nothing and writes no health.
+// stored secret, and ClearSecrets applies with the rules of the update). A
+// change of a locked field while a server of the connection can run is
+// ErrConnectionInUse before any call, as in the update. It saves nothing and
+// writes no health.
 func (a *ConnectionAdmin) TestChangeValues(ctx context.Context, tenantID, projectID, id int64, ch ConnectionChange) (TestResult, error) {
 	if err := a.checkProjectAndGrant(ctx, tenantID, projectID); err != nil {
 		return TestResult{}, fmt.Errorf("fleet: test connection values: %w", err)
@@ -668,6 +693,12 @@ func (a *ConnectionAdmin) TestChangeValues(ctx context.Context, tenantID, projec
 		return TestResult{}, err
 	}
 	settings, secrets := mergeConnectionValues(fields, cur, ch)
+	if secrets, err = secretsForAddress(fields, cur, settings, secrets, ch); err != nil {
+		return TestResult{}, err
+	}
+	if err := a.checkLockedFree(ctx, tenantID, id, lockedFieldChanged(fields, cur, settings, secrets)); err != nil {
+		return TestResult{}, err
+	}
 	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
 		return TestResult{}, err
 	}
@@ -689,9 +720,11 @@ func (a *ConnectionAdmin) testUnsaved(ctx context.Context, cb ConnectionBackend,
 // ProbeConnection is the health probe of the cleanup job: a test of the
 // stored values with timeout and no test limit. It stores the result as the
 // health of the version that it tested. A test that did not pass returns
-// its connection error (PluginCallFailed is true for it), so the job counts
-// the failure; a busy connection, a connection that is gone, and values that
-// this host cannot open return nil with no plugin call.
+// its connection error and is recorded as a failed plugin call under ctx
+// (JobPluginCallFailed), so the job counts the failure; a health write that
+// fails after a test that passed is no failure of the plugin. A busy
+// connection, a connection that is gone, and values that this host cannot
+// open return nil with no plugin call.
 func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, projectID, id int64, timeout time.Duration) error {
 	c, cb, err := a.openSaved(ctx, tenantID, projectID, id)
 	if err != nil {
@@ -706,6 +739,9 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 	res, testErr := a.runTest(ctx, cb, c, timeout)
 	if errors.Is(testErr, ErrConnectionBusy) {
 		return nil // calls run on the connection now; the next sweep probes it
+	}
+	if testErr == nil && !res.Passed() {
+		notePluginFailure(ctx) // the plugin answered that the test did not pass
 	}
 	// The health of a probe that timed out is stored too, also when the job
 	// ended the context of the call at the same time.
@@ -817,6 +853,7 @@ func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *
 		defer cancel()
 	}
 	res, err := cb.TestConnection(ctx, c)
+	notePluginEnd(ctx, err)
 	if err != nil {
 		return TestResult{}, fixedError(err)
 	}
@@ -918,6 +955,42 @@ func mergeConnectionValues(fields []ConnectionField, cur *Connection, ch Connect
 		delete(secrets, k)
 	}
 	return settings, secrets
+}
+
+// addressField reports a field whose value decides which server gets the
+// stored secrets: a URL, and a certificate (the server that TLS trusts).
+func addressField(t FieldType) bool { return t == FieldURL || t == FieldCertificate }
+
+// secretsForAddress keeps the stored secrets only while each address field
+// keeps its stored value. When an address changes, a stored secret is never
+// sent to the new address: each secret must be typed again in the change.
+// A required secret that is not typed is refused with a field error; an
+// optional one is removed.
+func secretsForAddress(fields []ConnectionField, cur *Connection, settings map[string]string, secrets Secrets, ch ConnectionChange) (Secrets, error) {
+	changed := false
+	for _, f := range fields {
+		if addressField(f.Type) && settings[f.Key] != cur.Settings[f.Key] {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return secrets, nil
+	}
+	out := Secrets{}
+	for _, f := range fields {
+		if !storedAsSecret(f.Type) {
+			continue
+		}
+		if v := ch.Secrets[f.Key]; v != "" {
+			out[f.Key] = v
+			continue
+		}
+		if f.Required {
+			return nil, fieldError(f.Key, "Enter this secret again, because the address changed.")
+		}
+	}
+	return out, nil
 }
 
 // lockedFieldChanged reports whether a field that is locked while servers

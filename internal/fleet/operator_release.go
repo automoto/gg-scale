@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -95,7 +96,28 @@ var (
 	// ErrHostCanStop refuses the release of a row that a backend of this
 	// server can stop: the admin uses the normal stop.
 	ErrHostCanStop = errors.New("fleet: a backend of this server can stop this server; use the normal stop")
+	// ErrAllocationChanged refuses a release when the row, its connection or
+	// its reason changed after the release read them: the admin reads the row
+	// again.
+	ErrAllocationChanged = errors.New("fleet: the server changed while the release ran; read it again")
 )
+
+// ReleaseErrorText returns the fixed text and HTTP status that a platform
+// admin sees for an error of the operator release. ok is false for other
+// errors.
+func ReleaseErrorText(err error) (text string, status int, ok bool) {
+	switch {
+	case errors.Is(err, ErrNotPlatformAdmin):
+		return "Only a platform admin can release a server that this server cannot stop.", http.StatusForbidden, true
+	case errors.Is(err, ErrHostCanStop):
+		return "This server can stop this game server. Use the normal stop.", http.StatusConflict, true
+	case errors.Is(err, ErrAllocationChanged):
+		return "This game server changed after you opened the page. Open the page again and repeat the release.", http.StatusConflict, true
+	case errors.Is(err, ErrNotFound):
+		return "This game server is not there, or it already ended.", http.StatusNotFound, true
+	}
+	return "", 0, false
+}
 
 // ReleaseCandidate is a row of the admin view of the operator release.
 type ReleaseCandidate struct {
@@ -108,6 +130,9 @@ type ReleaseCandidate struct {
 	ConnectionID *int64
 	RequestedAt  time.Time
 	Reason       ReleaseReason
+	// StopFailures is the count of job stops of the row that reached the
+	// plugin and failed (stop_failures).
+	StopFailures int32
 }
 
 // OperatorRelease ends, for a platform admin, a row that no backend of this
@@ -132,7 +157,8 @@ func NewOperatorRelease(pool *db.Pool, m *Manager, opts OperatorReleaseOptions) 
 // stops of it and one more normal stop, now, reaches the plugin and fails;
 // when that stop works, the row ends as after a normal stop
 // (ReasonStoppedNormally). Under the project lock, which a change of the
-// connection takes too, the reason is read again before the release. It
+// connection takes too, the reason is read again before the release: a row
+// whose backend, connection or reason changed is ErrAllocationChanged. It
 // writes an audit row with the admin, the row, its backend, connection and
 // reference, and logs the release.
 func (r *OperatorRelease) Release(ctx context.Context, tenantID int64, id AllocationID, actor projectadmin.Actor) (ReleaseReason, error) {
@@ -180,7 +206,7 @@ func (r *OperatorRelease) Release(ctx context.Context, tenantID int64, id Alloca
 			return ErrNotFound
 		}
 		if row.Backend != a.Backend || !slices.Equal(optional(row.ConnectionID), optional(a.ConnectionID)) {
-			return fmt.Errorf("fleet: allocation %d changed; read it again", id)
+			return ErrAllocationChanged
 		}
 		if err := r.stillUnstoppable(ctx, a, reason, row.StopFailures); err != nil {
 			return err
@@ -210,7 +236,8 @@ func (r *OperatorRelease) Release(ctx context.Context, tenantID int64, id Alloca
 // tryStop is the rule for a row that a backend of this server can stop. With
 // fewer than ReleaseAfterFailedStops failed job stops it is ErrHostCanStop.
 // Else it runs one normal stop: a stop that works ends the row
-// (ReasonStoppedNormally); a stop that did not reach the plugin (a busy
+// (ReasonStoppedNormally), and a stop that finds the row ended already is
+// ErrNotFound; a stop that did not reach the plugin (a busy
 // connection, a start in progress, a local refusal) is returned as an error;
 // only a stop that reached the plugin and failed or timed out gives
 // ReasonStopsFailing. So the release never hides a server that this host can
@@ -231,17 +258,27 @@ func (r *OperatorRelease) tryStop(ctx context.Context, tenantID int64, id Alloca
 	if int(failures) < r.opts.failedStops() {
 		return "", ErrHostCanStop
 	}
+	// The hook runs only in the transaction that ends the row. A stop that
+	// returns nil with no such transaction found the row ended already, by
+	// another release or stop at the same time: that is no normal stop.
+	ended := false
 	hooked := WithCommitHook(db.WithoutTxCheck(ctx), func(ctx context.Context, tx pgx.Tx, id AllocationID) error {
+		ended = true
 		return actor.Audit(ctx, tx, tenantID, a.ProjectID, actionDeallocate, strconv.FormatInt(int64(id), 10), map[string]any{"by": "operator_release"})
 	})
-	stopErr := r.m.Deallocate(hooked, id)
+	callCtx, _ := WithJobCall(hooked, 0)
+	stopErr := r.m.Deallocate(callCtx, id)
+	if stopErr == nil && !ended {
+		return "", ErrNotFound
+	}
 	if stopErr == nil {
 		slog.Info("fleet: the stop that a platform admin ran before a release worked; the row ended normally",
 			"allocation_id", int64(id), "tenant_id", tenantID, "admin_user_id", actor.UserID)
 		return ReasonStoppedNormally, nil
 	}
-	// The same rule as the count of the cleanup job.
-	if !StopFailedAtPlugin(ctx, stopErr) {
+	// The same rule as the count of the cleanup job. A request that ended
+	// is no answer of a platform admin: nothing is released for it.
+	if ctx.Err() != nil || !StopFailedAtPlugin(callCtx, stopErr) {
 		return "", fmt.Errorf("fleet: operator release of allocation %d: the stop did not reach the plugin: %w", id, stopErr)
 	}
 	slog.Warn("fleet: the stop before a release failed again", "allocation_id", int64(id), "tenant_id", tenantID, "failed_stops", failures)
@@ -265,7 +302,7 @@ func (r *OperatorRelease) stillUnstoppable(ctx context.Context, a *Allocation, r
 		return err
 	}
 	if again != reason {
-		return fmt.Errorf("fleet: allocation %d changed; read it again", a.ID)
+		return ErrAllocationChanged
 	}
 	return nil
 }
@@ -295,12 +332,15 @@ func optional(v *int64) []int64 {
 	return []int64{*v}
 }
 
-// List returns at most limit unreleased rows, of every tenant in id order,
-// that this server may not be able to stop, for the admin view. Release
+// List returns at most limit unreleased rows that this server may not be
+// able to stop, for the admin view, and cut: true when rows were left out.
+// It takes the rows of the tenants in turn (the oldest row of each tenant in
+// tenant id order, then the next row of each), so one tenant cannot fill the
+// list. Inside a tenant the oldest row is the one with the lowest id. Release
 // decides each row again.
-func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, limit int) ([]ReleaseCandidate, error) {
+func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, limit int) (rows []ReleaseCandidate, cut bool, err error) {
 	if err := r.checkAdmin(ctx, actor); err != nil {
-		return nil, fmt.Errorf("fleet: list release candidates: %w", err)
+		return nil, false, fmt.Errorf("fleet: list release candidates: %w", err)
 	}
 	limit = min(max(limit, 1), r.opts.candidatesMax())
 	var tenants []int64
@@ -312,7 +352,7 @@ func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, li
 		tenants, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("fleet: list release candidates: %w", err)
+		return nil, false, fmt.Errorf("fleet: list release candidates: %w", err)
 	}
 	defaults := []string{}
 	if r.m.backend != nil {
@@ -322,18 +362,40 @@ func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, li
 	if r.m.opts.Connections != nil {
 		projects = slices.Sorted(maps.Keys(r.m.opts.ProjectBackends))
 	}
-	var out []ReleaseCandidate
+	// Each tenant gives at most limit+1 rows: when all tenants together give
+	// more than limit, rows are left out; else every row is in the list.
+	var byTenant [][]ReleaseCandidate
+	total := 0
 	for _, tenant := range tenants {
-		if len(out) >= limit {
-			break
-		}
-		rows, err := r.tenantCandidates(db.WithTenant(ctx, tenant), defaults, projects, limit-len(out))
+		rows, err := r.tenantCandidates(db.WithTenant(ctx, tenant), defaults, projects, limit+1)
 		if err != nil {
-			return nil, fmt.Errorf("fleet: list release candidates of tenant %d: %w", tenant, err)
+			return nil, false, fmt.Errorf("fleet: list release candidates of tenant %d: %w", tenant, err)
 		}
-		out = append(out, rows...)
+		if len(rows) > 0 {
+			byTenant = append(byTenant, rows)
+			total += len(rows)
+		}
 	}
-	return out, nil
+	return takeInTurn(byTenant, limit), total > limit, nil
+}
+
+// takeInTurn takes at most limit rows: the first row of each list, then the
+// second of each, and so on.
+func takeInTurn(lists [][]ReleaseCandidate, limit int) []ReleaseCandidate {
+	out := []ReleaseCandidate{}
+	for i := 0; len(out) < limit; i++ {
+		taken := false
+		for _, list := range lists {
+			if i < len(list) && len(out) < limit {
+				out = append(out, list[i])
+				taken = true
+			}
+		}
+		if !taken {
+			return out
+		}
+	}
+	return out
 }
 
 // tenantCandidates returns at most limit candidates of the tenant of ctx in
@@ -357,6 +419,7 @@ func (r *OperatorRelease) tenantCandidates(ctx context.Context, defaults, projec
 				ID: AllocationID(row.ID), TenantID: row.TenantID, ProjectID: row.ProjectID, Backend: row.Backend,
 				BackendRef: row.BackendRef, Status: row.Status, ConnectionID: row.ConnectionID,
 				RequestedAt: row.RequestedAt.Time, Reason: r.candidateReason(row, defaults, projects),
+				StopFailures: row.StopFailures,
 			}
 		}
 		unfit, err := r.unfitConnections(ctx, q)
@@ -380,6 +443,7 @@ func (r *OperatorRelease) tenantCandidates(ctx context.Context, defaults, projec
 				ID: AllocationID(row.ID), TenantID: row.TenantID, ProjectID: row.ProjectID, Backend: row.Backend,
 				BackendRef: row.BackendRef, Status: row.Status, ConnectionID: row.ConnectionID,
 				RequestedAt: row.RequestedAt.Time, Reason: unfit[*row.ConnectionID],
+				StopFailures: row.StopFailures,
 			}
 		}
 		return nil

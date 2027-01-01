@@ -212,7 +212,7 @@ func TestOperatorRelease_List_should_show_the_rows_that_this_server_cannot_stop(
 	old := w.rowOf(t, "plugin:old", nil, "ready", `{}`)
 	notUsed := w.rowOf(t, "plugin:example", &c.ID, "failed", notUsedMeta)
 
-	rows, err := w.release.List(context.Background(), w.operator, 100)
+	rows, _, err := w.release.List(context.Background(), w.operator, 100)
 
 	require.NoError(t, err)
 	got := map[int64]fleet.ReleaseReason{}
@@ -300,7 +300,7 @@ func TestOperatorRelease_List_should_show_a_row_whose_stops_keep_failing(t *test
 	failing := w.failingRow(t, 3)
 	fewer := w.failingRow(t, 2)
 
-	rows, err := w.release.List(context.Background(), w.operator, 100)
+	rows, _, err := w.release.List(context.Background(), w.operator, 100)
 
 	require.NoError(t, err)
 	got := map[int64]fleet.ReleaseReason{}
@@ -354,7 +354,7 @@ func TestOperatorRelease_should_refuse_a_row_whose_connection_was_saved_again(t 
 func TestOperatorRelease_List_should_refuse_a_caller_that_is_not_a_platform_admin(t *testing.T) {
 	w := startReleaseWorld(t)
 
-	_, err := w.release.List(context.Background(), w.actor, 100)
+	_, _, err := w.release.List(context.Background(), w.actor, 100)
 
 	assert.ErrorIs(t, err, fleet.ErrNotPlatformAdmin)
 }

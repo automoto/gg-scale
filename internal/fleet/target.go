@@ -184,6 +184,11 @@ func ConnectionWriteText(err error) (text string, status int, ok bool) {
 // a connection never falls back to the platform default.
 func (m *Manager) startTarget(ctx context.Context, req AllocationRequest, f *Fleet) (target, *ConnectionRef, error) {
 	onConnection := f.ConnectionID != nil
+	// Every start needs the fleets of the project. A removal refuses new
+	// starts and stops no running server.
+	if err := m.checkGrant(ctx, req, rbac.FeatureDedicatedServers); err != nil {
+		return target{}, nil, err
+	}
 	if feature, ok := rbac.BackendFeature(f.Backend); ok {
 		if err := m.checkGrant(ctx, req, feature); err != nil {
 			return target{}, nil, err
@@ -326,12 +331,14 @@ func (m *Manager) timed(ctx context.Context, t target, call func(ctx context.Con
 		base = 0
 	}
 	timeout := pluginCallTimeout(ctx, base)
-	if timeout <= 0 {
-		return call(ctx)
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	return call(ctx)
+	err := call(ctx)
+	notePluginEnd(ctx, err)
+	return err
 }
 
 // limited runs one plugin call of a stop: it waits for a call slot of the
