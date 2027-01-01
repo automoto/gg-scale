@@ -47,6 +47,10 @@ func main() {
 // keeps the last stderr lines of the plugin, and the client can print what a
 // cluster answered (at a high verbosity, the bodies), which a cluster of a
 // tenant chooses.
+//
+// The klog logger is global, so this also drops the client logs of the
+// platform cluster. That is the safer default: no text of a cluster reaches
+// the logs of the plugin.
 func silenceClientLogs() {
 	klog.SetLogger(logr.Discard())
 }

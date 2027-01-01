@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"flag"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,8 +15,17 @@ import (
 // client logs through klog, which at a high verbosity prints answers of the
 // cluster. After silenceClientLogs klog prints nothing at any verbosity.
 func TestSilenceClientLogs_should_print_nothing_at_the_highest_verbosity(t *testing.T) {
+	// klog state is global: put it back, so that the next run (-count=2)
+	// starts from the default state again.
 	fs := flag.NewFlagSet("klog", flag.ContinueOnError)
 	klog.InitFlags(fs)
+	t.Cleanup(func() {
+		klog.ClearLogger()
+		klog.SetOutput(os.Stderr)
+		for name, value := range map[string]string{"v": "0", "logtostderr": "true", "alsologtostderr": "false", "stderrthreshold": "ERROR"} {
+			_ = fs.Set(name, value)
+		}
+	})
 	require.NoError(t, fs.Set("v", "10"))
 	require.NoError(t, fs.Set("logtostderr", "false"))
 	require.NoError(t, fs.Set("alsologtostderr", "false"))
