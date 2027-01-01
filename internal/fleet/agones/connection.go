@@ -145,8 +145,8 @@ func (b *Backend) TestConnection(ctx context.Context, conn *fleet.Connection) (f
 		return fleet.TestResult{}, err
 	}
 	defer release()
-	ctx, cancel := context.WithTimeout(ctx, b.callTime)
-	defer cancel()
+	ctx, end := b.callContext(ctx, c.ctx)
+	defer end()
 	if err := c.api.Ping(ctx); err != nil {
 		return fleet.TestResult{}, connError("test", err)
 	}

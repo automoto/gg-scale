@@ -46,6 +46,9 @@ type cluster struct {
 	denied map[string]bool
 	// hang blocks each request until the request context ends.
 	hang bool
+	// hangAuth, when set, blocks each request with this Authorization
+	// header until the request context ends.
+	hangAuth string
 	// answer, when set, changes the status of each allocation answer.
 	answer func(s *allocationv1.GameServerAllocationStatus)
 	// protocol, when set, is the port protocol of each game server.
@@ -149,7 +152,8 @@ func (c *cluster) handler() http.Handler {
 			method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"),
 			namespace: namespaceOf(r.URL.Path), query: r.URL.Query().Get("labelSelector"),
 		})
-		fail, redirect, hang := c.fail, c.redirect, c.hang
+		fail, redirect := c.fail, c.redirect
+		hang := c.hang || (c.hangAuth != "" && c.hangAuth == r.Header.Get("Authorization"))
 		c.mu.Unlock()
 		switch {
 		case hang:

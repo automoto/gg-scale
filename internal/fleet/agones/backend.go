@@ -141,17 +141,29 @@ type target struct {
 
 // targetFor returns the cluster of a call that is not a watch, its context
 // and the function that ends its use. On a connection the context has the
-// total time limit of a call.
+// total time limit of a call, and it ends when the client is closed (a
+// newer version or a forget), so no call goes on with replaced credentials.
 func (b *Backend) targetFor(ctx context.Context, conn *fleet.Connection) (context.Context, target, func(), error) {
 	t, release, err := b.target(conn, b.conns.acquire)
 	if err != nil || conn == nil {
 		return ctx, t, release, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, b.callTime)
+	ctx, end := b.callContext(ctx, t.done)
 	return ctx, t, func() {
-		cancel()
+		end()
 		release()
 	}, nil
+}
+
+// callContext is ctx with the total time limit of a call, ended also when
+// done ends. end releases it.
+func (b *Backend) callContext(ctx, done context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(ctx, b.callTime)
+	stop := context.AfterFunc(done, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // target returns the cluster of a call and the function that ends its use.

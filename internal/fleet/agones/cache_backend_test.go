@@ -90,6 +90,51 @@ func TestConnection_newer_version_should_close_a_watch_on_a_client_that_is_not_c
 	assert.True(t, closedBefore(ch, ctx), "the watch of the replaced values still runs")
 }
 
+// endsSoon runs call and reports whether it returns an error within 3
+// seconds after act. The cluster holds the call open for 10 seconds.
+func endsSoon(t *testing.T, c *cluster, call func() error, act func()) bool {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	require.Eventually(t, func() bool { return len(c.snapshot()) > 0 }, 5*time.Second, 10*time.Millisecond)
+	act()
+	select {
+	case err := <-done:
+		return err != nil
+	case <-time.After(3 * time.Second):
+		return false
+	}
+}
+
+// A forget ends a connection test in progress: it does not go on with the
+// forgotten credentials.
+func TestForgetConnection_should_end_a_connection_test_in_progress(t *testing.T) {
+	c := newCluster(t)
+	c.set(func(c *cluster) { c.hangAuth = "Bearer tok-old" })
+	be, _ := connBackend(t)
+
+	ended := endsSoon(t, c, func() error {
+		_, err := be.TestConnection(t.Context(), connTo(c, 9, 1, "tok-old", "tenant-ns"))
+		return err
+	}, func() { require.NoError(t, be.ForgetConnection(t.Context(), 9)) })
+
+	assert.True(t, ended, "the connection test still runs after the connection was forgotten")
+}
+
+// A newer version ends a call in progress on the replaced credentials.
+func TestConnection_newer_version_should_end_a_call_in_progress_on_the_replaced_client(t *testing.T) {
+	c := newCluster(t)
+	c.set(func(c *cluster) { c.hangAuth = "Bearer tok-old" })
+	be, _ := connBackend(t)
+
+	ended := endsSoon(t, c, func() error {
+		_, err := be.Status(t.Context(), connTo(c, 9, 1, "tok-old", "tenant-ns"), 1, "tenant-ns/gs-1")
+		return err
+	}, func() { require.NoError(t, be.HealthCheck(t.Context(), connTo(c, 9, 2, "tok-new", "tenant-ns"))) })
+
+	assert.True(t, ended, "the call on the replaced credentials still runs")
+}
+
 // closedBefore reports whether ch closes within 5 seconds and before ctx
 // ends. The fake cluster holds a watch open for longer.
 func closedBefore(ch <-chan fleet.StatusUpdate, ctx context.Context) bool {

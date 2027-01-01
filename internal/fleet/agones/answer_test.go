@@ -151,6 +151,27 @@ func TestListServers_with_a_connection_should_refuse_an_answer_that_is_not_valid
 	}
 }
 
+// A server name of the list goes into a delete request: a name that is not
+// valid is refused before the delete. (The Kubernetes client itself refuses
+// a name with "/" or "..", so the test uses a name that it sends.)
+func TestCleanupResolution_with_a_connection_should_refuse_a_listed_name_that_is_not_valid(t *testing.T) {
+	c := newCluster(t)
+	c.set(func(c *cluster) {
+		c.items = []agonesv1.GameServer{gameServer("Bad_Name", "tenant-ns", agonesv1.GameServerStateReady, map[string]string{fleet.ResolutionLabel: "mm_1"})}
+	})
+	be, _ := connBackend(t)
+
+	err := be.CleanupResolution(t.Context(), connTo(c, 9, 1, tenantToken, "tenant-ns"), 2, "mm_1", nil)
+
+	deletes := 0
+	for _, r := range c.snapshot() {
+		if r.method == "DELETE" {
+			deletes++
+		}
+	}
+	assert.Equal(t, []any{fleet.ErrConnectionPlugin, 0}, []any{classOf(err), deletes})
+}
+
 // oneMebibytePlus is a little more than the limit of an answer with one
 // object.
 const oneMebibytePlus = 1048576 + 1024
