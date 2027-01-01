@@ -41,6 +41,9 @@ func TestManagementToolFilter(t *testing.T) {
 		{"should_show_a_tool_whose_scope_the_token_has", withScopes(managementtoken.ScopeConfigWrite), tool(managementtoken.ScopeConfigWrite), true},
 		{"should_show_a_tool_when_the_token_has_one_of_its_scopes", withScopes(managementtoken.ScopeLeaderboardsRead), anyTool, true},
 		{"should_hide_a_tool_when_the_token_has_none_of_its_scopes", withScopes(managementtoken.ScopeKeysRead), anyTool, false},
+		{"should_hide_a_row_that_is_not_a_tool", withScopes(managementtoken.ScopeFleetConnectionsRead),
+			&huma.Operation{Metadata: map[string]any{managementToolMetadata: "x", managementScopeMetadata: managementtoken.ScopeFleetConnectionsRead,
+				managementNoToolMetadata: true}}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

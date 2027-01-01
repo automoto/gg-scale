@@ -82,7 +82,9 @@ func TestProjectFleetOps_should_be_registered_when_the_fleet_switch_is_on(t *tes
 func TestProjectFleetOps_should_need_the_fleet_read_or_write_scope(t *testing.T) {
 	got := map[string]string{}
 	for _, row := range projectOps {
-		if row.fleet {
+		// TestFleetConnectionOps_should_need_the_scope_both_grants_and_no_tool
+		// checks the connection rows.
+		if row.fleet && !row.connections {
 			got[row.tool] = row.scope
 		}
 	}

@@ -37,12 +37,12 @@ func attachManagementMCP(api huma.API, version string) {
 	})
 }
 
-// managementToolFilter offers a tool only when it is a row of projectOps and
-// the token has the row's scope, or one of its anyScope list. It is not the
-// authorization boundary: the wrapper of each operation checks the scope and
-// the creator pair again.
+// managementToolFilter offers a tool only when it is a row of projectOps that
+// is a tool and the token has the row's scope, or one of its anyScope list.
+// It is not the authorization boundary: the wrapper of each operation checks
+// the scope and the creator pair again.
 func managementToolFilter(ctx context.Context, op *huma.Operation) bool {
-	if _, ok := op.Metadata[managementToolMetadata].(string); !ok {
+	if !isManagementTool(op) {
 		return false
 	}
 	p, ok := managementtoken.FromContext(ctx)
@@ -54,6 +54,16 @@ func managementToolFilter(ctx context.Context, op *huma.Operation) bool {
 	}
 	anyScope, _ := op.Metadata[managementAnyScopeMetadata].([]string)
 	return len(anyScope) == 0 || slices.ContainsFunc(anyScope, p.HasScope)
+}
+
+// isManagementTool reports whether op is a row of projectOps that is an MCP
+// tool.
+func isManagementTool(op *huma.Operation) bool {
+	if _, ok := op.Metadata[managementToolMetadata].(string); !ok {
+		return false
+	}
+	noTool, _ := op.Metadata[managementNoToolMetadata].(bool)
+	return !noTool
 }
 
 // managementTool is a registered row operation, the argument names its tool
@@ -71,13 +81,10 @@ func managementToolArguments(doc *huma.OpenAPI) map[string]managementTool {
 	out := map[string]managementTool{}
 	for _, item := range doc.Paths {
 		for _, op := range []*huma.Operation{item.Get, item.Put, item.Post, item.Delete, item.Patch} {
-			if op == nil {
+			if op == nil || !isManagementTool(op) {
 				continue
 			}
-			tool, ok := op.Metadata[managementToolMetadata].(string)
-			if !ok {
-				continue
-			}
+			tool := op.Metadata[managementToolMetadata].(string)
 			args := map[string]bool{}
 			path := map[string]bool{}
 			for _, p := range op.Parameters {

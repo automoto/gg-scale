@@ -1895,6 +1895,70 @@ components:
         - old_origins
         - note
       type: object
+    ProjectConnectionHealth:
+      additionalProperties: false
+      properties:
+        connection_id:
+          examples:
+            - 4
+          format: int64
+          type: integer
+        health_checked_at:
+          description: The time of the last probe or test. null before the first check.
+          format: date-time
+          type:
+            - string
+            - "null"
+        health_class:
+          description: "The class of the last probe or test: ok, unreachable, credentials, permissions, tls, timeout, address_refused, or plugin. Empty before the first check."
+          examples:
+            - ok
+          type: string
+        version:
+          examples:
+            - 1
+          format: int64
+          type: integer
+      required:
+        - connection_id
+        - health_class
+        - health_checked_at
+        - version
+      type: object
+    ProjectConnectionSecret:
+      additionalProperties: false
+      properties:
+        key:
+          examples:
+            - token
+          type: string
+        set:
+          description: true when a value is stored. The value is never returned.
+          type: boolean
+      required:
+        - key
+        - set
+      type: object
+    ProjectConnectionTest:
+      additionalProperties: false
+      properties:
+        connection_id:
+          examples:
+            - 4
+          format: int64
+          type: integer
+        health_class:
+          examples:
+            - ok
+          type: string
+        passed:
+          description: "Always true: a test that does not pass answers 422 with its class."
+          type: boolean
+      required:
+        - connection_id
+        - passed
+        - health_class
+      type: object
     ProjectCreateAPIKeyBody:
       additionalProperties: false
       properties:
@@ -2063,6 +2127,15 @@ components:
             type: string
           description: The settings of a plugin:agones fleet. Only in get_fleet. Left out for other backends, whose settings may hold secrets.
           type: object
+        connection_id:
+          description: "The fleet connection of the Game Project that the fleet uses. null for the platform default backend. Read only: no operation of this API sets it."
+          examples:
+            - 4
+          format: int64
+          readOnly: true
+          type:
+            - integer
+            - "null"
         created_at:
           format: date-time
           type: string
@@ -2082,8 +2155,78 @@ components:
         - id
         - name
         - backend
+        - connection_id
         - created_at
         - updated_at
+      type: object
+    ProjectFleetConnection:
+      additionalProperties: false
+      properties:
+        health_checked_at:
+          description: The time of the last probe or test. null before the first check.
+          format: date-time
+          type:
+            - string
+            - "null"
+        health_class:
+          description: "The class of the last probe or test: ok, unreachable, credentials, permissions, tls, timeout, address_refused, or plugin. Empty before the first check."
+          examples:
+            - ok
+          type: string
+        id:
+          examples:
+            - 4
+          format: int64
+          type: integer
+        name:
+          examples:
+            - eu-cluster
+          type: string
+        plugin:
+          examples:
+            - agones
+          type: string
+        secrets:
+          description: The secret fields of the plugin and the stored secret keys, sorted by key.
+          items:
+            $ref: "#/components/schemas/ProjectConnectionSecret"
+          type:
+            - array
+            - "null"
+        settings:
+          additionalProperties:
+            type: string
+          description: The plain settings. A setting of a secret field is never in them.
+          type: object
+        version:
+          examples:
+            - 1
+          format: int64
+          type: integer
+      required:
+        - id
+        - name
+        - plugin
+        - settings
+        - secrets
+        - health_class
+        - health_checked_at
+        - version
+      type: object
+    ProjectFleetConnectionList:
+      additionalProperties: false
+      properties:
+        connections:
+          items:
+            $ref: "#/components/schemas/ProjectFleetConnection"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Send as cursor for the next page. Absent on the last page.
+          type: string
+      required:
+        - connections
       type: object
     ProjectFleetList:
       additionalProperties: false
@@ -6672,6 +6815,109 @@ paths:
       security:
         - ManagementToken: []
       summary: Revoke an API key
+      tags:
+        - Project Management
+  /v1/project/fleet-connections:
+    get:
+      description: "Returns the fleet backend connections of the Game Project, sorted by ID and paged: limit is at most 100 (the default); send next_cursor as cursor for the next page. Each connection has its plain settings, the keys of its secret fields with set true or false, its health, and its version. A secret value is never returned. Needs FEATURE_FLEET_ENABLED and the dedicated_servers and fleet_connections feature grants. This operation is not an MCP tool."
+      operationId: listProjectFleetConnections
+      parameters:
+        - description: Rows per page, at most 100. The default is 100.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: Rows per page, at most 100. The default is 100.
+            examples:
+              - "100"
+            type: string
+        - description: The next_cursor of the previous page, sent back unchanged. Leave it out for the first page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: The next_cursor of the previous page, sent back unchanged. Leave it out for the first page.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectFleetConnectionList"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - ManagementToken: []
+      summary: List fleet connections
+      tags:
+        - Project Management
+  /v1/project/fleet-connections/{connection_id}/health:
+    get:
+      description: "Returns the stored health of one fleet connection: the class of the last probe or test and its time. A connection of another Game Project answers 404, as a missing one does. This operation is not an MCP tool."
+      operationId: getProjectFleetConnectionHealth
+      parameters:
+        - description: The connection ID.
+          in: path
+          name: connection_id
+          required: true
+          schema:
+            description: The connection ID.
+            format: int64
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectConnectionHealth"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - ManagementToken: []
+      summary: Get the health of a fleet connection
+      tags:
+        - Project Management
+  /v1/project/fleet-connections/{connection_id}/test:
+    post:
+      description: Tests the stored values of one fleet connection against its backend and stores the result as its health. Answers 422 with the class of the failure when the test does not pass, 429 when the Game Project used its tests of this minute (FLEET_CONNECTION_TESTS_PER_MINUTE), 409 when the connection has too many calls in progress, and 404 for a connection of another Game Project. This operation is not an MCP tool.
+      operationId: testProjectFleetConnection
+      parameters:
+        - description: The connection ID.
+          in: path
+          name: connection_id
+          required: true
+          schema:
+            description: The connection ID.
+            format: int64
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectConnectionTest"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      security:
+        - ManagementToken: []
+      summary: Test a fleet connection
       tags:
         - Project Management
   /v1/project/fleets:

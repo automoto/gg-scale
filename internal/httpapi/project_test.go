@@ -250,12 +250,12 @@ func TestProjectOps_should_not_share_schemas_with_other_operations(t *testing.T)
 	assert.Empty(t, shared)
 }
 
-func TestManagementToolArguments_should_have_an_entry_for_each_row(t *testing.T) {
+func TestManagementToolArguments_should_have_an_entry_for_each_tool_row(t *testing.T) {
 	tools := managementToolArguments(OpenAPIDoc("1.0.0"))
 
 	for _, row := range projectOps {
 		_, ok := tools[row.tool]
-		assert.True(t, ok, row.tool)
+		assert.Equal(t, !row.noTool, ok, row.tool)
 	}
 }
 
