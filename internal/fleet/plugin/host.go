@@ -189,6 +189,7 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 	}
 	backend.allowedCIDRs = slices.Clone(cfg.AllowedCIDRs)
 	backend.allowedPorts = slices.Clone(cfg.AllowedPorts)
+	backend.permissions = knownPermissions[cfg.Name]
 	if cfg.Logger != nil {
 		backend.logger = cfg.Logger
 	}

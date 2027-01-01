@@ -103,10 +103,32 @@ func TestErrMissingSecret_should_keep_its_text_over_the_wire(t *testing.T) {
 	assert.Equal(t, []any{codes.Unauthenticated, fleet.ErrConnectionSecretMissing}, []any{st.Code(), got})
 }
 
-func TestPermissionNames_should_drop_a_name_with_a_control_or_bidi_character(t *testing.T) {
-	names := []string{"get pods", "get\x1b[2Jpods", "get\u202epods", "list\u2067pods", "watch\npods"}
+// The host shows only the permission names of its own list for the plugin.
+// Any other name, of any form, becomes one fixed entry, so the test still
+// fails and no text that the plugin chose reaches a tenant.
+func TestPermissionNames_should_keep_only_the_names_of_the_host_list(t *testing.T) {
+	known := []string{"get gameservers.agones.dev", "delete gameservers.agones.dev"}
+	names := []string{"get gameservers.agones.dev", "get pods", "visit evil.example.com/login", "get\x1b[2Jpods", "get gameservers.agones.dev"}
 
-	assert.Equal(t, []string{"get pods"}, permissionNames(names, nil))
+	got := permissionNames(names, known)
+
+	assert.Equal(t, []string{"get gameservers.agones.dev", unknownPermission}, got)
+}
+
+func TestPermissionNames_should_keep_a_failed_test_when_the_plugin_has_no_host_list(t *testing.T) {
+	got := permissionNames([]string{"get pods"}, nil)
+
+	assert.Equal(t, []string{unknownPermission}, got)
+}
+
+func TestKnownPermissions_should_list_the_five_permissions_of_an_agones_start(t *testing.T) {
+	assert.Equal(t, []string{
+		"create gameserverallocations.allocation.agones.dev",
+		"get gameservers.agones.dev",
+		"list gameservers.agones.dev",
+		"watch gameservers.agones.dev",
+		"delete gameservers.agones.dev",
+	}, knownPermissions["agones"])
 }
 
 // A field list is small. A larger GetManifest answer is refused by the
@@ -231,6 +253,7 @@ func TestTestConnection_should_round_trip_the_result(t *testing.T) {
 	impl := &connectionImpl{result: want}
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
+	c.permissions = knownPermissions["agones"]
 
 	got, err := c.TestConnection(context.Background(), markerConnection())
 
@@ -238,9 +261,9 @@ func TestTestConnection_should_round_trip_the_result(t *testing.T) {
 	assert.Equal(t, []any{want, versionMarker}, []any{got, impl.got[0].Secrets["token"]})
 }
 
-func TestTestConnection_should_keep_only_permission_names_of_the_fixed_form(t *testing.T) {
+func TestTestConnection_should_keep_only_permission_names_of_the_host_list(t *testing.T) {
 	names := []string{
-		"create gameservers.agones.dev",
+		"delete gameservers.agones.dev",
 		"has " + versionMarker,
 		"bad\nline",
 		"<script>",
@@ -250,25 +273,27 @@ func TestTestConnection_should_keep_only_permission_names_of_the_fixed_form(t *t
 	impl := &connectionImpl{result: fleet.TestResult{Reachable: true, MissingPermissions: names}}
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
+	c.permissions = knownPermissions["agones"]
 
 	got, err := c.TestConnection(context.Background(), markerConnection())
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"create gameservers.agones.dev"}, got.MissingPermissions)
+	assert.Equal(t, []string{"delete gameservers.agones.dev", unknownPermission}, got.MissingPermissions)
 }
 
-func TestTestConnection_should_keep_at_most_32_permission_names(t *testing.T) {
+func TestTestConnection_should_show_many_unknown_names_as_one_entry(t *testing.T) {
 	names := make([]string, 40)
 	for i := range names {
 		names[i] = fmt.Sprintf("get thing%d", i)
 	}
 	c, cleanup := dialBufconn(t, &connectionImpl{result: fleet.TestResult{MissingPermissions: names}})
 	defer cleanup()
+	c.permissions = knownPermissions["agones"]
 
 	got, err := c.TestConnection(context.Background(), markerConnection())
 
 	require.NoError(t, err)
-	assert.Len(t, got.MissingPermissions, 32)
+	assert.Equal(t, []string{unknownPermission}, got.MissingPermissions)
 }
 
 func TestForgetConnection_should_reach_the_plugin(t *testing.T) {

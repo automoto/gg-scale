@@ -431,6 +431,9 @@ type grpcClient struct {
 	allowedCIDRs []string
 	// allowedPorts are the address ports that each connection carries.
 	allowedPorts []uint16
+	// permissions is the host list of the permission names that a
+	// connection test of this plugin may report (knownPermissions).
+	permissions []string
 	// logger gets the plugin text of a failed connection call.
 	logger *slog.Logger
 	// fields is the checked field list of the plugin. fieldsErr says why the

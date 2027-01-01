@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -35,13 +34,6 @@ func unsafeText(s string) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || unicode.Is(unicode.Cf, r)
 	})
 }
-
-// The bounds of the permission names in the answer of a connection test.
-const maxPermissionNames = 32
-
-// permissionName is the form of a permission name that a connection test can
-// show, for example "create gameserverallocations.allocation.agones.dev".
-var permissionName = regexp.MustCompile(`^[A-Za-z0-9 ._:/*-]{1,128}$`)
 
 // ErrNoConnectionFields means that the plugin gave no connection fields, so
 // it cannot serve a project connection. It still serves the platform default.
@@ -162,29 +154,41 @@ func validateField(f fleet.ConnectionField) error {
 	return nil
 }
 
-// permissionNames keeps the permission names of a connection test answer that
-// have the fixed form and hold no secret value of the connection, at most
-// maxPermissionNames of them. The names are text that the plugin chose, and a
-// caller sees them.
-func permissionNames(names []string, secrets fleet.Secrets) []string {
-	var out []string
-	for _, n := range names {
-		if len(out) == maxPermissionNames {
-			break
-		}
-		if !permissionName.MatchString(n) || unsafeText(n) || holdsSecret(n, secrets) {
-			continue
-		}
-		out = append(out, n)
-	}
-	return out
+// knownPermissions are the permission names that the connection test of each
+// plugin may report, by the launch name of the plugin
+// (FLEET_PROJECT_PLUGINS). The host keeps its own copy: it does not import a
+// plugin package, and it does not take the list from the plugin.
+var knownPermissions = map[string][]string{
+	"agones": {
+		"create gameserverallocations.allocation.agones.dev",
+		"get gameservers.agones.dev",
+		"list gameservers.agones.dev",
+		"watch gameservers.agones.dev",
+		"delete gameservers.agones.dev",
+	},
 }
 
-func holdsSecret(s string, secrets fleet.Secrets) bool {
-	for _, v := range secrets {
-		if v != "" && strings.Contains(s, v) {
-			return true
+// unknownPermission stands for each reported name that is not in the host
+// list of the plugin.
+const unknownPermission = "a permission that this server does not know"
+
+// permissionNames keeps the reported names that are in known, once each.
+// Any other name becomes one unknownPermission entry, so a test with a
+// missing permission never passes and no text that the plugin chose reaches a
+// caller.
+func permissionNames(names, known []string) []string {
+	var out []string
+	unknown := false
+	for _, n := range names {
+		switch {
+		case !slices.Contains(known, n):
+			unknown = true
+		case !slices.Contains(out, n):
+			out = append(out, n)
 		}
 	}
-	return false
+	if unknown {
+		out = append(out, unknownPermission)
+	}
+	return out
 }

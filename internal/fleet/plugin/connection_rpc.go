@@ -178,7 +178,7 @@ func (c *grpcClient) TestConnection(ctx context.Context, conn *fleet.Connection)
 	return fleet.TestResult{
 		Reachable:          resp.GetReachable(),
 		CredentialsOK:      resp.GetCredentialsOk(),
-		MissingPermissions: permissionNames(resp.GetMissingPermissions(), conn.Secrets),
+		MissingPermissions: permissionNames(resp.GetMissingPermissions(), c.permissions),
 	}, nil
 }
 
