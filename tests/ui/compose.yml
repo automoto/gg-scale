@@ -13,6 +13,9 @@ services:
       # platform cluster. The fleet pages of the stack then show the configured
       # state, with no default backend.
       FLEET_PROJECT_PLUGINS: agones
+      # The seed has a fixed date, so its ended game servers are older than
+      # the default retention. Keep them: the allocation pages need the rows.
+      FLEET_ALLOCATION_RETENTION: 0s
       # A test-only key for this throwaway stack: never use it anywhere else.
       # The connection credentials are sealed under the data key.
       SERVER_ENC_KEY: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
