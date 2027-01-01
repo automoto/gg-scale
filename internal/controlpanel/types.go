@@ -868,12 +868,15 @@ type FleetView struct {
 	BackendName     string
 	Enabled         bool
 	IncludeTerminal bool
-	Allocations     []AllocationView
-	Total           int64
-	Page            int
-	HasPrev         bool
-	HasNext         bool
-	Message         string
+	// Connections are the backend connections of the project, shown next to
+	// the platform default backend.
+	Connections []ConnectionRowView
+	Allocations []AllocationView
+	Total       int64
+	Page        int
+	HasPrev     bool
+	HasNext     bool
+	Message     string
 }
 
 // FleetDetailView is the data rendered by the per-allocation page.
@@ -913,6 +916,35 @@ type FleetOption struct {
 	Backend           string
 	BackendMatches    bool
 	BackendConfigured string
+	// Connection is the name of the live backend connection of the fleet;
+	// empty for a fleet on the platform default.
+	Connection string
+}
+
+// FleetTargetView is where a fleet starts its game servers: the platform
+// default, or a connection with its stored health.
+type FleetTargetView struct {
+	Name         string
+	OnConnection bool
+	// Live means the connection is a live connection of the project.
+	Live   bool
+	Health *ConnectionHealthView
+}
+
+// ConnectionOptionView is one backend connection in the choice of a fleet
+// form.
+type ConnectionOptionView struct {
+	ID     int64
+	Name   string
+	Plugin string
+}
+
+// ProjectConnectionsView is the backend connections of one project on the
+// tenant backends page.
+type ProjectConnectionsView struct {
+	ProjectID   int64
+	ProjectName string
+	Connections []ConnectionRowView
 }
 
 // NoFleetBackendView is the data rendered by a fleet detail page when no
@@ -938,6 +970,9 @@ type FleetsListView struct {
 	// DeletedFleets have a restore button. Only ID, Name, and Backend are set.
 	DeletedFleets []FleetRowView
 	Message       string
+	// ConnectionsLink shows the link to the backend connections: the server
+	// serves them and the user may read them.
+	ConnectionsLink bool
 }
 
 // FleetRowView is one row on the fleets list.
@@ -947,6 +982,7 @@ type FleetRowView struct {
 	Backend        string
 	BackendMatches bool
 	Summary        string
+	RunsOn         FleetTargetView
 }
 
 // NewFleetView is the data rendered by /fleets/new and the create form.
@@ -969,6 +1005,11 @@ type NewFleetView struct {
 	AgonesProjectIsolation bool
 	Error                  string
 	FieldErrors            map[string]string
+	// ShowConnections shows the choice of the platform default or one of
+	// Connections. ConnectionID is the chosen id, "" for the default.
+	ShowConnections bool
+	Connections     []ConnectionOptionView
+	ConnectionID    string
 }
 
 // EditFleetView is the data rendered by /fleets/{id}.
@@ -982,12 +1023,96 @@ type EditFleetView struct {
 	Backend           string
 	Config            map[string]string
 	BackendConfigured string
+	// RunsOn is where the fleet starts its game servers now.
+	RunsOn FleetTargetView
+	// ShowConnections shows the choice of the platform default or one of
+	// Connections, the connections of the plugin of the fleet backend.
+	ShowConnections bool
+	Connections     []ConnectionOptionView
+	ConnectionID    string
 	// Retry marks the form shown again after a failed save.
 	Retry bool
 	// AgonesProjectIsolation shows the note that the server sets the namespace.
 	AgonesProjectIsolation bool
 	Error                  string
 	FieldErrors            map[string]string
+}
+
+// ConnectionsBase is the part that each fleet connection page has.
+type ConnectionsBase struct {
+	UserEmail string
+	CSRFToken string
+	TenantID  int64
+	ProjectID int64
+	Message   string
+}
+
+// ConnectionsListView is the data rendered by /fleets/connections.
+type ConnectionsListView struct {
+	ConnectionsBase
+	// Locked means the tenant does not have the grants: the page explains
+	// the feature and offers a change request for each feature in Request.
+	Locked      bool
+	Request     []FeatureOptionView
+	CanManage   bool
+	Connections []ConnectionRowView
+}
+
+// ConnectionRowView is one connection on the list.
+type ConnectionRowView struct {
+	ID     int64
+	Name   string
+	Plugin string
+	Health ConnectionHealthView
+}
+
+// ConnectionHealthView is the stored health of a connection: the fixed text
+// of its class and the time of the check.
+type ConnectionHealthView struct {
+	Class     string
+	Text      string
+	CheckedAt *time.Time
+}
+
+// ConnectionFormView is the data of the create form (ConnectionID 0) and of
+// the detail page with its change form.
+type ConnectionFormView struct {
+	ConnectionsBase
+	ConnectionID int64
+	Version      int64
+	Name         string
+	Plugin       string
+	// Plugins are the plugins that the create form offers.
+	Plugins []string
+	Fields  []ConnectionFieldView
+	Health  ConnectionHealthView
+	// CanManage shows the write controls. Each write checks the right again.
+	CanManage bool
+	// PluginMissing means this server does not load the plugin of the
+	// connection now, so it has no field list and no change form.
+	PluginMissing bool
+	Error         string
+}
+
+// ConnectionFieldView is one field of the connection form, from the field
+// list of the plugin. It never holds a secret value.
+type ConnectionFieldView struct {
+	Key               string
+	Label             string
+	Help              string
+	Type              string
+	Required          bool
+	LockedWhileActive bool
+	Options           []string
+	MaxLength         int
+	// Value is the plain value. A secret field has none.
+	Value string
+	// SecretSet means a secret value is stored.
+	SecretSet bool
+	// CanClear shows the remove box of an optional secret that is set, and
+	// Clear checks it.
+	CanClear bool
+	Clear    bool
 }
 
 // DeallocateConfirmView is the data rendered by the type-the-ID confirm page.
@@ -1015,6 +1140,9 @@ type FleetBackendsView struct {
 	Enabled        bool
 	HealthErr      string
 	Backends       []BackendRowView
+	// Connections are the backend connections of each project with their
+	// stored health. The page makes no call to a connection.
+	Connections []ProjectConnectionsView
 }
 
 // MatchmakerBucketView is one (mode, region, game_mode, status) bucket row.

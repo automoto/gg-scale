@@ -339,6 +339,24 @@ func New(d Deps) http.Handler {
 				r.Post("/projects/{projectID}/fleets/{fleetID}/delete", h.fleetsDeleteHandler)
 				r.Post("/projects/{projectID}/fleets/{fleetID}/restore", h.fleetsRestoreHandler)
 				r.Get("/fleet/backends", h.fleetBackendsPage)
+				// Fleet connections: FLEET_PROJECT_PLUGINS empty hides them
+				// (404) too. Pages need (fleet_connection, read); each write
+				// checks (fleet_connection, manage) and the grants in the
+				// handler.
+				r.Group(func(r chi.Router) {
+					r.Use(h.requireConnectionsSwitch)
+					r.Group(func(r chi.Router) {
+						r.Use(h.requireProjectRead(rbac.ProjectFleetConnectionObject))
+						r.Get("/projects/{projectID}/fleets/connections", h.connectionsListPage)
+						r.Get("/projects/{projectID}/fleets/connections/new", h.connectionsNewPage)
+						r.Get("/projects/{projectID}/fleets/connections/new/form", h.connectionsNewFormFragment)
+						r.Get("/projects/{projectID}/fleets/connections/{connectionID}", h.connectionDetailPage)
+					})
+					r.Post("/projects/{projectID}/fleets/connections", h.connectionCreateHandler)
+					r.Post("/projects/{projectID}/fleets/connections/{connectionID}", h.connectionUpdateHandler)
+					r.Post("/projects/{projectID}/fleets/connections/{connectionID}/test", h.connectionTestHandler)
+					r.Post("/projects/{projectID}/fleets/connections/{connectionID}/delete", h.connectionDeleteHandler)
+				})
 			})
 		})
 		r.Route("/admin", func(r chi.Router) {

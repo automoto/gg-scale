@@ -1963,6 +1963,9 @@ templ FleetPage(vm FleetView) {
 				@noFleetBackend()
 			</section>
 		} else {
+			if len(vm.Connections) > 0 {
+				@allocationBackends(vm)
+			}
 			<section class="card">
 				<form method="get" action={ templ.URL(allocationsBasePathTpl(vm.TenantID, vm.ProjectID)) } class="filter-form">
 					<label>
@@ -1984,6 +1987,36 @@ templ FleetPage(vm FleetView) {
 			</section>
 		}
 	}
+}
+
+// allocationBackends lists where the fleets of the project start game
+// servers: the platform default and each backend connection.
+templ allocationBackends(vm FleetView) {
+	<section class="card">
+		<h2>Backends</h2>
+		<table role="table" class="data-table">
+			<thead role="rowgroup">
+				<tr role="row"><th role="columnheader">Backend</th><th role="columnheader">Health</th></tr>
+			</thead>
+			<tbody role="rowgroup">
+				<tr role="row">
+					<td role="cell">
+						Platform default
+						if vm.BackendName != "" {
+							<code>{ vm.BackendName }</code>
+						}
+					</td>
+					<td role="cell" data-label="Health"><a href={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/fleet/backends") }>Backends page</a></td>
+				</tr>
+				for _, c := range vm.Connections {
+					<tr role="row">
+						<td role="cell" class="wrap-cell">Connection <a href={ templ.URL(connectionPath(vm.TenantID, vm.ProjectID, c.ID)) }><code>{ c.Name }</code></a> (<code>{ c.Plugin }</code>)</td>
+						<td role="cell" data-label="Health">@connectionHealthText(c.Health)</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</section>
 }
 
 templ FleetTableFragment(vm FleetView) {
@@ -2118,7 +2151,9 @@ templ NewFleetAllocationPage(vm NewAllocationView) {
 						<select name="fleet" required>
 							<option value="">Pick a fleet…</option>
 							for _, f := range vm.Fleets {
-								if f.BackendMatches {
+								if f.BackendMatches && f.Connection != "" {
+									<option value={ f.Name } selected?={ f.Name == vm.Fleet }>{ f.Name } (connection { f.Connection })</option>
+								} else if f.BackendMatches {
 									<option value={ f.Name } selected?={ f.Name == vm.Fleet }>{ f.Name } ({ f.Backend })</option>
 								} else {
 									<option value={ f.Name } disabled>{ f.Name } — backend mismatch</option>
@@ -2212,6 +2247,28 @@ templ FleetBackendsPage(vm FleetBackendsView) {
 				<p class="flash-success">Backend healthy.</p>
 			}
 		</section>
+		if len(vm.Connections) > 0 {
+			<section class="card">
+				<h2>Backend connections of the Game Projects</h2>
+				<p class="muted">The health of each connection is the result of its last probe or test. This page makes no call to a connection.</p>
+				<table role="table" class="data-table">
+					<thead role="rowgroup">
+						<tr role="row"><th role="columnheader">Game Project</th><th role="columnheader">Connection</th><th role="columnheader">Health</th></tr>
+					</thead>
+					<tbody role="rowgroup">
+						for _, p := range vm.Connections {
+							for _, c := range p.Connections {
+								<tr role="row">
+									<td role="cell" class="wrap-cell">{ p.ProjectName }</td>
+									<td role="cell" data-label="Connection" class="wrap-cell"><a href={ templ.URL(connectionPath(vm.TenantID, p.ProjectID, c.ID)) }><code>{ c.Name }</code></a> (<code>{ c.Plugin }</code>)</td>
+									<td role="cell" data-label="Health">@connectionHealthText(c.Health)</td>
+								</tr>
+							}
+						}
+					</tbody>
+				</table>
+			</section>
+		}
 		<section class="card">
 			<h2>Allocations by backend</h2>
 			if len(vm.Backends) == 0 {
@@ -2577,9 +2634,14 @@ templ FleetsListPage(vm FleetsListView) {
 					}
 				</p>
 			</div>
-			if vm.Enabled {
-				<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/new") } role="button" class="btn-inline">+ New fleet</a>
-			}
+			<div class="form-actions">
+				if vm.ConnectionsLink {
+					<a href={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Backend connections</a>
+				}
+				if vm.Enabled {
+					<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/new") } role="button" class="btn-inline">+ New fleet</a>
+				}
+			</div>
 		</div>
 		@flashSuccess(vm.Message)
 		<section class="card">
@@ -2593,6 +2655,7 @@ templ FleetsListPage(vm FleetsListView) {
 						<tr role="row">
 							<th role="columnheader">Name</th>
 							<th role="columnheader">Backend</th>
+							<th role="columnheader">Runs on</th>
 							<th role="columnheader">Summary</th>
 							<th role="columnheader"></th>
 						</tr>
@@ -2607,6 +2670,7 @@ templ FleetsListPage(vm FleetsListView) {
 										<small class="muted"> (not active)</small>
 									}
 								</td>
+								<td role="cell" data-label="Runs on" class="wrap-cell">@fleetTarget(f.RunsOn)</td>
 								<td role="cell" data-label="Summary" class="wrap-cell"><code>{ f.Summary }</code></td>
 								<td role="cell" class="actions-cell">
 									<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(f.ID)) } role="button" class="secondary outline btn-inline">Edit</a>
@@ -2683,6 +2747,9 @@ templ NewFleetPage(vm NewFleetView) {
 					</select>
 					@fieldError(vm.FieldErrors, "backend")
 				</label>
+				if vm.ShowConnections {
+					@fleetConnectionChoice(vm.Connections, vm.ConnectionID, vm.FieldErrors)
+				}
 				<div id="fleet-backend-fields">
 					@FleetBackendFieldsFragment(vm)
 				</div>
@@ -2777,10 +2844,11 @@ templ EditFleetPage(vm EditFleetView) {
 				<h1>{ vm.Name }</h1>
 				<p class="subtitle">
 					Backend: <code>{ vm.Backend }</code>
-					if !fleet.BackendMatches(vm.Backend, vm.BackendConfigured) {
+					if !vm.RunsOn.OnConnection && !fleet.BackendMatches(vm.Backend, vm.BackendConfigured) {
 						<small class="muted"> — does not match configured backend <code>{ vm.BackendConfigured }</code>; allocations will be refused.</small>
 					}
 				</p>
+				<p class="subtitle">Runs on: @fleetTarget(vm.RunsOn)</p>
 			</div>
 		</div>
 		<section class="card">
@@ -2792,6 +2860,9 @@ templ EditFleetPage(vm EditFleetView) {
 					<input name="name" value={ vm.Name } required/>
 					@fieldError(vm.FieldErrors, "name")
 				</label>
+				if vm.ShowConnections {
+					@fleetConnectionChoice(editConnectionOptions(vm), vm.ConnectionID, vm.FieldErrors)
+				}
 				@FleetBackendFieldsFragment(editToNewFleetView(vm))
 				<div class="form-actions">
 					<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Cancel</a>

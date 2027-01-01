@@ -45,6 +45,7 @@ func (h *Handler) allocationsListPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := sessionFromContext(r.Context())
+	conns, _ := h.projectConnections(r.Context(), tenantID, projectID)
 	webutil.Render(r, w, FleetPage(FleetView{
 		UserEmail:       session.User.Email,
 		CSRFToken:       session.CSRFToken,
@@ -53,6 +54,7 @@ func (h *Handler) allocationsListPage(w http.ResponseWriter, r *http.Request) {
 		BackendName:     h.fleetBackendName(),
 		Enabled:         h.fleetEnabled(),
 		IncludeTerminal: includeTerminal,
+		Connections:     connectionRows(conns),
 		Allocations:     allocs,
 		Total:           total,
 		Page:            page,
@@ -60,6 +62,15 @@ func (h *Handler) allocationsListPage(w http.ResponseWriter, r *http.Request) {
 		HasNext:         int64(page*fleetPageSize) < total,
 		Message:         flashMessage(r),
 	}))
+}
+
+// connectionRows are the rows of conns with their stored health.
+func connectionRows(conns []*fleet.Connection) []ConnectionRowView {
+	out := make([]ConnectionRowView, 0, len(conns))
+	for _, c := range conns {
+		out = append(out, ConnectionRowView{ID: c.ID, Name: c.Name, Plugin: c.Plugin, Health: connectionHealth(c.HealthClass, c.HealthCheckedAt)})
+	}
+	return out
 }
 
 // allocationsListFragment serves the polled body of the fleet list. Same view model
@@ -261,14 +272,25 @@ func (h *Handler) loadFleetOptions(ctx context.Context, tenantID, projectID int6
 	}
 	out := make([]FleetOption, 0, len(rows))
 	backend := h.fleetBackendName()
+	conns, _ := h.projectConnections(ctx, tenantID, projectID)
 	for _, f := range rows {
-		out = append(out, FleetOption{
+		opt := FleetOption{
 			ID:                f.ID,
 			Name:              f.Name,
 			Backend:           f.Backend,
 			BackendMatches:    fleet.BackendMatches(f.Backend, backend),
 			BackendConfigured: backend,
-		})
+		}
+		// A fleet on a connection starts on the connection, never on the
+		// platform default.
+		if f.ConnectionID != nil {
+			target := runsOn(f, conns)
+			opt.BackendMatches = target.Live
+			if target.Live {
+				opt.Connection = target.Name
+			}
+		}
+		out = append(out, opt)
 	}
 	return out
 }
@@ -412,7 +434,31 @@ func (h *Handler) fleetBackendsPage(w http.ResponseWriter, r *http.Request) {
 		slog.WarnContext(r.Context(), "fleet backend health check failed", "err", err)
 		view.HealthErr = "the cluster does not answer. The server log has the details."
 	}
+	view.Connections = h.tenantConnections(r.Context(), tenantID)
 	webutil.Render(r, w, FleetBackendsPage(view))
+}
+
+// tenantConnections are the backend connections of each project of the
+// tenant that the user may read, with their stored health. It calls no
+// connection. A read error is logged and shows none.
+func (h *Handler) tenantConnections(ctx context.Context, tenantID int64) []ProjectConnectionsView {
+	if !h.featureEnabledByEnv(string(rbac.FeatureFleetConnections)) || h.connectionAdmin() == nil {
+		return nil
+	}
+	projects, err := h.listProjects(ctx, tenantID)
+	if err != nil {
+		slog.ErrorContext(ctx, "fleet connections: project list failed", "err", err)
+		return nil
+	}
+	var out []ProjectConnectionsView
+	for _, p := range projects {
+		conns, shown := h.projectConnections(ctx, tenantID, p.ID)
+		if !shown || len(conns) == 0 {
+			continue
+		}
+		out = append(out, ProjectConnectionsView{ProjectID: p.ID, ProjectName: p.Name, Connections: connectionRows(conns)})
+	}
+	return out
 }
 
 func (h *Handler) matchmakerQueuePage(w http.ResponseWriter, r *http.Request) {
