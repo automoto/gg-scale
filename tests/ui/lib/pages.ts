@@ -93,6 +93,8 @@ export const pages: PageDef[] = [
   page('platform team', `${cp}/admin/team`, 'admin', 'admin', false),
   page('invite platform admin', `${cp}/admin/team/invite`, 'admin', 'admin', false),
   page('server settings', `${cp}/admin/settings`, 'admin', 'admin', false),
+  // The seed has no allocation, so the list reads no plugin field list.
+  page('server release', `${cp}/admin/fleet-release`, 'admin', 'admin', false),
 
   page('player login', `${pl}/login`, 'anon', 'auth'),
   page('player signup', `${pl}/signup`, 'anon', 'auth'),

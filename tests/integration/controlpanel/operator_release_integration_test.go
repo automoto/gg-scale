@@ -114,11 +114,27 @@ func (w *releaseWorld) releaseURL(id int64) string {
 func TestOperatorRelease_should_refuse_each_non_admin_as_the_other_admin_pages(t *testing.T) {
 	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{})
 	id := w.row(t, "plugin:gone", 0)
-	for _, role := range []string{"owner", "admin", "member"} {
-		t.Run(role, func(t *testing.T) {
-			uid := createVerifiedUser(t, w.raw, role+"@example.com")
-			addMembership(t, w.raw, w.authz, uid, w.tenantA, role)
-			c, csrf := loginAsAdmin(t, w.srv, w.raw, uid, role+"@example.com")
+	cases := []struct {
+		name     string
+		role     string
+		operator bool
+	}{
+		{"owner", "owner", false},
+		{"admin", "admin", false},
+		{"member", "member", false},
+		{"fleet-operator", "admin", true},
+		{"no-membership", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			uid := createVerifiedUser(t, w.raw, tc.name+"@example.com")
+			if tc.role != "" {
+				addMembership(t, w.raw, w.authz, uid, w.tenantA, tc.role)
+			}
+			if tc.operator {
+				require.NoError(t, w.authz.AddControlPanelRole(uid, w.tenantA, rbac.RoleFleetOperator))
+			}
+			c, csrf := loginAsAdmin(t, w.srv, w.raw, uid, tc.name+"@example.com")
 			other, otherBody := tfPostForm(t, c, w.srv.URL+pathControlPanel+"/admin/users/"+idString(uid)+"/disable", url.Values{"_csrf": {csrf}})
 
 			// Act

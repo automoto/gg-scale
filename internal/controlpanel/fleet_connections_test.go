@@ -113,6 +113,17 @@ func TestConnectionError_should_give_each_error_its_status_and_fixed_text(t *tes
 	}
 }
 
+// A write that the store refuses after a test that passed keeps the text of
+// the write.
+func TestConnectionError_should_keep_the_write_error_after_a_passed_test(t *testing.T) {
+	passed := fleet.TestResult{Reachable: true, CredentialsOK: true}
+	want, _, _ := fleet.ConnectionWriteText(fleet.ErrConnectionStale)
+
+	text, status := connectionError(passed, fmt.Errorf("fleet: update connection: %w", fleet.ErrConnectionStale), true, true)
+
+	assert.Equal(t, []any{http.StatusConflict, want}, []any{status, text})
+}
+
 func TestConnectionError_should_name_the_first_check_of_a_test_that_did_not_pass(t *testing.T) {
 	notSaved, _, _ := fleet.ConnectionWriteText(fleet.ErrConnectionTestFailed)
 	cases := []struct {

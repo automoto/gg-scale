@@ -115,7 +115,7 @@ const (
 	flashConnectionDeleted       flashCode = "connection_deleted"
 	flashServerReleased          flashCode = "server_released"
 	flashServerStopped           flashCode = "server_stopped"
-	flashAllocationCreated      flashCode = "allocation_created"
+	flashAllocationCreated       flashCode = "allocation_created"
 	flashAllocationDeallocated   flashCode = "allocation_deallocated"
 	flashManagementTokenRevoked  flashCode = "management_token_revoked"
 	flashVerifyCodeSent          flashCode = "verify_code_sent"

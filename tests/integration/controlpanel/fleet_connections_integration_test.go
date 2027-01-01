@@ -1264,7 +1264,9 @@ func TestConnectionWrites_should_show_a_taken_name_next_to_the_name_with_no_plug
 	us := p.create(t, c, csrf, "us", "tok-2")
 	calls := p.plugin.calls()
 	cases := map[string]func() (*http.Response, string){
-		"create": func() (*http.Response, string) { return tfPostForm(t, c, p.url(p.tenantA, p.a1, ""), createForm(csrf, "eu", "tok-3")) },
+		"create": func() (*http.Response, string) {
+			return tfPostForm(t, c, p.url(p.tenantA, p.a1, ""), createForm(csrf, "eu", "tok-3"))
+		},
 		"change": func() (*http.Response, string) {
 			return tfPostForm(t, c, p.url(p.tenantA, p.a1, "/"+idString(us)), changeForm(csrf, 1, "eu"))
 		},
