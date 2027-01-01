@@ -45,6 +45,8 @@ type connBackend struct {
 	// its context ends.
 	updates   []fleet.StatusUpdate
 	watchOpen bool
+	// cleanupErr is the answer of a label cleanup.
+	cleanupErr error
 }
 
 func (b *connBackend) callNames() []string {
@@ -115,7 +117,7 @@ func (b *connBackend) HealthCheck(_ context.Context, conn *fleet.Connection) err
 
 func (b *connBackend) CleanupResolution(_ context.Context, conn *fleet.Connection, _ int64, _ string, _ map[string]string) error {
 	b.record("cleanup", conn)
-	return nil
+	return b.cleanupErr
 }
 
 func (b *connBackend) ListServers(_ context.Context, conn *fleet.Connection) ([]fleet.RunningServer, error) {
@@ -876,14 +878,17 @@ func TestStopRefusalText_should_name_the_true_cause(t *testing.T) {
 }
 
 // The host never stores or shows an answer that a hostile cluster can shape:
-// a long reference, an address with a line break or a bad port, an unknown
-// protocol. The start fails in the plugin class, and the row stays as a
-// start that may run, with no reference, for the cleanup job.
+// a long reference, an address with a line break, a zone or a bad port, an
+// unknown protocol. The start fails in the plugin class with no more try,
+// the server is stopped at once (by a good reference, then by the label),
+// and the row keeps no reference.
 func TestAllocate_should_refuse_a_bad_answer_of_the_plugin(t *testing.T) {
 	long := strings.Repeat("r", 1048576)
 	cases := map[string]fleet.Allocation{
 		"reference of 1 MB":      {BackendRef: long, Address: "203.0.113.9:7777"},
 		"line break in address":  {BackendRef: "ns/gs-1", Address: "203.0.113.9:7777\nX-Evil: 1"},
+		"line break in a zone":   {BackendRef: "ns/gs-1", Address: "[fe80::1%\r\nX: 1]:7777"},
+		"zone":                   {BackendRef: "ns/gs-1", Address: "[fe80::1%eth0]:7777"},
 		"negative port":          {BackendRef: "ns/gs-1", Address: "203.0.113.9:-5"},
 		"port above 65535":       {BackendRef: "ns/gs-1", Address: "203.0.113.9:70000"},
 		"port 0":                 {BackendRef: "ns/gs-1", Address: "203.0.113.9:0"},
@@ -895,7 +900,7 @@ func TestAllocate_should_refuse_a_bad_answer_of_the_plugin(t *testing.T) {
 	for name, answer := range cases {
 		t.Run(name, func(t *testing.T) {
 			w := newConnWorld()
-			w.opts.Retries = 0
+			w.opts.Retries = 2
 			w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
 				a := answer
 				a.Status = fleet.StatusReady
@@ -904,9 +909,84 @@ func TestAllocate_should_refuse_a_bad_answer_of_the_plugin(t *testing.T) {
 
 			_, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
 
-			assert.Equal(t, []bool{true, true}, []bool{errors.Is(err, fleet.ErrConnectionPlugin), w.store.markFailedMayRun}, "%v", err)
+			require.Len(t, w.store.markFailedIDs, 1)
+			row, getErr := w.store.Get(t.Context(), w.store.markFailedIDs[0])
+			require.NoError(t, getErr)
+			assert.Equal(t, []any{true, "", false, 1}, []any{errors.Is(err, fleet.ErrConnectionPlugin), row.BackendRef, w.store.markFailedMayRun, countCalls(w.backend, "allocate")}, "%v", err)
 		})
 	}
+}
+
+func countCalls(b *connBackend, name string) int {
+	n := 0
+	for _, c := range b.callNames() {
+		if c == name {
+			n++
+		}
+	}
+	return n
+}
+
+// A good reference next to a bad address is stopped at once.
+func TestAllocate_should_stop_the_server_of_a_good_reference_after_a_bad_answer(t *testing.T) {
+	w := newConnWorld()
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return &fleet.Allocation{BackendRef: "ns/gs-1", Address: "203.0.113.9:0", Status: fleet.StatusReady}, nil
+	}
+
+	_, _ = w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	assert.Equal(t, []string{"allocate", "deallocate", "cleanup"}, w.backend.callNames())
+}
+
+// When the stop of a good reference fails, the row keeps that reference and
+// stays live, so the cleanup job stops the server by it.
+func TestAllocate_should_keep_the_good_reference_when_its_stop_fails_after_a_bad_answer(t *testing.T) {
+	w := newConnWorld()
+	w.backend.stopErr = fleet.ErrConnectionUnreachable
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return &fleet.Allocation{BackendRef: "ns/gs-1", Address: "203.0.113.9:0", Status: fleet.StatusReady}, nil
+	}
+
+	_, _ = w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	require.Len(t, w.store.markFailedIDs, 1)
+	row, err := w.store.Get(t.Context(), w.store.markFailedIDs[0])
+	require.NoError(t, err)
+	assert.Equal(t, []any{"ns/gs-1", true}, []any{row.BackendRef, w.store.markFailedMayRun})
+}
+
+// A bad reference is never stored. When the label cleanup fails too, the row
+// stays live with no reference, and the cleanup job stops by the label.
+func TestAllocate_should_keep_a_live_row_when_the_label_cleanup_fails_after_a_bad_reference(t *testing.T) {
+	w := newConnWorld()
+	w.backend.cleanupErr = fleet.ErrConnectionUnreachable
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return &fleet.Allocation{BackendRef: "ns/gs\n1", Address: "203.0.113.9:7777", Status: fleet.StatusReady}, nil
+	}
+
+	_, _ = w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	require.Len(t, w.store.markFailedIDs, 1)
+	row, err := w.store.Get(t.Context(), w.store.markFailedIDs[0])
+	require.NoError(t, err)
+	assert.Equal(t, []any{"", true}, []any{row.BackendRef, w.store.markFailedMayRun})
+}
+
+// A start that did not use the connection keeps its reference for an
+// operator, but only a reference that the host accepts.
+func TestAllocate_should_store_no_bad_reference_when_the_plugin_did_not_use_the_connection(t *testing.T) {
+	w := newConnWorld()
+	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
+		return &fleet.Allocation{BackendRef: strings.Repeat("r", 1048576) + "\x1b[2J"}, fleet.ErrConnectionNotUsed
+	}
+
+	_, _ = w.manager().Allocate(t.Context(), connReq(connFleetID))
+
+	require.Len(t, w.store.markFailedIDs, 1)
+	row, err := w.store.Get(t.Context(), w.store.markFailedIDs[0])
+	require.NoError(t, err)
+	assert.Equal(t, []any{"", true}, []any{row.BackendRef, w.store.markFailedMayRun})
 }
 
 func TestAllocate_should_accept_a_good_answer(t *testing.T) {
@@ -914,6 +994,7 @@ func TestAllocate_should_accept_a_good_answer(t *testing.T) {
 		"ip and port":     {BackendRef: "ns/gs-1", Address: "203.0.113.9:7777", Protocol: "udp"},
 		"ipv6 and port":   {BackendRef: "ns/gs-1", Address: "[2001:db8::1]:7777", Protocol: "tcp"},
 		"name and port":   {BackendRef: "ns/gs-1", Address: "gs-1.example.com:7777", Protocol: "tcpudp"},
+		"name with a _":   {BackendRef: "ns/gs-1", Address: "game_server_1:7777"},
 		"ip with no port": {BackendRef: "ns/gs-1", Address: "203.0.113.9"},
 	}
 	for name, answer := range cases {
@@ -1090,6 +1171,7 @@ func TestWatch_should_drop_an_address_that_the_host_does_not_accept(t *testing.T
 	w.backend.updates = []fleet.StatusUpdate{
 		{Status: fleet.StatusReady, Address: "203.0.113.9:7777"},
 		{Status: fleet.StatusReady, Address: "203.0.113.9:7777\r\nX: 1"},
+		{Status: fleet.StatusReady, Address: "[fe80::1%\r\nX: 1]:7777"},
 	}
 	mgr := w.manager()
 	id := startOnConnection(t, w, mgr, nil)
@@ -1101,7 +1183,7 @@ func TestWatch_should_drop_an_address_that_the_host_does_not_accept(t *testing.T
 		got = append(got, u)
 	}
 
-	assert.Equal(t, []fleet.StatusUpdate{{Status: fleet.StatusReady, Address: "203.0.113.9:7777"}, {Status: fleet.StatusReady}}, got)
+	assert.Equal(t, []fleet.StatusUpdate{{Status: fleet.StatusReady, Address: "203.0.113.9:7777"}, {Status: fleet.StatusReady}, {Status: fleet.StatusReady}}, got)
 }
 
 // The slot of a watch is given back when the stream ends.

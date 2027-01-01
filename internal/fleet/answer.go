@@ -19,8 +19,8 @@ const maxBackendRefLength = 1024
 const maxHostNameLength = 253
 
 // errBadAnswer is an answer of a backend that the host does not store or
-// show. The start fails; the row stays as a start that may run, with no
-// reference, so the cleanup job ends the server by its label.
+// show. The start fails with no more try, and the server is stopped at once:
+// by the reference when checkBackendRef accepts it, then by the label.
 var errBadAnswer = errors.New("fleet: the backend returned an answer that this server does not accept")
 
 // knownProtocols are the values of Allocation.Protocol.
@@ -54,10 +54,11 @@ func checkBackendRef(ref string) error {
 	return nil
 }
 
-// checkAddress accepts "host" or "host:port": an IP address, or a DNS name
-// of at most 253 bytes of letters, digits, '-' and '.'; a port from 1 to
-// 65535. An empty address is not refused here: the caller refuses it as no
-// usable server, and stops the server by its reference.
+// checkAddress accepts "host" or "host:port": an IP address with no zone, or
+// a DNS name of at most 253 bytes with no control, space or non-ASCII
+// character; a port from 1 to 65535. An empty address is not refused here:
+// the caller refuses it as no usable server, and stops the server by its
+// reference.
 func checkAddress(addr string) error {
 	if addr == "" {
 		return nil
@@ -72,26 +73,29 @@ func checkAddress(addr string) error {
 			return fmt.Errorf("%w: an address with a port out of 1 to 65535", errBadAnswer)
 		}
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
+	// ParseAddr takes any text as the zone of an IPv6 address, so a zone is
+	// refused: a game server address never needs one.
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" {
+			return fmt.Errorf("%w: an address with a zone", errBadAnswer)
+		}
 		return nil
 	}
-	if host == "" || len(host) > maxHostNameLength || strings.ContainsFunc(host, notHostNameRune) {
+	if host == "" || len(host) > maxHostNameLength || strings.ContainsFunc(host, notPrintableASCII) {
 		return fmt.Errorf("%w: an address that is not an IP address or a DNS name", errBadAnswer)
 	}
 	return nil
 }
 
+// notPrintableASCII is a control, space or non-ASCII character.
 func notPrintableASCII(r rune) bool {
 	return r > unicode.MaxASCII || !unicode.IsPrint(r) || unicode.IsSpace(r)
 }
 
-func notHostNameRune(r rune) bool {
-	return r > unicode.MaxASCII || (!unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '.')
-}
-
-// goodServers drops the listed servers with a reference that checkBackendRef
-// refuses: the job would compare and stop with it.
-func goodServers(in []RunningServer) []RunningServer {
+// AcceptedServers drops the listed servers with a reference that the host
+// does not accept (too long, or with a character that is not printable
+// ASCII): the cleanup job would compare, stop and log with it.
+func AcceptedServers(in []RunningServer) []RunningServer {
 	out := in[:0:0]
 	for _, s := range in {
 		if checkBackendRef(s.BackendRef) == nil {

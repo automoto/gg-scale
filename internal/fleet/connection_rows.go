@@ -129,5 +129,5 @@ func (m *Manager) ConnectionServers(ctx context.Context, projectID, connectionID
 	if err != nil {
 		return nil, t.safe(err)
 	}
-	return goodServers(servers), nil
+	return AcceptedServers(servers), nil
 }

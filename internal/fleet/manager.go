@@ -283,11 +283,17 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 		if errors.Is(err, ErrConnectionNotUsed) {
 			return nil, m.endNotUsed(ctx, t, id, alloc, err)
 		}
-		// A server can exist, but its answer is not stored: the row stays as
-		// a start that may run, with no reference, and the cleanup job ends
-		// the server by its label. No more try.
+		// No more try. The answer is not stored. With a reference whose stop
+		// failed, the row keeps it and stays live; else the label cleanup
+		// runs, and a failed one keeps the row live, as after a failed try.
 		if errors.Is(err, errBadAnswer) {
-			lastErr, leftRef, mayRun = err, "", true
+			lastErr, leftRef, mayRun = err, "", false
+			if alloc != nil {
+				leftRef, mayRun = alloc.BackendRef, true
+			} else if cleanupErr := m.cleanupTry(ctx, t, req); cleanupErr != nil {
+				lastErr = errors.Join(err, cleanupErr)
+				mayRun = !errors.Is(cleanupErr, ErrUnsupported)
+			}
 			break
 		}
 		// After an earlier try, the row stays: a lost start can still make a
@@ -320,7 +326,7 @@ func (m *Manager) Allocate(ctx context.Context, req AllocationRequest) (*Allocat
 // connection: failed, may run, with the reference that the plugin gave.
 func (m *Manager) endNotUsed(ctx context.Context, t target, id AllocationID, alloc *Allocation, cause error) error {
 	ref, connID := "", int64(0)
-	if alloc != nil {
+	if alloc != nil && checkBackendRef(alloc.BackendRef) == nil {
 		ref = alloc.BackendRef
 	}
 	if t.conn != nil {
@@ -386,12 +392,7 @@ func (m *Manager) backendAllocate(ctx context.Context, t target, id AllocationID
 		return nil, errors.New("fleet: the backend returned no allocation")
 	}
 	if err := checkAnswer(alloc); err != nil {
-		slog.Error("fleet: the backend returned an answer that this server does not accept; the row stays for the cleanup job",
-			"allocation_id", int64(id), "backend", t.name, "reason", err.Error())
-		if t.conn != nil {
-			return nil, fmt.Errorf("%w: %w", ErrConnectionPlugin, err)
-		}
-		return nil, err
+		return m.endBadAnswer(ctx, t, id, alloc.BackendRef, err)
 	}
 	if alloc.Address != "" && (alloc.Status == StatusReady || alloc.Status == StatusAllocated) {
 		return alloc, nil
@@ -407,6 +408,32 @@ func (m *Manager) backendAllocate(ctx context.Context, t target, id AllocationID
 	})
 	if stopErr != nil && !errors.Is(stopErr, ErrNotFound) {
 		return alloc, errors.Join(err, fmt.Errorf("fleet: stop server %q: %w", alloc.BackendRef, stopErr))
+	}
+	return nil, err
+}
+
+// endBadAnswer stops the server of an answer that checkAnswer refused, by its
+// reference when checkBackendRef accepts the reference. It returns an
+// allocation with that reference only when the stop failed, so the row keeps
+// it for the cleanup job. The error wraps errBadAnswer, and ErrConnectionPlugin
+// on a connection.
+func (m *Manager) endBadAnswer(ctx context.Context, t target, id AllocationID, ref string, cause error) (*Allocation, error) {
+	slog.Error("fleet: the backend returned an answer that this server does not accept; the server is stopped",
+		"allocation_id", int64(id), "backend", t.name, "reason", cause.Error())
+	err := cause
+	if t.conn != nil {
+		err = fmt.Errorf("%w: %w", ErrConnectionPlugin, cause)
+	}
+	if ref == "" || checkBackendRef(ref) != nil {
+		return nil, err
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), allocationCleanupTimeout)
+	defer cancel()
+	stopErr := m.timed(stopCtx, t, func(ctx context.Context) error {
+		return t.backend.Deallocate(ctx, t.conn, id, ref)
+	})
+	if stopErr != nil && !errors.Is(stopErr, ErrNotFound) {
+		return &Allocation{BackendRef: ref}, errors.Join(err, fmt.Errorf("fleet: stop server %q: %w", ref, stopErr))
 	}
 	return nil, err
 }

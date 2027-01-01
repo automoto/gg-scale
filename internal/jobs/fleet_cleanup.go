@@ -120,6 +120,7 @@ func reconcileServers(ctx context.Context, pool *db.Pool, m *fleet.Manager) erro
 		if err != nil && !errors.Is(err, fleet.ErrUnsupported) {
 			return fmt.Errorf("fleet cleanup: %w", err)
 		}
+		servers = fleet.AcceptedServers(servers)
 	}
 	tenants, err := shuffledTenantIDs(ctx, pool)
 	if err != nil {

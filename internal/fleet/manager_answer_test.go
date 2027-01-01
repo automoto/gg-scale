@@ -79,3 +79,10 @@ func TestManager_Deallocate_should_release_the_row_when_the_server_is_already_go
 	require.NoError(t, err)
 	assert.Equal(t, fleet.StatusShutdown, got.Status)
 }
+
+// The cleanup job of the platform default uses this on a list answer too.
+func TestAcceptedServers_should_drop_a_server_with_a_bad_reference(t *testing.T) {
+	in := []fleet.RunningServer{{BackendRef: "ref-1"}, {BackendRef: "ref\x1b[2J"}, {BackendRef: string(make([]byte, 1025))}}
+
+	assert.Equal(t, []fleet.RunningServer{{BackendRef: "ref-1"}}, fleet.AcceptedServers(in))
+}
