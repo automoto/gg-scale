@@ -38,10 +38,10 @@ module fleet_release {
   // true: the commit hook runs only when the release changed the row.
   const HOOK_ONLY_ON_CHANGE: bool
   // true: the cleanup job counts a failed stop only when a plugin call
-  // started. false (StopFailedAtPlugin now): also a refusal on the host
-  // after the context of the call ended, for example a stop that acquired
-  // its call slot after the part budget of the run ended (limited, timed,
-  // noted, notePluginEnd).
+  // started (noted runs notePluginEnd only when a call started;
+  // JobPluginCallFailed needs a started call). false: also a refusal on
+  // the host after the context of the call ended, for example a stop that
+  // got its call slot after the part budget of the run ended.
   const COUNT_NEEDS_STARTED_CALL: bool
   // true: the release of a row that a backend can stop first runs one stop
   // of its own, and releases only when it reached the plugin and failed.
@@ -145,7 +145,8 @@ module fleet_release {
 
   // release and Store.Release: the row is released only while released_at
   // IS NULL; the commit hook (the audit row of an owner or of the operator
-  // release) runs only when the row changed.
+  // release) and the Shutdown event run only when the row changed. The
+  // model counts the audit rows; the event follows the same condition.
   action stopRelease(k: str): bool = {
     val change = not(RELEASE_ONLY_LIVE) or live
     val hook = hooked(k) and (change or not(HOOK_ONLY_ON_CHANGE))
@@ -341,14 +342,14 @@ module fleet_release {
 
 // The code at the commit of this model.
 module fleet_release_current {
-  import fleet_release(RELEASE_ONLY_LIVE = true, HOOK_ONLY_ON_CHANGE = true, COUNT_NEEDS_STARTED_CALL = false,
+  import fleet_release(RELEASE_ONLY_LIVE = true, HOOK_ONLY_ON_CHANGE = true, COUNT_NEEDS_STARTED_CALL = true,
     OPERATOR_TRIES_STOP = true, FAILED_STOPS = 2).*
 }
 
-// The rule of the next change: a failed stop counts only for a plugin call
-// that started.
-module fleet_release_started_call {
-  import fleet_release(RELEASE_ONLY_LIVE = true, HOOK_ONLY_ON_CHANGE = true, COUNT_NEEDS_STARTED_CALL = true,
+// Mutant: the cleanup job counts a failed stop also when no plugin call
+// started (a refusal on the host after the context of the call ended).
+module fleet_release_count_without_started_call {
+  import fleet_release(RELEASE_ONLY_LIVE = true, HOOK_ONLY_ON_CHANGE = true, COUNT_NEEDS_STARTED_CALL = false,
     OPERATOR_TRIES_STOP = true, FAILED_STOPS = 2).*
 }
 

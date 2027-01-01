@@ -5,8 +5,10 @@
 //
 // Sources: internal/fleet/connection_admin.go (UpdateConnection,
 // TestChangeValues, mergeConnectionValues, settingChanged,
-// secretsForAddress, checkClearSecrets), internal/db/queries/
-// fleet_connections.sql (LockFleetConnectionForChange, UpdateFleetConnection).
+// secretsForAddress, checkClearSecrets), internal/fleet/connection_backend.go
+// (MarkAllowed, notAddress), internal/fleet/plugin/fields.go (validateField),
+// internal/db/queries/fleet_connections.sql (LockFleetConnectionForChange,
+// UpdateFleetConnection).
 //
 // One connection of a plugin whose field list has five fields:
 //   addr  a URL setting (an address of the cluster),
@@ -31,7 +33,8 @@ module connection_secret {
   // The field list marks the key id of kp not_address.
   const KP_MARKED: bool
   // true: the mark has no effect on a URL, certificate, secret or key pair
-  // field (a manifest that sets it there is refused).
+  // field (MarkAllowed: only text and choice; validateField refuses such a
+  // field list, and settingChanged ignores the mark there).
   const MARK_ONLY_ON_PLAIN: bool
   // true: settingChanged makes each secret needed again (secretsForAddress).
   // false: a change keeps every stored secret.
@@ -189,22 +192,20 @@ module connection_secret {
   val neverTwoSaves = saves < 2
 }
 
-// The code at the commit of this model: the field list may mark a URL or key
-// pair field not_address, and a plugin marks its URL.
+// The code at the commit of this model: the mark counts only on a text or
+// choice field (MarkAllowed, notAddress); a field list with the mark on a
+// URL or key pair field is refused (validateField), and settingChanged
+// ignores the mark there. The model keeps the marks on addr and kp, so it
+// checks that they have no effect.
 module connection_secret_current {
-  import connection_secret(ADDR_MARKED = true, KP_MARKED = false, MARK_ONLY_ON_PLAIN = false,
-    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
-}
-
-// The same code with a plugin that marks no field but note.
-module connection_secret_current_unmarked {
-  import connection_secret(ADDR_MARKED = false, KP_MARKED = false, MARK_ONLY_ON_PLAIN = false,
-    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
-}
-
-// The rule of the next change: the mark counts only on a plain field.
-module connection_secret_mark_only_on_plain {
   import connection_secret(ADDR_MARKED = true, KP_MARKED = true, MARK_ONLY_ON_PLAIN = true,
+    RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
+}
+
+// Mutant: the mark counts on any field, and the plugin marks its URL. A
+// change of the address then keeps the secrets.
+module connection_secret_mark_on_any_field {
+  import connection_secret(ADDR_MARKED = true, KP_MARKED = false, MARK_ONLY_ON_PLAIN = false,
     RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = true, VERSION_CHECK = true, REQUIRED_REFUSED = true).*
 }
 
@@ -215,7 +216,7 @@ module connection_secret_keeps_secret {
 }
 
 // Mutant: a new key id with no other change keeps the old secret key. The
-// key id is marked, so no setting counts as changed.
+// mark counts on the key id too, so no setting counts as changed.
 module connection_secret_key_id_keeps_key {
   import connection_secret(ADDR_MARKED = false, KP_MARKED = true, MARK_ONLY_ON_PLAIN = false,
     RETYPE_AFTER_CHANGE = true, NEW_KEY_ID_NEEDS_KEY = false, VERSION_CHECK = true, REQUIRED_REFUSED = true).*

@@ -43,9 +43,10 @@ the TLC model checker. `check.sh` runs four checks at the same time, and
 `tlc.json` gives each check a heap of 2 GB and 2 worker threads.
 `make quint QUINT_JOBS=2` (or `JOBS=2`) runs two checks at the same time
 (4 cores).
-A full run (367 checks) takes about 45 minutes with `QUINT_JOBS=2`;
-`account_link_current` alone takes about 7 minutes. The 78 checks of the
-four fleet models take about 11 minutes of it.
+A full run (363 checks) took 38 minutes with the default of 4 jobs, on a
+computer that ran integration tests at the same time, and about 45 minutes
+with `QUINT_JOBS=2`. `account_link_current` alone takes about 7 minutes.
+The 75 checks of the four fleet models take about 11 minutes with 2 jobs.
 `make quint-docker` runs the same checks in Docker, on a computer that has no
 Node.js and no Java. It takes `QUINT_JOBS` too.
 `./check.sh matchmaker` runs only the modules whose name contains that word.
@@ -72,9 +73,8 @@ full state after each step.
 ## Findings
 
 Each finding has a test in Go that replays the counterexample against the
-real code, except finding 19 and the two open findings of the fleet
-connections, which have no test yet. The tests of the other open findings
-fail today, so they are skipped with a `known gap` message. This is the same convention as the skipped tests
+real code, except finding 19. The tests of the open findings fail today,
+so they are skipped with a `known gap` message. This is the same convention as the skipped tests
 for the open email takeover paths. A fixed finding keeps its number and says
 how it was fixed. Its test runs, and a module with the constant of the fix
 off keeps the code before the fix.
@@ -590,7 +590,9 @@ guard. Tests:
   writer takes the project lock. The start then runs after the removal.
   `revokedRows` reads the grant again under the project lock, so it waits
   for that commit and finds the row: `noInsertAfterSweepRead` and
-  `noServerAfterRevokeSweep` hold.
+  `noServerAfterRevokeSweep` hold. By design: a grant removal takes no
+  project lock, so the start that was in its insert still commits, and the
+  next run of the cleanup job stops its server.
 - No job stops a server when only the dedicated_servers grant is removed.
   A start reads both grants, but `stopRevokedConnections` reads only
   fleet_connections. `noServerAfterDedicatedServersRemoval` fails in 7
@@ -624,20 +626,23 @@ guard. Tests:
 - `checkLockedFree` counts the rows with no lock before the test call. A
   start can insert a row of the connection between that count and the test,
   so the test call can get a new locked value while a row is live
-  (`noLockedTestWhileRowLive` fails in 7 steps). The comment of
-  `checkLockedFree` says that the plugin never gets such a value; that is
-  true only for the save, which counts again under the lock
-  (`addressLockedWhileActive` holds). The test call opens a client that is
-  not cached, so nothing else keeps the value.
-- A healthy tenant behind tenants with clusters that do not answer is not
-  always served in the next run. `fleet_lanes_current_many` breaks
-  `healthyServedByNextRun` in 2 runs: with 4 lanes that hang and 2 workers,
-  two lanes that run 1 did not try have no turn, and they tie with the
-  healthy lane in run 2. The bound: the hanging lanes of other tenants that
-  run 1 did not try must be fewer than one part can serve (about the
-  workers times the part time over the call timeout, also limited by the
-  call budget; about 16 lanes with the defaults). The tenant order changes
-  in each run, so the wait ends: `everyLaneServed` holds in 3 runs.
+  (`noLockedTestWhileRowLive` fails in 7 steps). The save counts again
+  under the lock and refuses the change (`addressLockedWhileActive` holds),
+  and the test call opens a client that is not cached, so nothing keeps the
+  value. Note for the code owners: the comment of `checkLockedFree` says
+  that the plugin never gets a locked value that the save must refuse. That
+  is not true for the test call; only the save is safe.
+- A healthy tenant behind tenants with clusters that do not answer is
+  served in the next run only while the hanging lanes of other tenants that
+  the last run did not try are fewer than one part of a run can serve:
+  `FLEET_CONNECTION_JOB_CONCURRENCY` × (`FLEET_CONNECTION_JOB_BUDGET` / 3) /
+  `FLEET_CONNECTION_JOB_CALL_TIMEOUT` = 8 × 10 s / 5 s = 16 lanes with the
+  defaults (`FLEET_CONNECTION_STOPS_PER_RUN`, 20, can make it smaller).
+  `fleet_lanes_current_many` breaks `healthyServedByNextRun` in 2 runs: with
+  4 lanes that hang and 2 workers (a part serves 2), two lanes that run 1
+  did not try have no turn, and they tie with the healthy lane in run 2.
+  The tenant order changes in each run, so each lane is served within a
+  bounded number of runs: `everyLaneServed` holds in 3 runs.
 - `oldBackupOpensNoCurrentSecret` fails when the legacy key was a row of
   `server_secrets`: a backup from before the conversion holds that key and
   the rows, and a TOTP secret changes only at a new setup. The operator guide
@@ -763,24 +768,22 @@ and finds no violation of these properties in the current code:
   second read, the grant reads and the limit, a run of the cleanup job with
   no more work, a start call after the fleet moved or was deleted, and an
   operator release.
-- Release of a row (`fleet_release_current`, 38,312 states, 7 seconds):
+- Release of a row (`fleet_release_current`, 37,048 states, 6 seconds):
   `oneRelease`: two owners, the cleanup job and the operator release
   release the row once. `oneAuditPerRelease`: each release by an owner or
   the operator release writes one audit row, and a release that changed no
   row writes none. `noReleaseWhileStoppable`: the operator release never
   ends a row that a backend can stop, unless its own stop reached the
-  plugin and failed. `fleet_release_started_call` (37,048 states) also
-  keeps `failuresOnlyFromPluginCalls`.
-- Secret rule of a change (`connection_secret_current`, 730,493 states,
-  26 seconds): `secretSentWithItsSettings`: a stored secret is never sent
-  with a setting value that was not stored with it, except a marked field.
-  `keyPairKeepsItsKeyId`: a secret key is stored with its key id.
-  `requiredSecretStored`: each required secret stays stored.
+  plugin and failed. `failuresOnlyFromPluginCalls`: the count of failed
+  stops grows only for a stop whose plugin call started and failed.
+- Secret rule of a change (`connection_secret_current`, 37,201 states,
+  2 seconds): `secretSentWithItsSettings`: a stored secret is never sent
+  with a setting value that was not stored with it, except a marked text
+  field. `secretSentWithItsAddress`: no secret is sent with an address or
+  key id that was not stored with it, also when the plugin marks the URL
+  or the key pair. `keyPairKeepsItsKeyId`: a secret key is stored with its
+  key id. `requiredSecretStored`: each required secret stays stored.
   `noLostUpdate`: no save writes over a save that it did not read.
-  `connection_secret_current_unmarked` and
-  `connection_secret_mark_only_on_plain` (37,201 states each) also keep
-  `secretSentWithItsAddress`: no secret is sent with an address that was
-  not stored with it.
 - Cleanup job lanes (`fleet_lanes_current`, 9 states): with 3 lanes that
   hang and 2 workers, `healthyServedByNextRun` (a healthy lane is served at
   the latest in the second run), `everyLaneServed` (each lane gets a worker
@@ -1077,48 +1080,45 @@ find a server by its label (`ErrNoLabelSearch`). The model takes it that
 each project plugin has a label search, so the module of this gap is gone.
 Test: `TestGetManifest_should_refuse_a_plugin_that_cannot_find_a_server_by_its_label`.
 
-### Open: a stop that did not reach the plugin counts as a failed stop
+### Fixed: a stop that did not reach the plugin counted as a failed stop
 
-`fleet_release_current` breaks `failuresOnlyFromPluginCalls` in 4 steps:
+`fleet_release_count_without_started_call` keeps the former rule. It
+breaks `failuresOnlyFromPluginCalls` in 4 steps:
 `stopRead("j") breakFields stopCall("j", HostRefusedLate) jobCount`.
 
 1. The cleanup job reads a live row and starts its stop (`stopRow`).
 2. A plugin update changes the field list, and the stored values of the
    connection no longer fit it.
 3. The part budget of the run ends, and the stop gets its call slot after
-   that (`Manager.limited`, `internal/fleet/target.go:360-369`). The plugin
-   client refuses the call on the host (`grpcClient.connection`,
-   `internal/fleet/plugin/grpc.go:523-526`, before `fleet.NotePluginCall`).
-4. `notePluginEnd` (`internal/fleet/job_calls.go:101-108`) sets the failed
-   flag for each error once the context has ended, and `StopFailedAtPlugin`
-   (`job_calls.go:154-156`) does not check that a call started. The job
-   counts a failed stop (`RecordAllocationStopFailure`).
+   that (`Manager.limited`). The plugin client refuses the call on the host
+   (`grpcClient.connection`, before `fleet.NotePluginCall`).
+4. `notePluginEnd` set the failed flag for each error once the context had
+   ended, and `StopFailedAtPlugin` did not check that a call started. The
+   job counted a failed stop (`RecordAllocationStopFailure`).
 
-Effect: the count of failed stops can reach
-`FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS` with no plugin failure, so
-the operator release passes its first check (`ErrHostCanStop`). It still
-releases nothing wrong: its own stop must reach the plugin and fail, and
-`tryStop` refuses first when the request context ended
-(`operator_release.go:281`), so a late refusal never counts there. While
-the values are unfit the reason is `connection_fields_changed` in any case.
-The effect is a count that does not measure the plugin.
-`noReleaseWhileStoppable` holds in `fleet_release_current`.
-`fleet_release_started_call` has the rule of the next change
-(`COUNT_NEEDS_STARTED_CALL`: count only when a call started) and passes
-each property. No replay test yet.
+The count of failed stops could reach
+`FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS` with no plugin failure. No
+wrong release followed: the operator release needs its own stop to reach
+the plugin and fail, and `tryStop` refuses first when the request context
+ended. Fixed: `noted` runs `notePluginEnd` only when a plugin call started
+during the call, and `JobPluginCallFailed` needs a started call.
+`failuresOnlyFromPluginCalls` now holds in `fleet_release_current`. Test:
+`TestStopFailedAtPlugin_should_not_count_a_host_refusal_when_the_context_ends`.
 
-### Open: a URL field marked not_address keeps the secrets when it changes
+### Fixed: a URL field marked not_address kept the secrets when it changed
 
-`connection_secret_current` breaks `secretSentWithItsAddress` in 2 steps:
-one owner changes the URL of the cluster and types no secret, and the save
-keeps each stored secret. `settingChanged` and `secretsForAddress`
-(`internal/fleet/connection_admin.go:971-978`, `1008-1019`) skip each field
-that the plugin marks `not_address`, also a URL, a certificate or a key
-pair id. A plugin that marks its URL field so lets a change of the address
-keep the token. The other secret properties hold.
-`connection_secret_mark_only_on_plain` has the rule of the next change (the
-mark counts only on a plain setting) and passes each property. No replay
-test yet.
+`connection_secret_mark_on_any_field` keeps the former rule. It breaks
+`secretSentWithItsAddress` in 2 steps: one owner changes the URL of the
+cluster and types no secret, and the save keeps each stored secret.
+`settingChanged` skipped each field that the plugin marked `not_address`,
+also a URL, a certificate or a key pair id. Fixed: the mark counts only on
+a text or choice field (`MarkAllowed`, `notAddress`), `validateField`
+refuses a field list with the mark on any other field, and
+`settingChanged` ignores it there. `secretSentWithItsAddress` now holds in
+`connection_secret_current`, which keeps the marks on the URL and the key
+pair id to show that they have no effect. Tests:
+`TestSecretsForAddress_should_ask_for_the_secret_when_a_marked_url_or_certificate_field_changes`,
+`TestValidateFields_should_allow_the_mark_only_on_a_text_or_choice_field`.
 
 ### Rules of the fleet models
 
@@ -1140,9 +1140,11 @@ counterexample needs.
 | `fleet_connection_sweep_no_lock` | `revokedRows` reads the grant and lists the rows under the project lock (`SWEEP_TAKES_PROJECT_LOCK`) | `noInsertAfterSweepRead`, `noServerAfterRevokeSweep` |
 | `fleet_connection_before_start_guard` | `ErrStartInProgress` and the revive of a released row | `serverOnConnectionHasLiveRow`, `serversUnderLimit` |
 | `fleet_connection_revive_only` | `ErrStartInProgress` | `serverOnConnectionHasLiveRow`, `noCallOnGoneConnection`, `eachServerCanBeEnded`, `serverHasConnection` |
+| `fleet_release_count_without_started_call` | the cleanup job counts a failed stop only when a plugin call started (`noted`, `JobPluginCallFailed`, `COUNT_NEEDS_STARTED_CALL`) | `failuresOnlyFromPluginCalls` |
 | `fleet_release_hook_on_zero_rows` | the commit hook runs only when `ReleaseAllocation` changed one row (`HOOK_ONLY_ON_CHANGE`) | `oneAuditPerRelease` |
 | `fleet_release_release_any_row` | `ReleaseAllocation` has `released_at IS NULL` (`RELEASE_ONLY_LIVE`) | `oneRelease` |
 | `fleet_release_no_try_stop` | the operator release of failing stops runs its own stop first (`tryStop`, `OPERATOR_TRIES_STOP`) | `noReleaseWhileStoppable` |
+| `connection_secret_mark_on_any_field` | the not_address mark counts only on a text or choice field (`MarkAllowed`, `MARK_ONLY_ON_PLAIN`) | `secretSentWithItsAddress` |
 | `connection_secret_keeps_secret` | a setting change needs each required secret again (`RETYPE_AFTER_CHANGE`) | `secretSentWithItsSettings` |
 | `connection_secret_key_id_keeps_key` | a new key id needs its secret key (`NEW_KEY_ID_NEEDS_KEY`) | `keyPairKeepsItsKeyId` |
 | `connection_secret_no_version_check` | the save compares the version (`ErrConnectionStale`, `VERSION_CHECK`) | `noLostUpdate` |
