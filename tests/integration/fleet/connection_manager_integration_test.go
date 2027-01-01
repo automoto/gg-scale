@@ -39,6 +39,7 @@ type exampleWorld struct {
 	mgr     *fleet.Manager
 	opts    fleet.ManagerOptions
 	store   *fleet.PostgresStore
+	authz   *rbac.Authorizer
 	callLog string
 }
 
@@ -65,7 +66,7 @@ func startExampleWorld(t *testing.T, env ...string) exampleWorld {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sup.Close() })
 
-	w := exampleWorld{connectionsDB: d, conns: d.store(t), callLog: callLog}
+	w := exampleWorld{connectionsDB: d, conns: d.store(t), authz: authz, callLog: callLog}
 	w.store = fleet.NewPostgresStore(d.app)
 	w.store.Grants = authz
 	w.opts = fleet.ManagerOptions{

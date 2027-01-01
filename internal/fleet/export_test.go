@@ -1,5 +1,7 @@
 package fleet
 
+import "time"
+
 var ValidateBackendForTest = validateBackend
 
 var (
@@ -15,4 +17,19 @@ var (
 	ConnectionRowToModelForTest = connectionRowToModel
 
 	CheckConnectionValuesForTest = checkConnectionValues
+	MergeConnectionValuesForTest = mergeConnectionValues
+	LockedFieldChangedForTest    = lockedFieldChanged
+	HealthClassForTest           = healthClass
 )
+
+// LimitAllowsForTest runs one test of project 1 at each time of at and
+// returns the answer of each.
+func LimitAllowsForTest(maxPerMinute int, at []time.Time) []bool {
+	i := 0
+	l := newTestLimiter(maxPerMinute, func() time.Time { return at[i] })
+	out := make([]bool, len(at))
+	for i = range at {
+		out[i] = l.allow(1)
+	}
+	return out
+}

@@ -1,0 +1,121 @@
+package fleet_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/automoto/gg-scale/internal/fleet"
+)
+
+func storedConnection() *fleet.Connection {
+	return &fleet.Connection{
+		Settings: map[string]string{"api_url": "https://backend.example.net", "region": "eu"},
+		Secrets:  fleet.Secrets{"token": valueMarker},
+	}
+}
+
+func TestMergeConnectionValues_should_keep_the_stored_secret_that_is_not_replaced(t *testing.T) {
+	_, secrets := fleet.MergeConnectionValuesForTest(valueFields(), storedConnection(), fleet.ConnectionChange{})
+
+	assert.Equal(t, fleet.Secrets{"token": valueMarker}, secrets)
+}
+
+func TestMergeConnectionValues_should_replace_a_named_secret_and_keep_it_with_an_empty_value(t *testing.T) {
+	cases := map[string]struct {
+		in   fleet.Secrets
+		want string
+	}{
+		"replaced": {in: fleet.Secrets{"token": "new"}, want: "new"},
+		"empty":    {in: fleet.Secrets{"token": ""}, want: valueMarker},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, secrets := fleet.MergeConnectionValuesForTest(valueFields(), storedConnection(), fleet.ConnectionChange{Secrets: tc.in})
+
+			assert.Equal(t, tc.want, secrets["token"])
+		})
+	}
+}
+
+// A plugin update can change the type of a stored key. The stored value is
+// dropped, never moved to the other form: a credential is never stored as a
+// plain setting.
+func TestMergeConnectionValues_should_drop_a_stored_value_whose_field_type_changed(t *testing.T) {
+	fields := []fleet.ConnectionField{
+		{Key: "api_url", Type: fleet.FieldSecret},
+		{Key: "token", Type: fleet.FieldText},
+		{Key: "region", Type: fleet.FieldChoice, Options: []string{"eu"}},
+	}
+
+	settings, secrets := fleet.MergeConnectionValuesForTest(fields, storedConnection(), fleet.ConnectionChange{})
+
+	assert.Equal(t, []any{map[string]string{"region": "eu"}, fleet.Secrets{}}, []any{settings, secrets})
+}
+
+func TestMergeConnectionValues_should_replace_all_settings_when_given(t *testing.T) {
+	settings, _ := fleet.MergeConnectionValuesForTest(valueFields(), storedConnection(), fleet.ConnectionChange{
+		Settings: map[string]string{"api_url": "https://other.example.net", "region": ""},
+	})
+
+	assert.Equal(t, map[string]string{"api_url": "https://other.example.net"}, settings)
+}
+
+func TestLockedFieldChanged(t *testing.T) {
+	fields := []fleet.ConnectionField{
+		{Key: "api_url", Type: fleet.FieldURL, LockedWhileActive: true},
+		{Key: "token", Type: fleet.FieldSecret},
+		{Key: "region", Type: fleet.FieldChoice},
+	}
+	cases := map[string]struct {
+		settings map[string]string
+		secrets  fleet.Secrets
+		want     bool
+	}{
+		"nothing changed":        {settings: map[string]string{"api_url": "https://backend.example.net", "region": "eu"}, secrets: fleet.Secrets{"token": valueMarker}, want: false},
+		"a secret replaced":      {settings: map[string]string{"api_url": "https://backend.example.net", "region": "eu"}, secrets: fleet.Secrets{"token": "new"}, want: false},
+		"an open field changed":  {settings: map[string]string{"api_url": "https://backend.example.net", "region": "us"}, secrets: fleet.Secrets{"token": valueMarker}, want: false},
+		"a locked field changed": {settings: map[string]string{"api_url": "https://other.example.net", "region": "eu"}, secrets: fleet.Secrets{"token": valueMarker}, want: true},
+		"a locked field removed": {settings: map[string]string{"region": "eu"}, secrets: fleet.Secrets{"token": valueMarker}, want: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := fleet.LockedFieldChangedForTest(fields, storedConnection(), tc.settings, tc.secrets)
+
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestTestLimit_should_refuse_a_test_over_the_limit_in_one_minute(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+
+	got := fleet.LimitAllowsForTest(2, []time.Time{t0, t0.Add(time.Second), t0.Add(2 * time.Second), t0.Add(61 * time.Second)})
+
+	assert.Equal(t, []bool{true, true, false, true}, got)
+}
+
+func TestHealthClass(t *testing.T) {
+	cases := map[string]struct {
+		res  fleet.TestResult
+		err  error
+		want string
+	}{
+		"passed":              {res: fleet.TestResult{Reachable: true, CredentialsOK: true}, want: "ok"},
+		"not reachable":       {res: fleet.TestResult{}, want: "unreachable"},
+		"credentials refused": {res: fleet.TestResult{Reachable: true}, want: "credentials"},
+		"missing permissions": {res: fleet.TestResult{Reachable: true, CredentialsOK: true, MissingPermissions: []string{"list"}}, want: "permissions"},
+		"a class error":       {err: fleet.ErrConnectionTLS, want: "tls"},
+		"a deadline":          {err: context.DeadlineExceeded, want: "timeout"},
+		"a sealed value":      {err: fleet.ErrCredentialsNotOpened, want: "credentials"},
+		"another error":       {err: errors.New("plugin text"), want: "plugin"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, fleet.HealthClassForTest(tc.res, tc.err))
+		})
+	}
+}
