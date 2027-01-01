@@ -64,6 +64,18 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = sqlc.arg(project_id)
   AND deleted_at IS NULL;
 
+-- name: FleetConnectionNameTaken :one
+-- True when a live connection of the project other than except_id has the
+-- name. Read before the connection test; the unique index still decides.
+SELECT EXISTS (
+    SELECT 1 FROM fleet_connections
+    WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND project_id = sqlc.arg(project_id)
+      AND name = sqlc.arg(name)
+      AND id <> sqlc.arg(except_id)
+      AND deleted_at IS NULL
+)::bool;
+
 -- name: LockFleetConnectionForChange :one
 -- A live connection of one project, locked for a change or a delete. The
 -- caller holds the project lock first, as a start does.

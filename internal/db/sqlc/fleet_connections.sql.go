@@ -118,6 +118,32 @@ func (q *Queries) CreateFleetConnection(ctx context.Context, arg CreateFleetConn
 	return i, err
 }
 
+const fleetConnectionNameTaken = `-- name: FleetConnectionNameTaken :one
+SELECT EXISTS (
+    SELECT 1 FROM fleet_connections
+    WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+      AND project_id = $1
+      AND name = $2
+      AND id <> $3
+      AND deleted_at IS NULL
+)::bool
+`
+
+type FleetConnectionNameTakenParams struct {
+	ProjectID int64
+	Name      string
+	ExceptID  int64
+}
+
+// True when a live connection of the project other than except_id has the
+// name. Read before the connection test; the unique index still decides.
+func (q *Queries) FleetConnectionNameTaken(ctx context.Context, arg FleetConnectionNameTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, fleetConnectionNameTaken, arg.ProjectID, arg.Name, arg.ExceptID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getFleetConnection = `-- name: GetFleetConnection :one
 SELECT id, tenant_id, project_id, name, plugin, settings, credentials, version, locked_version,
        health_class, health_checked_at, job_attempted_at, job_stop_failed_at, job_reconcile_failed_at,

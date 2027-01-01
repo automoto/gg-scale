@@ -208,7 +208,7 @@ func (s *ConnectionStore) createTx(ctx context.Context, tx pgx.Tx, in Connection
 		return nil, ErrConnectionNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, connectionNameError(err)
 	}
 	return connectionRowToModel(row)
 }

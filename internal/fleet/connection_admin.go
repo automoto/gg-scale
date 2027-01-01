@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/automoto/gg-scale/internal/db"
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
@@ -60,7 +61,45 @@ var (
 	// ErrConnectionNameInvalid means the name is empty, too long or not
 	// valid text.
 	ErrConnectionNameInvalid = ConnectionFieldError("The connection name is required, at most 64 characters of text.")
+	// ErrConnectionNameTaken means another live connection of the project has
+	// the name.
+	ErrConnectionNameTaken = ConnectionFieldError("Another connection of this project has this name.")
 )
+
+const (
+	// connectionNameIndex is the unique index of the live names of a project.
+	connectionNameIndex = "fleet_connections_project_name_live_uidx"
+	// uniqueViolation is the SQLSTATE of a unique index refusal.
+	uniqueViolation = "23505"
+)
+
+// connectionNameError gives ErrConnectionNameTaken for a unique violation of
+// the name index: a write that ran at the same time took the name after the
+// check. Another error is returned as it is.
+func connectionNameError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == connectionNameIndex {
+		return ErrConnectionNameTaken
+	}
+	return err
+}
+
+// checkNameFree refuses a name that another live connection of the project
+// has. except is the id of the connection that is changed, or 0.
+func (a *ConnectionAdmin) checkNameFree(ctx context.Context, tenantID, projectID, except int64, name string) error {
+	return a.store.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
+		taken, err := sqlcgen.New(tx).FleetConnectionNameTaken(ctx, sqlcgen.FleetConnectionNameTakenParams{
+			ProjectID: projectID, Name: name, ExceptID: except,
+		})
+		if err != nil {
+			return err
+		}
+		if taken {
+			return ErrConnectionNameTaken
+		}
+		return nil
+	})
+}
 
 // Passed reports whether a test result lets the values be saved: the
 // backend answered, took the credentials, and has every permission.
@@ -300,6 +339,9 @@ func (a *ConnectionAdmin) CreateConnection(ctx context.Context, tenantID int64, 
 	if err := a.checkProjectAndGrant(ctx, tenantID, in.ProjectID); err != nil {
 		return nil, TestResult{}, fmt.Errorf("fleet: create connection: %w", err)
 	}
+	if err := a.checkNameFree(ctx, tenantID, in.ProjectID, 0, in.Name); err != nil {
+		return nil, TestResult{}, err
+	}
 	in.Settings, in.Secrets = nonEmpty(in.Settings), nonEmpty(in.Secrets)
 	cb, fields, err := a.plugin(in.Plugin)
 	if err != nil {
@@ -403,6 +445,18 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 	if cur.Version != expectedVersion {
 		return nil, TestResult{}, ErrConnectionStale
 	}
+	name := cur.Name
+	if ch.Name != nil {
+		name = *ch.Name
+	}
+	if err := validConnectionName(name); err != nil {
+		return nil, TestResult{}, err
+	}
+	if name != cur.Name {
+		if err := a.checkNameFree(ctx, tenantID, projectID, id, name); err != nil {
+			return nil, TestResult{}, err
+		}
+	}
 	cb, fields, err := a.plugin(cur.Plugin)
 	if err != nil {
 		return nil, TestResult{}, err
@@ -411,13 +465,6 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 		return nil, TestResult{}, err
 	}
 	if err := a.store.Open(cur); err != nil {
-		return nil, TestResult{}, err
-	}
-	name := cur.Name
-	if ch.Name != nil {
-		name = *ch.Name
-	}
-	if err := validConnectionName(name); err != nil {
 		return nil, TestResult{}, err
 	}
 	settings, secrets := mergeConnectionValues(fields, cur, ch)
@@ -463,7 +510,7 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 			ID: id, Name: name, Settings: rawSettings, Credentials: credentials, LockedChanged: locked,
 		})
 		if err != nil {
-			return err
+			return connectionNameError(err)
 		}
 		if out, err = connectionRowToModel(updated); err != nil {
 			return err

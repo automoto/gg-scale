@@ -27,6 +27,7 @@ var (
 	ShownSettingsForTest         = shownSettings
 	CheckRecheckedForTest        = checkRechecked
 	CheckConnectionConfigForTest = checkConnectionConfig
+	ConnectionNameErrorForTest   = connectionNameError
 )
 
 // UnstoppableForTest is why no backend of m can stop a, or "".
