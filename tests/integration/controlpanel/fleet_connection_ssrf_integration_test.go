@@ -176,10 +176,11 @@ type storedBadWorld struct {
 	ids              map[string]int64
 }
 
-func newStoredBadWorld(t *testing.T) storedBadWorld {
+// testsPerMinute is the test budget of the project; 0 is no limit.
+func newStoredBadWorld(t *testing.T, testsPerMinute int) storedBadWorld {
 	t.Helper()
 	open, closed, v6 := newTCPCounter(t, "127.0.0.1:0"), newTCPCounter(t, "127.0.0.1:0"), newTCPCounter(t, "[::1]:0")
-	w := newAgonesWorld(t, agonesWorldOptions{ports: []uint16{open.port(), v6.port()}, tokens: []string{"tok-api"}})
+	w := newAgonesWorld(t, agonesWorldOptions{ports: []uint16{open.port(), v6.port()}, tokens: []string{"tok-api"}, testsPerMinute: testsPerMinute})
 	s := storedBadWorld{agonesWorld: w, open: open, closed: closed, v6: v6, ids: map[string]int64{}}
 	s.stored = []badAddress{
 		{"http URL", "http://127.0.0.1:" + open.portText()},
@@ -212,10 +213,11 @@ func (s storedBadWorld) health(name string) string {
 
 // A row saved before the allow-list changed (or by any path that missed the
 // check) holds a bad address. The test route of the management API must
-// refuse it before a plugin call, as the save paths do.
+// refuse it before a plugin call, as the save paths do. Each refused test
+// uses one test of the budget; this world has no limit.
 func TestConnectionAPITest_should_refuse_a_stored_bad_address_before_a_plugin_call(t *testing.T) {
 	// Arrange
-	s := newStoredBadWorld(t)
+	s := newStoredBadWorld(t, 0)
 	w, stored, ids := s.agonesWorld, s.stored, s.ids
 	w.owner()
 	apiToken := w.token(w.ownerID, allScopes...)
@@ -238,9 +240,10 @@ func TestConnectionAPITest_should_refuse_a_stored_bad_address_before_a_plugin_ca
 }
 
 // The test of a saved connection on its page refuses a stored bad address
-// before a plugin call, and stores the health of a refused address.
+// before a plugin call, and stores the health of a refused address. Each
+// refused test uses one test of the budget; this world has no limit.
 func TestConnectionPageTest_should_refuse_a_stored_bad_address_before_a_plugin_call(t *testing.T) {
-	s := newStoredBadWorld(t)
+	s := newStoredBadWorld(t, 0)
 	owner, csrf := s.owner()
 
 	for _, bad := range s.stored {
@@ -259,10 +262,29 @@ func TestConnectionPageTest_should_refuse_a_stored_bad_address_before_a_plugin_c
 	assert.Equal(t, []int64{0, 0, 0}, s.connections())
 }
 
+// The host takes the test from the budget before it resolves the stored
+// address, so a refused stored address uses one test of the budget: the
+// next test in the minute is refused with 429.
+func TestConnectionPageTest_should_use_one_test_of_the_budget_for_a_stored_bad_address(t *testing.T) {
+	// Arrange
+	s := newStoredBadWorld(t, 1)
+	owner, csrf := s.owner()
+	form := url.Values{"_csrf": {csrf}}
+	first, _ := tfPostForm(t, owner, s.connectionsURL("/"+idString(s.ids["metadata address"])+"/test"), form)
+
+	// Act
+	second, _ := tfPostForm(t, owner, s.connectionsURL("/"+idString(s.ids["private address"])+"/test"), form)
+
+	// Assert
+	assert.Equal(t,
+		[]int{http.StatusUnprocessableEntity, http.StatusTooManyRequests},
+		[]int{first.StatusCode, second.StatusCode})
+}
+
 // The health probe of the cleanup job refuses a stored bad address before a
 // plugin call, and stores the health of a refused address.
 func TestProbeConnection_should_refuse_a_stored_bad_address_before_a_plugin_call(t *testing.T) {
-	s := newStoredBadWorld(t)
+	s := newStoredBadWorld(t, 0)
 	admin := s.mgr.ConnectionAdmin()
 
 	for _, bad := range s.stored {
@@ -287,7 +309,7 @@ func TestProbeConnection_should_refuse_a_stored_bad_address_before_a_plugin_call
 // connection.
 func TestAllocate_records_today_a_start_on_a_stored_address_that_is_no_longer_allowed_with_the_agones_plugin(t *testing.T) {
 	// Arrange
-	s := newStoredBadWorld(t)
+	s := newStoredBadWorld(t, 0)
 	s.owner()
 	apiToken := s.token(s.ownerID, allScopes...)
 	s.fleetOn("arena", s.ids["loopback address outside the allow-list"])

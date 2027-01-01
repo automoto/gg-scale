@@ -48,6 +48,10 @@ type connCluster struct {
 	// testFail makes each connection test answer that the cluster is not
 	// reachable.
 	testFail bool
+	// urlField adds an address field, api_url, to the field list.
+	urlField bool
+	// noFields makes the field list empty.
+	noFields bool
 }
 
 // stops counts the stop calls on conn.
@@ -166,7 +170,16 @@ func (c *connCluster) ListServers(ctx context.Context, conn *fleet.Connection) (
 func (c *connCluster) ConnectionFields() ([]fleet.ConnectionField, error) { return c.Fields(), nil }
 
 func (c *connCluster) Fields() []fleet.ConnectionField {
-	return []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.noFields {
+		return nil
+	}
+	fields := []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}
+	if c.urlField {
+		fields = append(fields, fleet.ConnectionField{Key: "api_url", Label: "API URL", Type: fleet.FieldURL, Required: true})
+	}
+	return fields
 }
 
 func (c *connCluster) TestConnection(ctx context.Context, conn *fleet.Connection) (fleet.TestResult, error) {
