@@ -54,9 +54,11 @@ func tierIsUpgrade(requested, current int16) bool {
 // is offered only when its server-side env switch is on and the tenant doesn't
 // already hold it. The fleet backends are governed by the same switch as
 // dedicated_servers, so only the umbrella feature is offered here.
+// fleet_connections has its own switch: it also needs FLEET_PROJECT_PLUGINS.
 var requestableFeatures = []struct{ Value, Label string }{
 	{"p2p_relay", "P2P relay (TURN)"},
 	{"dedicated_servers", "Dedicated game-server fleets"},
+	{string(rbac.FeatureFleetConnections), "Fleet backend connections of each Game Project"},
 }
 
 // quotaOverrideAxes are the per-tenant quota axes a tenant may request an
@@ -169,6 +171,8 @@ func (h *Handler) featureSwitch(feature string) (on, known bool) {
 		return h.cfg.RelayEnabled, true
 	case "dedicated_servers", "fleet_agones_backend", "fleet_plugin_backend":
 		return h.cfg.FleetEnabled, true
+	case string(rbac.FeatureFleetConnections):
+		return h.cfg.FleetEnabled && len(h.cfg.FleetProjectPlugins) > 0, true
 	default:
 		return false, false
 	}

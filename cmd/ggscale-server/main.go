@@ -674,6 +674,7 @@ func run() error {
 			TrustedProxyHeader:         cfg.TrustedProxyHeader,
 			TrustedProxyCIDRs:          cfg.TrustedProxyCIDRs,
 			FleetEnabled:               cfg.FeatureFleetEnabled,
+			FleetProjectPlugins:        cfg.FleetProjectPlugins,
 			RelayEnabled:               cfg.FeatureP2PRelayEnabled,
 			StorageMaxValueBytes:       cfg.StorageMaxValueBytes,
 			StorageValueCeilingBytes:   cfg.StorageValueCeilingBytes,

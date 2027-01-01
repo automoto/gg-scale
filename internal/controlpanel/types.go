@@ -36,6 +36,10 @@ type Config struct {
 	// routes 404, so operators can't configure a feature the process refuses
 	// to run.
 	FleetEnabled bool
+	// FleetProjectPlugins mirrors FLEET_PROJECT_PLUGINS: the plugins that a
+	// Game Project can connect to its own backend. The fleet connection pages
+	// and the fleet_connections grant need FleetEnabled and at least one.
+	FleetProjectPlugins []string
 	// RelayEnabled mirrors the FEATURE_P2P_RELAY_ENABLED startup switch. Gates
 	// whether the p2p_relay per-key scope can be granted from the control panel.
 	RelayEnabled bool
