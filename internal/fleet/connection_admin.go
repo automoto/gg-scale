@@ -846,14 +846,17 @@ func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *
 		return TestResult{}, ErrConnectionBusy
 	}
 	defer release()
-	notePluginCall(ctx)
 	if timeout = pluginCallTimeout(ctx, timeout); timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	res, err := cb.TestConnection(ctx, c)
-	notePluginEnd(ctx, err)
+	var res TestResult
+	err := noted(ctx, cb, func(ctx context.Context) error {
+		var err error
+		res, err = cb.TestConnection(ctx, c)
+		return err
+	})
 	if err != nil {
 		return TestResult{}, fixedError(err)
 	}

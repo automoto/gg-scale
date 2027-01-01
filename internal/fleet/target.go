@@ -325,7 +325,6 @@ func (m *Manager) defaultName() string {
 // timed runs one plugin call with the call timeout of a connection, or the
 // shorter limit of a call of the cleanup job (WithJobCall).
 func (m *Manager) timed(ctx context.Context, t target, call func(ctx context.Context) error) error {
-	notePluginCall(ctx)
 	base := m.opts.ConnectionCallTimeout
 	if t.conn == nil {
 		base = 0
@@ -336,16 +335,16 @@ func (m *Manager) timed(ctx context.Context, t target, call func(ctx context.Con
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	err := call(ctx)
-	notePluginEnd(ctx, err)
-	return err
+	return noted(ctx, t.backend, call)
 }
 
 // limited runs one plugin call of a stop: it waits for a call slot of the
-// connection (until ctx ends), then runs it with the call timeout.
+// connection (until ctx ends), then runs it with the call timeout. The
+// platform default has no call slots and no call timeout of its own; its
+// call is recorded all the same.
 func (m *Manager) limited(ctx context.Context, t target, call func(ctx context.Context) error) error {
 	if t.conn == nil {
-		return call(ctx)
+		return noted(ctx, t.backend, call)
 	}
 	release, err := m.limiter.acquire(ctx, t.conn.ID)
 	if err != nil {

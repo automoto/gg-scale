@@ -473,6 +473,11 @@ func (c *grpcClient) connection(conn *fleet.Connection) (*fleetpb.Connection, er
 	return connToProto(conn, c.allowedCIDRs, c.allowedPorts), nil
 }
 
+// NotesPluginCalls marks the client as a fleet.PluginCallNoter: it notes
+// each request just before it goes to the plugin process, so a refusal in
+// connection() is no plugin call.
+func (c *grpcClient) NotesPluginCalls() {}
+
 func (c *grpcClient) Name() string {
 	c.nameMu.Lock()
 	defer c.nameMu.Unlock()
@@ -495,6 +500,7 @@ func (c *grpcClient) Allocate(ctx context.Context, conn *fleet.Connection, req f
 	if err != nil {
 		return nil, err
 	}
+	fleet.NotePluginCall(ctx)
 	resp, err := c.client.Allocate(ctx, &fleetpb.AllocateRequest{Request: reqToProto(req), Connection: pc})
 	if err != nil {
 		return nil, c.callErr(ctx, conn, err, false)
@@ -518,6 +524,7 @@ func (c *grpcClient) Deallocate(ctx context.Context, conn *fleet.Connection, id 
 	if err != nil {
 		return err
 	}
+	fleet.NotePluginCall(ctx)
 	resp, err := c.client.Deallocate(ctx, &fleetpb.DeallocateRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
 	if err != nil {
 		return c.callErr(ctx, conn, err, true)
@@ -530,6 +537,7 @@ func (c *grpcClient) Status(ctx context.Context, conn *fleet.Connection, id flee
 	if err != nil {
 		return fleet.StatusFailed, err
 	}
+	fleet.NotePluginCall(ctx)
 	resp, err := c.client.Status(ctx, &fleetpb.StatusRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
 	if err != nil {
 		// NotFound with the echo: the server is gone on the connection.
@@ -555,6 +563,7 @@ func (c *grpcClient) Watch(ctx context.Context, conn *fleet.Connection, id fleet
 	// soon as the goroutine exits — whether the caller cancelled, the
 	// stream closed, or we returned because the caller stopped reading.
 	streamCtx, cancel := context.WithCancel(ctx)
+	fleet.NotePluginCall(ctx)
 	stream, err := c.client.Watch(streamCtx, &fleetpb.WatchRequest{AllocationId: int64(id), BackendRef: backendRef, Connection: pc})
 	if err != nil {
 		cancel()
@@ -611,6 +620,7 @@ func (c *grpcClient) HealthCheck(ctx context.Context, conn *fleet.Connection) er
 	if err != nil {
 		return err
 	}
+	fleet.NotePluginCall(ctx)
 	resp, err := c.client.HealthCheck(ctx, &fleetpb.HealthCheckRequest{Connection: pc})
 	if err != nil {
 		return c.callErr(ctx, conn, err, false)
@@ -650,6 +660,7 @@ func (c *grpcClient) CleanupResolution(ctx context.Context, conn *fleet.Connecti
 	if err != nil {
 		return err
 	}
+	fleet.NotePluginCall(ctx)
 	resp, err := c.client.CleanupResolution(ctx, &fleetpb.CleanupResolutionRequest{ResolutionId: id, Config: config, ProjectId: projectID, Connection: pc})
 	if err != nil {
 		return c.callErr(ctx, conn, err, true)
@@ -684,6 +695,7 @@ func (c *grpcClient) ListServers(ctx context.Context, conn *fleet.Connection) ([
 	if err != nil {
 		return nil, err
 	}
+	fleet.NotePluginCall(ctx)
 	resp, err := c.client.ListServers(ctx, &fleetpb.ListServersRequest{Connection: pc})
 	if err != nil {
 		return nil, c.callErr(ctx, conn, err, false)

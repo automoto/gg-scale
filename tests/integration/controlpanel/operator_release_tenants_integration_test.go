@@ -325,6 +325,23 @@ func TestOperatorRelease_should_stop_once_for_two_releases_at_the_count(t *testi
 		[]any{sorted(codes), strings.HasPrefix(w.state(t, id), "ready")})
 }
 
+// A platform default row at the count whose stop reaches the plugin and
+// fails: two releases at once give one release and one audit row; the other
+// finds the row ended (404).
+func TestOperatorRelease_should_release_once_a_failing_row_at_the_count_for_two_releases_at_once(t *testing.T) {
+	// Arrange
+	w := newTwoTenantRelease(t, failingStopPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2})
+	id := w.row(t, w.tenantA, w.a1, "plugin:demo", 2)
+	c, csrf := w.admin(t)
+
+	// Act
+	codes := w.postTwice(t, c, csrf, id)
+
+	// Assert
+	assert.Equal(t, []any{[]int{http.StatusSeeOther, http.StatusNotFound}, 1, "shutdown true"},
+		[]any{sorted(codes), w.audits(t), w.state(t, id)})
+}
+
 // sorted returns a sorted copy of codes.
 func sorted(codes []int) []int {
 	out := slices.Clone(codes)

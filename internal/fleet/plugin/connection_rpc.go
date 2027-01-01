@@ -170,6 +170,7 @@ func (c *grpcClient) TestConnection(ctx context.Context, conn *fleet.Connection)
 	if err != nil {
 		return fleet.TestResult{}, err
 	}
+	fleet.NotePluginCall(ctx)
 	resp, err := c.client.TestConnection(ctx, &fleetpb.TestConnectionRequest{Connection: pc})
 	if err != nil {
 		return fleet.TestResult{}, c.callErr(ctx, conn, err, false)

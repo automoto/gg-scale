@@ -66,6 +66,34 @@ func notePluginCall(ctx context.Context) {
 	}
 }
 
+// PluginCallNoter is a backend that notes each request that it sends to the
+// plugin process by itself (NotePluginCall), just before the request. The
+// plugin client and the supervisor are one: a call that they refuse on the
+// host (no live plugin, a plugin too old, a field list that changed, a
+// missing secret) is then no plugin call. The manager notes the calls of any
+// other backend.
+type PluginCallNoter interface {
+	NotesPluginCalls()
+}
+
+// notePluginCallOf counts a plugin call of backend under ctx, unless the
+// backend notes its own calls.
+func notePluginCallOf(ctx context.Context, backend any) {
+	if _, ok := backend.(PluginCallNoter); ok {
+		return
+	}
+	notePluginCall(ctx)
+}
+
+// noted runs one call of backend and records it under ctx: its start, and
+// its end (notePluginEnd).
+func noted(ctx context.Context, backend any, call func(ctx context.Context) error) error {
+	notePluginCallOf(ctx, backend)
+	err := call(ctx)
+	notePluginEnd(ctx, err)
+	return err
+}
+
 // notePluginEnd records the end of a plugin call under ctx, the context of
 // the call: a failure when it returned a failure of the call, or when ctx
 // ended first (its call timeout, or the end of the caller, cut it). An

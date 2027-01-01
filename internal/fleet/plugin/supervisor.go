@@ -350,6 +350,11 @@ func (s *Supervisor) Name() string {
 	return "plugin:" + s.cfg.Launch.Name
 }
 
+// NotesPluginCalls marks the supervisor as a fleet.PluginCallNoter: the
+// client of the live plugin notes each request, and errNoPlugin is no
+// plugin call.
+func (s *Supervisor) NotesPluginCalls() {}
+
 // Allocate forwards to the live plugin.
 func (s *Supervisor) Allocate(ctx context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b, err := s.backend()
