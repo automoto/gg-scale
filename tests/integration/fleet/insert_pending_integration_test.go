@@ -34,6 +34,7 @@ func startPendingSetup(t *testing.T) pendingSetup {
 	d := startConnectionsDB(t)
 	authz, err := rbac.NewAuthorizerWithOptions(d.app, rbac.Options{FeatureGrantCacheTTL: time.Hour})
 	require.NoError(t, err)
+	t.Cleanup(authz.Close)
 	s := pendingSetup{connectionsDB: d, authz: authz}
 	s.store = fleet.NewPostgresStore(d.app)
 	s.store.Grants = authz

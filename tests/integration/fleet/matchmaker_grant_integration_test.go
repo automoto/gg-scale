@@ -36,6 +36,7 @@ func matchmakerStart(t *testing.T, backendGrant bool) int64 {
 	d := startConnectionsDB(t)
 	authz, err := rbac.NewAuthorizerWithOptions(d.app, rbac.Options{FeatureGrantCacheTTL: time.Hour})
 	require.NoError(t, err)
+	t.Cleanup(authz.Close)
 	d.asOwner(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'fleet_plugin_backend', $2, 'set by the test')`, d.tenantA, backendGrant)
 	var fleetID int64
 	require.NoError(t, d.owner.QueryRow(context.Background(),
