@@ -286,6 +286,52 @@ func TestGRPCClient_should_refuse_a_connection_that_lacks_a_required_secret_befo
 	}
 }
 
+// A plugin update can change the type of a stored key. A credential must
+// never travel as a plain setting, and a plain setting that is now a secret
+// must not be sent as one: the connection stops working until an owner saves
+// it again.
+func TestGRPCClient_should_refuse_a_stored_key_whose_field_type_changed(t *testing.T) {
+	cases := map[string]struct {
+		settings map[string]string
+		secrets  fleet.Secrets
+	}{
+		"secret stored plain":  {settings: map[string]string{"api_url": "https://203.0.113.10", "extra": "plain"}, secrets: fleet.Secrets{"token": versionMarker, "access_key": "k"}},
+		"plain stored secret":  {settings: map[string]string{}, secrets: fleet.Secrets{"token": versionMarker, "access_key": "k", "api_url": "https://203.0.113.10"}},
+		"secret in both forms": {settings: map[string]string{"api_url": "https://203.0.113.10", "token": "plain"}, secrets: fleet.Secrets{"token": versionMarker, "access_key": "k"}},
+	}
+	for name, tc := range cases {
+		for call := range connectionCalls(nil) {
+			t.Run(name+"/"+call, func(t *testing.T) {
+				fake := &countingClient{}
+				c := newGRPCClient(context.Background(), fake, 2)
+				c.fields = requiredSecretFields()
+				conn := markerConnection()
+				conn.Settings, conn.Secrets = tc.settings, tc.secrets
+
+				err := connectionCalls(conn)[call](c)
+
+				assert.ErrorIs(t, err, ErrFieldTypeChanged)
+				assert.Zero(t, fake.sent, "a request left the host")
+			})
+		}
+	}
+}
+
+// A key pair keeps its key id in the settings and its secret key in the
+// credentials, under one field key.
+func TestGRPCClient_should_send_a_key_pair_stored_in_both_forms(t *testing.T) {
+	fake := &countingClient{echo: true}
+	c := newGRPCClient(context.Background(), fake, 2)
+	c.fields = requiredSecretFields()
+	conn := markerConnection()
+	conn.Settings = map[string]string{"api_url": "https://203.0.113.10", "access_key": "key-id"}
+	conn.Secrets = fleet.Secrets{"token": versionMarker, "access_key": "k"}
+
+	_, err := c.Allocate(context.Background(), conn, fleet.AllocationRequest{TenantID: 1, ProjectID: 2})
+
+	assert.NoError(t, err)
+}
+
 func TestGRPCClient_should_send_a_connection_without_an_optional_secret(t *testing.T) {
 	fake := &countingClient{echo: true}
 	c := newGRPCClient(context.Background(), fake, 2)

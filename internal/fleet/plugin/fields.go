@@ -3,7 +3,9 @@ package plugin
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -62,6 +64,36 @@ func shortText(s string) string {
 // those of the cluster it runs in. It is fleet.ErrConnectionSecretMissing, of
 // the credentials class.
 var ErrMissingSecret = fmt.Errorf("fleet plugin: the connection lacks a required secret, so it is not used: %w", fleet.ErrConnectionSecretMissing)
+
+// ErrFieldTypeChanged means that a stored key of a connection is kept in the
+// other form than the field list of the plugin says now: a secret stored as a
+// plain setting, or a plain value stored as a secret. The host sends no such
+// connection until an owner saves it again.
+var ErrFieldTypeChanged = fmt.Errorf("fleet plugin: a stored key of the connection has another type in the field list of the plugin: %w", fleet.ErrPluginNotAllowed)
+
+// changedKey returns a stored key of the connection that is in the wrong form
+// for the field list: a setting of a secret field, or a credential of a field
+// that is not a secret or key pair field. A key pair field holds its key id
+// in the settings and its secret key in the credentials. A key that the list
+// does not name is not checked: the plugin does not read it.
+func changedKey(fields []fleet.ConnectionField, settings, secrets map[string]string) (string, bool) {
+	types := make(map[string]fleet.FieldType, len(fields))
+	for _, f := range fields {
+		types[f.Key] = f.Type
+	}
+	for _, k := range slices.Sorted(maps.Keys(settings)) {
+		if types[k] == fleet.FieldSecret {
+			return k, true
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(secrets)) {
+		t, named := types[k]
+		if named && t != fleet.FieldSecret && t != fleet.FieldKeyPair {
+			return k, true
+		}
+	}
+	return "", false
+}
 
 // missingSecret reports whether secrets lacks a value for a required secret
 // or key pair field of fields.

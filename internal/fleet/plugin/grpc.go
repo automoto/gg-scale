@@ -434,6 +434,11 @@ func (c *grpcClient) connection(conn *fleet.Connection) (*fleetpb.Connection, er
 	if c.fieldsErr != nil {
 		return nil, ErrCannotServeConnections
 	}
+	if key, changed := changedKey(c.fields, conn.Settings, conn.Secrets); changed {
+		c.logger.Error("fleet plugin: a stored key of the connection has another type in the field list of the plugin; the connection is not used until an owner saves it again",
+			"connection_id", conn.ID, "project_id", conn.ProjectID, "key", key)
+		return nil, ErrFieldTypeChanged
+	}
 	if missingSecret(c.fields, conn.Secrets) {
 		return nil, ErrMissingSecret
 	}
