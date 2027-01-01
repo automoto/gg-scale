@@ -17,14 +17,21 @@
 // CountUnreleasedAllocationsForProject, CreatePendingAllocation,
 // MarkAllocationReady, MarkAllocationFailed,
 // ReleasePendingAllocationWithoutRef),
-// internal/db/queries/fleet_connections.sql (GetFleetConnection).
+// internal/db/queries/fleet_connections.sql (GetFleetConnection),
+// internal/fleet/admin.go (DeleteFleet, a soft delete with no project lock
+// that live rows do not stop).
 //
 // From the design, code not yet written: the delete of a connection, the
 // change of a locked field, the replace of a credential, the move of a fleet
-// to another connection, and the stop of the game servers after the removal
-// of the fleet_connections grant (stopRevokedConnections). The actions of
-// these steps say so. When that code is written, compare each of these
-// actions with it.
+// to another connection, the stop of the game servers after the removal of
+// the fleet_connections grant (stopRevokedConnections), and the release of a
+// row by a platform admin. The actions of these steps say so. When that code
+// is written, compare each of these actions with it.
+//
+// InsertPending does not read the fleet again. A fleet that moves or is
+// deleted after the first read does not stop the start: the start and its
+// row keep the connection of the first read. The history flag fleetChanged
+// records this case, and all properties are checked with it.
 //
 // One project, one fleet, two connections of the project, two starts. Each
 // transaction runs READ COMMITTED (db.Pool.Q). A row is live while
@@ -107,6 +114,10 @@ module fleet_connection {
   // Scenario: a platform admin removes the grant, and the stop after the
   // removal runs.
   const GRANT_ACTIONS: bool
+  // Scenario: the owner deletes the fleet (DeleteFleet). Off in
+  // fleet_connection_current only to keep its state space small; on in
+  // fleet_connection_current_no_limit and fleet_connection_fixed.
+  const FLEET_DELETE: bool
 
   pure val ACTORS = Set("x", "y")
   pure val CONNS = Set("c1", "c2")
@@ -156,16 +167,25 @@ module fleet_connection {
     calledGone: bool,
     // History: the step that refused the start: "conn", "grant", "limit".
     refusedBy: str,
+    // History: when the insert committed, the fleet was "deleted", or it
+    // pointed at another connection than the one of the first read ("moved").
+    // "": neither.
+    fleetChanged: str,
+    // History: a platform admin released the row.
+    adminReleased: bool,
   }
 
   pure val IDLE: Alloc = {
     pc: Idle, conn: "", lockedVer: 0, credVer: 0, status: NoRow, live: false, hasRef: false, srv: "",
     afterRevoke: false, revokedAtGrantRead: false, revokedAtCommit: false, goneAtInsert: false,
-    staleCreds: false, called: false, calledGone: false, refusedBy: "",
+    staleCreds: false, called: false, calledGone: false, refusedBy: "", fleetChanged: "",
+    adminReleased: false,
   }
 
   var conns: str -> Conn
   var fleetConn: str
+  // The fleet is not soft-deleted (deleted_at IS NULL).
+  var fleetLive: bool
   // The fleet_connections grant row of the tenant.
   var grant: bool
   // The value that the grant cache of the process holds.
@@ -180,6 +200,7 @@ module fleet_connection {
   action init = all {
     conns' = CONNS.mapBy(_ => { live: true, ver: 1, lockedVer: 1 }),
     fleetConn' = "c1",
+    fleetLive' = true,
     grant' = true,
     cache' = true,
     lock' = "",
@@ -197,7 +218,8 @@ module fleet_connection {
     if (me.pc == Done and not(me.live) and me.srv == "")
       { ...IDLE, pc: Done, afterRevoke: me.afterRevoke, revokedAtGrantRead: me.revokedAtGrantRead,
         revokedAtCommit: me.revokedAtCommit, goneAtInsert: me.goneAtInsert, staleCreds: me.staleCreds,
-        called: me.called, calledGone: me.calledGone, refusedBy: me.refusedBy }
+        called: me.called, calledGone: me.calledGone, refusedBy: me.refusedBy,
+        fleetChanged: me.fleetChanged, adminReleased: me.adminReleased }
     else me
 
   // allocs with the start a set to me, settled.
@@ -219,11 +241,12 @@ module fleet_connection {
     val c = conns.get(fleetConn)
     all {
       allocs.get(a).pc == Idle,
+      fleetLive,
       cache,
       c.live,
       allocs' = setAlloc(a, IDLE.with("pc", Resolved).with("conn", fleetConn).with("lockedVer", c.lockedVer)
         .with("credVer", c.ver).with("afterRevoke", not(grant))),
-      conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, faults' = faults, sweepDone' = sweepDone,
+      conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, faults' = faults, sweepDone' = sweepDone,
     }
   }
 
@@ -235,7 +258,7 @@ module fleet_connection {
       not(needLock) or lock == "",
       lock' = if (needLock) a else lock,
       allocs' = setAlloc(a, allocs.get(a).with("pc", Locked)),
-      conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, faults' = faults, sweepDone' = sweepDone,
+      conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, faults' = faults, sweepDone' = sweepDone,
     }
   }
 
@@ -252,7 +275,7 @@ module fleet_connection {
         if (ok) me.with("pc", ConnRead).with("credVer", credVer)
         else me.with("pc", Done).with("refusedBy", "conn")),
       lock' = if (ok) lock else freeLock(a),
-      conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, faults' = faults, sweepDone' = sweepDone,
+      conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, faults' = faults, sweepDone' = sweepDone,
     }
   }
 
@@ -267,7 +290,7 @@ module fleet_connection {
         if (ok) me.with("pc", GrantRead).with("revokedAtGrantRead", not(grant))
         else me.with("pc", Done).with("refusedBy", "grant")),
       lock' = if (ok) lock else freeLock(a),
-      conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, faults' = faults, sweepDone' = sweepDone,
+      conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, faults' = faults, sweepDone' = sweepDone,
     }
   }
 
@@ -291,9 +314,10 @@ module fleet_connection {
           .with("revokedAtCommit", not(grant))
           .with("goneAtInsert", not(c.live and c.lockedVer == me.lockedVer))
           .with("staleCreds", me.credVer != c.ver)
+          .with("fleetChanged", if (not(fleetLive)) "deleted" else if (fleetConn != me.conn) "moved" else "")
           .with("credVer", 0)),
       lock' = freeLock(a),
-      conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, faults' = faults, sweepDone' = sweepDone,
+      conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, faults' = faults, sweepDone' = sweepDone,
     }
   }
 
@@ -321,7 +345,7 @@ module fleet_connection {
           if (ECHO_CHECK) markFailed(base, true, NOT_USED_KEEPS_ROW).with("pc", Done).with("srv", ELSEWHERE)
           else base.with("pc", Called).with("srv", ELSEWHERE)
       }),
-      conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, sweepDone' = sweepDone,
+      conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, sweepDone' = sweepDone,
     }
   }
 
@@ -339,7 +363,7 @@ module fleet_connection {
         if (pending) me.with("pc", Running).with("status", ReadyRow).with("hasRef", true)
         else if (stopOk) me.with("pc", Done).with("srv", "")
         else markFailed(me, true, true).with("pc", Done)),
-      conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, sweepDone' = sweepDone,
+      conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, sweepDone' = sweepDone,
     }
   }
 
@@ -379,7 +403,7 @@ module fleet_connection {
   action stop(a: str): bool = all {
     canStop(a),
     allocs' = setAlloc(a, stopped(a)),
-    conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, faults' = faults, sweepDone' = sweepDone,
+    conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, faults' = faults, sweepDone' = sweepDone,
   }
 
   // The rows that refuse a delete or a change of a locked field of c.
@@ -389,15 +413,15 @@ module fleet_connection {
   })
 
   // From the design, code not yet written (DeleteConnection): one
-  // transaction that refuses a connection with a fleet or a counted row.
+  // transaction that refuses a connection with a live fleet or a counted row.
   action deleteConn(c: str): bool = all {
     OWNER_ACTIONS,
     conns.get(c).live,
-    fleetConn != c,
+    fleetConn != c or not(fleetLive),
     not(ownerCount(c)),
     not(OWNER_TAKES_PROJECT_LOCK) or lock == "",
     conns' = conns.set(c, conns.get(c).with("live", false)),
-    fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
+    fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
   }
 
   // From the design, code not yet written (UpdateConnection with a locked
@@ -411,7 +435,7 @@ module fleet_connection {
       not(ownerCount(c)),
       not(OWNER_TAKES_PROJECT_LOCK) or lock == "",
       conns' = conns.set(c, old.with("ver", old.ver + 1).with("lockedVer", old.ver + 1)),
-      fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
+      fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
     }
   }
 
@@ -425,7 +449,7 @@ module fleet_connection {
       old.ver < MAX_VER,
       not(OWNER_TAKES_PROJECT_LOCK) or lock == "",
       conns' = conns.set(c, old.with("ver", old.ver + 1)),
-      fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
+      fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
     }
   }
 
@@ -433,10 +457,38 @@ module fleet_connection {
   // the fleet moves to another live connection. No project lock.
   action moveFleet(c: str): bool = all {
     OWNER_ACTIONS,
+    fleetLive,
     c != fleetConn,
     conns.get(c).live,
     fleetConn' = c,
-    conns' = conns, grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
+    conns' = conns, fleetLive' = fleetLive, grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
+  }
+
+  // DeleteFleet: a soft delete with no project lock. Live rows do not stop
+  // it, and it stops no server. A start that read the fleet before goes on.
+  action deleteFleet = all {
+    OWNER_ACTIONS,
+    FLEET_DELETE,
+    fleetLive,
+    fleetLive' = false,
+    conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
+  }
+
+  // From the design, code not yet written: a platform admin releases the
+  // failed row of a start whose answer did not name the connection. No stop
+  // can end this row (canStop), so this is the only way out. The admin first
+  // stops the server on the other cluster, outside ggscale, or finds that it
+  // does not run; the model takes this as done (srv becomes ""). No project
+  // lock: a release only lowers the count.
+  action adminRelease(a: str): bool = {
+    val me = allocs.get(a)
+    all {
+      me.live,
+      me.status == FailedRow,
+      me.srv == ELSEWHERE,
+      allocs' = setAlloc(a, me.with("live", false).with("srv", "").with("adminReleased", true)),
+      conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive, grant' = grant, cache' = cache, lock' = lock, faults' = faults, sweepDone' = sweepDone,
+    }
   }
 
   // A platform admin removes the fleet_connections grant. No lock. The cache
@@ -445,7 +497,7 @@ module fleet_connection {
     GRANT_ACTIONS,
     grant,
     grant' = false,
-    conns' = conns, fleetConn' = fleetConn, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
+    conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,cache' = cache, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
   }
 
   // The cache entry ends (FEATURE_GRANT_CACHE_TTL) or is dropped.
@@ -453,7 +505,7 @@ module fleet_connection {
     GRANT_ACTIONS,
     cache != grant,
     cache' = grant,
-    conns' = conns, fleetConn' = fleetConn, grant' = grant, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
+    conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, lock' = lock, allocs' = allocs, faults' = faults, sweepDone' = sweepDone,
   }
 
   // From the design, code not yet written (stopRevokedConnections): after
@@ -467,7 +519,7 @@ module fleet_connection {
     allocs.get(a).hasRef,
     canStop(a),
     allocs' = setAlloc(a, stopped(a)),
-    conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, faults' = faults, sweepDone' = sweepDone,
+    conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, faults' = faults, sweepDone' = sweepDone,
   }
 
   // From the design, code not yet written: a run that lists no live row of
@@ -479,7 +531,7 @@ module fleet_connection {
     ACTORS.forall(a => not(allocs.get(a).live)),
     not(SWEEP_TAKES_PROJECT_LOCK) or lock == "",
     sweepDone' = true,
-    conns' = conns, fleetConn' = fleetConn, grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults,
+    conns' = conns, fleetConn' = fleetConn, fleetLive' = fleetLive,grant' = grant, cache' = cache, lock' = lock, allocs' = allocs, faults' = faults,
   }
 
   action step = {
@@ -491,8 +543,8 @@ module fleet_connection {
       resolve(a), takeLock(a), readConn(a), readGrant(a), insert(a), call(a, outcome), markReady(a, ok), stop(a),
       // Only c1 changes: the fleet starts on c1, and a move to c2 and back
       // covers the second connection.
-      deleteConn(c), changeLocked("c1"), replaceCredential("c1"), moveFleet(c),
-      revokeGrant, refreshCache, sweepStop(a), sweepEnd,
+      deleteConn(c), changeLocked("c1"), replaceCredential("c1"), moveFleet(c), deleteFleet,
+      revokeGrant, refreshCache, sweepStop(a), sweepEnd, adminRelease(a),
     }
   }
 
@@ -572,6 +624,20 @@ module fleet_connection {
   val noStaleCredentialCall = ACTORS.forall(a =>
     not(allocs.get(a).called and allocs.get(a).staleCreds))
 
+  // Each server that can run has a way to end it. A server on a connection
+  // has a live row whose stop reaches it. A server that the plugin started
+  // on another cluster (the answer did not name the connection) has a failed
+  // live row. No stop can end that row or reach that server: canStop is
+  // false for it, and only adminRelease ends the row. So "a stop reaches
+  // each server that can run" holds only for the servers on a connection.
+  val eachServerCanBeEnded = ACTORS.forall(a => {
+    val me = allocs.get(a)
+    val t = stopTarget(a)
+    (me.srv != "" and not(held(a))) implies (
+      if (me.srv == ELSEWHERE) me.live and me.status == FailedRow
+      else me.live and t == me.srv and conns.get(t).live and conns.get(t).lockedVer == me.lockedVer)
+  })
+
   // After a run of the stop after the grant removal found no live row, no
   // server can run and no row is live.
   val noServerAfterRevokeSweep = sweepDone implies
@@ -596,6 +662,11 @@ module fleet_connection {
   val neverPendingReleasedBeforeCall = not(ACTORS.exists(a =>
     allocs.get(a).pc == Pending and allocs.get(a).status == ShutdownRow))
   val neverTwoLiveRows = not(ACTORS.forall(a => allocs.get(a).live))
+  val neverAdminReleased = not(ACTORS.exists(a => allocs.get(a).adminReleased))
+  val neverCallAfterFleetMoved = not(ACTORS.exists(a =>
+    allocs.get(a).called and allocs.get(a).fleetChanged == "moved"))
+  val neverCallAfterFleetDeleted = not(ACTORS.exists(a =>
+    allocs.get(a).called and allocs.get(a).fleetChanged == "deleted"))
 }
 
 // The code as built, with the design for the steps that have no code yet,
@@ -605,7 +676,7 @@ module fleet_connection_current {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = true).*
+    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = true, FLEET_DELETE = false).*
 }
 
 // The code as built with no live limit: InsertPending takes the lock and
@@ -615,7 +686,7 @@ module fleet_connection_current_no_limit {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 0, OWNER_ACTIONS = true, GRANT_ACTIONS = false).*
+    MAX_LIVE = 0, OWNER_ACTIONS = true, GRANT_ACTIONS = false, FLEET_DELETE = true).*
 }
 
 // The code as built with the proposed rule: a stop does not release a row
@@ -625,7 +696,7 @@ module fleet_connection_fixed {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = true,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = true).*
+    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = true, FLEET_DELETE = true).*
 }
 
 // The proposed rule, with a project plugin that has no label search.
@@ -634,7 +705,7 @@ module fleet_connection_fixed_no_label_search {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = false, PENDING_STOP_WAITS = true,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // Each module below turns off one rule of the code as built (or of the
@@ -646,7 +717,7 @@ module fleet_connection_no_recheck {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // The grant read of the insert answers from the cache (FeatureEnabledTx).
@@ -655,7 +726,7 @@ module fleet_connection_cached_grant_read {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = true).*
+    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = true, FLEET_DELETE = false).*
 }
 
 // InsertPending takes the project lock only with a live limit, and no limit
@@ -665,7 +736,7 @@ module fleet_connection_lock_only_with_limit {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 0, OWNER_ACTIONS = true, GRANT_ACTIONS = false).*
+    MAX_LIVE = 0, OWNER_ACTIONS = true, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // The live limit counts only pending and ready rows.
@@ -674,7 +745,7 @@ module fleet_connection_limit_counts_ready_rows {
     LIMIT_COUNTS_UNRELEASED = false, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // The start call sends the connection row of the first read.
@@ -683,7 +754,7 @@ module fleet_connection_first_read_row {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = false, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // A stop goes to the connection of the fleet now.
@@ -692,7 +763,7 @@ module fleet_connection_stop_by_fleet {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = false,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // The host does not check the echo of the connection.
@@ -701,7 +772,7 @@ module fleet_connection_no_echo_check {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = false, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // endNotUsed releases the row. On the proposed rule, because the code as
@@ -711,7 +782,7 @@ module fleet_connection_fixed_not_used_released {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = false, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = true,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // Design: the delete and the change of a connection take no project lock.
@@ -720,7 +791,7 @@ module fleet_connection_owner_no_lock {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = false, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // Design: the delete and the change count only pending and ready rows.
@@ -729,7 +800,7 @@ module fleet_connection_owner_counts_ready_rows {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = false,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = false, SWEEP_TAKES_PROJECT_LOCK = true,
-    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false).*
+    MAX_LIVE = 1, OWNER_ACTIONS = true, GRANT_ACTIONS = false, FLEET_DELETE = false).*
 }
 
 // Design: the stop after the grant removal reads "no live row" without the
@@ -740,5 +811,5 @@ module fleet_connection_fixed_sweep_no_lock {
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, PLUGIN_LABEL_SEARCH = true, PENDING_STOP_WAITS = true,
     OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = false,
-    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = true).*
+    MAX_LIVE = 1, OWNER_ACTIONS = false, GRANT_ACTIONS = true, FLEET_DELETE = false).*
 }
