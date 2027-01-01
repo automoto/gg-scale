@@ -118,6 +118,10 @@ message ConnectionField {
 message GetManifestRequest {}
 message GetManifestResponse {
   repeated ConnectionField fields = 1;
+  // True when the plugin can find and end a server by the label of its
+  // start (CleanupResolution). The host refuses a project plugin without it:
+  // it ends a server whose start did not write its reference that way.
+  bool label_search = 2;
 }
 
 message TestConnectionRequest {

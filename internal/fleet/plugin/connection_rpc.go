@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -108,7 +109,8 @@ func (s *grpcServer) GetManifest(context.Context, *fleetpb.GetManifestRequest) (
 		return &fleetpb.GetManifestResponse{}, nil
 	}
 	fields := cb.Fields()
-	resp := &fleetpb.GetManifestResponse{Fields: make([]*fleetpb.ConnectionField, 0, len(fields))}
+	_, labelSearch := s.impl.(fleet.ResolutionCleaner)
+	resp := &fleetpb.GetManifestResponse{Fields: make([]*fleetpb.ConnectionField, 0, len(fields)), LabelSearch: labelSearch}
 	for _, f := range fields {
 		resp.Fields = append(resp.Fields, fieldToProto(f))
 	}
@@ -222,8 +224,16 @@ func (c *grpcClient) fetchFields(ctx context.Context) ([]fleet.ConnectionField, 
 	if err := validateFields(fields); err != nil {
 		return nil, err
 	}
+	if !resp.GetLabelSearch() {
+		return nil, ErrNoLabelSearch
+	}
 	return fields, nil
 }
+
+// ErrNoLabelSearch is a plugin that serves connections but cannot find and
+// end a server by the label of its start. The host ends a server whose start
+// did not write its reference that way, so it refuses such a project plugin.
+var ErrNoLabelSearch = errors.New("fleet plugin: the plugin cannot end a server by the label of its start (no CleanupResolution)")
 
 // Fields returns the checked connection fields of the plugin, or nil when it
 // cannot serve a project connection.

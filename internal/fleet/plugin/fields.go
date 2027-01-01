@@ -3,7 +3,6 @@ package plugin
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -64,42 +63,17 @@ var ErrMissingSecret = fmt.Errorf("fleet plugin: the connection lacks a required
 // connection until an owner saves it again.
 var ErrFieldTypeChanged = fmt.Errorf("fleet plugin: a stored key of the connection has another type in the field list of the plugin: %w", fleet.ErrPluginNotAllowed)
 
-// changedKey returns a stored key of the connection that is in the wrong form
-// for the field list: a setting of a secret field, or a credential of a field
-// that is not a secret or key pair field. A key pair field holds its key id
-// in the settings and its secret key in the credentials. A key that the list
-// does not name is not checked: the plugin does not read it.
+// changedKey is fleet.ChangedFieldKey: the host runs the same check before
+// the operator release.
 func changedKey(fields []fleet.ConnectionField, settings, secrets map[string]string) (string, bool) {
-	types := make(map[string]fleet.FieldType, len(fields))
-	for _, f := range fields {
-		types[f.Key] = f.Type
-	}
-	for _, k := range slices.Sorted(maps.Keys(settings)) {
-		if types[k] == fleet.FieldSecret {
-			return k, true
-		}
-	}
-	for _, k := range slices.Sorted(maps.Keys(secrets)) {
-		t, named := types[k]
-		if named && t != fleet.FieldSecret && t != fleet.FieldKeyPair {
-			return k, true
-		}
-	}
-	return "", false
+	return fleet.ChangedFieldKey(fields, settings, secrets)
 }
 
 // missingSecret reports whether secrets lacks a value for a required secret
-// or key pair field of fields.
+// or key pair field of fields (fleet.MissingRequiredSecret).
 func missingSecret(fields []fleet.ConnectionField, secrets map[string]string) bool {
-	for _, f := range fields {
-		if !f.Required || (f.Type != fleet.FieldSecret && f.Type != fleet.FieldKeyPair) {
-			continue
-		}
-		if secrets[f.Key] == "" {
-			return true
-		}
-	}
-	return false
+	_, missing := fleet.MissingRequiredSecret(fields, secrets)
+	return missing
 }
 
 // validateFields checks the connection field list of a plugin. Labels and help
@@ -155,11 +129,11 @@ func validateField(f fleet.ConnectionField) error {
 }
 
 // knownPermissions are the permission names that the connection test of each
-// plugin may report, by the launch name of the plugin
-// (FLEET_PROJECT_PLUGINS). The host keeps its own copy: it does not import a
-// plugin package, and it does not take the list from the plugin.
+// plugin may report, by the name that the plugin answers (its Name call,
+// read at launch). The host keeps its own copy: it does not import a plugin
+// package, and it does not take the list from the plugin.
 var knownPermissions = map[string][]string{
-	"agones": {
+	fleet.AgonesBackend: {
 		"create gameserverallocations.allocation.agones.dev",
 		"get gameservers.agones.dev",
 		"list gameservers.agones.dev",

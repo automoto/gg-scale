@@ -524,8 +524,12 @@ func (*GetManifestRequest) Descriptor() ([]byte, []int) {
 }
 
 type GetManifestResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Fields        []*ConnectionField     `protobuf:"bytes,1,rep,name=fields,proto3" json:"fields,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Fields []*ConnectionField     `protobuf:"bytes,1,rep,name=fields,proto3" json:"fields,omitempty"`
+	// True when the plugin can find and end a server by the label of its
+	// start (CleanupResolution). The host refuses a project plugin without it:
+	// it ends a server whose start did not write its reference that way.
+	LabelSearch   bool `protobuf:"varint,2,opt,name=label_search,json=labelSearch,proto3" json:"label_search,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -565,6 +569,13 @@ func (x *GetManifestResponse) GetFields() []*ConnectionField {
 		return x.Fields
 	}
 	return nil
+}
+
+func (x *GetManifestResponse) GetLabelSearch() bool {
+	if x != nil {
+		return x.LabelSearch
+	}
+	return false
 }
 
 type TestConnectionRequest struct {
@@ -1997,9 +2008,10 @@ const file_internal_fleet_plugin_proto_fleet_proto_rawDesc = "" +
 	"\aoptions\x18\a \x03(\tR\aoptions\x12\x1d\n" +
 	"\n" +
 	"max_length\x18\b \x01(\x05R\tmaxLength\"\x14\n" +
-	"\x12GetManifestRequest\"P\n" +
+	"\x12GetManifestRequest\"s\n" +
 	"\x13GetManifestResponse\x129\n" +
-	"\x06fields\x18\x01 \x03(\v2!.ggscale.fleet.v1.ConnectionFieldR\x06fields\"U\n" +
+	"\x06fields\x18\x01 \x03(\v2!.ggscale.fleet.v1.ConnectionFieldR\x06fields\x12!\n" +
+	"\flabel_search\x18\x02 \x01(\bR\vlabelSearch\"U\n" +
 	"\x15TestConnectionRequest\x12<\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\v2\x1c.ggscale.fleet.v1.ConnectionR\n" +

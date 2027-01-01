@@ -121,14 +121,16 @@ func TestPermissionNames_should_keep_a_failed_test_when_the_plugin_has_no_host_l
 	assert.Equal(t, []string{unknownPermission}, got)
 }
 
+// The list is keyed by the name that the plugin itself answers, not by the
+// launch name that an operator chose for the binary.
 func TestKnownPermissions_should_list_the_five_permissions_of_an_agones_start(t *testing.T) {
-	assert.Equal(t, []string{
+	assert.Equal(t, []any{[]string{
 		"create gameserverallocations.allocation.agones.dev",
 		"get gameservers.agones.dev",
 		"list gameservers.agones.dev",
 		"watch gameservers.agones.dev",
 		"delete gameservers.agones.dev",
-	}, knownPermissions["agones"])
+	}, []string(nil)}, []any{knownPermissions["plugin:agones"], knownPermissions["agones"]})
 }
 
 // A field list is small. A larger GetManifest answer is refused by the
@@ -156,8 +158,9 @@ func TestGetManifest_should_round_trip_each_field_type(t *testing.T) {
 // manifestServer answers GetManifest with a fixed list, or with err.
 type manifestServer struct {
 	fleetpb.UnimplementedFleetBackendServer
-	fields []*fleetpb.ConnectionField
-	err    error
+	fields      []*fleetpb.ConnectionField
+	labelSearch bool
+	err         error
 }
 
 const fieldsMarker = "FIELDSMARKER-https://10.9.8.7/internal"
@@ -197,7 +200,50 @@ func (s *manifestServer) GetManifest(context.Context, *fleetpb.GetManifestReques
 	if s.err != nil {
 		return nil, s.err
 	}
-	return &fleetpb.GetManifestResponse{Fields: s.fields}, nil
+	return &fleetpb.GetManifestResponse{Fields: s.fields, LabelSearch: s.labelSearch}, nil
+}
+
+// noLabelSearchImpl serves connections but cannot end a server by its
+// label: it has no CleanupResolution.
+type noLabelSearchImpl struct {
+	fakeBackend
+}
+
+func (b *noLabelSearchImpl) Fields() []fleet.ConnectionField {
+	return []fleet.ConnectionField{{Key: "token", Label: "Token", Type: fleet.FieldSecret, Required: true}}
+}
+
+func (b *noLabelSearchImpl) TestConnection(context.Context, *fleet.Connection) (fleet.TestResult, error) {
+	return fleet.TestResult{}, nil
+}
+
+func (b *noLabelSearchImpl) ForgetConnection(context.Context, int64) error { return nil }
+
+// A project plugin must find a server by its label: the host ends a server
+// whose start did not write its reference that way. A plugin that cannot is
+// refused as a project plugin at launch.
+func TestGetManifest_should_refuse_a_plugin_that_cannot_find_a_server_by_its_label(t *testing.T) {
+	cases := map[string]func(t *testing.T) *grpcClient{
+		"answer with no label search": func(t *testing.T) *grpcClient {
+			return dialServer(t, &manifestServer{fields: []*fleetpb.ConnectionField{
+				{Key: "token", Label: "Token", Type: fleetpb.FieldType_FIELD_TYPE_SECRET, Required: true},
+			}})
+		},
+		"backend with no label cleanup": func(t *testing.T) *grpcClient {
+			c, cleanup := dialBufconn(t, &noLabelSearchImpl{})
+			t.Cleanup(cleanup)
+			return c
+		},
+	}
+	for name, dial := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := dial(t)
+
+			_, err := c.fetchFields(context.Background())
+
+			assert.ErrorIs(t, err, ErrNoLabelSearch)
+		})
+	}
 }
 
 func TestGetManifest_should_refuse_a_field_type_that_the_host_does_not_know(t *testing.T) {
@@ -253,7 +299,7 @@ func TestTestConnection_should_round_trip_the_result(t *testing.T) {
 	impl := &connectionImpl{result: want}
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
-	c.permissions = knownPermissions["agones"]
+	c.permissions = knownPermissions["plugin:agones"]
 
 	got, err := c.TestConnection(context.Background(), markerConnection())
 
@@ -273,7 +319,7 @@ func TestTestConnection_should_keep_only_permission_names_of_the_host_list(t *te
 	impl := &connectionImpl{result: fleet.TestResult{Reachable: true, MissingPermissions: names}}
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
-	c.permissions = knownPermissions["agones"]
+	c.permissions = knownPermissions["plugin:agones"]
 
 	got, err := c.TestConnection(context.Background(), markerConnection())
 
@@ -288,7 +334,7 @@ func TestTestConnection_should_show_many_unknown_names_as_one_entry(t *testing.T
 	}
 	c, cleanup := dialBufconn(t, &connectionImpl{result: fleet.TestResult{MissingPermissions: names}})
 	defer cleanup()
-	c.permissions = knownPermissions["agones"]
+	c.permissions = knownPermissions["plugin:agones"]
 
 	got, err := c.TestConnection(context.Background(), markerConnection())
 

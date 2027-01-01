@@ -18,6 +18,7 @@ import (
 	goplugin "github.com/hashicorp/go-plugin"
 
 	"github.com/automoto/gg-scale/internal/fleet"
+	fleetpb "github.com/automoto/gg-scale/internal/fleet/plugin/proto"
 	"github.com/automoto/gg-scale/internal/webutil"
 )
 
@@ -189,13 +190,36 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 	}
 	backend.allowedCIDRs = slices.Clone(cfg.AllowedCIDRs)
 	backend.allowedPorts = slices.Clone(cfg.AllowedPorts)
-	backend.permissions = knownPermissions[cfg.Name]
 	if cfg.Logger != nil {
 		backend.logger = cfg.Logger
 	}
+	// The permission list is keyed by the name that the plugin answers, read
+	// once here and cached, not by the launch name that the operator chose.
+	backend.permissions = knownPermissions[loadName(cfg, backend)]
 	warnManifestVersion(backend.logger, cfg.Name, manifest, backend.version)
 	backend.fields, backend.fieldsErr = loadFields(cfg, backend)
 	return &Plugin{Backend: backend, client: client, manifest: manifest, stderr: stderr, version: backend.version}, nil
+}
+
+// loadName asks the plugin for its name with the manifest timeout and caches
+// it in c. A plugin that does not answer has no name ("") and so no known
+// permission: each name that its test reports is unknown.
+func loadName(cfg LaunchConfig, c *grpcClient) string {
+	timeout := cfg.ManifestTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	resp, err := c.client.Name(ctx, &fleetpb.NameRequest{})
+	if err != nil {
+		c.logger.Warn("fleet plugin: the plugin did not answer its name", "plugin", cfg.Name)
+		return ""
+	}
+	c.nameMu.Lock()
+	defer c.nameMu.Unlock()
+	c.cachedName = resp.GetName()
+	return c.cachedName
 }
 
 // loadFields asks a version 2 plugin for its connection fields. A refused or
