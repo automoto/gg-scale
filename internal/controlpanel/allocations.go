@@ -45,7 +45,7 @@ func (h *Handler) allocationsListPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := sessionFromContext(r.Context())
-	conns, _ := h.projectConnections(r.Context(), tenantID, projectID)
+	conns := h.projectConnections(r.Context(), tenantID, projectID).choices()
 	webutil.Render(r, w, FleetPage(FleetView{
 		UserEmail:       session.User.Email,
 		CSRFToken:       session.CSRFToken,
@@ -272,7 +272,7 @@ func (h *Handler) loadFleetOptions(ctx context.Context, tenantID, projectID int6
 	}
 	out := make([]FleetOption, 0, len(rows))
 	backend := h.fleetBackendName()
-	conns, shown := h.projectConnections(ctx, tenantID, projectID)
+	cv := h.projectConnections(ctx, tenantID, projectID)
 	for _, f := range rows {
 		opt := FleetOption{
 			ID:                f.ID,
@@ -284,11 +284,12 @@ func (h *Handler) loadFleetOptions(ctx context.Context, tenantID, projectID int6
 		// A fleet on a connection starts on the connection, never on the
 		// platform default. A user who may not read the connections sees
 		// no connection name and may pick the fleet: the start checks the
-		// connection.
+		// connection. Without the grants the fleet is not available.
 		if f.ConnectionID != nil {
-			target := runsOn(f, conns)
-			opt.BackendMatches = target.Live || !shown
-			if target.Live {
+			target := runsOn(f, cv)
+			opt.BackendMatches = cv.startable(target)
+			opt.Note = target.Note
+			if target.Live && opt.BackendMatches {
 				opt.Connection = target.Name
 			}
 		}
@@ -441,8 +442,9 @@ func (h *Handler) fleetBackendsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // tenantConnections are the backend connections of each project of the
-// tenant that the user may read, with their stored health. It calls no
-// connection. A read error is logged and shows none.
+// tenant that the user may read, with their stored health, when the tenant
+// has the grants. It calls no connection. A read error is logged and shows
+// none.
 func (h *Handler) tenantConnections(ctx context.Context, tenantID int64) []ProjectConnectionsView {
 	if !h.featureEnabledByEnv(string(rbac.FeatureFleetConnections)) || h.connectionAdmin() == nil {
 		return nil
@@ -454,8 +456,8 @@ func (h *Handler) tenantConnections(ctx context.Context, tenantID int64) []Proje
 	}
 	var out []ProjectConnectionsView
 	for _, p := range projects {
-		conns, shown := h.projectConnections(ctx, tenantID, p.ID)
-		if !shown || len(conns) == 0 {
+		conns := h.projectConnections(ctx, tenantID, p.ID).choices()
+		if len(conns) == 0 {
 			continue
 		}
 		out = append(out, ProjectConnectionsView{ProjectID: p.ID, ProjectName: p.Name, Connections: connectionRows(conns)})

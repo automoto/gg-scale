@@ -34,6 +34,10 @@ templ fleetTarget(t FleetTargetView) {
 			<br/>
 			@connectionHealthText(*t.Health)
 		}
+		if t.Note != "" {
+			<br/>
+			<small class="muted">{ t.Note }</small>
+		}
 	} else {
 		{ t.Name }
 	}

@@ -919,6 +919,9 @@ type FleetOption struct {
 	// Connection is the name of the live backend connection of the fleet;
 	// empty for a fleet on the platform default.
 	Connection string
+	// Note is why a fleet that cannot start is not available, when it is
+	// not a backend mismatch.
+	Note string
 }
 
 // FleetTargetView is where a fleet starts its game servers: the platform
@@ -929,6 +932,8 @@ type FleetTargetView struct {
 	// Live means the connection is a live connection of the project.
 	Live   bool
 	Health *ConnectionHealthView
+	// Note is the fixed note of a tenant without the grants.
+	Note string
 }
 
 // ConnectionOptionView is one backend connection in the choice of a fleet

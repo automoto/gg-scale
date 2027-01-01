@@ -1011,3 +1011,132 @@ func TestAllocateForm_should_offer_a_fleet_on_a_connection(t *testing.T) {
 	// Assert
 	assert.Contains(t, body, `<option value="arena">arena (connection eu-cluster)</option>`)
 }
+
+const textConnectionsOffNote = "Fleet connections are not enabled for this Account Tenant."
+
+// lockedFleetPanel is a panel whose tenant had the fleet_connections grant
+// when it made a connection and a fleet on it, and does not have it now.
+func lockedFleetPanel(t *testing.T) (connPanel, *http.Client, string, int64, int64) {
+	t.Helper()
+	p := newConnPanel(t, defaultConnOptions())
+	owner, csrf := p.owner(t)
+	id := p.create(t, owner, csrf, "eu-cluster", "tok-1")
+	p.setHealth(t, id, "unreachable")
+	fleetID := p.fleetOn(t, "arena", &id)
+	// Warm the grant cache, so the pages must see the removal through it.
+	tfGet(t, owner, p.url(p.tenantA, p.a1, ""))
+	_, err := p.raw.Exec(context.Background(), `DELETE FROM feature_grants WHERE tenant_id = $1 AND feature = 'fleet_connections'`, p.tenantA)
+	require.NoError(t, err)
+	p.authz.InvalidateFeatureGrants(p.tenantA)
+	return p, owner, csrf, id, fleetID
+}
+
+// Without the grant a fleet page names the connection of a fleet with the
+// fixed note, and shows no health, no connection link and no choice.
+func TestFleetPages_without_the_grant_should_name_the_connection_with_the_note_only(t *testing.T) {
+	p, owner, _, id, fleetID := lockedFleetPanel(t)
+	project := p.srv.URL + pathControlPanel + "/tenants/" + idString(p.tenantA) + "/projects/" + idString(p.a1)
+	pages := map[string]string{
+		"fleets":    project + "/fleets",
+		"edit":      project + "/fleets/" + idString(fleetID),
+		"new fleet": project + "/fleets/new",
+	}
+	named := map[string]bool{"fleets": true, "edit": true, "new fleet": false}
+
+	for name, page := range pages {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			resp, body := tfGet(t, owner, page)
+
+			// Assert
+			assert.Equal(t,
+				[]any{http.StatusOK, named[name], named[name], false, false, false},
+				[]any{
+					resp.StatusCode,
+					strings.Contains(body, "eu-cluster"),
+					strings.Contains(body, textConnectionsOffNote),
+					strings.Contains(body, fleet.ErrConnectionUnreachable.Error()),
+					strings.Contains(body, "/fleets/connections/"+idString(id)),
+					strings.Contains(body, `name="connection_id"`),
+				})
+		})
+	}
+}
+
+// Without the grant the allocation and backends pages show no connection.
+func TestAllocationPages_without_the_grant_should_show_no_connection(t *testing.T) {
+	p, owner, _, _, _ := lockedFleetPanel(t)
+	tenant := p.srv.URL + pathControlPanel + "/tenants/" + idString(p.tenantA)
+	pages := map[string]string{
+		"allocations": tenant + "/projects/" + idString(p.a1) + "/allocations",
+		"backends":    tenant + "/fleet/backends",
+	}
+
+	for name, page := range pages {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			resp, body := tfGet(t, owner, page)
+
+			// Assert
+			assert.Equal(t,
+				[]any{http.StatusOK, false, false},
+				[]any{resp.StatusCode, strings.Contains(body, "eu-cluster"), strings.Contains(body, fleet.ErrConnectionUnreachable.Error())})
+		})
+	}
+}
+
+// Without the grant a fleet on a connection cannot start, so the allocate
+// form shows it as not available with the note.
+func TestAllocateForm_without_the_grant_should_not_offer_a_fleet_on_a_connection(t *testing.T) {
+	// Arrange
+	p, owner, _, _, _ := lockedFleetPanel(t)
+
+	// Act
+	_, body := tfGet(t, owner, p.srv.URL+pathControlPanel+"/tenants/"+idString(p.tenantA)+"/projects/"+idString(p.a1)+"/allocations/new")
+
+	// Assert
+	assert.Equal(t,
+		[]bool{false, true},
+		[]bool{strings.Contains(body, `<option value="arena">`), strings.Contains(body, `<option value="arena" disabled>arena — `+textConnectionsOffNote+`</option>`)})
+}
+
+// Without the grant a save of the edit form does not move the fleet.
+func TestFleetEdit_without_the_grant_should_not_move_the_fleet(t *testing.T) {
+	// Arrange
+	p, owner, csrf, id, fleetID := lockedFleetPanel(t)
+
+	// Act
+	resp, _ := tfPostForm(t, owner, p.srv.URL+pathControlPanel+"/tenants/"+idString(p.tenantA)+"/projects/"+idString(p.a1)+"/fleets/"+idString(fleetID),
+		url.Values{"_csrf": {csrf}, "name": {"arena"}, "connection_id": {""}})
+
+	// Assert
+	var stored *int64
+	require.NoError(t, p.raw.QueryRow(context.Background(), `SELECT connection_id FROM fleets WHERE id = $1`, fleetID).Scan(&stored))
+	assert.Equal(t, []any{http.StatusSeeOther, id}, []any{resp.StatusCode, *stored})
+}
+
+// A plugin that is not in the list of the form is a mistake of the caller.
+func TestConnectionRoutes_should_answer_422_for_a_plugin_not_in_the_list(t *testing.T) {
+	p := newConnPanel(t, defaultConnOptions())
+	c, csrf := p.owner(t)
+	form := createForm(csrf, "eu", "tok-1")
+	form.Set("plugin", "<script>")
+	cases := map[string]func() (*http.Response, string){
+		"fields": func() (*http.Response, string) {
+			return tfGet(t, c, p.url(p.tenantA, p.a1, "/new/form?plugin=%3Cscript%3E"))
+		},
+		"create": func() (*http.Response, string) { return tfPostForm(t, c, p.url(p.tenantA, p.a1, ""), form) },
+	}
+
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Act
+			resp, body := call()
+
+			// Assert
+			assert.Equal(t,
+				[]any{http.StatusUnprocessableEntity, true, false, 0, 0},
+				[]any{resp.StatusCode, strings.Contains(body, "Pick a plugin from the list."), strings.Contains(body, "<script>"), p.liveConnections(t), p.plugin.calls()})
+		})
+	}
+}

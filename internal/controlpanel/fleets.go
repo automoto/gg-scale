@@ -52,8 +52,9 @@ func (h *Handler) fleetsListPage(w http.ResponseWriter, r *http.Request) {
 		for _, f := range deleted {
 			view.DeletedFleets = append(view.DeletedFleets, FleetRowView{ID: f.ID, Name: f.Name, Backend: f.Backend})
 		}
-		view.ConnectionsLink = h.connectionsShown(r.Context(), tenantID, projectID)
-		conns, shown := h.projectConnections(r.Context(), tenantID, projectID)
+		cv := h.projectConnections(r.Context(), tenantID, projectID)
+		// Without the grants the link opens the locked section.
+		view.ConnectionsLink = cv.read
 		for _, f := range fleets {
 			row := FleetRowView{
 				ID:             f.ID,
@@ -61,13 +62,12 @@ func (h *Handler) fleetsListPage(w http.ResponseWriter, r *http.Request) {
 				Backend:        f.Backend,
 				BackendMatches: fleet.BackendMatches(f.Backend, view.BackendConfigured),
 				Summary:        summarizeFleetConfig(f.Backend, f.Config),
-				RunsOn:         runsOn(f, conns),
+				RunsOn:         runsOn(f, cv),
 			}
 			// A fleet on a connection starts on the connection, never on
-			// the platform default. A user who may not read the connections
-			// is not told whether the connection is live.
+			// the platform default.
 			if f.ConnectionID != nil {
-				row.BackendMatches = row.RunsOn.Live || !shown
+				row.BackendMatches = cv.startable(row.RunsOn)
 			}
 			view.Fleets = append(view.Fleets, row)
 		}
@@ -83,11 +83,13 @@ func idOrEmpty(id *int64) string {
 	return strconv.FormatInt(*id, 10)
 }
 
-// setEditConnections fills the connection part of the edit form of f.
-func setEditConnections(view *EditFleetView, f *fleet.Fleet, conns []*fleet.Connection, shown bool) {
-	view.RunsOn = runsOn(f, conns)
-	view.ShowConnections = shown
-	view.Connections = connectionOptions(conns, f.Backend)
+// setEditConnections fills the connection part of the edit form of f. The
+// choice is shown only with the grants; else the page shows the connection
+// of the fleet as text.
+func setEditConnections(view *EditFleetView, f *fleet.Fleet, cv projectConnectionsView) {
+	view.RunsOn = runsOn(f, cv)
+	view.ShowConnections = cv.open()
+	view.Connections = connectionOptions(cv.choices(), f.Backend)
 	view.ConnectionID = idOrEmpty(f.ConnectionID)
 }
 
@@ -109,8 +111,8 @@ func (h *Handler) fleetsNewPage(w http.ResponseWriter, r *http.Request) {
 		AgonesProjectIsolation: h.agonesProjectIsolation(),
 		Backend:                h.fleetBackendName(),
 	}
-	conns, shown := h.projectConnections(r.Context(), tenantID, projectID)
-	view.ShowConnections, view.Connections = shown, connectionOptions(conns, "")
+	cv := h.projectConnections(r.Context(), tenantID, projectID)
+	view.ShowConnections, view.Connections = cv.open(), connectionOptions(cv.choices(), "")
 	webutil.Render(r, w, NewFleetPage(view))
 }
 
@@ -169,12 +171,12 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 		fieldErrors["backend"] = "Backend is required."
 	}
 	// The choice is read only where the page shows it.
-	conns, shown := h.projectConnections(r.Context(), tenantID, projectID)
+	cv := h.projectConnections(r.Context(), tenantID, projectID)
 	var connectionID *int64
 	chosen := strings.TrimSpace(r.Form.Get("connection_id"))
-	if shown {
+	if cv.open() {
 		var errText string
-		if connectionID, errText = parseConnectionChoice(chosen, conns, backend); errText != "" {
+		if connectionID, errText = parseConnectionChoice(chosen, cv.choices(), backend); errText != "" {
 			fieldErrors["connection_id"] = errText
 		}
 	}
@@ -190,8 +192,8 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 		Config:                 fleetFormConfig(backend, cfg),
 		Retry:                  true,
 		FieldErrors:            fieldErrors,
-		ShowConnections:        shown,
-		Connections:            connectionOptions(conns, ""),
+		ShowConnections:        cv.open(),
+		Connections:            connectionOptions(cv.choices(), ""),
 		ConnectionID:           chosen,
 	}
 	if len(fieldErrors) > 0 {
@@ -252,8 +254,7 @@ func (h *Handler) fleetsEditPage(w http.ResponseWriter, r *http.Request) {
 		BackendConfigured:      h.fleetBackendName(),
 		AgonesProjectIsolation: h.agonesProjectIsolation(),
 	}
-	conns, shown := h.projectConnections(r.Context(), tenantID, projectID)
-	setEditConnections(&view, f, conns, shown)
+	setEditConnections(&view, f, h.projectConnections(r.Context(), tenantID, projectID))
 	webutil.Render(r, w, EditFleetPage(view))
 }
 
@@ -279,13 +280,13 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// The fleet moves only when the page shows the choice and the choice is
 	// not the stored one.
-	conns, shown := h.projectConnections(r.Context(), tenantID, projectID)
+	cv := h.projectConnections(r.Context(), tenantID, projectID)
 	chosen := strings.TrimSpace(r.Form.Get("connection_id"))
-	move := shown && r.Form.Has("connection_id") && chosen != idOrEmpty(existing.ConnectionID)
+	move := cv.open() && r.Form.Has("connection_id") && chosen != idOrEmpty(existing.ConnectionID)
 	var target *int64
 	if move {
 		var errText string
-		if target, errText = parseConnectionChoice(chosen, conns, existing.Backend); errText != "" {
+		if target, errText = parseConnectionChoice(chosen, cv.choices(), existing.Backend); errText != "" {
 			fieldErrors["connection_id"] = errText
 		}
 	}
@@ -303,7 +304,7 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		Retry:                  true,
 		FieldErrors:            fieldErrors,
 	}
-	setEditConnections(&view, existing, conns, shown)
+	setEditConnections(&view, existing, cv)
 	if len(fieldErrors) > 0 {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, EditFleetPage(view))
 		return

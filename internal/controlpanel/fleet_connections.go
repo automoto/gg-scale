@@ -27,7 +27,20 @@ const (
 	textConnectionTestFail = "The connection test did not pass."
 	textConnectionNotSaved = "The connection test did not pass, so nothing was saved."
 	textConnectionsOff     = "Fleet connections are not enabled for this Account Tenant."
+	textPluginChoice       = "Pick a plugin from the list."
 )
+
+// errPluginChoice is a plugin of a form that is not in the plugin list of
+// the server: a mistake of the caller, not a plugin that does not answer.
+var errPluginChoice = errors.New("controlpanel: the plugin is not in the list")
+
+// pluginFields returns the field list of a plugin that a form sent.
+func pluginFields(admin *fleet.ConnectionAdmin, plugin string) ([]fleet.ConnectionField, error) {
+	if !slices.Contains(admin.Plugins(), plugin) {
+		return nil, errPluginChoice
+	}
+	return admin.Fields(plugin)
+}
 
 // Input name prefixes of the connection form. A field key of a plugin is
 // ^[a-z][a-z0-9_]{0,63}$, so a prefixed name cannot be _csrf, name or
@@ -253,7 +266,7 @@ func (h *Handler) connectionsNewFormFragment(w http.ResponseWriter, r *http.Requ
 		http.Error(w, textConnectionsOff, http.StatusForbidden)
 		return
 	}
-	fields, err := s.admin.Fields(strings.TrimSpace(r.URL.Query().Get("plugin")))
+	fields, err := pluginFields(s.admin, strings.TrimSpace(r.URL.Query().Get("plugin")))
 	if err != nil {
 		text, status := connectionError(fleet.TestResult{}, err, false)
 		http.Error(w, text, status)
@@ -323,7 +336,7 @@ func (h *Handler) connectionCreateHandler(w http.ResponseWriter, r *http.Request
 	view := ConnectionFormView{
 		ConnectionsBase: s.base(r), Plugins: s.admin.Plugins(), Plugin: plugin, Name: name, CanManage: true,
 	}
-	fields, err := s.admin.Fields(plugin)
+	fields, err := pluginFields(s.admin, plugin)
 	if err != nil {
 		h.renderConnectionForm(w, r, view, fleet.TestResult{}, err)
 		return
@@ -488,6 +501,9 @@ func isConnectionNotFound(err error) bool {
 // error, which can wrap other errors: it is the text of the fixed error it
 // matches.
 func connectionError(res fleet.TestResult, err error, saving bool) (string, int) {
+	if errors.Is(err, errPluginChoice) {
+		return textPluginChoice, http.StatusUnprocessableEntity
+	}
 	var fieldErr fleet.ConnectionFieldError
 	if errors.As(err, &fieldErr) {
 		return fieldErr.Error(), http.StatusUnprocessableEntity
@@ -565,28 +581,64 @@ func connectionHealth(class string, checkedAt *time.Time) ConnectionHealthView {
 	return v
 }
 
-// connectionsShown reports whether the fleet and allocation pages of the
-// project show its connections: the server serves them and the user may
-// read them.
-func (h *Handler) connectionsShown(ctx context.Context, tenantID, projectID int64) bool {
-	return h.featureEnabledByEnv(string(rbac.FeatureFleetConnections)) && h.connectionAdmin() != nil &&
-		h.canDo(ctx, tenantID, rbac.ProjectFleetConnectionObject(projectID), rbac.ActionRead)
+// projectConnectionsView is what the fleet and allocation pages of a
+// project show of its connections.
+type projectConnectionsView struct {
+	// conns are the live connections, sorted by id. They are set only when
+	// read is set.
+	conns []*fleet.Connection
+	// read means the server serves connections and the user may read them.
+	// The pages show the names of the connections only then.
+	read bool
+	// locked means the server serves connections and the tenant does not
+	// have both grants: no fleet on a connection can start.
+	locked bool
 }
 
-// projectConnections returns the live connections of the project, sorted by
-// id, for the fleet and allocation pages, and whether the pages show them.
-// A read error is logged and shows none.
-func (h *Handler) projectConnections(ctx context.Context, tenantID, projectID int64) ([]*fleet.Connection, bool) {
-	if !h.connectionsShown(ctx, tenantID, projectID) {
-		return nil, false
+// open reports whether the pages show the health of the connections, their
+// links and the connection choice of the fleet forms.
+func (v projectConnectionsView) open() bool { return v.read && !v.locked }
+
+// choices are the connections that a fleet form may offer.
+func (v projectConnectionsView) choices() []*fleet.Connection {
+	if !v.open() {
+		return nil
+	}
+	return v.conns
+}
+
+// startable reports whether a fleet on the connection t can start, as the
+// pages show it. A user who may not read the connections is not told
+// whether the connection is live: the start checks it.
+func (v projectConnectionsView) startable(t FleetTargetView) bool {
+	return !v.locked && (t.Live || !v.read)
+}
+
+// projectConnections returns what the fleet and allocation pages of the
+// project show of its connections. It reads the grants through the cache,
+// as the connection pages do. A read error is logged and shows no
+// connection; a grant read error locks them.
+func (h *Handler) projectConnections(ctx context.Context, tenantID, projectID int64) projectConnectionsView {
+	if !h.featureEnabledByEnv(string(rbac.FeatureFleetConnections)) || h.connectionAdmin() == nil {
+		return projectConnectionsView{}
+	}
+	var v projectConnectionsView
+	missing, err := h.missingGrants(ctx, tenantID, projectID, rbac.FeatureFleetConnections)
+	if err != nil {
+		slog.ErrorContext(ctx, "fleet connections: grant check failed", "err", err)
+	}
+	v.locked = err != nil || len(missing) > 0
+	if !h.canDo(ctx, tenantID, rbac.ProjectFleetConnectionObject(projectID), rbac.ActionRead) {
+		return v
 	}
 	conns, err := h.connectionAdmin().List(ctx, tenantID, projectID)
 	if err != nil {
 		slog.ErrorContext(ctx, "fleet connections list failed", "err", err)
-		return nil, false
+		return v
 	}
 	slices.SortFunc(conns, func(a, b *fleet.Connection) int { return cmp.Compare(a.ID, b.ID) })
-	return conns, true
+	v.conns, v.read = conns, true
+	return v
 }
 
 // connectionByID returns the connection with id, or nil.
@@ -603,17 +655,26 @@ func connectionByID(conns []*fleet.Connection, id *int64) *fleet.Connection {
 }
 
 // runsOn is where a fleet starts its game servers, as the pages show it:
-// the platform default or its connection with the stored health.
-func runsOn(f *fleet.Fleet, conns []*fleet.Connection) FleetTargetView {
+// the platform default, or its connection with the stored health. Without
+// the grants it shows only the name of the connection, with the fixed note.
+func runsOn(f *fleet.Fleet, v projectConnectionsView) FleetTargetView {
 	if f.ConnectionID == nil {
 		return FleetTargetView{Name: "Platform default"}
 	}
-	c := connectionByID(conns, f.ConnectionID)
-	if c == nil {
-		return FleetTargetView{Name: "A connection that is deleted or not shown", OnConnection: true}
+	t := FleetTargetView{Name: "A connection that is deleted or not shown", OnConnection: true}
+	if v.locked {
+		t.Note = textConnectionsOff
 	}
-	h := connectionHealth(c.HealthClass, c.HealthCheckedAt)
-	return FleetTargetView{Name: c.Name, OnConnection: true, Live: true, Health: &h}
+	c := connectionByID(v.conns, f.ConnectionID)
+	if c == nil {
+		return t
+	}
+	t.Name, t.Live = c.Name, true
+	if !v.locked {
+		h := connectionHealth(c.HealthClass, c.HealthCheckedAt)
+		t.Health = &h
+	}
+	return t
 }
 
 // connectionOptions are the connections that a fleet of backend can use:

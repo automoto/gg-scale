@@ -2155,6 +2155,8 @@ templ NewFleetAllocationPage(vm NewAllocationView) {
 									<option value={ f.Name } selected?={ f.Name == vm.Fleet }>{ f.Name } (connection { f.Connection })</option>
 								} else if f.BackendMatches {
 									<option value={ f.Name } selected?={ f.Name == vm.Fleet }>{ f.Name } ({ f.Backend })</option>
+								} else if f.Note != "" {
+									<option value={ f.Name } disabled>{ f.Name } — { f.Note }</option>
 								} else {
 									<option value={ f.Name } disabled>{ f.Name } — backend mismatch</option>
 								}

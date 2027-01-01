@@ -85,6 +85,7 @@ func TestConnectionError_should_give_each_error_its_status_and_fixed_text(t *tes
 		{"not found", wrapped(fleet.ErrConnectionNotFound), http.StatusNotFound, "Not Found"},
 		{"project", fleet.ErrProjectNotFound, http.StatusNotFound, "Not Found"},
 		{"plugin", fleet.ErrPluginNotAllowed, http.StatusServiceUnavailable, "the fleet backend is not available"},
+		{"plugin not in the list", errPluginChoice, http.StatusUnprocessableEntity, textPluginChoice},
 		{"sealed", wrapped(fleet.ErrCredentialsNotOpened), http.StatusServiceUnavailable, "the fleet backend is not available"},
 		{"field", fleet.ErrConnectionNameInvalid, http.StatusUnprocessableEntity, fleet.ErrConnectionNameInvalid.Error()},
 		{"class", fleet.ErrConnectionTLS, http.StatusUnprocessableEntity, textConnectionTestFail + " " + fleet.ErrConnectionTLS.Error()},
