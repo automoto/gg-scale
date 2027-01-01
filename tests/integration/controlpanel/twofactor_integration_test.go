@@ -108,6 +108,14 @@ func dsnForDatabase(t *testing.T, dsn, name string) string {
 func startTwoFactorDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {
 	t.Helper()
 	t.Parallel()
+	return startSerialDB(t)
+}
+
+// startSerialDB gives the test its own copy of the migrated database and
+// leaves the test serial: it runs before the parallel tests of the package,
+// and no other test runs at the same time.
+func startSerialDB(t *testing.T) (*db.Pool, *pgxpool.Pool) {
+	t.Helper()
 	ctx := context.Background()
 	templateDSN, err := sharedPostgres()
 	require.NoError(t, err)

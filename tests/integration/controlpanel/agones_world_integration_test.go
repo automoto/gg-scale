@@ -3,6 +3,7 @@
 package controlpanel_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -18,6 +19,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -350,6 +353,11 @@ type agonesWorldOptions struct {
 // job in River, and the operator release. The server runs as ggscale_app.
 // Tenant A has project a1 and the grants dedicated_servers,
 // fleet_plugin_backend and fleet_connections.
+//
+// A test with a world is serial: its plugin process, River client and
+// requests load the machine, and the parallel tests of the package, some
+// with short time windows, must not run beside them. The parallel tests
+// wait until all serial tests have ended.
 type agonesWorld struct {
 	t        *testing.T
 	srv      *httptest.Server
@@ -374,7 +382,10 @@ type agonesWorld struct {
 func newAgonesWorld(t *testing.T, o agonesWorldOptions) *agonesWorld {
 	t.Helper()
 	dir := agonesPluginDir(t)
-	_, raw := startTwoFactorDB(t)
+	_, err := sharedPostgres()
+	require.NoError(t, err)
+	guardNothingLeft(t)
+	_, raw := startSerialDB(t)
 	ctx := context.Background()
 	w := &agonesWorld{t: t, raw: raw}
 	w.cluster = newKubeAPI(t, o.tokens...)
@@ -468,6 +479,52 @@ func newAgonesWorld(t *testing.T, o agonesWorldOptions) *agonesWorld {
 		CallTimeout: 20 * time.Second, ProbeAge: time.Millisecond, WriteTimeout: 5 * time.Second,
 	})
 	return w
+}
+
+// leftoverGoroutines is how many more goroutines than at the start of a
+// world may still run after all its cleanups. The world itself leaves none;
+// the margin is for a goroutine that the runtime or a library starts once
+// for the whole test process during the first world.
+const leftoverGoroutines = 2
+
+// guardNothingLeft fails a serial test when, after all its other cleanups,
+// a plugin process of the test still runs, or more goroutines run than at
+// the call plus leftoverGoroutines. Call it before the world starts, so its
+// cleanup runs last. It waits at most five seconds for both to end.
+func guardNothingLeft(t *testing.T) {
+	t.Helper()
+	before := runtime.NumGoroutine()
+	t.Cleanup(func() {
+		var plugins []string
+		n := 0
+		for range 50 {
+			plugins, n = pluginProcesses(t), runtime.NumGoroutine()
+			if len(plugins) == 0 && n <= before+leftoverGoroutines {
+				return
+			}
+			<-time.After(100 * time.Millisecond)
+		}
+		var stacks bytes.Buffer
+		_ = pprof.Lookup("goroutine").WriteTo(&stacks, 1)
+		t.Errorf("the world left plugin processes %v and %d goroutines (%d at the start):\n%s", plugins, n, before, stacks.String())
+	})
+}
+
+// pluginProcesses lists the fleet plugin processes that the test process
+// started and that still run.
+func pluginProcesses(t *testing.T) []string {
+	t.Helper()
+	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,comm=").Output()
+	require.NoError(t, err)
+	me := strconv.Itoa(os.Getpid())
+	var found []string
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 3 && f[1] == me && strings.Contains(f[2], "ggscale-fleet") {
+			found = append(found, f[0]+" "+f[2])
+		}
+	}
+	return found
 }
 
 // startRiver runs the fleet cleanup job in River, as the server does.
