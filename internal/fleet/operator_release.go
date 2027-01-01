@@ -332,12 +332,15 @@ func optional(v *int64) []int64 {
 	return []int64{*v}
 }
 
-// List returns at most limit unreleased rows, of every tenant in id order,
-// that this server may not be able to stop, for the admin view. Release
+// List returns at most limit unreleased rows that this server may not be
+// able to stop, for the admin view, and cut: true when rows were left out.
+// It takes the rows of the tenants in turn (the oldest row of each tenant in
+// tenant id order, then the next row of each), so one tenant cannot fill the
+// list. Inside a tenant the oldest row is the one with the lowest id. Release
 // decides each row again.
-func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, limit int) ([]ReleaseCandidate, error) {
+func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, limit int) (rows []ReleaseCandidate, cut bool, err error) {
 	if err := r.checkAdmin(ctx, actor); err != nil {
-		return nil, fmt.Errorf("fleet: list release candidates: %w", err)
+		return nil, false, fmt.Errorf("fleet: list release candidates: %w", err)
 	}
 	limit = min(max(limit, 1), r.opts.candidatesMax())
 	var tenants []int64
@@ -349,7 +352,7 @@ func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, li
 		tenants, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("fleet: list release candidates: %w", err)
+		return nil, false, fmt.Errorf("fleet: list release candidates: %w", err)
 	}
 	defaults := []string{}
 	if r.m.backend != nil {
@@ -359,18 +362,40 @@ func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, li
 	if r.m.opts.Connections != nil {
 		projects = slices.Sorted(maps.Keys(r.m.opts.ProjectBackends))
 	}
-	var out []ReleaseCandidate
+	// Each tenant gives at most limit+1 rows: when all tenants together give
+	// more than limit, rows are left out; else every row is in the list.
+	var byTenant [][]ReleaseCandidate
+	total := 0
 	for _, tenant := range tenants {
-		if len(out) >= limit {
-			break
-		}
-		rows, err := r.tenantCandidates(db.WithTenant(ctx, tenant), defaults, projects, limit-len(out))
+		rows, err := r.tenantCandidates(db.WithTenant(ctx, tenant), defaults, projects, limit+1)
 		if err != nil {
-			return nil, fmt.Errorf("fleet: list release candidates of tenant %d: %w", tenant, err)
+			return nil, false, fmt.Errorf("fleet: list release candidates of tenant %d: %w", tenant, err)
 		}
-		out = append(out, rows...)
+		if len(rows) > 0 {
+			byTenant = append(byTenant, rows)
+			total += len(rows)
+		}
 	}
-	return out, nil
+	return takeInTurn(byTenant, limit), total > limit, nil
+}
+
+// takeInTurn takes at most limit rows: the first row of each list, then the
+// second of each, and so on.
+func takeInTurn(lists [][]ReleaseCandidate, limit int) []ReleaseCandidate {
+	out := []ReleaseCandidate{}
+	for i := 0; len(out) < limit; i++ {
+		taken := false
+		for _, list := range lists {
+			if i < len(list) && len(out) < limit {
+				out = append(out, list[i])
+				taken = true
+			}
+		}
+		if !taken {
+			return out
+		}
+	}
+	return out
 }
 
 // tenantCandidates returns at most limit candidates of the tenant of ctx in
