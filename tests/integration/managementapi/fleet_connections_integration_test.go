@@ -196,9 +196,9 @@ func TestFleetConnectionAPI_should_refuse_without_scope_and_across_projects(t *t
 			// that does not exist, and no plugin call or test budget was
 			// used: the caller's own test still passes with a limit of 1.
 			assert.Equal(t,
-				[]any{http.StatusOK, false, true, http.StatusNotFound, missing.raw, 0, http.StatusOK},
+				[]any{http.StatusOK, false, true, http.StatusNotFound, http.StatusNotFound, missing.raw, 0, http.StatusOK},
 				[]any{list.status, strings.Contains(list.raw, "owner-connection"), strings.Contains(list.raw, "own-connection"),
-					health.status, test.raw, calls, ownTest},
+					health.status, test.status, test.raw, calls, ownTest},
 				list.raw)
 		})
 	}
@@ -435,6 +435,19 @@ func TestManagementTools_should_not_list_a_fleet_connection_tool(t *testing.T) {
 	for _, name := range names {
 		assert.NotContains(t, name, "connection")
 	}
+}
+
+// A call of the row name is refused as an unknown tool and runs no test.
+func TestManagementTools_should_refuse_a_call_of_a_fleet_connection_row(t *testing.T) {
+	cf := newConnFixture(t, 0)
+	id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
+	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_fleet_connection","arguments":{"connection_id":%d}}}`, id)
+
+	_, out := cf.post(tok, body)
+
+	_, refused := out["error"]
+	assert.Equal(t, []any{true, 0}, []any{refused, cf.plugin.calls()}, fmt.Sprint(out))
 }
 
 // connectionFleet adds a fleet on the connection, or a platform default
