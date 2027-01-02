@@ -526,25 +526,16 @@ func TestFleets_write_should_not_change_the_connection_id(t *testing.T) {
 		control.raw+moved.raw+cleared.raw+created.raw)
 }
 
-// Each error that a plugin test returns is a 422 with the class that the
-// test stores as the health, also an error with the name of a request error.
-func TestFleetConnectionAPI_test_should_answer_422_with_the_stored_class_for_each_plugin_error(t *testing.T) {
+// An error that a plugin test returns is a 422 with the class that the test
+// stores as the health. TestHealthClass and TestConnectionTestError map each
+// error; these cases check the path through the API.
+func TestFleetConnectionAPI_test_should_answer_422_with_the_stored_class_for_a_plugin_error(t *testing.T) {
 	cases := map[string]struct {
 		err   error
 		class string
 	}{
-		"unsupported":       {fleet.ErrUnsupported, "plugin"},
-		"not_found":         {fleet.ErrNotFound, "plugin"},
-		"capacity":          {fleet.ErrCapacity, "plugin"},
-		"gone":              {fleet.ErrConnectionGone, "plugin"},
-		"changed":           {fleet.ErrConnectionChanged, "plugin"},
-		"too_old":           {fleet.ErrPluginTooOld, "plugin"},
-		"canceled":          {context.Canceled, "plugin"},
-		"feature_revoked":   {fleet.ErrFeatureRevoked, "plugin"},
-		"credentials":       {fleet.ErrCredentialsNotOpened, "credentials"},
-		"plain":             {errors.New("dial tcp 10.0.0.9:443: connection refused"), "plugin"},
-		"connection_class":  {fleet.ErrConnectionTLS, "tls"},
-		"deadline_exceeded": {context.DeadlineExceeded, "timeout"},
+		"plain":            {errors.New("dial tcp 10.0.0.9:443: connection refused"), "plugin"},
+		"connection_class": {fleet.ErrConnectionTLS, "tls"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
