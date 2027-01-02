@@ -989,6 +989,9 @@ type FleetRowView struct {
 	BackendMatches bool
 	Summary        string
 	RunsOn         FleetTargetView
+	// NeedsConfigEntry marks a saved config value that cannot be used, for
+	// example after a change of the connection settings.
+	NeedsConfigEntry bool
 }
 
 // NewFleetView is the data rendered by /fleets/new and the create form.
@@ -1031,6 +1034,9 @@ type EditFleetView struct {
 	BackendConfigured string
 	// RunsOn is where the fleet starts its game servers now.
 	RunsOn FleetTargetView
+	// NeedsConfigEntry marks a saved config value that cannot be used: the
+	// fleet does not start until the config is entered again.
+	NeedsConfigEntry bool
 	// ShowConnections shows the choice of the platform default or one of
 	// Connections, the connections of the plugin of the fleet backend.
 	ShowConnections bool

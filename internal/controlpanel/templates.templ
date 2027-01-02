@@ -2749,7 +2749,12 @@ templ FleetsListPage(vm FleetsListView) {
 									}
 								</td>
 								<td role="cell" data-label="Runs on" class="wrap-cell">@fleetTarget(f.RunsOn)</td>
-								<td role="cell" data-label="Summary" class="wrap-cell"><code>{ f.Summary }</code></td>
+								<td role="cell" data-label="Summary" class="wrap-cell">
+									<code>{ f.Summary }</code>
+									if f.NeedsConfigEntry {
+										<small class="muted"> (enter the config again)</small>
+									}
+								</td>
 								<td role="cell" class="actions-cell">
 									<a href={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(f.ID)) } role="button" class="secondary outline btn-inline">Edit</a>
 								</td>
@@ -2931,6 +2936,9 @@ templ EditFleetPage(vm EditFleetView) {
 		</div>
 		<section class="card">
 			@errorAlert(vm.Error)
+			if vm.NeedsConfigEntry {
+				<p role="alert">A saved config value cannot be used on this backend target. The fleet does not start until you enter the config again and save.</p>
+			}
 			<form method="post" action={ templ.URL(fleetsBasePathTpl(vm.TenantID, vm.ProjectID) + "/" + stringFromInt(vm.FleetID)) }>
 				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
 				<label>

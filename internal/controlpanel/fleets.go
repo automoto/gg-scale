@@ -1,7 +1,6 @@
 package controlpanel
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"maps"
@@ -57,12 +56,13 @@ func (h *Handler) fleetsListPage(w http.ResponseWriter, r *http.Request) {
 		view.ConnectionsLink = cv.read
 		for _, f := range fleets {
 			row := FleetRowView{
-				ID:             f.ID,
-				Name:           f.Name,
-				Backend:        f.Backend,
-				BackendMatches: fleet.BackendMatches(f.Backend, view.BackendConfigured),
-				Summary:        summarizeFleetConfig(f.Backend, f.Config),
-				RunsOn:         runsOn(f, cv),
+				ID:               f.ID,
+				Name:             f.Name,
+				Backend:          f.Backend,
+				BackendMatches:   fleet.BackendMatches(f.Backend, view.BackendConfigured),
+				Summary:          summarizeFleetConfig(f.Backend, f.Config),
+				RunsOn:           runsOn(f, cv),
+				NeedsConfigEntry: f.NeedsConfigEntry(),
 			}
 			// A fleet on a connection starts on the connection, never on
 			// the platform default.
@@ -85,8 +85,10 @@ func idOrEmpty(id *int64) string {
 
 // setEditConnections fills the connection part of the edit form of f. The
 // choice is shown only with the grants; else the page shows the connection
-// of the fleet as text.
+// of the fleet as text. It also marks a saved config that must be entered
+// again, for example after a change of the connection settings.
 func setEditConnections(view *EditFleetView, f *fleet.Fleet, cv projectConnectionsView) {
+	view.NeedsConfigEntry = f.NeedsConfigEntry()
 	view.RunsOn = runsOn(f, cv)
 	view.ShowConnections = cv.open()
 	view.Connections = connectionOptions(cv.choices(), f.Backend)
@@ -270,11 +272,6 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.Form.Get("name"))
 	cfg, fieldErrors := parseFleetConfigForm(existing.Backend, r.Form)
 	h.checkAgonesServerSetKeys(existing.Backend, cfg, fieldErrors)
-	if fleet.ConfigIsSecret(existing.Backend) {
-		if err := keepStoredPluginValues(r.Context(), cfg, existing); err != nil {
-			fieldErrors["config_key"] = err.Error()
-		}
-	}
 	if name == "" {
 		fieldErrors["name"] = "Name is required."
 	}
@@ -288,6 +285,15 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		var errText string
 		if target, errText = parseConnectionChoice(chosen, cv.choices(), existing.Backend); errText != "" {
 			fieldErrors["connection_id"] = errText
+		}
+	}
+	// A saved secret value is for one backend target: a move needs each
+	// value again.
+	var keep []string
+	if fleet.ConfigIsSecret(existing.Backend) {
+		keep = keptPluginKeys(cfg, existing)
+		if move && len(keep) > 0 {
+			fieldErrors["config_key"] = fleet.RetypeSealedError(keep).Error()
 		}
 	}
 	view := EditFleetView{
@@ -316,7 +322,7 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		// One write: a refused move or change writes nothing.
 		_, err = admin.UpdateFleetWithConnection(r.Context(), tenantID, projectID, fleetID, &name, cfg, target, actor)
 	} else {
-		_, err = admin.UpdateFleet(r.Context(), tenantID, projectID, fleetID, &name, cfg, actor)
+		_, err = admin.UpdateFleetKeeping(r.Context(), tenantID, projectID, fleetID, &name, cfg, keep, actor)
 	}
 	if err != nil {
 		h.renderFleetUpdateError(w, r, view, err)
@@ -584,21 +590,17 @@ func fleetFormConfig(backend string, cfg map[string]string) map[string]string {
 	return out
 }
 
-// keepStoredPluginValues gives each key of cfg that has an empty value the
-// stored value of existing. The edit page never shows a stored value, so an
-// empty value means "keep it". A key that is not in cfg is removed by the
-// update. It returns fleet.ErrConfigNotOpened when a value must be kept and
-// the stored config does not open.
-func keepStoredPluginValues(ctx context.Context, cfg map[string]string, existing *fleet.Fleet) error {
+// keptPluginKeys returns, in order, the keys of cfg that have an empty value
+// and a saved value in existing. The edit page never shows a saved value, so
+// an empty value means "keep it": the store fills it in the transaction of
+// the write. A key that is not in cfg is removed by the update.
+func keptPluginKeys(cfg map[string]string, existing *fleet.Fleet) []string {
+	var keep []string
 	for k, v := range cfg {
-		if _, ok := existing.Config[k]; !ok || v != "" {
-			continue
+		if _, ok := existing.Config[k]; ok && v == "" {
+			keep = append(keep, k)
 		}
-		stored, err := existing.OpenedConfig(ctx)
-		if err != nil {
-			return err
-		}
-		cfg[k] = stored[k]
 	}
-	return nil
+	slices.Sort(keep)
+	return keep
 }
