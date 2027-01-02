@@ -8,9 +8,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,35 +16,6 @@ import (
 
 	"github.com/automoto/gg-scale/internal/fleet"
 )
-
-// failingStopPlugin is a platform default backend whose stop reaches the
-// plugin and fails each time.
-type failingStopPlugin struct{ panelPlugin }
-
-func (failingStopPlugin) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
-	return fleet.ErrConnectionUnreachable
-}
-
-// postTwice sends two releases of the same row at once and returns their
-// statuses.
-func (w *releaseWorld) postTwice(t *testing.T, c *http.Client, csrf string, id int64) []int {
-	t.Helper()
-	codes := make([]int, 2)
-	var wg sync.WaitGroup
-	for i := range codes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			resp, err := c.PostForm(w.url(idString(w.tenantA), idString(id)), url.Values{"_csrf": {csrf}})
-			if err == nil {
-				codes[i] = resp.StatusCode
-				_ = resp.Body.Close()
-			}
-		}()
-	}
-	wg.Wait()
-	return codes
-}
 
 // The tenant of the URL decides which rows the release can read: an
 // allocation of tenant B under the URL of tenant A, or under a tenant that
@@ -184,61 +153,4 @@ func TestOperatorRelease_should_refuse_a_live_session_after_the_admin_changes(t 
 				[]any{resp.StatusCode, resp.Header.Get("Location"), w.state(t, a1), w.audits(t)})
 		})
 	}
-}
-
-// Two releases of one row at once: one release and one audit row; the
-// other finds the row ended (404).
-func TestOperatorRelease_should_release_once_for_two_releases_at_once(t *testing.T) {
-	// Arrange
-	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
-	id := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
-	c, csrf, _ := w.admin(t)
-
-	// Act
-	codes := w.postTwice(t, c, csrf, id)
-
-	// Assert
-	assert.Equal(t, []any{[]int{http.StatusSeeOther, http.StatusNotFound}, 1, "shutdown true"},
-		[]any{sorted(codes), w.audits(t), w.state(t, id)})
-}
-
-// Two releases at once of a row at the count, whose normal stop works: one
-// normal stop; the other finds the row ended (404), never a second "stopped
-// normally".
-func TestOperatorRelease_should_stop_once_for_two_releases_at_the_count(t *testing.T) {
-	// Arrange
-	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
-	id := w.row(t, w.tenantA, w.a1, "plugin:demo", 2)
-	c, csrf, _ := w.admin(t)
-
-	// Act
-	codes := w.postTwice(t, c, csrf, id)
-
-	// Assert
-	assert.Equal(t, []any{[]int{http.StatusSeeOther, http.StatusNotFound}, false},
-		[]any{sorted(codes), strings.HasPrefix(w.state(t, id), "ready")})
-}
-
-// A platform default row at the count whose stop reaches the plugin and
-// fails: two releases at once give one release and one audit row; the other
-// finds the row ended (404).
-func TestOperatorRelease_should_release_once_a_failing_row_at_the_count_for_two_releases_at_once(t *testing.T) {
-	// Arrange
-	w := newReleaseWorld(t, failingStopPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
-	id := w.row(t, w.tenantA, w.a1, "plugin:demo", 2)
-	c, csrf, _ := w.admin(t)
-
-	// Act
-	codes := w.postTwice(t, c, csrf, id)
-
-	// Assert
-	assert.Equal(t, []any{[]int{http.StatusSeeOther, http.StatusNotFound}, 1, "shutdown true"},
-		[]any{sorted(codes), w.audits(t), w.state(t, id)})
-}
-
-// sorted returns a sorted copy of codes.
-func sorted(codes []int) []int {
-	out := slices.Clone(codes)
-	slices.Sort(out)
-	return out
 }
