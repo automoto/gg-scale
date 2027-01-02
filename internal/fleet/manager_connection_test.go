@@ -1347,7 +1347,7 @@ func TestLimiter_should_hold_the_test_and_the_forget_of_a_connection(t *testing.
 		t.Run(name, func(t *testing.T) {
 			w := newConnWorld()
 			w.opts.MaxConnectionCallsInFlight = 1
-			admin := fleet.NewConnectionAdmin(nil, fleet.ConnectionAdminOptions{ForgetTimeout: 50 * time.Millisecond})
+			admin := fleet.NewConnectionAdmin(nil, fleet.ConnectionAdminOptions{})
 			w.opts.ConnectionAdmin = admin
 			mgr := w.manager()
 			release := fleet.HoldConnectionSlotForTest(t, mgr, 7)

@@ -443,8 +443,7 @@ func newAgonesWorld(t *testing.T, o agonesWorldOptions) *agonesWorld {
 	require.NoError(t, err)
 	admin := fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
 		Plugins: plugins, Grants: w.authz, MaxPerProject: 5, TestsPerMinute: o.testsPerMinute,
-		TestTimeout: 20 * time.Second, ForgetTimeout: 5 * time.Second,
-		Policy: w.policy, Resolver: o.resolver,
+		TestTimeout: 20 * time.Second, Policy: w.policy, Resolver: o.resolver,
 	})
 	store := fleet.NewPostgresStore(w.pool)
 	store.Grants = w.authz

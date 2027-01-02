@@ -1034,7 +1034,6 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 			Grants:             grants,
 			MaxPerProject:      cfg.FleetMaxConnectionsPerProject,
 			TestTimeout:        cfg.FleetConnectionTestTimeout,
-			ForgetTimeout:      cfg.FleetConnectionForgetTimeout,
 			TestsPerMinute:     cfg.FleetConnectionTestsPerMinute,
 			HealthWriteTimeout: cfg.FleetConnectionResultWriteTimeout,
 			Policy:             fleetConnectionPolicy(cfg),

@@ -98,15 +98,6 @@ func TestLoad_result_write_timeout_should_fit_the_job_budget(t *testing.T) {
 	}
 }
 
-func TestLoad_should_give_the_connection_forget_timeout_a_default(t *testing.T) {
-	fleetEnv(t)
-
-	cfg, err := config.Load()
-
-	require.NoError(t, err)
-	assert.Equal(t, 5*time.Second, cfg.FleetConnectionForgetTimeout)
-}
-
 func TestLoad_should_allow_the_connection_ports_443_and_6443_by_default(t *testing.T) {
 	for name, v := range map[string]string{"unset": "", "only commas": " , "} {
 		t.Run(name, func(t *testing.T) {
@@ -148,19 +139,6 @@ func TestLoad_should_refuse_a_bad_allowed_connection_port(t *testing.T) {
 			_, err := config.Load()
 
 			assert.ErrorContains(t, err, "FLEET_CONNECTION_ALLOWED_PORTS")
-		})
-	}
-}
-
-func TestLoad_should_refuse_a_connection_forget_timeout_out_of_range(t *testing.T) {
-	for _, v := range []string{"0s", "-1s", "31s"} {
-		t.Run(v, func(t *testing.T) {
-			fleetEnv(t)
-			t.Setenv("FLEET_CONNECTION_FORGET_TIMEOUT", v)
-
-			_, err := config.Load()
-
-			assert.ErrorContains(t, err, "FLEET_CONNECTION_FORGET_TIMEOUT")
 		})
 	}
 }

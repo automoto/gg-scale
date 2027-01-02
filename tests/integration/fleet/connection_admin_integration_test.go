@@ -44,7 +44,6 @@ func startAdminWorld(t *testing.T, maxPerProject int, env ...string) adminWorld 
 		Grants:        w.authz,
 		MaxPerProject: maxPerProject,
 		TestTimeout:   10 * time.Second,
-		ForgetTimeout: 5 * time.Second,
 		Policy:        netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
 	})}
 }

@@ -207,8 +207,7 @@ func newConnPanel(t *testing.T, o connPanelOptions) connPanel {
 	plugins := map[string]fleet.Backend{"plugin:demo": p.plugin}
 	admin := fleet.NewConnectionAdmin(conns, fleet.ConnectionAdminOptions{
 		Plugins: plugins, Grants: p.authz, MaxPerProject: o.maxPerProject, TestsPerMinute: o.testsPerMinute,
-		TestTimeout: 5 * time.Second, ForgetTimeout: 5 * time.Second,
-		Policy: netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
+		TestTimeout: 5 * time.Second, Policy: netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
 	})
 	fleets := fleet.NewPostgresFleetStore(pool, cipher)
 	fleets.Grants = p.authz

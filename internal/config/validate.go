@@ -573,7 +573,6 @@ func (c *Config) checkFields() error {
 		{"FLEET_CONNECTION_JOB_CALL_TIMEOUT", c.FleetConnectionJobCallTimeout},
 		{"FLEET_CONNECTION_RESULT_WRITE_TIMEOUT", c.FleetConnectionResultWriteTimeout},
 		{"FLEET_CONNECTION_FAILURE_MEMORY", c.FleetConnectionFailureMemory},
-		{"FLEET_CONNECTION_FORGET_TIMEOUT", c.FleetConnectionForgetTimeout},
 		{"FLEET_CONNECTION_JOB_BUDGET", c.FleetConnectionJobBudget},
 		{"FLEET_CONNECTION_PROBE_AGE", c.FleetConnectionProbeAge},
 		{"FLEET_START_TIMEOUT", c.FleetStartTimeout},

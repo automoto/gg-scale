@@ -122,10 +122,6 @@ type ConnectionAdminOptions struct {
 	// TestTimeout limits one test (FLEET_CONNECTION_TEST_TIMEOUT). Zero
 	// means no limit.
 	TestTimeout time.Duration
-	// ForgetTimeout limits the call that drops the client of the plugin
-	// after a change or a delete (FLEET_CONNECTION_FORGET_TIMEOUT). Zero
-	// means no limit.
-	ForgetTimeout time.Duration
 	// TestsPerMinute is FLEET_CONNECTION_TESTS_PER_MINUTE for each project
 	// on this host. Zero means no limit.
 	TestsPerMinute int
@@ -149,6 +145,10 @@ type ConnectionAdminOptions struct {
 
 // defaultHealthWriteTimeout is the HealthWriteTimeout of a zero option.
 const defaultHealthWriteTimeout = 2 * time.Second
+
+// connectionForgetTimeout limits the call that drops the client of the
+// plugin after a change or a delete.
+const connectionForgetTimeout = 5 * time.Second
 
 // ConnectionAdmin creates, changes, tests and deletes the fleet connections
 // of projects. It does no Casbin check: the caller checks the
@@ -933,12 +933,8 @@ func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *
 // effort: a client that the plugin keeps has the old version, and the plugin
 // closes it when a newer version arrives.
 func (a *ConnectionAdmin) forget(ctx context.Context, cb ConnectionBackend, id int64) {
-	ctx = context.WithoutCancel(ctx)
-	if a.opts.ForgetTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, a.opts.ForgetTimeout)
-		defer cancel()
-	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionForgetTimeout)
+	defer cancel()
 	release, err := a.limiter.acquire(ctx, id)
 	if err != nil {
 		slog.Warn("fleet: the plugin did not drop its client of a connection", "connection_id", id, "error", err)
