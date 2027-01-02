@@ -12,6 +12,13 @@ import (
 	"github.com/automoto/gg-scale/internal/fleet"
 )
 
+// noTurns keeps the order of the lanes and records nothing.
+type noTurns struct{}
+
+func (noTurns) turns(context.Context, []lane) map[int64]turn { return nil }
+func (noTurns) attempted(context.Context, lane)              {}
+func (noTurns) finished(context.Context, lane, bool)         {}
+
 // resultBook records the result of each lane end.
 type resultBook struct {
 	noTurns

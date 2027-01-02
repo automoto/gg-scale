@@ -104,9 +104,6 @@ func runLanes(ctx context.Context, lanes []lane, s laneSettings, book turnBook) 
 	if len(lanes) == 0 {
 		return nil
 	}
-	if book == nil {
-		book = noTurns{}
-	}
 	workers := max(s.workers, 1)
 	perTenant := max(1, workers/tenantWorkerDivisor)
 	share := 0
@@ -296,13 +293,6 @@ func compareTurns(a, b turn) int {
 	}
 	return a.attemptedAt.Compare(b.attemptedAt)
 }
-
-// noTurns keeps the order of the lanes and records nothing.
-type noTurns struct{}
-
-func (noTurns) turns(context.Context, []lane) map[int64]turn { return nil }
-func (noTurns) attempted(context.Context, lane)              {}
-func (noTurns) finished(context.Context, lane, bool)         {}
 
 // The parts of the connection work, as RecordConnectionJobResult names them.
 const (

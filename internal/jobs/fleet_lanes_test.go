@@ -166,7 +166,7 @@ func TestRunLanes_should_end_a_hanging_call_at_the_row_call_timeouts(t *testing.
 	log := newCallLog()
 	begin := time.Now()
 
-	err := runLanes(t.Context(), []lane{hanging(log, 1, 10)}, laneSettings{workers: 4, callTimeout: 50 * time.Millisecond}, nil)
+	err := runLanes(t.Context(), []lane{hanging(log, 1, 10)}, laneSettings{workers: 4, callTimeout: 50 * time.Millisecond}, noTurns{})
 
 	took := time.Since(begin)
 	assert.Equal(t, []bool{true, true, true}, []bool{errors.Is(err, context.DeadlineExceeded), took >= rowPluginCalls*50*time.Millisecond, took < time.Second}, took)
@@ -185,7 +185,7 @@ func TestRunLanes_should_give_each_call_of_a_lane_three_call_timeouts(t *testing
 		})
 	}}
 
-	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1, callTimeout: time.Second}, nil)
+	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1, callTimeout: time.Second}, noTurns{})
 
 	assert.InDelta(t, float64(3*time.Second), float64(limit), float64(100*time.Millisecond))
 }
@@ -206,7 +206,7 @@ func TestRunLanes_should_end_a_lane_after_its_first_failed_call(t *testing.T) {
 		return nil
 	}}
 
-	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1}, nil)
+	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1}, noTurns{})
 
 	assert.Equal(t, []int64{10}, log.order())
 }
@@ -250,7 +250,7 @@ func TestRunLanes_should_give_one_tenant_at_most_half_of_the_workers(t *testing.
 		lanes = append(lanes, other.lane(2, 100+i, 100*time.Millisecond))
 	}
 
-	_ = runLanes(t.Context(), lanes, laneSettings{workers: 8}, nil)
+	_ = runLanes(t.Context(), lanes, laneSettings{workers: 8}, noTurns{})
 
 	assert.Equal(t, int32(4), p.max.Load())
 }
@@ -259,7 +259,7 @@ func TestRunLanes_should_take_the_tenants_in_turn(t *testing.T) {
 	log := newCallLog()
 	lanes := []lane{oneCall(log, 1, 10), oneCall(log, 1, 11), oneCall(log, 1, 12), oneCall(log, 2, 20)}
 
-	_ = runLanes(t.Context(), lanes, laneSettings{workers: 1}, nil)
+	_ = runLanes(t.Context(), lanes, laneSettings{workers: 1}, noTurns{})
 
 	assert.Equal(t, []int64{10, 20, 11, 12}, log.order())
 }
@@ -267,7 +267,7 @@ func TestRunLanes_should_take_the_tenants_in_turn(t *testing.T) {
 func TestRunLanes_should_give_each_lane_its_share_of_the_calls(t *testing.T) {
 	log := newCallLog()
 
-	_ = runLanes(t.Context(), []lane{many(log, 10, 5), many(log, 20, 5)}, laneSettings{workers: 2, calls: 4}, nil)
+	_ = runLanes(t.Context(), []lane{many(log, 10, 5), many(log, 20, 5)}, laneSettings{workers: 2, calls: 4}, noTurns{})
 
 	assert.Equal(t, []int{2, 2}, []int{count(log.order(), 10), count(log.order(), 20)})
 }
@@ -277,7 +277,7 @@ func TestRunLanes_should_give_each_lane_its_share_of_the_calls(t *testing.T) {
 func TestRunLanes_should_give_each_lane_at_least_two_calls(t *testing.T) {
 	log := newCallLog()
 
-	_ = runLanes(t.Context(), []lane{many(log, 10, 5), many(log, 20, 5)}, laneSettings{workers: 2, calls: 3}, nil)
+	_ = runLanes(t.Context(), []lane{many(log, 10, 5), many(log, 20, 5)}, laneSettings{workers: 2, calls: 3}, noTurns{})
 
 	assert.Len(t, log.order(), 3)
 }
@@ -302,7 +302,7 @@ func TestRunLanes_should_make_at_most_calls_in_all_lanes(t *testing.T) {
 		lanes = append(lanes, many(log, conn, 5))
 	}
 
-	_ = runLanes(t.Context(), lanes, laneSettings{workers: 2, calls: 4}, nil)
+	_ = runLanes(t.Context(), lanes, laneSettings{workers: 2, calls: 4}, noTurns{})
 
 	assert.Len(t, log.order(), 4)
 }
@@ -312,7 +312,7 @@ func TestRunLanes_should_start_no_lane_after_the_part_ends(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	_ = runLanes(ctx, []lane{hanging(log, 1, 10), oneCall(log, 2, 20)}, laneSettings{workers: 1, callTimeout: 5 * time.Second}, nil)
+	_ = runLanes(ctx, []lane{hanging(log, 1, 10), oneCall(log, 2, 20)}, laneSettings{workers: 1, callTimeout: 5 * time.Second}, noTurns{})
 
 	assert.Equal(t, []int64{10}, log.order())
 }

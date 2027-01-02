@@ -35,7 +35,7 @@ module fleet_lanes {
   const HANG_TICKS: int
   const RUNS: int
   // true: the turns are kept (dbTurns). false: the order of the lanes only
-  // (noTurns).
+  // (a mutant).
   const KEEP_TURNS: bool
   // true: a tenant runs at most WORKERS / 2 lanes while another tenant
   // waits.
