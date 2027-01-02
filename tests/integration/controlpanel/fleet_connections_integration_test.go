@@ -724,7 +724,8 @@ func TestFleetConnectionRoutes_should_lock_the_pages_and_refuse_writes_without_t
 			resp, body := p.call(t, c, csrf, p.url(p.tenantA, p.a1, ""), rc)
 
 			if rc.method == http.MethodPost {
-				assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+				assert.Equal(t, []any{http.StatusForbidden, true},
+					[]any{resp.StatusCode, strings.Contains(body, "Fleet connections are not enabled for this Account Tenant.")}, body)
 				return
 			}
 			if rc.name == "fields" {

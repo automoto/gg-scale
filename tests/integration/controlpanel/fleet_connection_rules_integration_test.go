@@ -265,30 +265,6 @@ func TestFleetOperator_token_should_list_read_health_and_test_inside_the_test_bu
 		writes)
 }
 
-// An owner without the fleet_connections grant gets 403 with the grant text
-// on each write, and no plugin call.
-func TestFleetConnectionRoutes_without_the_grant_should_answer_each_write_with_the_grant_text(t *testing.T) {
-	o := defaultConnOptions()
-	o.grantsA = []string{"dedicated_servers"}
-	p := newConnPanel(t, o)
-	c, csrf := p.owner(t)
-
-	for _, rc := range connectionRoutes(1) {
-		if rc.method != http.MethodPost {
-			continue
-		}
-		t.Run(rc.name, func(t *testing.T) {
-			// Act
-			resp, body := p.call(t, c, csrf, p.url(p.tenantA, p.a1, ""), rc)
-
-			// Assert
-			assert.Equal(t, []any{http.StatusForbidden, true},
-				[]any{resp.StatusCode, strings.Contains(body, "Fleet connections are not enabled for this Account Tenant.")}, body)
-		})
-	}
-	assert.Equal(t, []int{0, 0}, []int{p.plugin.calls(), p.liveConnections(t)})
-}
-
 // grantWorld is an agonesWorld with a connection, a fleet on it and one
 // running server, started through the API.
 type grantWorld struct {
