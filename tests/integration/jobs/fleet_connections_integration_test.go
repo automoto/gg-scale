@@ -569,24 +569,9 @@ func hangOptions(w *connWorld) jobs.FleetConnectionOptions {
 	}
 }
 
-// A cluster of one tenant that does not answer holds one worker for each of
-// its connections, at most half of the workers, for one call timeout: the
-// gone row of another tenant is released and its health stored in the same
-// run.
-func TestSweepConnections_should_serve_another_tenant_in_the_same_run_while_one_cluster_hangs(t *testing.T) {
-	w := newConnWorld(t)
-	x := w.connection(t, "hanging")
-	w.row(t, x, "ready", "ref-x", false)
-	w.cluster.hang = map[int64]bool{x: true}
-	yTenant, yProject := w.otherTenant(t, "tenant-y")
-	y := w.connectionOf(t, yTenant, yProject, "y")
-	gone := w.rowOf(t, yTenant, yProject, y, "ready", "ref-y", true)
-
-	_ = w.sweep(t, hangOptions(w))
-
-	assert.Equal(t, []any{true, "ok"}, []any{w.released(t, gone), w.health(t, y)})
-}
-
+// Clusters of one tenant that do not answer hold one worker for each of its
+// connections, at most half of the workers, for one call timeout: the gone
+// row of another tenant is released and its health stored in the same run.
 func TestSweepConnections_should_not_let_four_hanging_connections_delay_another_tenant(t *testing.T) {
 	w := newConnWorld(t)
 	w.cluster.hang = map[int64]bool{}
