@@ -95,39 +95,6 @@ func TestMigrations_project_and_tenant_delete_should_remove_connections_fleets_a
 	}
 }
 
-// A fleet or an allocation of one project must not name a connection of
-// another project. The composite foreign keys refuse it in SQL.
-func TestFleetConnectionsMigration_should_refuse_a_connection_of_another_project(t *testing.T) {
-	dsn := startPostgres(t)
-	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
-	conn := openDB(t, dsn)
-	r := insertConnectionRows(t, conn, "own")
-	otherTenantID, otherProjectID := insertTenant(t, conn, "other")
-	var otherFleetID int64
-	require.NoError(t, conn.QueryRow(`INSERT INTO fleets (tenant_id, project_id, name, backend)
-		VALUES ($1, $2, 'plain', 'plugin:agones') RETURNING id`, otherTenantID, otherProjectID).Scan(&otherFleetID))
-	tests := []struct {
-		name, sql, constraint string
-		args                  []any
-	}{
-		{"fleet", `INSERT INTO fleets (tenant_id, project_id, name, backend, connection_id)
-			VALUES ($1, $2, 'stolen', 'plugin:agones', $3)`, "fleets_connection_fkey",
-			[]any{otherTenantID, otherProjectID, r.connectionID}},
-		{"allocation", `INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, status, connection_id)
-			VALUES ($1, $2, $4, 'plugin:agones', 'ready', $3)`, "game_server_allocations_connection_fkey",
-			[]any{otherTenantID, otherProjectID, r.connectionID, otherFleetID}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Act
-			_, err := conn.Exec(tt.sql, tt.args...)
-
-			// Assert
-			assert.ErrorContains(t, err, tt.constraint)
-		})
-	}
-}
-
 // asTenant runs stmt as the app role in one transaction of tenantID. A
 // failed statement leaves no change.
 func asTenant(t *testing.T, conn *sql.DB, tenantID int64, stmt string) error {
@@ -135,55 +102,18 @@ func asTenant(t *testing.T, conn *sql.DB, tenantID int64, stmt string) error {
 	return runAs(t, conn, "ggscale_app", fmt.Sprintf(`BEGIN; SET LOCAL app.tenant_id = '%d'; %s; COMMIT;`, tenantID, stmt))
 }
 
-// crossTenantRows are a tenant A with a connection that a fleet uses, a
-// second connection with no fleet, and a tenant B with its own project.
+// crossTenantRows are a tenant A with a connection that a fleet uses, and a
+// tenant B with its own project.
 type crossTenantRows struct {
 	connectionRows
-	idleConnectionID int64
-	otherTenantID    int64
-	otherProjectID   int64
+	otherTenantID int64
 }
 
 func insertCrossTenantRows(t *testing.T, conn *sql.DB) crossTenantRows {
 	t.Helper()
 	r := crossTenantRows{connectionRows: insertConnectionRows(t, conn, "tenant-a")}
-	r.idleConnectionID = insertConnection(t, conn, r.tenantID, r.projectID, "idle")
-	r.otherTenantID, r.otherProjectID = insertTenant(t, conn, "tenant-b")
+	r.otherTenantID, _ = insertTenant(t, conn, "tenant-b")
 	return r
-}
-
-// Foreign key checks skip row level security, so the keys must tie a
-// connection to the tenant of its project, and a fleet or an allocation to
-// a connection of its own tenant.
-func TestFleetConnectionsMigration_should_refuse_a_connection_across_tenants_for_the_app_role(t *testing.T) {
-	dsn := startPostgres(t)
-	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
-	conn := openDB(t, dsn)
-	r := insertCrossTenantRows(t, conn)
-	cases := []struct {
-		name     string
-		tenantID int64
-		stmt     string
-	}{
-		{"fleet of tenant B on the connection of tenant A", r.otherTenantID, fmt.Sprintf(
-			`INSERT INTO fleets (tenant_id, project_id, name, backend, connection_id) VALUES (%d, %d, 'stolen', 'plugin:agones', %d)`,
-			r.otherTenantID, r.projectID, r.connectionID)},
-		{"allocation of tenant B on the connection of tenant A", r.otherTenantID, fmt.Sprintf(
-			`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, status, connection_id) VALUES (%d, %d, %d, 'plugin:agones', 'ready', %d)`,
-			r.otherTenantID, r.projectID, r.fleetID, r.connectionID)},
-		{"connection of tenant A moved to a project of tenant B", r.tenantID, fmt.Sprintf(
-			`UPDATE fleet_connections SET project_id = %d WHERE id = %d`, r.otherProjectID, r.idleConnectionID)},
-		{"connection of tenant A on a project of tenant B", r.tenantID, fmt.Sprintf(
-			`INSERT INTO fleet_connections (id, tenant_id, project_id, name, plugin) VALUES (nextval('fleet_connections_id_seq'), %d, %d, 'stolen', 'agones')`,
-			r.tenantID, r.otherProjectID)},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := asTenant(t, conn, tc.tenantID, tc.stmt)
-
-			assert.ErrorContains(t, err, "foreign key")
-		})
-	}
 }
 
 func TestFleetConnectionsMigration_should_let_the_app_role_add_a_connection_to_its_own_project(t *testing.T) {

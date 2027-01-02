@@ -202,9 +202,10 @@ func TestCrossScope_schema_should_refuse_mixed_scope_rows(t *testing.T) {
 	connA1 := w.create(t, "a1conn")
 	connA2, _, err := w.admin.CreateConnection(ctx, w.tenantA, exampleCreate(w.a2, "a2conn"), w.actor)
 	require.NoError(t, err)
-	var fleetA1, fleetA1Default, allocA1 int64
+	var fleetA1, fleetA1Default, fleetB1Default, allocA1 int64
 	require.NoError(t, w.owner.QueryRow(ctx, `INSERT INTO fleets (tenant_id, project_id, name, backend, connection_id) VALUES ($1, $2, 'fa1', 'plugin:example', $3) RETURNING id`, w.tenantA, w.a1, connA1.ID).Scan(&fleetA1))
 	require.NoError(t, w.owner.QueryRow(ctx, `INSERT INTO fleets (tenant_id, project_id, name, backend) VALUES ($1, $2, 'fa1d', 'plugin:example') RETURNING id`, w.tenantA, w.a1).Scan(&fleetA1Default))
+	require.NoError(t, w.owner.QueryRow(ctx, `INSERT INTO fleets (tenant_id, project_id, name, backend) VALUES ($1, $2, 'fb1d', 'plugin:example') RETURNING id`, w.tenantB, w.b1).Scan(&fleetB1Default))
 	require.NoError(t, w.owner.QueryRow(ctx, `INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, backend_ref, status, connection_id) VALUES ($1, $2, $3, 'plugin:example', 'r', 'ready', $4) RETURNING id`, w.tenantA, w.a1, fleetA1, connA1.ID).Scan(&allocA1))
 
 	refused := map[string]func(ctx context.Context, tx pgx.Tx) error{
@@ -250,10 +251,40 @@ func TestCrossScope_schema_should_refuse_mixed_scope_rows(t *testing.T) {
 			_, err := tx.Exec(ctx, `UPDATE fleets SET project_id = $1 WHERE id = $2`, w.b1, fleetA1Default)
 			return err
 		},
+		"move a2 connection with no row to a project of tenant B": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE fleet_connections SET project_id = $1 WHERE id = $2`, w.b1, connA2.ID)
+			return err
+		},
 	}
 	for name, stmt := range refused {
 		t.Run("refused: "+name, func(t *testing.T) {
 			assert.Error(t, w.appTx(t, w.tenantA, stmt))
+		})
+	}
+
+	// Foreign key checks skip row level security: written by tenant B with its
+	// own tenant id, only the keys refuse a row on a connection of tenant A.
+	refusedForB := map[string]func(ctx context.Context, tx pgx.Tx) error{
+		"fleet of tenant B on the connection of tenant A": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO fleets (id, tenant_id, project_id, name, backend, connection_id) VALUES (nextval('fleets_id_seq'), $1, $2, 'x', 'plugin:example', $3)`, w.tenantB, w.b1, connA1.ID)
+			return err
+		},
+		"fleet of tenant B with project a1 on the connection of tenant A": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO fleets (id, tenant_id, project_id, name, backend, connection_id) VALUES (nextval('fleets_id_seq'), $1, $2, 'x', 'plugin:example', $3)`, w.tenantB, w.a1, connA1.ID)
+			return err
+		},
+		"row of tenant B on the connection of tenant A": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, status, connection_id) VALUES ($1, $2, $3, 'plugin:example', 'ready', $4)`, w.tenantB, w.b1, fleetB1Default, connA1.ID)
+			return err
+		},
+		"row of tenant B with project a1 on the connection of tenant A": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, status, connection_id) VALUES ($1, $2, $3, 'plugin:example', 'ready', $4)`, w.tenantB, w.a1, fleetA1, connA1.ID)
+			return err
+		},
+	}
+	for name, stmt := range refusedForB {
+		t.Run("refused for tenant B: "+name, func(t *testing.T) {
+			assert.ErrorContains(t, w.appTx(t, w.tenantB, stmt), "foreign key")
 		})
 	}
 
