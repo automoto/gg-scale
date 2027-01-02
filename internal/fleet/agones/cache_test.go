@@ -260,59 +260,39 @@ func (tc *testCache) holdUncached(t *testing.T, acquire func(*fleet.Connection) 
 	return c
 }
 
-// Each client of a connection that is not cached is closed by a forget too:
-// no call or stream keeps running on replaced or deleted credentials.
-func TestClientCache_forget_should_close_each_client_of_the_connection_that_is_not_cached(t *testing.T) {
-	cases := map[string]func(tc *testCache, t *testing.T) *connClient{
-		"should_close_an_older_version": func(tc *testCache, t *testing.T) *connClient {
+// Each client of a connection that is not cached is closed by a forget and
+// by a newer version: no call or stream keeps running on replaced or deleted
+// credentials.
+func TestClientCache_should_close_each_client_of_the_connection_that_is_not_cached(t *testing.T) {
+	holds := map[string]func(tc *testCache, t *testing.T) *connClient{
+		"an_older_version": func(tc *testCache, t *testing.T) *connClient {
 			return tc.holdUncached(t, tc.acquire, cacheConn(1, 1))
 		},
-		"should_close_other_values_of_the_same_version": func(tc *testCache, t *testing.T) *connClient {
+		"other_values_of_the_cached_version": func(tc *testCache, t *testing.T) *connClient {
 			other := cacheConn(1, 2)
 			other.Secrets["service_account_token"] = "other"
 			return tc.holdUncached(t, tc.acquireWatch, other)
 		},
-		"should_close_a_connection_test": func(tc *testCache, t *testing.T) *connClient {
+		"a_connection_test": func(tc *testCache, t *testing.T) *connClient {
 			return tc.holdUncached(t, tc.acquireTest, cacheConn(1, 2))
 		},
 	}
-	for name, hold := range cases {
-		t.Run(name, func(t *testing.T) {
-			tc := newTestCache(8, time.Minute)
-			tc.get(t, cacheConn(1, 2))
-			loose := hold(tc, t)
-
-			tc.forget(1)
-
-			assert.True(t, loose.isClosed())
-		})
+	actions := map[string]func(tc *testCache, t *testing.T){
+		"forget":        func(tc *testCache, _ *testing.T) { tc.forget(1) },
+		"newer_version": func(tc *testCache, t *testing.T) { tc.get(t, cacheConn(1, 3)) },
 	}
-}
+	for actionName, act := range actions {
+		for holdName, hold := range holds {
+			t.Run(actionName+"_should_close_"+holdName, func(t *testing.T) {
+				tc := newTestCache(8, time.Minute)
+				tc.get(t, cacheConn(1, 2))
+				loose := hold(tc, t)
 
-func TestClientCache_newer_version_should_close_each_older_client_that_is_not_cached(t *testing.T) {
-	cases := map[string]func(tc *testCache, t *testing.T) *connClient{
-		"should_close_an_older_version": func(tc *testCache, t *testing.T) *connClient {
-			return tc.holdUncached(t, tc.acquire, cacheConn(1, 1))
-		},
-		"should_close_other_values_of_the_cached_version": func(tc *testCache, t *testing.T) *connClient {
-			other := cacheConn(1, 2)
-			other.Secrets["service_account_token"] = "other"
-			return tc.holdUncached(t, tc.acquireWatch, other)
-		},
-		"should_close_a_connection_test": func(tc *testCache, t *testing.T) *connClient {
-			return tc.holdUncached(t, tc.acquireTest, cacheConn(1, 2))
-		},
-	}
-	for name, hold := range cases {
-		t.Run(name, func(t *testing.T) {
-			tc := newTestCache(8, time.Minute)
-			tc.get(t, cacheConn(1, 2))
-			loose := hold(tc, t)
+				act(tc, t)
 
-			tc.get(t, cacheConn(1, 3))
-
-			assert.True(t, loose.isClosed())
-		})
+				assert.True(t, loose.isClosed())
+			})
+		}
 	}
 }
 
