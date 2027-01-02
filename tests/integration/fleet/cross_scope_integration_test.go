@@ -37,7 +37,7 @@ func TestCrossScope_entry_points_should_refuse_ids_of_another_scope(t *testing.T
 	var adminID int64
 	require.NoError(t, w.owner.QueryRow(ctx,
 		`INSERT INTO control_panel_users (email, email_verified_at, is_platform_admin) VALUES ('op@example.test', now(), true) RETURNING id`).Scan(&adminID))
-	release := fleet.NewOperatorRelease(w.app, w.mgr, fleet.OperatorReleaseOptions{})
+	release := fleet.NewOperatorRelease(w.app, w.mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	ctxA := db.WithTenant(ctx, w.tenantA)
 	ctxB := db.WithTenant(ctx, w.tenantB)
 	name := "renamed"

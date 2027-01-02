@@ -118,7 +118,7 @@ func (w *releaseWorld) releaseURL(id int64) string {
 // A member of the tenant, of any role, gets the answer of the other admin
 // pages, with a valid CSRF token too, and the row stays live.
 func TestOperatorRelease_should_refuse_each_non_admin_as_the_other_admin_pages(t *testing.T) {
-	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{})
+	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	id := w.row(t, "plugin:gone", 0)
 	cases := []struct {
 		name     string
@@ -157,7 +157,7 @@ func TestOperatorRelease_should_refuse_each_non_admin_as_the_other_admin_pages(t
 
 func TestOperatorRelease_should_refuse_a_post_with_no_csrf_token(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{})
+	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	id := w.row(t, "plugin:gone", 0)
 	c, _, _ := w.admin(t)
 
@@ -171,7 +171,7 @@ func TestOperatorRelease_should_refuse_a_post_with_no_csrf_token(t *testing.T) {
 // A row that the platform default backend can stop is refused and stays.
 func TestOperatorRelease_should_refuse_a_row_that_a_backend_can_stop(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{})
+	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	id := w.row(t, "plugin:demo", 0)
 	c, csrf, _ := w.admin(t)
 
@@ -188,7 +188,7 @@ func TestOperatorRelease_should_refuse_a_row_that_a_backend_can_stop(t *testing.
 // audit row that names the admin.
 func TestOperatorRelease_should_release_a_row_that_no_backend_can_stop(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{})
+	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	id := w.row(t, "plugin:gone", 0)
 	c, csrf, adminID := w.admin(t)
 
@@ -205,7 +205,7 @@ func TestOperatorRelease_should_release_a_row_that_no_backend_can_stop(t *testin
 
 func TestOperatorRelease_should_answer_404_for_a_second_release_of_the_same_row(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{})
+	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	id := w.row(t, "plugin:gone", 0)
 	c, csrf, _ := w.admin(t)
 	first, _ := tfPostForm(t, c, w.releaseURL(id), url.Values{"_csrf": {csrf}})
@@ -223,7 +223,7 @@ func TestOperatorRelease_should_answer_404_for_a_second_release_of_the_same_row(
 
 func TestOperatorRelease_should_answer_404_for_a_missing_row(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{})
+	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	c, csrf, _ := w.admin(t)
 
 	// Act
@@ -236,7 +236,7 @@ func TestOperatorRelease_should_answer_404_for_a_missing_row(t *testing.T) {
 // FLEET_RELEASE_CANDIDATES_MAX cuts the list.
 func TestOperatorReleasePage_should_show_at_most_the_list_limit(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{CandidatesMax: 1})
+	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1})
 	first := w.row(t, "plugin:gone", 0)
 	second := w.row(t, "plugin:gone", 0)
 	c, _, _ := w.admin(t)
@@ -254,7 +254,7 @@ func TestOperatorReleasePage_should_show_at_most_the_list_limit(t *testing.T) {
 // secret.
 func TestOperatorReleasePage_should_show_no_backend_reference(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{})
+	w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	id := w.row(t, "plugin:gone", 0)
 	c, _, _ := w.admin(t)
 
@@ -281,7 +281,7 @@ func TestOperatorRelease_should_use_the_failed_stop_threshold(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2})
+			w := newReleaseWorld(t, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
 			id := w.row(t, "plugin:demo", tc.failures)
 			c, csrf, _ := w.admin(t)
 

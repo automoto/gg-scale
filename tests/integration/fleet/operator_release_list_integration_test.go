@@ -73,7 +73,7 @@ func (w releaseWorld) releaseWithFieldsDown() *fleet.OperatorRelease {
 	opts := w.opts
 	opts.ProjectBackends = map[string]fleet.Backend{"plugin:example": fieldsDown{w.opts.ProjectBackends["plugin:example"]}}
 	mgr := fleet.NewManager(w.store, fleet.NewPostgresFleetStore(w.app, nil), nil, opts)
-	return fleet.NewOperatorRelease(w.app, mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 3})
+	return fleet.NewOperatorRelease(w.app, mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 3, CandidatesMax: 1000})
 }
 
 // A plugin whose field list is down says nothing about its connections: the

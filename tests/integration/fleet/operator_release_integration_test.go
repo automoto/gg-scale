@@ -31,7 +31,7 @@ func startReleaseWorld(t *testing.T) releaseWorld {
 	var adminID int64
 	require.NoError(t, w.owner.QueryRow(context.Background(),
 		`INSERT INTO control_panel_users (email, email_verified_at, is_platform_admin) VALUES ('operator@example.test', now(), true) RETURNING id`).Scan(&adminID))
-	return releaseWorld{adminWorld: w, release: fleet.NewOperatorRelease(w.app, w.mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 3}), operator: projectadmin.Actor{UserID: adminID}}
+	return releaseWorld{adminWorld: w, release: fleet.NewOperatorRelease(w.app, w.mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 3, CandidatesMax: 1000}), operator: projectadmin.Actor{UserID: adminID}}
 }
 
 // rowOf stores an unreleased row of the backend, on the connection or on the

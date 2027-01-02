@@ -63,28 +63,14 @@ const (
 	ReasonStoppedNormally ReleaseReason = "stopped_normally"
 )
 
-// OperatorReleaseOptions are the limits of the operator release.
+// OperatorReleaseOptions are the limits of the operator release. Config
+// refuses a value below one for each.
 type OperatorReleaseOptions struct {
 	// ReleaseAfterFailedStops is FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS.
-	// Zero means 10.
 	ReleaseAfterFailedStops int
 	// CandidatesMax is FLEET_RELEASE_CANDIDATES_MAX: the largest number of
-	// rows that List returns. Zero means 1000.
+	// rows that List returns.
 	CandidatesMax int
-}
-
-func (o OperatorReleaseOptions) failedStops() int {
-	if o.ReleaseAfterFailedStops > 0 {
-		return o.ReleaseAfterFailedStops
-	}
-	return 10
-}
-
-func (o OperatorReleaseOptions) candidatesMax() int {
-	if o.CandidatesMax > 0 {
-		return o.CandidatesMax
-	}
-	return 1000
 }
 
 const actionOperatorRelease = "fleet.allocation.operator_release"
@@ -255,7 +241,7 @@ func (r *OperatorRelease) tryStop(ctx context.Context, tenantID int64, id Alloca
 	if err != nil {
 		return "", err
 	}
-	if int(failures) < r.opts.failedStops() {
+	if int(failures) < r.opts.ReleaseAfterFailedStops {
 		return "", ErrHostCanStop
 	}
 	// The hook runs only in the transaction that ends the row. A stop that
@@ -292,7 +278,7 @@ func (r *OperatorRelease) tryStop(ctx context.Context, tenantID int64, id Alloca
 // must still be the reason of the row.
 func (r *OperatorRelease) stillUnstoppable(ctx context.Context, a *Allocation, reason ReleaseReason, failures int32) error {
 	if reason == ReasonStopsFailing {
-		if int(failures) < r.opts.failedStops() {
+		if int(failures) < r.opts.ReleaseAfterFailedStops {
 			return ErrHostCanStop
 		}
 		return nil
@@ -342,7 +328,7 @@ func (r *OperatorRelease) List(ctx context.Context, actor projectadmin.Actor, li
 	if err := r.checkAdmin(ctx, actor); err != nil {
 		return nil, false, fmt.Errorf("fleet: list release candidates: %w", err)
 	}
-	limit = min(max(limit, 1), r.opts.candidatesMax())
+	limit = min(max(limit, 1), r.opts.CandidatesMax)
 	var tenants []int64
 	if err := r.pool.BootstrapQ(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, "SELECT id FROM tenants ORDER BY id")
@@ -408,8 +394,8 @@ func (r *OperatorRelease) tenantCandidates(ctx context.Context, defaults, projec
 		q := sqlcgen.New(tx)
 		rows, err := q.ListOperatorReleaseCandidates(ctx, sqlcgen.ListOperatorReleaseCandidatesParams{
 			DefaultBackends: defaults, ProjectBackends: projects,
-			ReleaseAfterFailedStops: int32(r.opts.failedStops()), // #nosec G115 -- checked by the config, at most 1000
-			RowLimit:                int32(limit),                // #nosec G115 -- bounded by the candidates limit
+			ReleaseAfterFailedStops: int32(r.opts.ReleaseAfterFailedStops), // #nosec G115 -- checked by the config, at most 1000
+			RowLimit:                int32(limit),                          // #nosec G115 -- bounded by the candidates limit
 		})
 		if err != nil {
 			return err
@@ -511,7 +497,7 @@ func (r *OperatorRelease) candidateReason(row sqlcgen.ListOperatorReleaseCandida
 		return ReasonConnectionDeleted
 	case !slices.Contains(loaded, row.Backend):
 		return ReasonBackendNotLoaded
-	case int(row.StopFailures) >= r.opts.failedStops():
+	case int(row.StopFailures) >= r.opts.ReleaseAfterFailedStops:
 		return ReasonStopsFailing
 	}
 	return ReasonBackendNotLoaded

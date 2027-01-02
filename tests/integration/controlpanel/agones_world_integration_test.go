@@ -453,7 +453,7 @@ func newAgonesWorld(t *testing.T, o agonesWorldOptions) *agonesWorld {
 		Grants: w.authz, MaxCapacity: 5, ProjectBackends: plugins, Connections: w.conns, ConnectionAdmin: admin,
 		ConnectionCallTimeout: 20 * time.Second,
 	})
-	release := fleet.NewOperatorRelease(w.pool, w.mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 1})
+	release := fleet.NewOperatorRelease(w.pool, w.mgr, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 1, CandidatesMax: 1000})
 
 	noopMailer, err := mailer.New("noop", "", "", "", "noreply@test", "off")
 	require.NoError(t, err)
