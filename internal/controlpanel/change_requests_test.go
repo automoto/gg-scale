@@ -132,6 +132,38 @@ func TestIsRequestableFeature_only_env_enabled_known_features(t *testing.T) {
 	assert.False(t, relayOff.isRequestableFeature("p2p_relay"))
 }
 
+func TestFeatureSwitch_fleet_connections_should_need_the_fleet_switch_and_a_project_plugin(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     Config
+		wantOn  bool
+		wantKey bool
+	}{
+		{"switch and plugin", Config{FleetEnabled: true, FleetProjectPlugins: []string{"agones"}}, true, true},
+		{"switch with no plugin", Config{FleetEnabled: true}, false, true},
+		{"plugin with no switch", Config{FleetProjectPlugins: []string{"agones"}}, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Handler{cfg: tc.cfg}
+
+			on, known := h.featureSwitch("fleet_connections")
+
+			assert.Equal(t, []bool{tc.wantOn, tc.wantKey}, []bool{on, known})
+		})
+	}
+}
+
+func TestIsRequestableFeature_should_offer_fleet_connections_with_its_switch(t *testing.T) {
+	h := &Handler{cfg: Config{FleetEnabled: true, FleetProjectPlugins: []string{"agones"}}}
+
+	assert.True(t, h.isRequestableFeature("fleet_connections"))
+}
+
+func TestIsGrantableFeature_should_accept_fleet_connections(t *testing.T) {
+	assert.True(t, isGrantableFeature("fleet_connections"))
+}
+
 func TestChangeRequestsPage_lists_pending_requests(t *testing.T) {
 	html := renderToString(t, ChangeRequestsPage(ChangeRequestsView{
 		Requests: []PendingChangeRequestView{

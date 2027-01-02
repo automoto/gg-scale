@@ -24,6 +24,7 @@ import (
 	"github.com/automoto/gg-scale/internal/ratelimit"
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/tenant"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // newFleetPGQueueServer mirrors newFleetMatchmakerServerForCluster but backs
@@ -42,7 +43,7 @@ func newFleetPGQueueServer(t *testing.T, c *cluster, backend fleet.Backend) *htt
 		fleet.NewPostgresStore(pool),
 		fleet.NewPostgresFleetStore(pool, nil),
 		backend,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }},
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{}},
 	)
 
 	h := httpapi.NewRouter(httpapi.Deps{

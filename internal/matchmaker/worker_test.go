@@ -673,6 +673,36 @@ func TestWorkerWaitsAfterAFailedServerStart(t *testing.T) {
 	}
 }
 
+// A busy or changed connection waits like a full fleet and costs no attempt;
+// the other errors of a start on a connection cost one.
+func TestWorker_should_handle_each_connection_error_of_a_start(t *testing.T) {
+	tests := map[string]struct {
+		err  error
+		want matchmaker.Status
+	}{
+		"busy connection":        {fleet.ErrConnectionBusy, matchmaker.StatusQueued},
+		"changed connection":     {fleet.ErrConnectionChanged, matchmaker.StatusQueued},
+		"deleted connection":     {fleet.ErrConnectionGone, matchmaker.StatusFailed},
+		"grant off":              {fleet.ErrFeatureRevoked, matchmaker.StatusFailed},
+		"no platform default":    {fleet.ErrNoPlatformDefault, matchmaker.StatusFailed},
+		"plugin too old":         {fleet.ErrPluginTooOld, matchmaker.StatusFailed},
+		"plugin not allowed":     {fleet.ErrPluginNotAllowed, matchmaker.StatusFailed},
+		"class of a plugin call": {fleet.ErrConnectionUnreachable, matchmaker.StatusFailed},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			q := matchmaker.NewMemQueue()
+			alloc := &fakeAllocator{err: fmt.Errorf("allocate: %w", tt.err)}
+			w := matchmaker.NewWorker(q, alloc, nil, matchmaker.WorkerConfig{MaxAttempts: 1})
+			ticket := fleetTicket(t, q, 42, "us-east-1")
+
+			require.NoError(t, w.Tick(context.Background()))
+
+			assert.Equal(t, tt.want, ticketStatus(t, q, ticket, 42))
+		})
+	}
+}
+
 func TestWorkerStartsAServerAgainAfterTheWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := matchmaker.NewMemQueue()

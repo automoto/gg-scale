@@ -29,12 +29,14 @@ type fakeAPI struct {
 	lastSpec        allocationv1.GameServerAllocationSpec
 	lastNamespace   string
 	lastDeletedName string
-	createResult    *allocationv1.GameServerAllocation
-	createErr       error
-	getResult       *agonesv1.GameServer
-	getErr          error
-	watchEvents     []agonesbackend.GameServerEvent
-	pingErr         error
+	// lastDeletedNamespace is the namespace of the last delete.
+	lastDeletedNamespace string
+	createResult         *allocationv1.GameServerAllocation
+	createErr            error
+	getResult            *agonesv1.GameServer
+	getErr               error
+	watchEvents          []agonesbackend.GameServerEvent
+	pingErr              error
 }
 
 func (f *fakeAPI) CreateGameServerAllocation(_ context.Context, namespace string, gsa *allocationv1.GameServerAllocation) (*allocationv1.GameServerAllocation, error) {
@@ -49,10 +51,11 @@ func (f *fakeAPI) CreateGameServerAllocation(_ context.Context, namespace string
 	return f.createResult, nil
 }
 
-func (f *fakeAPI) DeleteGameServer(_ context.Context, _, name string, _ metav1.DeleteOptions) error {
+func (f *fakeAPI) DeleteGameServer(_ context.Context, namespace, name string, _ metav1.DeleteOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteCalls++
+	f.lastDeletedNamespace = namespace
 	f.lastDeletedName = name
 	return nil
 }
@@ -119,7 +122,7 @@ func TestBackend_Allocate_creates_allocation_with_fleet_and_region_selectors(t *
 	})
 	require.NoError(t, err)
 
-	got, err := be.Allocate(context.Background(), sampleReq())
+	got, err := be.Allocate(context.Background(), nil, sampleReq())
 	require.NoError(t, err)
 	// BackendRef encodes the namespace so per-template namespace overrides
 	// can be honored on the teardown/observe path.
@@ -156,7 +159,7 @@ func TestBackend_Allocate_populates_protocol_from_gameserver_spec(t *testing.T) 
 			be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 			require.NoError(t, err)
 
-			got, err := be.Allocate(context.Background(), sampleReq())
+			got, err := be.Allocate(context.Background(), nil, sampleReq())
 			require.NoError(t, err)
 			assert.Equal(t, tc.expected, got.Protocol)
 		})
@@ -171,7 +174,7 @@ func TestBackend_Allocate_leaves_protocol_empty_when_gameserver_lookup_fails(t *
 	be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 	require.NoError(t, err)
 
-	got, err := be.Allocate(context.Background(), sampleReq())
+	got, err := be.Allocate(context.Background(), nil, sampleReq())
 	require.NoError(t, err, "protocol read failure must not fail the allocation; protocol_hint is observability, not contract")
 	assert.Empty(t, got.Protocol)
 }
@@ -185,7 +188,7 @@ func TestBackend_Allocate_returns_error_on_unallocated(t *testing.T) {
 	be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 	require.NoError(t, err)
 
-	_, err = be.Allocate(context.Background(), sampleReq())
+	_, err = be.Allocate(context.Background(), nil, sampleReq())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "UnAllocated")
 	assert.ErrorIs(t, err, fleet.ErrCapacity)
@@ -203,7 +206,7 @@ func TestBackend_Allocate_returns_error_on_missing_address(t *testing.T) {
 	be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 	require.NoError(t, err)
 
-	_, err = be.Allocate(context.Background(), sampleReq())
+	_, err = be.Allocate(context.Background(), nil, sampleReq())
 	require.Error(t, err)
 }
 
@@ -212,7 +215,7 @@ func TestBackend_Deallocate_deletes_named_gameserver(t *testing.T) {
 	be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 	require.NoError(t, err)
 
-	require.NoError(t, be.Deallocate(context.Background(), 1, "gs-42"))
+	require.NoError(t, be.Deallocate(context.Background(), nil, 1, "gs-42"))
 	assert.Equal(t, 1, fake.deleteCalls)
 	assert.Equal(t, "gs-42", fake.lastDeletedName)
 }
@@ -224,7 +227,7 @@ func TestBackend_Deallocate_should_make_no_api_call_for_an_empty_ref(t *testing.
 	be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 	require.NoError(t, err)
 
-	err = be.Deallocate(context.Background(), 1, "")
+	err = be.Deallocate(context.Background(), nil, 1, "")
 
 	assert.Equal(t, []any{nil, 0}, []any{err, fake.deleteCalls})
 }
@@ -234,7 +237,7 @@ func TestBackend_Deallocate_treats_notfound_as_success(t *testing.T) {
 	gv := schema.GroupResource{Group: "agones.dev", Resource: "gameservers"}
 	fake.deleteCalls = 0
 	be, _ := agonesbackend.New(agonesbackend.Config{API: notFoundDeleteAPI{inner: fake, gr: gv}, Namespace: "ggscale"})
-	require.NoError(t, be.Deallocate(context.Background(), 1, "missing"))
+	require.NoError(t, be.Deallocate(context.Background(), nil, 1, "missing"))
 }
 
 // notFoundDeleteAPI wraps fakeAPI to force Delete to return a typed
@@ -275,7 +278,7 @@ func TestBackend_Status_maps_agones_states(t *testing.T) {
 			fake := &fakeAPI{getResult: &agonesv1.GameServer{Status: agonesv1.GameServerStatus{State: tc.in}}}
 			be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 			require.NoError(t, err)
-			got, err := be.Status(context.Background(), 1, "gs-x")
+			got, err := be.Status(context.Background(), nil, 1, "gs-x")
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -293,7 +296,7 @@ func TestBackend_Watch_pipes_events_through(t *testing.T) {
 	be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 	require.NoError(t, err)
 
-	ch, err := be.Watch(context.Background(), 1, "gs-1")
+	ch, err := be.Watch(context.Background(), nil, 1, "gs-1")
 	require.NoError(t, err)
 
 	got := drainStatuses(t, ch)
@@ -304,7 +307,7 @@ func TestBackend_HealthCheck_surfaces_ping_failure(t *testing.T) {
 	fake := &fakeAPI{pingErr: errors.New("api down")}
 	be, err := agonesbackend.New(agonesbackend.Config{API: fake, Namespace: "ggscale"})
 	require.NoError(t, err)
-	require.Error(t, be.HealthCheck(context.Background()))
+	require.Error(t, be.HealthCheck(context.Background(), nil))
 }
 
 func drainStatuses(t *testing.T, ch <-chan fleet.StatusUpdate) []fleet.Status {
@@ -333,7 +336,7 @@ func TestAllocateLabelsResourceWithDurableResolution(t *testing.T) {
 	}
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_recovery"}
-	_, err = backend.Allocate(context.Background(), req)
+	_, err = backend.Allocate(context.Background(), nil, req)
 	if !assert.NoError(t, err) {
 		return
 	}
@@ -358,7 +361,7 @@ func TestCleanupResolutionFindsResourceWithoutSavedReference(t *testing.T) {
 	if !assert.NoError(t, err) {
 		return
 	}
-	assert.NoError(t, backend.CleanupResolution(context.Background(), 2, "mm_recovery", nil))
+	assert.NoError(t, backend.CleanupResolution(context.Background(), nil, 2, "mm_recovery", nil))
 	assert.Equal(t, "ggscale.dev/resolution-id=mm_recovery", api.selector)
 	assert.Equal(t, "orphan", api.lastDeletedName)
 }
@@ -387,7 +390,7 @@ func TestBackend_Allocate_project_isolation(t *testing.T) {
 				req.Config[k] = v
 			}
 
-			_, err = be.Allocate(context.Background(), req)
+			_, err = be.Allocate(context.Background(), nil, req)
 
 			require.NoError(t, err)
 			assert.Equal(t, []string{tc.wantNamespace, tc.wantProject},
@@ -403,7 +406,7 @@ func TestBackend_Allocate_should_refuse_a_request_without_a_project_when_isolati
 	req := sampleReq()
 	req.ProjectID = 0
 
-	_, err = be.Allocate(context.Background(), req)
+	_, err = be.Allocate(context.Background(), nil, req)
 
 	assert.Equal(t, []any{true, 0}, []any{err != nil, fake.createCalls})
 }
@@ -415,10 +418,24 @@ func TestBackend_Allocate_backend_ref_should_name_the_server_namespace_when_isol
 	req := sampleReq()
 	req.Config["namespace"] = "tenant-ns"
 
-	got, err := be.Allocate(context.Background(), req)
+	got, err := be.Allocate(context.Background(), nil, req)
 
 	require.NoError(t, err)
 	assert.Equal(t, "games/gs-1", got.BackendRef)
+}
+
+func TestCleanupResolution_should_search_and_delete_in_the_namespace_of_the_config(t *testing.T) {
+	// Arrange
+	api := &recoveringAPI{}
+	backend, err := agonesbackend.New(agonesbackend.Config{API: api, Namespace: "games"})
+	require.NoError(t, err)
+
+	// Act
+	err = backend.CleanupResolution(context.Background(), nil, 2, "mm_lost", map[string]string{"namespace": "games-x"})
+
+	// Assert
+	assert.Equal(t, []any{nil, "games-x", "games-x", "orphan"},
+		[]any{err, api.listNamespace, api.lastDeletedNamespace, api.lastDeletedName})
 }
 
 func TestCleanupResolution_should_use_the_server_namespace_when_isolation_is_on(t *testing.T) {
@@ -426,7 +443,7 @@ func TestCleanupResolution_should_use_the_server_namespace_when_isolation_is_on(
 	backend, err := agonesbackend.New(agonesbackend.Config{API: api, Namespace: "games", ProjectIsolation: true})
 	require.NoError(t, err)
 
-	err = backend.CleanupResolution(context.Background(), 2, "mm_recovery", map[string]string{"namespace": "tenant-ns"})
+	err = backend.CleanupResolution(context.Background(), nil, 2, "mm_recovery", map[string]string{"namespace": "tenant-ns"})
 
 	require.NoError(t, err)
 	assert.Equal(t, "games", api.listNamespace)
@@ -437,7 +454,7 @@ func TestCleanupResolution_should_select_by_the_project_label_when_isolation_is_
 	backend, err := agonesbackend.New(agonesbackend.Config{API: api, Namespace: "games", ProjectIsolation: true})
 	require.NoError(t, err)
 
-	err = backend.CleanupResolution(context.Background(), 2, "mm_recovery", nil)
+	err = backend.CleanupResolution(context.Background(), nil, 2, "mm_recovery", nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, "ggscale.dev/resolution-id=mm_recovery,ggscale.dev/project=2", api.selector)
@@ -448,7 +465,7 @@ func TestCleanupResolution_should_refuse_a_missing_project_when_isolation_is_on(
 	backend, err := agonesbackend.New(agonesbackend.Config{API: api, Namespace: "games", ProjectIsolation: true})
 	require.NoError(t, err)
 
-	err = backend.CleanupResolution(context.Background(), 0, "mm_recovery", nil)
+	err = backend.CleanupResolution(context.Background(), nil, 0, "mm_recovery", nil)
 
 	assert.Equal(t, []any{true, "", ""}, []any{err != nil, api.selector, api.lastDeletedName})
 }
@@ -471,7 +488,7 @@ func TestListServers_should_return_the_labelled_servers_of_the_namespace(t *test
 	backend, err := agonesbackend.New(agonesbackend.Config{API: api, Namespace: "games", ProjectIsolation: true})
 	require.NoError(t, err)
 
-	got, err := backend.ListServers(t.Context())
+	got, err := backend.ListServers(t.Context(), nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, []fleet.RunningServer{{BackendRef: "games/gs-1", Label: "mm_1", Status: fleet.StatusAllocated}}, got)
@@ -483,9 +500,20 @@ func TestListServers_should_give_no_list_without_project_isolation(t *testing.T)
 	backend, err := agonesbackend.New(agonesbackend.Config{API: &listingAPI{}, Namespace: "games"})
 	require.NoError(t, err)
 
-	_, err = backend.ListServers(t.Context())
+	_, err = backend.ListServers(t.Context(), nil)
 
 	assert.ErrorIs(t, err, fleet.ErrUnsupported)
+}
+
+// The manager and the cleanup job read ErrUnsupported as "the backend has no
+// such call" and go on; a refused connection must not read so.
+func TestBackend_project_connection_refusal_should_not_read_as_unsupported(t *testing.T) {
+	be, err := agonesbackend.New(agonesbackend.Config{API: &fakeAPI{}, Namespace: "ggscale"})
+	require.NoError(t, err)
+
+	err = be.CleanupResolution(t.Context(), &fleet.Connection{ID: 3, Version: 1, TenantID: 1, ProjectID: 2}, 2, "mm_1", nil)
+
+	assert.NotErrorIs(t, err, fleet.ErrUnsupported)
 }
 
 func TestBackend_Name_should_be_the_agones_plugin_name(t *testing.T) {

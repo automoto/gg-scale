@@ -35,17 +35,18 @@ func (FleetCleanupArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{MaxAttempts: 1, Queue: FleetCleanupQueue, UniqueOpts: oneOpenRun()}
 }
 
-// FleetCleanupWorker runs SweepFleet.
+// FleetCleanupWorker runs SweepFleetWith with its settings.
 type FleetCleanupWorker struct {
 	river.WorkerDefaults[FleetCleanupArgs]
 	pool         *db.Pool
 	fleet        *fleet.Manager
 	unclaimedTTL time.Duration
+	conns        FleetConnectionOptions
 }
 
 // NewFleetCleanupWorker returns a worker that does nothing when m is nil.
-func NewFleetCleanupWorker(pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration) *FleetCleanupWorker {
-	return &FleetCleanupWorker{pool: pool, fleet: m, unclaimedTTL: unclaimedTTL}
+func NewFleetCleanupWorker(pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration, conns FleetConnectionOptions) *FleetCleanupWorker {
+	return &FleetCleanupWorker{pool: pool, fleet: m, unclaimedTTL: unclaimedTTL, conns: conns}
 }
 
 // Work implements river.Worker.
@@ -53,19 +54,21 @@ func (w *FleetCleanupWorker) Work(ctx context.Context, _ *river.Job[FleetCleanup
 	if w.fleet == nil {
 		return nil
 	}
-	return SweepFleet(ctx, w.pool, w.fleet, w.unclaimedTTL)
+	return SweepFleetWith(ctx, w.pool, w.fleet, w.unclaimedTTL, w.conns)
 }
 
-// SweepFleet stops the match servers that no player asked for in unclaimedTTL
-// (0 keeps them for the life of the match), then makes the rows and the servers
-// agree: a row whose server is gone ends, and a server whose row has ended
-// stops.
-func SweepFleet(ctx context.Context, pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration) error {
+// SweepFleetWith stops the match servers that no player asked for in
+// unclaimedTTL (0 keeps them for the life of the match), then makes the rows
+// and the servers agree: a row whose server is gone ends, and a server whose
+// row has ended stops. The work of the platform default runs first; the work
+// of the project connections runs after it, inside the budget of conns.
+func SweepFleetWith(ctx context.Context, pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration, conns FleetConnectionOptions) error {
 	expireErr := expireUnclaimedMatches(ctx, pool, unclaimedTTL)
 	return errors.Join(expireErr,
 		releaseUnclaimedMatches(ctx, pool, m),
 		sweepMatchmakerResolutions(ctx, pool, m),
-		reconcileServers(ctx, pool, m))
+		reconcileServers(ctx, pool, m),
+		sweepConnections(ctx, pool, m, conns))
 }
 
 func expireUnclaimedMatches(ctx context.Context, pool *db.Pool, ttl time.Duration) error {
@@ -98,14 +101,21 @@ func interval(d time.Duration) pgtype.Interval {
 	return pgtype.Interval{Microseconds: d.Microseconds(), Valid: true}
 }
 
+// reconcileServers checks the rows of the platform default backend. Rows on a
+// project connection are not checked here.
 func reconcileServers(ctx context.Context, pool *db.Pool, m *fleet.Manager) error {
+	backend := m.DefaultBackend()
+	if backend == nil {
+		return nil
+	}
 	var servers []fleet.RunningServer
-	if lister, ok := m.Backend().(fleet.ServerLister); ok {
+	if lister, ok := backend.(fleet.ServerLister); ok {
 		var err error
-		servers, err = lister.ListServers(ctx)
+		servers, err = lister.ListServers(ctx, nil)
 		if err != nil && !errors.Is(err, fleet.ErrUnsupported) {
 			return fmt.Errorf("fleet cleanup: %w", err)
 		}
+		servers = fleet.AcceptedServers(servers)
 	}
 	tenants, err := shuffledTenantIDs(ctx, pool)
 	if err != nil {
@@ -123,23 +133,23 @@ func reconcileServers(ctx context.Context, pool *db.Pool, m *fleet.Manager) erro
 			break // The next run continues.
 		}
 		tctx := db.WithTenant(ctx, tenant)
-		if err := reconcileTenant(tctx, pool, m, servers, running, labels); err != nil {
+		if err := reconcileTenant(tctx, pool, m, backend, servers, running, labels); err != nil {
 			errs = append(errs, fmt.Errorf("fleet cleanup: tenant %d: %w", tenant, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func reconcileTenant(ctx context.Context, pool *db.Pool, m *fleet.Manager, servers []fleet.RunningServer, running map[string]bool, labels []string) error {
+func reconcileTenant(ctx context.Context, pool *db.Pool, m *fleet.Manager, backend fleet.Backend, servers []fleet.RunningServer, running map[string]bool, labels []string) error {
 	var rows []sqlcgen.ListAllocationsToCheckRow
 	ended := map[string]int64{}
 	if err := pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		var err error
-		if rows, err = q.ListAllocationsToCheck(ctx, m.Backend().Name()); err != nil || len(labels) == 0 {
+		if rows, err = q.ListAllocationsToCheck(ctx, sqlcgen.ListAllocationsToCheckParams{Backend: backend.Name(), StaleAge: interval(m.StaleRowAge())}); err != nil || len(labels) == 0 {
 			return err
 		}
-		found, err := q.ListEndedAllocationLabels(ctx, sqlcgen.ListEndedAllocationLabelsParams{Backend: m.Backend().Name(), Labels: labels})
+		found, err := q.ListEndedAllocationLabels(ctx, sqlcgen.ListEndedAllocationLabelsParams{Backend: backend.Name(), Labels: labels})
 		for _, r := range found {
 			ended[r.Label] = r.ID
 		}
@@ -152,7 +162,7 @@ func reconcileTenant(ctx context.Context, pool *db.Pool, m *fleet.Manager, serve
 		if running[r.BackendRef] && r.Status != fleet.StatusFailed.String() {
 			continue
 		}
-		errs = append(errs, endGoneServer(ctx, m, r))
+		errs = append(errs, endGoneServer(ctx, m, checkRow{ID: r.ID, Status: r.Status, BackendRef: r.BackendRef}))
 	}
 	for _, s := range servers {
 		if id, ok := ended[s.Label]; ok {
@@ -165,14 +175,21 @@ func reconcileTenant(ctx context.Context, pool *db.Pool, m *fleet.Manager, serve
 	return errors.Join(errs...)
 }
 
+// checkRow is a row that the reconcile checks.
+type checkRow struct {
+	ID         int64
+	Status     string
+	BackendRef string
+}
+
 // endGoneServer ends the row of a server that is gone, that never started, or
-// that an earlier stop left on. A list can miss a server, so the backend is
-// asked for this one first.
-func endGoneServer(ctx context.Context, m *fleet.Manager, r sqlcgen.ListAllocationsToCheckRow) error {
+// that an earlier stop left on. A list can miss a server, so the backend of
+// the row, on the connection of the row, is asked for this one first.
+func endGoneServer(ctx context.Context, m *fleet.Manager, r checkRow) error {
 	return withReleaseTimeout(ctx, func(ctx context.Context) error {
 		id := fleet.AllocationID(r.ID)
 		if r.Status != fleet.StatusPending.String() && r.Status != fleet.StatusFailed.String() {
-			status, err := m.Backend().Status(ctx, id, r.BackendRef)
+			status, err := m.ServerStatus(ctx, id)
 			if errors.Is(err, fleet.ErrUnsupported) {
 				return nil
 			}
@@ -183,7 +200,8 @@ func endGoneServer(ctx context.Context, m *fleet.Manager, r sqlcgen.ListAllocati
 				return nil
 			}
 		}
-		if err := m.Deallocate(ctx, id); err != nil {
+		// A start in progress is ended by a later run.
+		if err := m.Deallocate(ctx, id); err != nil && !errors.Is(err, fleet.ErrStartInProgress) {
 			return fmt.Errorf("end allocation %d: %w", r.ID, err)
 		}
 		return nil

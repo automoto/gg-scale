@@ -37,6 +37,14 @@ const (
 	ScopeFleetRead         = "fleet:read"
 	ScopeFleetWrite        = "fleet:write"
 	ScopeAllocationsWrite  = "allocations:write"
+	// ScopeFleetConnectionsRead lists the fleet connections of the project
+	// and reads their health. No operation writes a connection with it.
+	ScopeFleetConnectionsRead = "fleet_connections:read"
+	// ScopeFleetConnectionsTest runs the test of a saved connection. The
+	// test sends the stored credentials to the backend, stores the health,
+	// and uses the test budget of the project. It does not need the read
+	// scope, and the read scope does not give it.
+	ScopeFleetConnectionsTest = "fleet_connections:test"
 )
 
 // Scope classes.
@@ -45,7 +53,8 @@ const (
 	// return no secret. It can be in a preset.
 	ClassNormal = 1
 	// ClassRisky is an opt-in scope: its operations cannot be undone, return
-	// or write a secret, or send email. It is never in a preset.
+	// or write a secret, send a stored secret to an outside service, or send
+	// email. It is never in a preset.
 	ClassRisky = 2
 )
 
@@ -85,7 +94,10 @@ func projectObject(int64) string { return rbac.ObjectProject }
 // pages check (fleet, read), so fleet:read uses it. The allocation reads
 // also check their own pair, (allocation, read), on each request. The
 // allocations:write scope uses the allocate pair; stopping a server also
-// checks (allocation, deallocate) on each request. The key
+// checks (allocation, deallocate) on each request. The fleet connection
+// pages check (fleet_connection, read), which the fleet glob does not
+// match, so fleet_connections:read uses it. The test on the connection page
+// checks (fleet_connection, manage), so fleet_connections:test uses it. The key
 // write scopes use the publishable key pair; each request also checks the
 // pair of the target key's type, so a secret key needs the secret key pair.
 var Scopes = []ScopePair{
@@ -137,6 +149,11 @@ var Scopes = []ScopePair{
 		Scope: ScopeAllocationsWrite, Class: ClassRisky, Pair: rbac.ProjectAllocationObject, Action: rbac.ActionAllocate, Resource: "fleets",
 		Label: "Start and stop game servers. Stopping ends a live match.", Needs: ScopeFleetRead,
 	},
+	{Scope: ScopeFleetConnectionsRead, Class: ClassNormal, Pair: rbac.ProjectFleetConnectionObject, Action: rbac.ActionRead, Resource: "fleet_connections"},
+	{
+		Scope: ScopeFleetConnectionsTest, Class: ClassRisky, Pair: rbac.ProjectFleetConnectionObject, Action: rbac.ActionManage, Resource: "fleet_connections",
+		Label: "Test saved fleet connections. The test sends the stored credentials to the backend, stores the result as the health, and uses the test budget of the Game Project.",
+	},
 }
 
 // Resource is one row of the access table on the token page.
@@ -163,6 +180,9 @@ var Resources = []Resource{
 	{Name: "players", Label: "Players (IDs and status)", Noun: "Players", Read: ScopePlayersRead},
 	{Name: "limits", Label: "Project limits", Read: ScopeLimitsRead},
 	{Name: "fleets", Label: "Fleets", Read: ScopeFleetRead, Feature: rbac.FeatureDedicatedServers},
+	// Each request also needs the dedicated_servers grant; the token page
+	// gates the row, and the box of fleet_connections:test, on both grants.
+	{Name: "fleet_connections", Label: "Fleet connections", Read: ScopeFleetConnectionsRead, Feature: rbac.FeatureFleetConnections},
 }
 
 // WriteScopes returns the normal-class scopes of the row other than its read

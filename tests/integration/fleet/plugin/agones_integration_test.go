@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -138,16 +137,10 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// buildAgonesPlugin compiles cmd/ggscale-fleet-agones into a new temp
-// directory and returns the directory.
+// buildAgonesPlugin compiles cmd/ggscale-fleet-agones once and returns the
+// directory of the binary.
 func buildAgonesPlugin(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "ggscale-fleet-agones"), "github.com/automoto/gg-scale/cmd/ggscale-fleet-agones")
-	cmd.Env = os.Environ()
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build agones plugin: %s", out)
-	return dir
+	return agonesBuild.dir(t, "ggscale-fleet-agones", "github.com/automoto/gg-scale/cmd/ggscale-fleet-agones")
 }
 
 // TestAgonesPlugin_through_the_server_host starts the built plugin binary
@@ -180,7 +173,7 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 	})
 	ctx := t.Context()
 
-	alloc, err := backend.Allocate(ctx, fleet.AllocationRequest{
+	alloc, err := backend.Allocate(ctx, nil, fleet.AllocationRequest{
 		TenantID: 1, ProjectID: 7, Region: "eu",
 		Config: map[string]string{"fleet_name": "doomerang", "namespace": "other"},
 		Labels: map[string]string{fleet.ResolutionLabel: "mm_1"},
@@ -213,7 +206,7 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 		assert.Contains(t, cluster.snapshot().auth, "Bearer "+fakeClusterToken)
 	})
 	t.Run("should_read_the_status_of_the_server", func(t *testing.T) {
-		status, err := backend.Status(ctx, alloc.ID, alloc.BackendRef)
+		status, err := backend.Status(ctx, nil, alloc.ID, alloc.BackendRef)
 
 		require.NoError(t, err)
 		assert.Equal(t, fleet.StatusAllocated, status)
@@ -221,7 +214,7 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 	t.Run("should_stream_the_states_of_the_server", func(t *testing.T) {
 		watchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		ch, err := backend.Watch(watchCtx, alloc.ID, alloc.BackendRef)
+		ch, err := backend.Watch(watchCtx, nil, alloc.ID, alloc.BackendRef)
 		require.NoError(t, err)
 
 		var got []fleet.Status
@@ -232,10 +225,10 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 		assert.Equal(t, []fleet.Status{fleet.StatusReady, fleet.StatusShutdown}, got)
 	})
 	t.Run("should_pass_the_health_check", func(t *testing.T) {
-		assert.NoError(t, backend.HealthCheck(ctx))
+		assert.NoError(t, backend.HealthCheck(ctx, nil))
 	})
 	t.Run("should_delete_the_server_on_deallocate", func(t *testing.T) {
-		require.NoError(t, backend.Deallocate(ctx, alloc.ID, alloc.BackendRef))
+		require.NoError(t, backend.Deallocate(ctx, nil, alloc.ID, alloc.BackendRef))
 
 		assert.Contains(t, cluster.snapshot().deletes, "games/gs-1")
 	})
@@ -243,7 +236,7 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 		cleaner, ok := backend.(fleet.ResolutionCleaner)
 		require.True(t, ok)
 
-		require.NoError(t, cleaner.CleanupResolution(ctx, 7, "mm_1", nil))
+		require.NoError(t, cleaner.CleanupResolution(ctx, nil, 7, "mm_1", nil))
 
 		snap := cluster.snapshot()
 		assert.Equal(t, fleet.ResolutionLabel+"=mm_1,ggscale.dev/project=7", snap.selectors[len(snap.selectors)-1])
@@ -253,7 +246,7 @@ func TestAgonesPlugin_through_the_server_host(t *testing.T) {
 		lister, ok := backend.(fleet.ServerLister)
 		require.True(t, ok)
 
-		servers, err := lister.ListServers(ctx)
+		servers, err := lister.ListServers(ctx, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, []fleet.RunningServer{{BackendRef: "games/gs-2", Label: "mm_1", Status: fleet.StatusReady}}, servers)

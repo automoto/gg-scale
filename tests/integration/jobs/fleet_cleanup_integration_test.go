@@ -19,6 +19,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/jobs"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // fakeCluster holds the running servers: reference -> label.
@@ -31,11 +32,11 @@ type fakeCluster struct {
 
 func (c *fakeCluster) Name() string { return "fake" }
 
-func (c *fakeCluster) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (c *fakeCluster) Allocate(context.Context, *fleet.Connection, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return nil, fleet.ErrCapacity
 }
 
-func (c *fakeCluster) Deallocate(_ context.Context, _ fleet.AllocationID, ref string) error {
+func (c *fakeCluster) Deallocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, ref string) error {
 	if c.stopErr != nil {
 		return c.stopErr
 	}
@@ -43,20 +44,20 @@ func (c *fakeCluster) Deallocate(_ context.Context, _ fleet.AllocationID, ref st
 	return nil
 }
 
-func (c *fakeCluster) Status(_ context.Context, _ fleet.AllocationID, ref string) (fleet.Status, error) {
+func (c *fakeCluster) Status(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, ref string) (fleet.Status, error) {
 	if _, ok := c.servers[ref]; ok {
 		return fleet.StatusAllocated, nil
 	}
 	return fleet.StatusShutdown, nil
 }
 
-func (c *fakeCluster) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (c *fakeCluster) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (c *fakeCluster) HealthCheck(context.Context) error { return nil }
+func (c *fakeCluster) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
-func (c *fakeCluster) CleanupResolution(_ context.Context, _ int64, id string, _ map[string]string) error {
+func (c *fakeCluster) CleanupResolution(_ context.Context, _ *fleet.Connection, _ int64, id string, _ map[string]string) error {
 	if c.stopErr != nil {
 		return c.stopErr
 	}
@@ -64,7 +65,7 @@ func (c *fakeCluster) CleanupResolution(_ context.Context, _ int64, id string, _
 	return nil
 }
 
-func (c *fakeCluster) ListServers(context.Context) ([]fleet.RunningServer, error) {
+func (c *fakeCluster) ListServers(context.Context, *fleet.Connection) ([]fleet.RunningServer, error) {
 	var out []fleet.RunningServer
 	for ref, label := range c.servers {
 		if ref != c.hidden {
@@ -97,7 +98,7 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	w.tenant = w.scalar(t, `INSERT INTO tenants (name) VALUES ('fleet-cleanup') RETURNING id`)
 	w.project = w.scalar(t, `INSERT INTO projects (tenant_id, name) VALUES ($1, 'game') RETURNING id`, w.tenant)
 	w.fleet = w.scalar(t, `INSERT INTO fleets (tenant_id, project_id, name, backend) VALUES ($1, $2, 'f', 'fake') RETURNING id`, w.tenant, w.project)
-	w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{})
+	w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{Grants: testgrants.Allow{}})
 	return w
 }
 
@@ -138,12 +139,12 @@ func (w *fleetWorld) status(t *testing.T, id int64) string {
 
 func (w *fleetWorld) sweep(t *testing.T) error {
 	t.Helper()
-	return jobs.SweepFleet(t.Context(), w.pool, w.manager, 5*time.Minute)
+	return jobs.SweepFleetWith(t.Context(), w.pool, w.manager, 5*time.Minute, withLimits(jobs.FleetConnectionOptions{}))
 }
 
 func (w *fleetWorld) running() []string { return slices.Sorted(maps.Keys(w.cluster.servers)) }
 
-func TestSweepFleet_rows(t *testing.T) {
+func TestSweepFleetWith_rows(t *testing.T) {
 	const hour = time.Hour
 	for name, tc := range map[string]struct {
 		status  string
@@ -182,7 +183,7 @@ func TestSweepFleet_rows(t *testing.T) {
 
 // Two installations can share a cluster. A label that this database does not
 // know belongs to the other one.
-func TestSweepFleet_should_stop_only_a_server_whose_row_has_ended(t *testing.T) {
+func TestSweepFleetWith_should_stop_only_a_server_whose_row_has_ended(t *testing.T) {
 	w := newFleetWorld(t)
 	w.row(t, "ended", "shutdown", time.Hour)
 	w.row(t, "live", "ready", time.Hour)
@@ -193,7 +194,7 @@ func TestSweepFleet_should_stop_only_a_server_whose_row_has_ended(t *testing.T) 
 	assert.Equal(t, []string{"ns/live", "ns/other"}, w.running())
 }
 
-func TestSweepFleet_should_stop_a_match_server_that_no_player_asked_for(t *testing.T) {
+func TestSweepFleetWith_should_stop_a_match_server_that_no_player_asked_for(t *testing.T) {
 	for name, tc := range map[string]struct {
 		age     time.Duration
 		claimed bool
@@ -217,7 +218,7 @@ func TestSweepFleet_should_stop_a_match_server_that_no_player_asked_for(t *testi
 }
 
 // The hourly limit of server starts for each player counts these rows.
-func TestSweepFleet_should_keep_the_match_row_for_an_hour(t *testing.T) {
+func TestSweepFleetWith_should_keep_the_match_row_for_an_hour(t *testing.T) {
 	w := newFleetWorld(t)
 	w.match(t, "mm_new", w.row(t, "a", "ready", time.Hour), 10*time.Minute, false)
 	w.match(t, "mm_old", w.row(t, "b", "ready", time.Hour), 2*time.Hour, false)
@@ -230,7 +231,7 @@ func TestSweepFleet_should_keep_the_match_row_for_an_hour(t *testing.T) {
 	})
 }
 
-func TestSweepFleet_should_try_a_failed_stop_again_on_the_next_run(t *testing.T) {
+func TestSweepFleetWith_should_try_a_failed_stop_again_on_the_next_run(t *testing.T) {
 	w := newFleetWorld(t)
 	w.row(t, "ended", "shutdown", time.Hour)
 	w.cluster.servers["ns/ended"] = "ended"
@@ -263,7 +264,7 @@ type pluginLike struct {
 	started bool
 }
 
-func (p *pluginLike) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (p *pluginLike) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	if !p.late {
 		p.servers["ns/lost"] = req.Labels[fleet.ResolutionLabel]
 		p.down = true
@@ -272,11 +273,11 @@ func (p *pluginLike) Allocate(_ context.Context, req fleet.AllocationRequest) (*
 	return nil, errors.New("plugin exited")
 }
 
-func (p *pluginLike) CleanupResolution(ctx context.Context, project int64, id string, cfg map[string]string) error {
+func (p *pluginLike) CleanupResolution(ctx context.Context, conn *fleet.Connection, project int64, id string, cfg map[string]string) error {
 	if p.down {
 		return errors.New("fleet plugin: supervisor has no live plugin")
 	}
-	err := p.fakeCluster.CleanupResolution(ctx, project, id, cfg)
+	err := p.fakeCluster.CleanupResolution(ctx, conn, project, id, cfg)
 	if p.late && p.started {
 		p.started = false
 		p.servers["ns/lost"] = id
@@ -284,12 +285,12 @@ func (p *pluginLike) CleanupResolution(ctx context.Context, project int64, id st
 	return err
 }
 
-func TestSweepFleet_should_stop_the_server_of_a_lost_start(t *testing.T) {
+func TestSweepFleetWith_should_stop_the_server_of_a_lost_start(t *testing.T) {
 	for name, late := range map[string]bool{"plugin exits during the start": false, "server appears after the cleanup": true} {
 		t.Run(name, func(t *testing.T) {
 			w := newFleetWorld(t)
 			b := &pluginLike{fakeCluster: w.cluster, late: late}
-			w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), b, fleet.ManagerOptions{MaxLiveAllocations: 1})
+			w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), b, fleet.ManagerOptions{MaxLiveAllocations: 1, Grants: testgrants.Allow{}})
 			_, err := w.manager.Allocate(db.WithTenant(t.Context(), w.tenant), fleet.AllocationRequest{TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet, Region: "eu"})
 			require.Error(t, err)
 			counted := w.scalar(t, `SELECT count(*) FROM game_server_allocations WHERE released_at IS NULL`)
@@ -308,17 +309,19 @@ func TestSweepFleet_should_stop_the_server_of_a_lost_start(t *testing.T) {
 	}
 }
 
-func TestAllocate_should_not_count_the_servers_of_another_backend(t *testing.T) {
+// The live limit counts every unreleased row of the project, also a row of a
+// backend name that this server does not run, until an operator releases it.
+func TestAllocate_should_count_the_unreleased_servers_of_another_backend(t *testing.T) {
 	w := newFleetWorld(t)
 	w.row(t, "old", "ready", time.Hour)
 	_, err := w.raw.Exec(t.Context(), `UPDATE game_server_allocations SET backend = 'plugin:other'`)
 	require.NoError(t, err)
-	m := fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{MaxLiveAllocations: 1})
-	require.NoError(t, jobs.SweepFleet(t.Context(), w.pool, m, 5*time.Minute)) // its server is gone from the cluster
+	m := fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{MaxLiveAllocations: 1, Grants: testgrants.Allow{}})
+	require.NoError(t, jobs.SweepFleetWith(t.Context(), w.pool, m, 5*time.Minute, withLimits(jobs.FleetConnectionOptions{}))) // the sweep does not end a row of another backend
 
 	_, err = m.Allocate(db.WithTenant(t.Context(), w.tenant), fleet.AllocationRequest{TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet, Region: "eu"})
 
-	assert.ErrorIs(t, err, fleet.ErrCapacity, "the backend was asked")
+	assert.ErrorIs(t, err, fleet.ErrLiveAllocationLimit)
 }
 
 func TestClaimMatch_should_refuse_a_match_that_ended_after_the_transaction_began(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 const sealMarker = "tok-SEALMARKER-7f3a"
@@ -120,7 +121,7 @@ type recordingBackend struct {
 	got map[string]string
 }
 
-func (b *recordingBackend) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *recordingBackend) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b.got = req.Config
 	return &fleet.Allocation{BackendRef: "ref-1", Address: "127.0.0.1:7777", Status: fleet.StatusReady}, nil
 }
@@ -146,7 +147,7 @@ func TestManagerAllocate_should_give_the_plugin_the_plain_value(t *testing.T) {
 			}
 			backend := &recordingBackend{fakeBackend: fakeBackend{name: "plugin:x"}}
 			mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, c), backend, fleet.ManagerOptions{
-				Clock: func(int) time.Duration { return 0 },
+				Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{},
 			})
 
 			_, err := mgr.Allocate(ctx, fleet.AllocationRequest{

@@ -19,6 +19,7 @@ func TestDefaultPolicyProjectObjectsHaveHelpers(t *testing.T) {
 		toPolicyProjectObject(ProjectRelayObject(projectID)):                {},
 		toPolicyProjectObject(ProjectDedicatedMatchmakingObject(projectID)): {},
 		toPolicyProjectObject(ProjectLeaderboardObject(projectID)):          {},
+		toPolicyProjectObject(ProjectFleetConnectionObject(projectID)):      {},
 	}
 
 	for _, line := range strings.Split(defaultPolicyCSV, "\n") {

@@ -21,18 +21,46 @@ import (
 	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
 )
 
-// buildExamplePlugin compiles examples/ggscale-fleet-example into a fresh temp
-// directory and returns the directory path. The temp dir is reaped by the
-// test's t.TempDir().
-func buildExamplePlugin(t *testing.T) string {
+// binDir holds the plugin binaries of this package run. Each binary is built
+// once, so the race build of the package stays inside the limit of
+// make test-plugins. No test writes into it.
+var binDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "ggscale-plugin-test-")
+	if err != nil {
+		panic(err)
+	}
+	binDir = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// pluginBuild builds one plugin binary into binDir at the first call.
+type pluginBuild struct {
+	once sync.Once
+	out  []byte
+	err  error
+}
+
+func (b *pluginBuild) dir(t *testing.T, name, pkg string) string {
 	t.Helper()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "ggscale-fleet-example")
-	cmd := exec.Command("go", "build", "-o", bin, "github.com/automoto/gg-scale/examples/ggscale-fleet-example")
-	cmd.Env = os.Environ()
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build example plugin: %s", out)
-	return dir
+	b.once.Do(func() {
+		cmd := exec.Command("go", "build", "-o", filepath.Join(binDir, name), pkg)
+		cmd.Env = os.Environ()
+		b.out, b.err = cmd.CombinedOutput()
+	})
+	require.NoError(t, b.err, "build %s: %s", name, b.out)
+	return binDir
+}
+
+var exampleBuild, agonesBuild pluginBuild
+
+// buildExamplePlugin compiles examples/ggscale-fleet-example once and
+// returns the directory of the binary.
+func buildExamplePlugin(t *testing.T) string {
+	return exampleBuild.dir(t, "ggscale-fleet-example", "github.com/automoto/gg-scale/examples/ggscale-fleet-example")
 }
 
 // TestSupervisor_RestartsAfterCrash spawns the example plugin under
@@ -52,7 +80,7 @@ func TestSupervisor_RestartsAfterCrash(t *testing.T) {
 	defer func() { _ = sup.Close() }()
 
 	// Plugin is alive — first Allocate works.
-	a, err := sup.Allocate(context.Background(), fleet.AllocationRequest{TenantID: 1, Region: "us-east-1"})
+	a, err := sup.Allocate(context.Background(), nil, fleet.AllocationRequest{TenantID: 1, Region: "us-east-1"})
 	require.NoError(t, err)
 	assert.NotEmpty(t, a.Address)
 
@@ -69,7 +97,7 @@ func TestSupervisor_RestartsAfterCrash(t *testing.T) {
 	}, 10*time.Second, 50*time.Millisecond, "supervisor did not restart after subprocess kill")
 
 	// New instance is functional.
-	a2, err := sup.Allocate(context.Background(), fleet.AllocationRequest{TenantID: 1, Region: "us-east-1"})
+	a2, err := sup.Allocate(context.Background(), nil, fleet.AllocationRequest{TenantID: 1, Region: "us-east-1"})
 	require.NoError(t, err)
 	assert.NotEmpty(t, a2.Address)
 
@@ -112,7 +140,7 @@ func TestSupervisor_GivesUpAfterRepeatedPingFailures(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "supervisor did not exhaust restart budget after Ping failures")
 
 	// Once exhausted, subsequent ops fail cleanly rather than blocking.
-	_, err = sup.Allocate(context.Background(), fleet.AllocationRequest{})
+	_, err = sup.Allocate(context.Background(), nil, fleet.AllocationRequest{})
 	assert.Error(t, err)
 }
 
@@ -184,7 +212,7 @@ func TestExamplePlugin_should_allocate_with_an_empty_protocol(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sup.Close() })
 
-	a, err := sup.Allocate(t.Context(), fleet.AllocationRequest{TenantID: 1, Region: "eu"})
+	a, err := sup.Allocate(t.Context(), nil, fleet.AllocationRequest{TenantID: 1, Region: "eu"})
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"127.0.0.1:7777", ""}, []string{a.Address, a.Protocol})

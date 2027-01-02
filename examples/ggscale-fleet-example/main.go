@@ -7,15 +7,19 @@
 package main
 
 import (
+	"os"
+
 	goplugin "github.com/hashicorp/go-plugin"
 
 	fleetplugin "github.com/automoto/gg-scale/internal/fleet/plugin"
 )
 
 func main() {
-	goplugin.Serve(&goplugin.ServeConfig{
-		HandshakeConfig: fleetplugin.Handshake,
-		Plugins:         fleetplugin.Plugins(newNoopBackend()),
-		GRPCServer:      goplugin.DefaultGRPCServer,
-	})
+	backend := newNoopBackend(os.Getenv("GGSCALE_EXAMPLE_CALL_LOG"))
+	backend.optionalSecret = os.Getenv("GGSCALE_EXAMPLE_OPTIONAL_FIELD") == "1"
+	cfg := fleetplugin.ServeConfig(backend, protocolVersions(os.Getenv)...)
+	if os.Getenv("GGSCALE_EXAMPLE_DROP_CONNECTION") == "1" {
+		cfg.GRPCServer = droppingServer
+	}
+	goplugin.Serve(cfg)
 }

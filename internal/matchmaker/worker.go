@@ -1031,8 +1031,10 @@ func (w *Worker) commitFleetAllocation(ctx, tenantCtx context.Context, b Bucket,
 	if err != nil && ctx.Err() == nil {
 		w.waitForFleet(b)
 	}
-	// A project at its limit waits like a full fleet.
-	if errors.Is(err, fleet.ErrCapacity) || errors.Is(err, fleet.ErrLiveAllocationLimit) {
+	// A project at its limit, a busy connection and a connection that changed
+	// during the start wait like a full fleet.
+	if errors.Is(err, fleet.ErrCapacity) || errors.Is(err, fleet.ErrLiveAllocationLimit) ||
+		errors.Is(err, fleet.ErrConnectionBusy) || errors.Is(err, fleet.ErrConnectionChanged) {
 		return w.returnOnCapacity(ctx, claim, group, err)
 	}
 	if err != nil {

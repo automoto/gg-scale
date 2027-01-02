@@ -12,7 +12,7 @@ import (
 const createFleet = `-- name: CreateFleet :one
 
 INSERT INTO fleets (
-    id, tenant_id, project_id, name, backend, config
+    id, tenant_id, project_id, name, backend, config, connection_id
 )
 VALUES (
     $1,
@@ -20,23 +20,29 @@ VALUES (
     $2,
     $3,
     $4,
-    $5
+    $5,
+    $6
 )
-RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 `
 
 type CreateFleetParams struct {
-	ID        int64
-	ProjectID int64
-	Name      string
-	Backend   string
-	Config    []byte
+	ID           int64
+	ProjectID    int64
+	Name         string
+	Backend      string
+	Config       []byte
+	ConnectionID *int64
 }
 
 // Fleet templates: operator-defined recipes that allocations are drawn from.
 // Lookup is by project-scoped name (the public identifier used by the SDK,
 // matchmaker API, and control panel URLs). Soft delete keeps historical
 // allocations referenceable in the UI.
+//
+// connection_id: NULL means the platform default backend (FLEET_BACKEND);
+// otherwise the fleet_connections row of the same project that the fleet
+// uses. Each read names it, so the rows keep the fleets table type.
 func (q *Queries) CreateFleet(ctx context.Context, arg CreateFleetParams) (Fleet, error) {
 	row := q.db.QueryRow(ctx, createFleet,
 		arg.ID,
@@ -44,6 +50,7 @@ func (q *Queries) CreateFleet(ctx context.Context, arg CreateFleetParams) (Fleet
 		arg.Name,
 		arg.Backend,
 		arg.Config,
+		arg.ConnectionID,
 	)
 	var i Fleet
 	err := row.Scan(
@@ -56,12 +63,13 @@ func (q *Queries) CreateFleet(ctx context.Context, arg CreateFleetParams) (Fleet
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
 
 const getFleetByID = `-- name: GetFleetByID :one
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
@@ -80,12 +88,13 @@ func (q *Queries) GetFleetByID(ctx context.Context, id int64) (Fleet, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
 
 const getFleetByName = `-- name: GetFleetByName :one
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -114,12 +123,13 @@ func (q *Queries) GetFleetByName(ctx context.Context, arg GetFleetByNameParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
 
 const getProjectFleet = `-- name: GetProjectFleet :one
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -147,12 +157,13 @@ func (q *Queries) GetProjectFleet(ctx context.Context, arg GetProjectFleetParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
 
 const listDeletedFleetsForProject = `-- name: ListDeletedFleetsForProject :many
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -180,6 +191,7 @@ func (q *Queries) ListDeletedFleetsForProject(ctx context.Context, projectID int
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.ConnectionID,
 		); err != nil {
 			return nil, err
 		}
@@ -192,7 +204,7 @@ func (q *Queries) ListDeletedFleetsForProject(ctx context.Context, projectID int
 }
 
 const listFleetsForProject = `-- name: ListFleetsForProject :many
-SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+SELECT id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 FROM fleets
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -221,6 +233,7 @@ func (q *Queries) ListFleetsForProject(ctx context.Context, projectID int64) ([]
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.ConnectionID,
 		); err != nil {
 			return nil, err
 		}
@@ -253,7 +266,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND id = $2
   AND deleted_at IS NOT NULL
-RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 `
 
 type RestoreProjectFleetParams struct {
@@ -276,6 +289,44 @@ func (q *Queries) RestoreProjectFleet(ctx context.Context, arg RestoreProjectFle
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ConnectionID,
+	)
+	return i, err
+}
+
+const setProjectFleetConnection = `-- name: SetProjectFleetConnection :one
+UPDATE fleets
+SET connection_id = $1,
+    updated_at    = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $2
+  AND id = $3
+  AND deleted_at IS NULL
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
+`
+
+type SetProjectFleetConnectionParams struct {
+	ConnectionID *int64
+	ProjectID    int64
+	ID           int64
+}
+
+// Moves a live fleet between the platform default (NULL) and a connection.
+// The servers that run stay on the connection of their rows.
+func (q *Queries) SetProjectFleetConnection(ctx context.Context, arg SetProjectFleetConnectionParams) (Fleet, error) {
+	row := q.db.QueryRow(ctx, setProjectFleetConnection, arg.ConnectionID, arg.ProjectID, arg.ID)
+	var i Fleet
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Backend,
+		&i.Config,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
@@ -288,7 +339,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
   AND id = $2
   AND deleted_at IS NULL
-RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 `
 
 type SoftDeleteProjectFleetParams struct {
@@ -309,6 +360,7 @@ func (q *Queries) SoftDeleteProjectFleet(ctx context.Context, arg SoftDeleteProj
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
@@ -322,7 +374,7 @@ WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $3
   AND id = $4
   AND deleted_at IS NULL
-RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at
+RETURNING id, tenant_id, project_id, name, backend, config, created_at, updated_at, deleted_at, connection_id
 `
 
 type UpdateProjectFleetParams struct {
@@ -350,6 +402,7 @@ func (q *Queries) UpdateProjectFleet(ctx context.Context, arg UpdateProjectFleet
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }

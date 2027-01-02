@@ -1,7 +1,6 @@
 package controlpanel
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -11,6 +10,25 @@ import (
 
 	"github.com/automoto/gg-scale/internal/fleet"
 )
+
+func TestEditFleetPage_should_ask_for_the_config_again_when_a_saved_value_cannot_be_used(t *testing.T) {
+	// Act
+	html := renderToString(t, EditFleetPage(EditFleetView{TenantID: 1, ProjectID: 2, FleetID: 3, Name: "f", Backend: "plugin:x", NeedsConfigEntry: true}))
+
+	// Assert
+	assert.Contains(t, html, "The fleet does not start until you enter the config again and save.")
+}
+
+func TestFleetsListPage_should_mark_a_fleet_whose_config_must_be_entered_again(t *testing.T) {
+	// Act
+	html := renderToString(t, FleetsListPage(FleetsListView{
+		TenantID: 1, ProjectID: 2, Enabled: true,
+		Fleets: []FleetRowView{{ID: 3, Name: "f", Backend: "plugin:x", BackendMatches: true, NeedsConfigEntry: true}},
+	}))
+
+	// Assert
+	assert.Contains(t, html, "(enter the config again)")
+}
 
 func TestFleetsListPage_renders_empty_state_when_no_fleets(t *testing.T) {
 	html := renderToString(t, FleetsListPage(FleetsListView{
@@ -191,29 +209,29 @@ func TestFleetFormConfig_should_hide_plugin_values_only(t *testing.T) {
 	assert.Equal(t, map[string]string{"fleet_name": "gs"}, fleetFormConfig("plugin:agones", map[string]string{"fleet_name": "gs"}))
 }
 
-func TestKeepStoredPluginValues(t *testing.T) {
+func TestKeptPluginKeys(t *testing.T) {
 	stored := map[string]string{"api_token": "saved", "region": "GRA9"}
 	tests := []struct {
 		name   string
 		keys   []string
 		values []string
-		want   map[string]string
+		want   []string
 	}{
-		{"should_keep_the_stored_value_when_the_value_is_empty", []string{"api_token", "region"}, []string{"", ""}, map[string]string{"api_token": "saved", "region": "GRA9"}},
-		{"should_replace_the_stored_value_with_a_new_value", []string{"api_token", "region"}, []string{"next", ""}, map[string]string{"api_token": "next", "region": "GRA9"}},
-		{"should_remove_a_key_whose_key_field_is_empty", []string{"", "region"}, []string{"", ""}, map[string]string{"region": "GRA9"}},
-		{"should_remove_a_key_with_no_row", []string{"region"}, []string{""}, map[string]string{"region": "GRA9"}},
-		{"should_clear_the_config_when_no_key_is_left", []string{"", "", ""}, []string{"", "", ""}, map[string]string{}},
-		{"should_add_a_new_key_with_an_empty_value", []string{"api_token", "region", "zone"}, []string{"", "", ""}, map[string]string{"api_token": "saved", "region": "GRA9", "zone": ""}},
-		{"should_lose_the_value_of_a_renamed_key_with_an_empty_value", []string{"token", "region"}, []string{"", ""}, map[string]string{"token": "", "region": "GRA9"}},
+		{"should_keep_the_stored_value_when_the_value_is_empty", []string{"api_token", "region"}, []string{"", ""}, []string{"api_token", "region"}},
+		{"should_replace_the_stored_value_with_a_new_value", []string{"api_token", "region"}, []string{"next", ""}, []string{"region"}},
+		{"should_remove_a_key_whose_key_field_is_empty", []string{"", "region"}, []string{"", ""}, []string{"region"}},
+		{"should_remove_a_key_with_no_row", []string{"region"}, []string{""}, []string{"region"}},
+		{"should_keep_nothing_when_no_key_is_left", []string{"", "", ""}, []string{"", "", ""}, nil},
+		{"should_not_keep_a_new_key_with_an_empty_value", []string{"api_token", "region", "zone"}, []string{"", "", ""}, []string{"api_token", "region"}},
+		{"should_not_keep_the_value_of_a_renamed_key", []string{"token", "region"}, []string{"", ""}, []string{"region"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, _ := parseFleetConfigForm("plugin:x", url.Values{"config_key[]": tt.keys, "config_value[]": tt.values})
 
-			err := keepStoredPluginValues(context.Background(), cfg, &fleet.Fleet{Config: stored})
+			got := keptPluginKeys(cfg, &fleet.Fleet{Config: stored})
 
-			assert.Equal(t, []any{nil, tt.want}, []any{err, cfg})
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
@@ -377,6 +395,32 @@ func TestFleetFormError_should_answer_409_with_the_setting_at_the_live_allocatio
 	msg, status := fleetFormError("Allocate failed", fmt.Errorf("wrap: %w", fleet.ErrLiveAllocationLimit))
 
 	assert.Equal(t, []any{409, true}, []any{status, strings.Contains(msg, "FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT")}, msg)
+}
+
+func TestFleetFormError_should_answer_each_connection_error_with_a_fixed_text(t *testing.T) {
+	tests := []struct {
+		err    error
+		status int
+		text   string
+	}{
+		{fleet.ErrConnectionBusy, 409, "Allocate failed: the fleet has no free game server now."},
+		{fleet.ErrConnectionChanged, 409, "Allocate failed: the fleet has no free game server now."},
+		{fleet.ErrConnectionGone, 409, "Allocate failed: the backend of the fleet was deleted."},
+		{fleet.ErrFeatureRevoked, 403, "Allocate failed: This fleet backend is not enabled for this Account Tenant."},
+		{fleet.ErrDedicatedServersOff, 403, "Allocate failed: Dedicated servers are not enabled for this Account Tenant."},
+		{fleet.ErrNoPlatformDefault, 409, "Allocate failed: the fleet has no backend."},
+		{fleet.ErrPluginTooOld, 503, "Allocate failed: the fleet backend is not available."},
+		{fleet.ErrPluginNotAllowed, 503, "Allocate failed: the fleet backend is not available."},
+		{fleet.ErrCredentialsNotOpened, 503, "Allocate failed: the fleet backend is not available."},
+		{fleet.ErrConnectionUnreachable, 502, "Allocate failed: " + fleet.ErrConnectionUnreachable.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.err.Error(), func(t *testing.T) {
+			msg, status := fleetFormError("Allocate failed", fmt.Errorf("wrap name-marker: %w", tt.err))
+
+			assert.Equal(t, []any{tt.status, tt.text}, []any{status, msg})
+		})
+	}
 }
 
 func TestFleetFormError_should_answer_409_with_a_fixed_text_for_a_backend_mismatch(t *testing.T) {

@@ -1,0 +1,339 @@
+package controlpanel
+
+// connectionsBreadcrumb links back to the fleets and the connection list.
+templ connectionsBreadcrumb(b ConnectionsBase, last string) {
+	@breadcrumb() {
+		<a href={ templ.URL(fleetsBasePathTpl(b.TenantID, b.ProjectID)) }>Fleets</a> /
+		if last == "" {
+			Backend connections
+		} else {
+			<a href={ templ.URL(connectionsPath(b.TenantID, b.ProjectID)) }>Backend connections</a> / { last }
+		}
+	}
+}
+
+// connectionHealth shows the stored health of a connection: the fixed text
+// of its class and the time of the check.
+templ connectionHealthText(v ConnectionHealthView) {
+	if v.Class == "ok" {
+		<span class="badge badge-active">OK</span>
+	} else if v.Class != "" {
+		<span class="badge badge-revoked">Failed</span>
+	}
+	{ " " }{ v.Text }
+	if v.CheckedAt != nil {
+		<small class="muted">{ " " }Checked { timeString(*v.CheckedAt) }</small>
+	}
+}
+
+// fleetTarget shows where a fleet starts its game servers.
+templ fleetTarget(t FleetTargetView) {
+	if t.OnConnection {
+		Connection <code>{ t.Name }</code>
+		if t.Health != nil {
+			<br/>
+			@connectionHealthText(*t.Health)
+		}
+		if t.Note != "" {
+			<br/>
+			<small class="muted">{ t.Note }</small>
+		}
+	} else {
+		{ t.Name }
+	}
+}
+
+// fleetConnectionChoice is the choice of a fleet form: the platform default
+// backend or one backend connection of the project.
+templ fleetConnectionChoice(options []ConnectionOptionView, chosen string, errs map[string]string) {
+	<label>
+		Runs on
+		<small class="muted">The platform default backend, or a backend connection of this Game Project whose plugin is the fleet backend.</small>
+		<select name="connection_id">
+			<option value="" selected?={ chosen == "" }>Platform default</option>
+			for _, o := range options {
+				<option value={ stringFromInt(o.ID) } selected?={ stringFromInt(o.ID) == chosen }>Connection { o.Name } ({ o.Plugin })</option>
+			}
+		</select>
+		@fieldError(errs, "connection_id")
+	</label>
+}
+
+templ ConnectionsListPage(vm ConnectionsListView) {
+	@appLayout("Backend connections — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+		@connectionsBreadcrumb(vm.ConnectionsBase, "")
+		<div class="page-header">
+			<div>
+				<h1>Backend connections</h1>
+				<p class="subtitle">Connect this Game Project to its own fleet backend, for example your own Agones cluster. A fleet then starts its game servers there, not on the platform default backend.</p>
+			</div>
+			if !vm.Locked && vm.CanManage {
+				<a href={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID) + "/new") } role="button" class="btn-inline">+ New connection</a>
+			}
+		</div>
+		@flashSuccess(vm.Message)
+		if vm.Locked {
+			@connectionsLocked(vm)
+		} else {
+			<section class="card">
+				if len(vm.Connections) == 0 {
+					<div class="empty-state"><p>No backend connections yet.</p></div>
+				} else {
+					<table role="table" class="data-table">
+						<thead role="rowgroup">
+							<tr role="row">
+								<th role="columnheader">Name</th>
+								<th role="columnheader">Plugin</th>
+								<th role="columnheader">Health</th>
+								<th role="columnheader"></th>
+							</tr>
+						</thead>
+						<tbody role="rowgroup">
+							for _, c := range vm.Connections {
+								<tr role="row">
+									<td role="cell" class="wrap-cell"><code>{ c.Name }</code></td>
+									<td role="cell" data-label="Plugin"><code>{ c.Plugin }</code></td>
+									<td role="cell" data-label="Health">@connectionHealthText(c.Health)</td>
+									<td role="cell" class="actions-cell">
+										<a href={ templ.URL(connectionPath(vm.TenantID, vm.ProjectID, c.ID)) } role="button" class="secondary outline btn-inline">Open</a>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				}
+			</section>
+		}
+	}
+}
+
+// connectionsLocked explains the feature to a tenant without its grants and
+// sends a change request through the tenant settings flow.
+templ connectionsLocked(vm ConnectionsListView) {
+	<section class="card" aria-label="Locked feature">
+		<h2>Backend connections are locked</h2>
+		<p>This Account Tenant does not have the feature grants for backend connections. With them, each Game Project can save the address and credentials of its own fleet backend, test them, and start the game servers of its fleets there. The credentials are sealed and never shown again.</p>
+		if len(vm.Request) == 0 {
+			<p class="muted">A platform admin must give the feature grants to this Account Tenant.</p>
+		}
+		for _, f := range vm.Request {
+			<form method="post" action={ templ.URL("/v1/control-panel/tenants/" + stringFromInt(vm.TenantID) + "/settings/change-requests") } class="settings-form">
+				<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+				<input type="hidden" name="kind" value="feature"/>
+				<input type="hidden" name="feature" value={ f.Value }/>
+				<button type="submit" class="btn-inline">Request { f.Label }</button>
+			</form>
+		}
+	</section>
+}
+
+templ NewConnectionPage(vm ConnectionFormView) {
+	@appLayout("New backend connection — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+		@connectionsBreadcrumb(vm.ConnectionsBase, "New")
+		<div class="page-header">
+			<div>
+				<h1>New backend connection</h1>
+				<p class="subtitle">The server tests the values before it saves them. A connection that does not pass the test is not saved.</p>
+			</div>
+		</div>
+		@flashSuccess(vm.Message)
+		<section class="card">
+			@errorAlert(vm.Error)
+			if len(vm.Plugins) == 0 {
+				<p role="alert">This server has no plugin that can serve a backend connection.</p>
+			} else {
+				<form method="post" action={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID)) }>
+					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+					<fieldset disabled?={ !vm.CanManage }>
+						<label>
+							Name
+							<input name="name" value={ vm.Name } required maxlength="64" placeholder="eu-cluster" aria-invalid?={ vm.NameError != "" }/>
+							@connectionFieldError("name", vm.NameError)
+						</label>
+						<label>
+							Plugin
+							<select
+								name="plugin"
+								hx-get={ connectionsPath(vm.TenantID, vm.ProjectID) + "/new/form" }
+								hx-trigger="change"
+								hx-target="#connection-fields"
+								hx-include="this"
+								hx-swap="innerHTML"
+							>
+								for _, p := range vm.Plugins {
+									<option value={ p } selected?={ p == vm.Plugin }>{ p }</option>
+								}
+							</select>
+						</label>
+						<div id="connection-fields">
+							@ConnectionFieldsFragment(vm.Fields)
+						</div>
+					</fieldset>
+					<div class="form-actions">
+						<a href={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Cancel</a>
+						if vm.CanManage {
+							<button type="submit" class="btn-inline">Test and save</button>
+							<button type="submit" formaction={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID) + "/test") } class="secondary outline btn-inline">Test only</button>
+						}
+					</div>
+				</form>
+			}
+		</section>
+	}
+}
+
+templ ConnectionDetailPage(vm ConnectionFormView) {
+	@appLayout("Backend connection — GG Scale", vm.UserEmail, vm.CSRFToken, AppNav{Active: navFleets, TenantID: vm.TenantID, ProjectID: vm.ProjectID}) {
+		@connectionsBreadcrumb(vm.ConnectionsBase, vm.Name)
+		<div class="page-header">
+			<div>
+				<h1>{ vm.Name }</h1>
+				<p class="subtitle">Plugin: <code>{ vm.Plugin }</code>. The plugin cannot change after the create.</p>
+			</div>
+		</div>
+		@flashSuccess(vm.Message)
+		<section class="card">
+			<h2>Health</h2>
+			<p>@connectionHealthText(vm.Health)</p>
+			if vm.CanManage && !vm.PluginMissing {
+				<form method="post" action={ templ.URL(connectionPath(vm.TenantID, vm.ProjectID, vm.ConnectionID) + "/test") }>
+					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+					<button type="submit" class="secondary outline btn-inline">Test the saved values</button>
+				</form>
+			}
+		</section>
+		<section class="card">
+			<h2>Settings</h2>
+			@errorAlert(vm.Error)
+			if vm.PluginMissing {
+				<p role="alert">This server does not load the plugin of this connection now, so the connection cannot change or start a game server.</p>
+			} else {
+				<form method="post" action={ templ.URL(connectionPath(vm.TenantID, vm.ProjectID, vm.ConnectionID)) }>
+					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+					<input type="hidden" name="version" value={ stringFromInt(vm.Version) }/>
+					<fieldset disabled?={ !vm.CanManage }>
+						<label>
+							Name
+							<input name="name" value={ vm.Name } required maxlength="64" aria-invalid?={ vm.NameError != "" }/>
+							@connectionFieldError("name", vm.NameError)
+						</label>
+						<label>
+							Plugin
+							<input value={ vm.Plugin } readonly aria-readonly="true"/>
+						</label>
+						@ConnectionFieldsFragment(vm.Fields)
+					</fieldset>
+					if vm.CanManage {
+						if vm.SecretHelp {
+							<p class="muted">{ textSecretHelp }</p>
+						}
+						<div class="form-actions">
+							<a href={ templ.URL(connectionsPath(vm.TenantID, vm.ProjectID)) } role="button" class="secondary outline btn-inline">Cancel</a>
+							<button type="submit" class="btn-inline">Test and save</button>
+							<button type="submit" formaction={ templ.URL(connectionPath(vm.TenantID, vm.ProjectID, vm.ConnectionID) + "/test-values") } class="secondary outline btn-inline">Test only</button>
+						</div>
+					}
+				</form>
+			}
+		</section>
+		if vm.CanManage {
+			<section class="card">
+				<h2>Delete connection</h2>
+				<p class="muted">Removes the saved credentials. A connection that a fleet uses, or that a game server can still run on, cannot be deleted.</p>
+				<form method="post" action={ templ.URL(connectionPath(vm.TenantID, vm.ProjectID, vm.ConnectionID) + "/delete") } data-confirm="Delete this backend connection?">
+					<input type="hidden" name="_csrf" value={ vm.CSRFToken }/>
+					<button type="submit" class="btn-inline contrast outline">Delete</button>
+				</form>
+			</section>
+		}
+	}
+}
+
+// ConnectionFieldsFragment renders the fields of a plugin field list. A
+// secret input is always empty: the page says only whether a value is set.
+// Label and help come from the plugin binary; templ escapes them.
+templ ConnectionFieldsFragment(fields []ConnectionFieldView) {
+	for _, f := range fields {
+		switch f.Type {
+			case "secret":
+				@connectionSecretField(f, f.Label)
+			case "key_pair":
+				<label>
+					{ f.Label } (key ID)
+					<input name={ inputSetting + f.Key } value={ f.Value } required?={ f.Required } autocomplete="off" aria-invalid?={ f.Error != "" }/>
+					@connectionFieldError(inputSetting+f.Key, f.Error)
+				</label>
+				@connectionSecretField(f, f.Label+" (secret key)")
+			case "certificate":
+				<label>
+					{ f.Label }
+					@connectionFieldNotes(f)
+					<textarea name={ inputSetting + f.Key } rows="6" required?={ f.Required } spellcheck="false" aria-invalid?={ f.Error != "" }>{ f.Value }</textarea>
+					@connectionFieldError(inputSetting+f.Key, f.Error)
+				</label>
+			case "choice":
+				<label>
+					{ f.Label }
+					@connectionFieldNotes(f)
+					<select name={ inputSetting + f.Key } required?={ f.Required } aria-invalid?={ f.Error != "" }>
+						if !f.Required {
+							<option value="">(none)</option>
+						}
+						for _, o := range f.Options {
+							<option value={ o } selected?={ o == f.Value }>{ o }</option>
+						}
+					</select>
+					@connectionFieldError(inputSetting+f.Key, f.Error)
+				</label>
+			default:
+				<label>
+					{ f.Label }
+					@connectionFieldNotes(f)
+					<input name={ inputSetting + f.Key } value={ f.Value } required?={ f.Required } autocomplete="off" aria-invalid?={ f.Error != "" }/>
+					@connectionFieldError(inputSetting+f.Key, f.Error)
+				</label>
+		}
+	}
+}
+
+// connectionFieldError is the field error of the input with name, or
+// nothing. The text is fixed: it names a field key, never a value.
+templ connectionFieldError(name, msg string) {
+	if msg != "" {
+		<small class="field-error" id={ name + "-error" }>{ msg }</small>
+	}
+}
+
+templ connectionFieldNotes(f ConnectionFieldView) {
+	if f.Help != "" {
+		<small class="muted">{ f.Help }</small>
+	}
+	if f.LockedWhileActive {
+		<small class="muted">Cannot change while a game server of this connection can run.</small>
+	}
+}
+
+// connectionSecretField is a password input that is empty on every render,
+// with "set" or "not set" next to it and, for an optional secret that is
+// set, a remove box.
+templ connectionSecretField(f ConnectionFieldView, label string) {
+	<label>
+		{ label }
+		if f.SecretSet {
+			<span class="badge badge-active">set</span>
+		} else {
+			<span class="badge">not set</span>
+		}
+		@connectionFieldNotes(f)
+		<input type="password" name={ inputSecret + f.Key } autocomplete="new-password" required?={ f.Required && !f.SecretSet } aria-invalid?={ f.Error != "" }/>
+		if f.Type == "secret" {
+			@connectionFieldError(inputSecret+f.Key, f.Error)
+		}
+	</label>
+	if f.CanClear {
+		<label>
+			<input type="checkbox" name={ inputClearSecret } value={ f.Key } checked?={ f.Clear }/>
+			Remove the saved { label }
+		</label>
+	}
+}

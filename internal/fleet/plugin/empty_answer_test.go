@@ -14,7 +14,7 @@ func TestClient_Allocate_should_return_an_error_for_an_empty_answer(t *testing.T
 	c, cleanup := dialBufconn(t, impl)
 	defer cleanup()
 
-	_, err := c.Allocate(context.Background(), fleet.AllocationRequest{TenantID: 1})
+	_, err := c.Allocate(context.Background(), nil, fleet.AllocationRequest{TenantID: 1})
 
 	assert.Error(t, err)
 }

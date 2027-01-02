@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/managementtoken"
 	"github.com/automoto/gg-scale/internal/secretseal"
 )
@@ -90,7 +91,7 @@ type cleanerBackend struct {
 
 func (b cleanerBackend) Name() string { return "plugin:demo" }
 
-func (b cleanerBackend) CleanupResolution(context.Context, int64, string, map[string]string) error {
+func (b cleanerBackend) CleanupResolution(context.Context, *fleet.Connection, int64, string, map[string]string) error {
 	*b.called = true
 	return nil
 }

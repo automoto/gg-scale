@@ -45,7 +45,7 @@
 
 ## Formal Models
 
-- `specs/quint` has Quint models of protocols that check and write in separate steps. `specs/quint/README.md` lists them. `make quint` checks them (about 4 minutes on 8 cores, needs Node.js and Java 21 or later). `make quint-docker` runs the same checks in Docker.
+- `specs/quint` has Quint models of protocols that check and write in separate steps. `specs/quint/README.md` lists them. `make quint` checks them (needs Node.js and Java 21 or later; a full run with the default of 4 jobs took 38 minutes, measured while integration tests ran on the same computer). `make quint-docker` runs the same checks in Docker. `QUINT_JOBS=<n>` sets the checks that run at the same time (each uses 2 cores), and `QUINT_FILTER=<part of a module name>` runs only those modules.
 - When you change a function that a model names, change the model in the same pull request.
 - To model another protocol, follow `specs/quint/WORKFLOW.md`.
 

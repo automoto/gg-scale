@@ -5,6 +5,12 @@
 //
 // Stability: the package version (v1) and ProtocolVersion (see plugin/host.go)
 // are bumped together on any breaking change.
+//
+// Plugin protocol versions: version 2 adds the connection field of each
+// request and the RPCs GetManifest, TestConnection and ForgetConnection. A
+// host never sends a connection to a plugin that negotiated version 1: such a
+// plugin ignores the unknown field and would serve the call from its platform
+// cluster.
 syntax = "proto3";
 
 package ggscale.fleet.v1;
@@ -29,7 +35,124 @@ service FleetBackend {
   // "ggscale.dev/resolution-id". The host uses the list to find a server that no
   // allocation names. Leave it out when the plugin cannot see all of them.
   rpc ListServers(ListServersRequest) returns (ListServersResponse);
+  // Version 2: the fields of a project connection. An empty list means the
+  // plugin cannot serve a project connection.
+  rpc GetManifest(GetManifestRequest) returns (GetManifestResponse);
+  // Version 2: checks a connection. It never uses or fills the client cache
+  // of the plugin.
+  rpc TestConnection(TestConnectionRequest) returns (TestConnectionResponse);
+  // Version 2: drops the cached client of a connection.
+  rpc ForgetConnection(ForgetConnectionRequest) returns (ForgetConnectionResponse);
 }
+
+// Connection is the project connection of one call. It is absent for the
+// platform default. secrets holds the credentials that the host opened for
+// this call: never log a message that holds a Connection. The host never
+// sends a connection that lacks a value for a required SECRET or KEY_PAIR
+// field, and a plugin refuses one (UNAUTHENTICATED): it never serves a
+// connection with other credentials, such as those of its own cluster.
+message Connection {
+  int64 id = 1;
+  int64 version = 2;
+  int64 tenant_id = 3;
+  int64 project_id = 4;
+  map<string, string> settings = 5;
+  map<string, string> secrets = 6;
+  // The address allow-list of the host (FLEET_CONNECTION_ALLOWED_CIDRS).
+  repeated string allowed_cidrs = 7;
+  // The ports that an address of the connection may name
+  // (FLEET_CONNECTION_ALLOWED_PORTS), each 1 to 65535. A plugin passes them
+  // as netguard.Policy.Ports.
+  repeated uint32 allowed_ports = 8;
+}
+
+// ConnectionEcho names the connection that the plugin read and used for a
+// call: its id and version, both 0 for the platform default. The plugin server
+// sets it in each answer to a request with a connection, and as a detail of
+// a NotFound or Unimplemented status of such a request. The host refuses an
+// answer whose echo does not match the request. Limit: the echo catches a
+// plugin that never read the connection field (one built from a proto
+// without it), not a backend that reads the field and then ignores it.
+message ConnectionEcho {
+  int64 connection_id = 1;
+  int64 connection_version = 2;
+}
+
+// ErrorReason is a detail of a gRPC status from the plugin. It tells apart
+// the classes that share one code: "address" with PermissionDenied, and
+// "permissions" or "tls" with FailedPrecondition.
+message ErrorReason {
+  string reason = 1;
+}
+
+enum FieldType {
+  FIELD_TYPE_UNSPECIFIED = 0;
+  // Plain, in the settings.
+  FIELD_TYPE_TEXT = 1;
+  // Sealed, in the credentials, never shown again.
+  FIELD_TYPE_SECRET = 2;
+  // Plain; https only; the address policy applies at save and connect time.
+  FIELD_TYPE_URL = 3;
+  // Plain PEM.
+  FIELD_TYPE_CERTIFICATE = 4;
+  // Plain; one of options.
+  FIELD_TYPE_CHOICE = 5;
+  // Key id plain in settings[key]; secret key sealed in credentials[key].
+  FIELD_TYPE_KEY_PAIR = 6;
+}
+
+message ConnectionField {
+  // ^[a-z][a-z0-9_]{0,63}$, unique in the list.
+  string key = 1;
+  string label = 2;
+  string help = 3;
+  FieldType type = 4;
+  bool required = 5;
+  bool locked_while_active = 6;
+  // CHOICE only.
+  repeated string options = 7;
+  // 0 means the default of the type.
+  int32 max_length = 8;
+  // True only when a change of the field cannot change where the plugin
+  // connects or which server TLS trusts: the plugin never uses the value to
+  // build an address, a host name, a port, a region or endpoint that selects
+  // a server, or the TLS trust. The host then keeps the stored secrets after
+  // a change of the field. False (the default) means the field counts as
+  // part of the address: after a change of its value the owner must enter
+  // each secret of the connection again, so a stored secret never goes to a
+  // target that a changed setting chose. A new key id of a key pair needs
+  // its secret key again in every case. Only a TEXT or CHOICE field can have
+  // the mark: the host refuses a field list with the mark on a URL,
+  // CERTIFICATE, SECRET or KEY_PAIR field. The mark has no effect on secret
+  // fields. A plugin must never keep an address inside a secret field (for
+  // example a kubeconfig or a connection string), because a change of one
+  // secret keeps the other stored secrets.
+  bool not_address = 9;
+}
+
+message GetManifestRequest {}
+message GetManifestResponse {
+  repeated ConnectionField fields = 1;
+  // True when the plugin can find and end a server by the label of its
+  // start (CleanupResolution). The host refuses a project plugin without it:
+  // it ends a server whose start did not write its reference that way.
+  bool label_search = 2;
+}
+
+message TestConnectionRequest {
+  Connection connection = 1;
+}
+message TestConnectionResponse {
+  bool reachable = 1;
+  bool credentials_ok = 2;
+  repeated string missing_permissions = 3;
+  ConnectionEcho echo = 4;
+}
+
+message ForgetConnectionRequest {
+  int64 connection_id = 1;
+}
+message ForgetConnectionResponse {}
 
 // AllocationStatus mirrors fleet.Status. The zero value is UNSPECIFIED so a
 // missing field never silently decodes as a real state.
@@ -84,28 +207,36 @@ message NameResponse {
 
 message AllocateRequest {
   AllocationRequest request = 1;
+  Connection connection = 2;
 }
 message AllocateResponse {
   Allocation allocation = 1;
+  ConnectionEcho echo = 2;
 }
 
 message DeallocateRequest {
   int64 allocation_id = 1;
   string backend_ref = 2;
+  Connection connection = 3;
 }
-message DeallocateResponse {}
+message DeallocateResponse {
+  ConnectionEcho echo = 1;
+}
 
 message StatusRequest {
   int64 allocation_id = 1;
   string backend_ref = 2;
+  Connection connection = 3;
 }
 message StatusResponse {
   AllocationStatus status = 1;
+  ConnectionEcho echo = 2;
 }
 
 message WatchRequest {
   int64 allocation_id = 1;
   string backend_ref = 2;
+  Connection connection = 3;
 }
 
 // StatusUpdate mirrors fleet.StatusUpdate. error_message is empty unless the
@@ -115,10 +246,15 @@ message StatusUpdate {
   AllocationStatus status = 1;
   string address = 2;
   string error_message = 3;
+  ConnectionEcho echo = 4;
 }
 
-message HealthCheckRequest {}
-message HealthCheckResponse {}
+message HealthCheckRequest {
+  Connection connection = 1;
+}
+message HealthCheckResponse {
+  ConnectionEcho echo = 1;
+}
 
 message PingRequest {}
 message PingResponse {}
@@ -128,12 +264,18 @@ message CleanupResolutionRequest {
  map<string,string> config = 2;
  // The project of the allocation.
  int64 project_id = 3;
+ Connection connection = 4;
 }
-message CleanupResolutionResponse {}
+message CleanupResolutionResponse {
+  ConnectionEcho echo = 1;
+}
 
-message ListServersRequest {}
+message ListServersRequest {
+  Connection connection = 1;
+}
 message ListServersResponse {
   repeated RunningServer servers = 1;
+  ConnectionEcho echo = 2;
 }
 
 // RunningServer mirrors fleet.RunningServer. label is the value of the label

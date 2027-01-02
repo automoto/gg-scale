@@ -24,19 +24,20 @@ const allocationEventRing = 50
 // projectFleet is a fleet template as the dashboard shows it. config is
 // returned by get_fleet for the Agones plugin (plugin:agones) only.
 type projectFleet struct {
-	ID        int64             `json:"id" example:"3"`
-	Name      string            `json:"name" example:"default"`
-	Backend   string            `json:"backend" example:"plugin:agones"`
-	Config    map[string]string `json:"config,omitempty" doc:"The settings of a plugin:agones fleet. Only in get_fleet. Left out for other backends, whose settings may hold secrets."`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	ID           int64             `json:"id" example:"3"`
+	Name         string            `json:"name" example:"default"`
+	Backend      string            `json:"backend" example:"plugin:agones"`
+	Config       map[string]string `json:"config,omitempty" doc:"The settings of a plugin:agones fleet. Only in get_fleet. Left out for other backends, whose settings may hold secrets."`
+	ConnectionID *int64            `json:"connection_id" nullable:"true" readOnly:"true" example:"4" doc:"The fleet connection of the Game Project that the fleet uses. null for the platform default backend. Read only: no operation of this API sets it."`
+	CreatedAt    time.Time         `json:"created_at"`
+	UpdatedAt    time.Time         `json:"updated_at"`
 }
 
 // newProjectFleet shows the config, when withConfig is set, of the Agones plugin
 // backend only: its keys are known and not secret. A plugin config is
 // free-form and may hold a secret.
 func newProjectFleet(f *fleet.Fleet, withConfig bool) projectFleet {
-	out := projectFleet{ID: f.ID, Name: f.Name, Backend: f.Backend, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
+	out := projectFleet{ID: f.ID, Name: f.Name, Backend: f.Backend, ConnectionID: f.ConnectionID, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
 	if withConfig && f.Backend == fleet.AgonesBackend {
 		out.Config = f.Config
 	}
@@ -134,10 +135,13 @@ func fleetWriteError(err error) error {
 		return huma.Error409Conflict("a fleet with that name already exists in this Game Project")
 	case errors.Is(err, fleet.ErrLiveAllocationLimit):
 		return huma.Error409Conflict(fleet.ErrLiveAllocationLimit.Error())
-	case errors.Is(err, fleet.ErrCapacity):
+	case errors.Is(err, fleet.ErrCapacity), errors.Is(err, fleet.ErrConnectionBusy), errors.Is(err, fleet.ErrConnectionChanged):
 		return huma.Error409Conflict("the fleet has no free game server now")
 	case errors.As(err, &invalid):
 		return huma.Error422UnprocessableEntity(invalid.Error())
+	}
+	if text, status, ok := fleet.ConnectionErrorText(err); ok {
+		return huma.NewError(status, text)
 	}
 	return err
 }
@@ -398,8 +402,11 @@ func deallocateServer(ctx context.Context, d Deps, p managementtoken.Principal, 
 	if errors.Is(err, fleet.ErrNotFound) {
 		return projectAllocation{}, errProjectNotFound()
 	}
+	if text, ok := fleet.StopRefusalText(err); ok {
+		return projectAllocation{}, huma.Error409Conflict(text)
+	}
 	if errors.Is(err, fleet.ErrStartedByOtherBackend) {
-		return projectAllocation{}, huma.Error409Conflict("another fleet backend started this server, so this server cannot stop it")
+		return projectAllocation{}, huma.Error409Conflict("another fleet backend started this server, so this server cannot stop it. A platform operator must release this server.")
 	}
 	if err != nil {
 		return projectAllocation{}, fleetWriteError(err)

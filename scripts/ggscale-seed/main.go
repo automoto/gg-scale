@@ -333,6 +333,17 @@ func seed(ctx context.Context, pool *pgxpool.Pool, randSeed uint64, fixedSeed bo
 		log.Printf("created tenant id=%d name=%q tier=%d project=%q", tid, name, tier, projectName)
 	}
 
+	// The fleet connection states of tests/ui, found there by tenant name:
+	// the first tenant has both grants, the second only dedicated_servers, so
+	// its connection pages show the locked section. No other UI test uses
+	// these tenants.
+	if err := s.grantFeatures(ctx, tenants[2].id, "dedicated_servers", "fleet_connections"); err != nil {
+		return fmt.Errorf("grant fleet connections: %w", err)
+	}
+	if err := s.grantFeatures(ctx, tenants[3].id, "dedicated_servers"); err != nil {
+		return fmt.Errorf("grant dedicated servers: %w", err)
+	}
+
 	// 3. Extra projects per tenant
 	for i := range tenants {
 		for j := 1; j < len(gameNames[i]) && j < 3; j++ {
@@ -480,6 +491,17 @@ func (s *seeder) grantGroupingRow(ctx context.Context, subject, role, domain str
 		subject, role, domain,
 	)
 	return err
+}
+
+// grantFeatures turns on each feature grant for the tenant.
+func (s *seeder) grantFeatures(ctx context.Context, tenantID int64, features ...string) error {
+	for _, f := range features {
+		if _, err := s.pool.Exec(ctx,
+			`INSERT INTO feature_grants (tenant_id, feature, enabled) VALUES ($1, $2, true)`, tenantID, f); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // seedChangeRequests adds one pending and one denied request, so the tenant

@@ -155,6 +155,89 @@ type Config struct {
 	// FleetAllocationRetention is how long the row of an ended game server
 	// stays. 0 keeps it.
 	FleetAllocationRetention time.Duration `env:"FLEET_ALLOCATION_RETENTION" envDefault:"720h"`
+	// FleetStartTimeout limits the backend calls of one game server start,
+	// its tries included. At most 30m. Five minutes after this time no live
+	// host still runs the start of a pending row, so a stop may release the
+	// row.
+	FleetStartTimeout time.Duration `env:"FLEET_START_TIMEOUT" envDefault:"5m"`
+
+	// Fleet backend connections of each project. A project with the
+	// fleet_connections grant can use its own backend connection of one of
+	// these plugins instead of the platform default (FLEET_BACKEND). Empty
+	// (the default) turns the feature off. Needs FEATURE_FLEET_ENABLED and
+	// SERVER_ENC_KEY: the credentials are sealed under the data key.
+	FleetProjectPlugins []string `env:"FLEET_PROJECT_PLUGINS"`
+	// GRPCBinaryLogFilter is read only to refuse it: grpc-go writes each
+	// message of a gRPC channel to a file when it is set, so with project
+	// plugins it would write the credentials of each connection to disk.
+	GRPCBinaryLogFilter string `env:"GRPC_BINARY_LOG_FILTER"`
+	// FleetConnectionAllowedCIDRs are private networks that a project
+	// connection may reach. A connection reaches only public addresses
+	// without it; link-local and cloud metadata addresses are refused
+	// always. The list holds for every tenant with the grant, so it can open
+	// the network of the platform to them.
+	FleetConnectionAllowedCIDRs []string `env:"FLEET_CONNECTION_ALLOWED_CIDRS"`
+	// FleetConnectionAllowedPorts are the ports that a connection address
+	// may name, checked at save time and at each connect, so a connection
+	// test cannot probe other ports.
+	FleetConnectionAllowedPorts []string `env:"FLEET_CONNECTION_ALLOWED_PORTS" envDefault:"443,6443"`
+	// FleetMaxConnectionsPerProject is the largest number of live
+	// connections of one project.
+	FleetMaxConnectionsPerProject int `env:"FLEET_MAX_CONNECTIONS_PER_PROJECT" envDefault:"5"`
+	// FleetConnectionMaxCallsInFlight is the largest number of plugin calls
+	// on one connection at the same time, on each host. A start above it
+	// fails at once, as for a full fleet.
+	FleetConnectionMaxCallsInFlight int `env:"FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT" envDefault:"2"`
+	// FleetConnectionCallTimeout limits one plugin call on a connection.
+	FleetConnectionCallTimeout time.Duration `env:"FLEET_CONNECTION_CALL_TIMEOUT" envDefault:"30s"`
+	// FleetConnectionTestTimeout limits one test of a connection.
+	FleetConnectionTestTimeout time.Duration `env:"FLEET_CONNECTION_TEST_TIMEOUT" envDefault:"15s"`
+	// FleetConnectionTestsPerMinute is the number of connection tests that
+	// one project may run each minute, on each host.
+	FleetConnectionTestsPerMinute int `env:"FLEET_CONNECTION_TESTS_PER_MINUTE" envDefault:"6"`
+	// FleetConnectionJobCallTimeout limits each plugin call of the fleet
+	// cleanup job on a connection: a stop, a state or list call, and a health
+	// probe. The work of the job on one row (at most three plugin calls and
+	// the wait for a call slot) gets three of it. At most one third of
+	// FLEET_CONNECTION_JOB_BUDGET.
+	FleetConnectionJobCallTimeout time.Duration `env:"FLEET_CONNECTION_JOB_CALL_TIMEOUT" envDefault:"5s"`
+	// FleetConnectionJobConcurrency is the number of connections that the
+	// fleet cleanup job works on at the same time; one tenant gets at most
+	// half of them while another tenant waits.
+	FleetConnectionJobConcurrency int `env:"FLEET_CONNECTION_JOB_CONCURRENCY" envDefault:"8"`
+	// FleetConnectionFailureMemory is how long a connection whose job call
+	// failed comes after the connections that did not fail, in each run on
+	// every host. At most 24h.
+	FleetConnectionFailureMemory time.Duration `env:"FLEET_CONNECTION_FAILURE_MEMORY" envDefault:"1h"`
+	// FleetConnectionProbesPerRun is the largest number of health probes in
+	// one run of the fleet cleanup job.
+	FleetConnectionProbesPerRun int `env:"FLEET_CONNECTION_PROBES_PER_RUN" envDefault:"20"`
+	// FleetConnectionStopsPerRun is the largest number of job calls of all
+	// connections together in one run of the fleet cleanup job, once for the
+	// stops after a grant removal and once for the reconcile. One call is the
+	// work on one row, or one list of the servers of a connection.
+	FleetConnectionStopsPerRun int `env:"FLEET_CONNECTION_STOPS_PER_RUN" envDefault:"20"`
+	// FleetConnectionJobBudget is the time for all connection work in one run
+	// of the fleet cleanup job. At most 45s: the job stops after one minute.
+	FleetConnectionJobBudget time.Duration `env:"FLEET_CONNECTION_JOB_BUDGET" envDefault:"30s"`
+	// FleetConnectionProbeAge is the age of the stored health of a connection
+	// after which the fleet cleanup job probes it again. At most 24h.
+	FleetConnectionProbeAge time.Duration `env:"FLEET_CONNECTION_PROBE_AGE" envDefault:"5m"`
+	// FleetConnectionReleaseAfterFailedStops is the number of failed job
+	// stops of a row after which a platform admin may release it, when one
+	// more stop at the release fails too. At most 1000.
+	FleetConnectionReleaseAfterFailedStops int `env:"FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS" envDefault:"10"`
+	// FleetReleaseCandidatesMax is the largest number of rows in the platform
+	// admin view of the operator release. At most 10000.
+	FleetReleaseCandidatesMax int `env:"FLEET_RELEASE_CANDIDATES_MAX" envDefault:"1000"`
+	// FleetPluginClientCacheSize is the largest number of connection clients
+	// that a plugin keeps. The server passes it to the plugin as
+	// GGSCALE_PLUGIN_CLIENT_CACHE_SIZE.
+	FleetPluginClientCacheSize int `env:"FLEET_PLUGIN_CLIENT_CACHE_SIZE" envDefault:"256"`
+	// FleetPluginClientIdleTTL is how long a plugin keeps a connection client
+	// that no call used. The server passes it to the plugin as
+	// GGSCALE_PLUGIN_CLIENT_IDLE_TTL.
+	FleetPluginClientIdleTTL time.Duration `env:"FLEET_PLUGIN_CLIENT_IDLE_TTL" envDefault:"10m"`
 
 	// Agones plugin host-wide tunables. The server passes them, and the K3S_*
 	// values below, to the plugin (FLEET_BACKEND=plugin:agones) in its

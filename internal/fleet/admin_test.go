@@ -35,6 +35,8 @@ func TestValidateConfig(t *testing.T) {
 		{"should_refuse_a_nul_in_a_value", "plugin:demo", map[string]string{"k": "a\x00b"}, true},
 		{"should_refuse_a_nul_in_a_key", "plugin:demo", map[string]string{"k\x00": "v"}, true},
 		{"should_refuse_invalid_utf8_in_a_value", "plugin:demo", map[string]string{"k": "\xff"}, true},
+		{"should_refuse_a_zero_width_space_in_a_key", "plugin:demo", map[string]string{"namespace\u200b": "v"}, true},
+		{"should_refuse_a_byte_order_mark_in_a_key", "plugin:demo", map[string]string{"\ufeffk": "v"}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,10 +72,41 @@ func TestAgonesServerSetKey(t *testing.T) {
 		{"fleet_name", false},
 		{"selector.zone", false},
 		{"selector.agones.dev/fleet", false},
+		{"Namespace", true},
+		{"NAMESPACE", true},
+		{"Selector.ggscale.dev/x", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {
 			assert.Equal(t, tc.want, fleet.AgonesServerSetKey(tc.key))
+		})
+	}
+}
+
+// A fleet on a project connection sets no key that the server sets, in any
+// case, and only keys of printable ASCII, so a look-alike or an invisible
+// character cannot hide such a key from the check.
+func TestCheckConnectionConfig(t *testing.T) {
+	cases := map[string]struct {
+		key     string
+		wantErr bool
+	}{
+		"a plain key":              {key: "fleet_name"},
+		"a selector":               {key: "selector.zone"},
+		"namespace":                {key: "namespace", wantErr: true},
+		"namespace in capitals":    {key: "NAMESPACE", wantErr: true},
+		"a capital selector":       {key: "Selector.ggscale.dev/x", wantErr: true},
+		"a zero-width space":       {key: "namespace\u200b", wantErr: true},
+		"a cyrillic look-alike":    {key: "n\u0430mespace", wantErr: true},
+		"a letter with an accent":  {key: "r\u00e9gion", wantErr: true},
+		"a control character":      {key: "name\tspace", wantErr: true},
+		"a byte order mark before": {key: "\ufeffnamespace", wantErr: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := fleet.CheckConnectionConfigForTest(map[string]string{tc.key: "v"})
+
+			assert.Equal(t, tc.wantErr, err != nil, "got %v", err)
 		})
 	}
 }
@@ -134,16 +167,16 @@ func TestAllocateServer_should_cap_the_live_allocations_of_the_project(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			store := newFakeStore()
 			for _, st := range tc.seed {
-				id, _ := store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 2}, "fake")
+				id, _, _ := store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 2}, "fake", nil)
 				store.allocations[id].Status = st
 			}
 			for range tc.otherLive {
-				_, _ = store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 9}, "fake")
+				_, _, _ = store.InsertPending(t.Context(), fleet.AllocationRequest{ProjectID: 9}, "fake", nil)
 			}
 			backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
 				return &fleet.Allocation{BackendRef: "ref", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 			}}
-			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock, MaxLiveAllocations: 2})
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock, MaxLiveAllocations: 2, Grants: &fakeGrants{}})
 			f := &fleet.Fleet{ID: 1, ProjectID: 2, Name: "default", Backend: backend.name}
 
 			_, err := fleet.AllocateServer(t.Context(), mgr, 1, fleet.ServerAllocate{Fleet: f, Region: "eu"}, projectadmin.Actor{UserID: 1})

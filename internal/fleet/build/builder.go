@@ -8,10 +8,13 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/automoto/gg-scale/internal/fleet"
 	pluginbackend "github.com/automoto/gg-scale/internal/fleet/plugin"
@@ -33,6 +36,93 @@ type Config struct {
 	K3sAPIURL    string
 	K3sSAToken   string
 	K3sCACertB64 string
+
+	// ProjectPlugins are the plugin names of FLEET_PROJECT_PLUGINS: the
+	// plugins that serve project connections.
+	ProjectPlugins []string
+	// AllowedCIDRs is FLEET_CONNECTION_ALLOWED_CIDRS, sent in each connection.
+	AllowedCIDRs []string
+	// AllowedPorts is FLEET_CONNECTION_ALLOWED_PORTS, sent in each connection.
+	AllowedPorts []uint16
+	// ClientCacheSize and ClientIdleTTL limit the connection clients that a
+	// project plugin keeps.
+	ClientCacheSize int
+	ClientIdleTTL   time.Duration
+}
+
+// Backends are the plugin processes of the server: the platform default and
+// the project plugins. A name in both lists is one process.
+type Backends struct {
+	// Default is the backend of FLEET_BACKEND, nil when it is empty.
+	Default fleet.Backend
+	// Project are the project plugins by backend name ("plugin:<name>").
+	Project map[string]fleet.Backend
+	// Supervisors are all started processes, the default first.
+	Supervisors []*pluginbackend.Supervisor
+}
+
+// Close stops every plugin process.
+func (b *Backends) Close() error {
+	var errs []error
+	for _, s := range b.Supervisors {
+		errs = append(errs, s.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// NewBackends starts each plugin once. A project plugin that cannot serve a
+// connection (protocol version 1, or no field list) stops the start: there is
+// no fallback to the platform default for a project fleet.
+func NewBackends(c Config) (*Backends, error) {
+	b := &Backends{Project: map[string]fleet.Backend{}}
+	started := map[string]*pluginbackend.Supervisor{}
+	start := func(name string) (*pluginbackend.Supervisor, error) {
+		if s, ok := started[name]; ok {
+			return s, nil
+		}
+		s, err := pluginbackend.NewSupervisor(pluginbackend.SupervisorConfig{Launch: launchConfig(c, name)})
+		if err != nil {
+			return nil, err
+		}
+		started[name] = s
+		b.Supervisors = append(b.Supervisors, s)
+		return s, nil
+	}
+	if c.Backend != "" {
+		be, err := New(c)
+		if err != nil {
+			return nil, err
+		}
+		b.Default = be
+		if s, ok := be.(*pluginbackend.Supervisor); ok {
+			name, _ := strings.CutPrefix(c.Backend, "plugin:")
+			started[name] = s
+			b.Supervisors = append(b.Supervisors, s)
+		}
+	}
+	for _, name := range c.ProjectPlugins {
+		s, err := start(name)
+		if err == nil {
+			err = checkProjectPlugin(name, s)
+		}
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("fleet: project plugin %q: %w", name, err), b.Close())
+		}
+		b.Project["plugin:"+name] = s
+	}
+	return b, nil
+}
+
+// checkProjectPlugin refuses a plugin that cannot serve project connections.
+func checkProjectPlugin(name string, be fleet.Backend) error {
+	cf, ok := be.(fleet.ConnectionFielder)
+	if !ok {
+		return fmt.Errorf("plugin %q in FLEET_PROJECT_PLUGINS serves no project connection", name)
+	}
+	if _, err := cf.ConnectionFields(); err != nil {
+		return fmt.Errorf("plugin %q in FLEET_PROJECT_PLUGINS cannot serve a project connection: %w", name, err)
+	}
+	return nil
 }
 
 // agonesPlugin is the name of the Agones plugin: FLEET_BACKEND=plugin:agones
@@ -57,17 +147,35 @@ func New(c Config) (fleet.Backend, error) {
 	return pluginbackend.NewSupervisor(pluginbackend.SupervisorConfig{Launch: launchConfig(c, name)})
 }
 
-// launchConfig gives the Agones plugin its settings in its environment. No
-// other plugin gets them.
+// launchConfig gives a plugin its environment. A project plugin gets the
+// allow-list and its client cache limits; a project plugin that is not the
+// platform default also gets GGSCALE_PLATFORM_DEFAULT=false and none of the
+// platform cluster values. Only the Agones plugin gets the Agones settings.
 func launchConfig(c Config, name string) pluginbackend.LaunchConfig {
 	launch := pluginbackend.LaunchConfig{Dir: c.PluginDir, Name: name}
+	platform := c.Backend == "plugin:"+name
+	if slices.Contains(c.ProjectPlugins, name) {
+		launch.AllowedCIDRs = c.AllowedCIDRs
+		launch.AllowedPorts = c.AllowedPorts
+		launch.Env = append(launch.Env,
+			"GGSCALE_PLUGIN_CLIENT_CACHE_SIZE="+strconv.Itoa(c.ClientCacheSize),
+			"GGSCALE_PLUGIN_CLIENT_IDLE_TTL="+c.ClientIdleTTL.String())
+		if !platform {
+			launch.Env = append(launch.Env, "GGSCALE_PLATFORM_DEFAULT=false")
+		}
+	}
 	if name != agonesPlugin {
 		return launch
 	}
-	launch.Env = []string{
-		"AGONES_NAMESPACE=" + c.AgonesNS,
-		"AGONES_PROJECT_ISOLATION=" + strconv.FormatBool(c.AgonesProjectIsolation),
+	// A proxy URL can hold a user and a password: it goes as a secret.
+	launch.SecretEnv = hostEnv(proxyEnv)
+	if !platform && slices.Contains(c.ProjectPlugins, name) {
+		return launch
 	}
+	launch.Env = append(launch.Env,
+		"AGONES_NAMESPACE="+c.AgonesNS,
+		"AGONES_PROJECT_ISOLATION="+strconv.FormatBool(c.AgonesProjectIsolation),
+	)
 	for _, kv := range [][2]string{
 		{"AGONES_KUBECONFIG", c.AgonesKubecfg},
 		{"K3S_API_URL", c.K3sAPIURL},
@@ -80,10 +188,8 @@ func launchConfig(c Config, name string) pluginbackend.LaunchConfig {
 	launch.Env = append(launch.Env, hostEnv(kubernetesClientEnv)...)
 	// The scrub drops a name with TOKEN in it, so the token goes on purpose.
 	if c.K3sSAToken != "" {
-		launch.SecretEnv = []string{"K3S_SA_TOKEN=" + c.K3sSAToken}
+		launch.SecretEnv = append(launch.SecretEnv, "K3S_SA_TOKEN="+c.K3sSAToken)
 	}
-	// A proxy URL can hold a user and a password: it goes with the token.
-	launch.SecretEnv = append(launch.SecretEnv, hostEnv(proxyEnv)...)
 	return launch
 }
 

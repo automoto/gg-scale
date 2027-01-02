@@ -379,6 +379,73 @@ func TestBackendFeature_maps_backend_names(t *testing.T) {
 	}
 }
 
+func TestFleetConnectionPolicy(t *testing.T) {
+	tests := []struct {
+		name, membership, extraRole, action string
+		want                                bool
+	}{
+		{"should_let_the_tenant_owner_manage", "owner", "", rbac.ActionManage, true},
+		{"should_let_the_tenant_owner_read", "owner", "", rbac.ActionRead, true},
+		{"should_let_a_fleet_operator_read", "member", rbac.RoleFleetOperator, rbac.ActionRead, true},
+		{"should_not_let_a_fleet_operator_manage", "member", rbac.RoleFleetOperator, rbac.ActionManage, false},
+		{"should_not_let_a_tenant_admin_read", "admin", "", rbac.ActionRead, false},
+		{"should_not_let_a_member_read", "member", "", rbac.ActionRead, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			a := newAuthorizer(t)
+			require.NoError(t, a.SetControlPanelMembershipRole(42, 7, tt.membership))
+			if tt.extraRole != "" {
+				require.NoError(t, a.AddControlPanelRole(42, 7, tt.extraRole))
+			}
+
+			// Act
+			allowed, err := a.CanControlPanel(42, 7, rbac.ProjectFleetConnectionObject(99), tt.action)
+
+			// Assert
+			assert.Equal(t, []any{nil, tt.want}, []any{err, allowed})
+		})
+	}
+}
+
+// project:*:fleet must not match the connection object: a fleet operator
+// with fleet manage does not get connection manage through it.
+func TestFleetConnectionObject_should_not_match_the_fleet_glob(t *testing.T) {
+	a := newAuthorizer(t)
+	require.NoError(t, a.SetControlPanelMembershipRole(42, 7, "member"))
+	require.NoError(t, a.AddControlPanelRole(42, 7, rbac.RoleFleetOperator))
+
+	allowed, err := a.CanControlPanel(42, 7, rbac.ProjectFleetConnectionObject(99), rbac.ActionDelete)
+
+	assert.Equal(t, []any{nil, false}, []any{err, allowed})
+}
+
+func TestFeatureEnabled_should_deny_fleet_connections_by_default(t *testing.T) {
+	a := newAuthorizer(t)
+
+	enabled, err := a.FeatureEnabled(t.Context(), 7, 99, rbac.FeatureFleetConnections)
+
+	assert.Equal(t, []any{nil, false}, []any{err, enabled})
+}
+
+func TestFeatureGrantedTx_should_use_the_default_on_a_nil_authorizer(t *testing.T) {
+	var a *rbac.Authorizer
+
+	enabled, err := a.FeatureGrantedTx(t.Context(), nil, 7, 99, rbac.FeatureFleetConnections)
+
+	assert.Equal(t, []any{nil, false}, []any{err, enabled})
+}
+
+func TestFeatureGrantedTx_should_follow_the_test_override(t *testing.T) {
+	a := newAuthorizer(t)
+	a.OverrideFeatureForTest(rbac.FeatureFleetConnections, true)
+
+	enabled, err := a.FeatureGrantedTx(t.Context(), nil, 7, 99, rbac.FeatureFleetConnections)
+
+	assert.Equal(t, []any{nil, true}, []any{err, enabled})
+}
+
 func TestFeatureEnabled_matchmaker_defaults_on(t *testing.T) {
 	// Matchmaker is not a high-risk feature: it works with zero config on a
 	// fresh install. Only an explicit enabled=false feature_grants row (or a

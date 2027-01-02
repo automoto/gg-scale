@@ -110,6 +110,11 @@ const (
 	flashFleetDeleted            flashCode = "fleet_deleted"
 	flashFleetNameTaken          flashCode = "fleet_name_taken"
 	flashFleetRestored           flashCode = "fleet_restored"
+	flashConnectionSaved         flashCode = "connection_saved"
+	flashConnectionTestPassed    flashCode = "connection_test_passed"
+	flashConnectionDeleted       flashCode = "connection_deleted"
+	flashServerReleased          flashCode = "server_released"
+	flashServerStopped           flashCode = "server_stopped"
 	flashAllocationCreated       flashCode = "allocation_created"
 	flashAllocationDeallocated   flashCode = "allocation_deallocated"
 	flashManagementTokenRevoked  flashCode = "management_token_revoked"
@@ -217,6 +222,11 @@ var flashMessages = map[flashCode]string{ //nolint:gosec // page message texts, 
 	flashFleetDeleted:           "Fleet deleted.",
 	flashFleetNameTaken:         "Cannot restore: a fleet with that name exists. Rename or delete it first.",
 	flashFleetRestored:          "Fleet restored.",
+	flashConnectionSaved:        "Connection saved. Its test passed.",
+	flashConnectionTestPassed:   "The connection test passed.",
+	flashConnectionDeleted:      "Connection deleted.",
+	flashServerReleased:         "The server is released. It no longer counts for its project.",
+	flashServerStopped:          "The stop before the release worked, so the server stopped in the normal way.",
 	flashAllocationCreated:      "Allocation created.",
 	flashAllocationDeallocated:  "Allocation deallocated.",
 	flashManagementTokenRevoked: "Management token revoked.",

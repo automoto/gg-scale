@@ -47,6 +47,7 @@ import (
 	"github.com/automoto/gg-scale/internal/matchmaker"
 	"github.com/automoto/gg-scale/internal/middleware"
 	migraterunner "github.com/automoto/gg-scale/internal/migrate"
+	"github.com/automoto/gg-scale/internal/netguard"
 	"github.com/automoto/gg-scale/internal/observability"
 	"github.com/automoto/gg-scale/internal/party"
 	"github.com/automoto/gg-scale/internal/players"
@@ -289,6 +290,10 @@ func run() error {
 		_ = mr.Close()
 		return fmt.Errorf("migrate up: %w", err)
 	}
+	if err := raiseFleetConnectionsFloor(cfg, mr.RaiseFloor); err != nil {
+		_ = mr.Close()
+		return fmt.Errorf("migrate: %w", err)
+	}
 	_ = mr.Close()
 	logger.Info("migrations applied", "dir", cfg.MigrationsDir)
 
@@ -438,7 +443,7 @@ func run() error {
 		}
 	}
 
-	fleetMgr, fleetCloser, err := buildFleet(cfg, appPool, credCipher, logger)
+	fleetMgr, fleetCloser, err := buildFleet(cfg, appPool, credCipher, authorizer, logger)
 	if err != nil {
 		return err
 	}
@@ -519,7 +524,7 @@ func run() error {
 	// never cancels.
 	relayMonitor := relaynode.NewMonitor(relayNodes, relaynode.NewProber(cfg.RelayProbeToken, relaynode.DefaultProbeTimeout), logger).
 		WithDrainNotifier(relayDrainBroadcaster{hub: hub, logger: logger})
-	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, fleetMgr, cfg, m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
+	riverClient, stopRiver := startRiverJobs(context.WithoutCancel(ctx), pool, appPool, fleetMgr, fleetConnectionJobs(cfg, fleetMgr, authorizer), cfg, m, cfg.MailFrom, resetDeps, cfg.PlayerDeleteGracePeriod, relayMonitor, logger)
 	if stopRiver != nil {
 		defer stopRiver()
 	}
@@ -673,6 +678,7 @@ func run() error {
 			TrustedProxyHeader:         cfg.TrustedProxyHeader,
 			TrustedProxyCIDRs:          cfg.TrustedProxyCIDRs,
 			FleetEnabled:               cfg.FeatureFleetEnabled,
+			FleetProjectPlugins:        cfg.FleetProjectPlugins,
 			RelayEnabled:               cfg.FeatureP2PRelayEnabled,
 			StorageMaxValueBytes:       cfg.StorageMaxValueBytes,
 			StorageValueCeilingBytes:   cfg.StorageValueCeilingBytes,
@@ -726,6 +732,7 @@ func run() error {
 		},
 		ControlPanelBootstrap:           controlPanelBootstrap,
 		ControlPanelPluginInfo:          pluginInfo,
+		FleetOperatorRelease:            operatorRelease(cfg, appPool, fleetMgr),
 		CORSAllowedOrigins:              cfg.CORSAllowedOrigins,
 		MetricsAuthToken:                cfg.MetricsAuthToken,
 		EntitlementAPIToken:             entitlementToken,
@@ -892,14 +899,14 @@ func riverPeriodicJobs() []*river.PeriodicJob {
 // nil if River couldn't start. River runs under the app DB role via the
 // pool's SET ROLE; its tables are granted in migration 0055. Failures are
 // logged and swallowed so a River problem never blocks boot.
-func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, fleetMgr *fleet.Manager, cfg *config.Config, m mailer.Mailer, mailFrom string, resetDeps jobs.PasswordResetDeps, deleteGrace time.Duration, relayProber jobs.RelayNodeProber, logger *slog.Logger) (*river.Client[pgx.Tx], func()) {
+func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, fleetMgr *fleet.Manager, fleetConns jobs.FleetConnectionOptions, cfg *config.Config, m mailer.Mailer, mailFrom string, resetDeps jobs.PasswordResetDeps, deleteGrace time.Duration, relayProber jobs.RelayNodeProber, logger *slog.Logger) (*river.Client[pgx.Tx], func()) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, jobs.NewGameSessionGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewTrustedDeviceGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewRealtimeTicketGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewConnectionGrantGCWorker(appPool))
 	river.AddWorker(workers, jobs.NewMatchmakerGCWorker(appPool, matchReleaser(fleetMgr), cfg.FleetAllocationRetention))
-	river.AddWorker(workers, jobs.NewFleetCleanupWorker(appPool, fleetMgr, cfg.MatchmakerUnclaimedServerTTL))
+	river.AddWorker(workers, jobs.NewFleetCleanupWorker(appPool, fleetMgr, cfg.MatchmakerUnclaimedServerTTL, fleetConns))
 	river.AddWorker(workers, jobs.NewStorageWarnWorker(appPool, m, mailFrom))
 	river.AddWorker(workers, jobs.NewPasswordResetEmailWorker(resetDeps))
 	river.AddWorker(workers, jobs.NewPasswordResetGCWorker(appPool))
@@ -947,6 +954,17 @@ func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, f
 	}
 }
 
+// raiseFleetConnectionsFloor raises the release floor when the fleet
+// connections are on (the same switch as the control panel), before this
+// server can write a fleet on a project connection. While they are off, an
+// earlier release still starts, so a rollback stays possible.
+func raiseFleetConnectionsFloor(cfg *config.Config, raise func(version uint) error) error {
+	if !cfg.FeatureFleetEnabled || len(cfg.FleetProjectPlugins) == 0 {
+		return nil
+	}
+	return raise(migraterunner.FleetConnectionsFloor)
+}
+
 func migrationURL(cfg *config.Config) string {
 	if cfg.DBMigrateURL != "" {
 		return cfg.DBMigrateURL
@@ -984,17 +1002,20 @@ func newDBPool(ctx context.Context, url string, maxConns, minConns int, cfg *con
 //
 // Each backend is a plugin, so the io.Closer is non-nil; the caller defers
 // Close() so the subprocess is reaped on shutdown.
-func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, logger *slog.Logger) (*fleet.Manager, io.Closer, error) {
+func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, grants fleetGrants, logger *slog.Logger) (*fleet.Manager, io.Closer, error) {
 	if !cfg.FeatureFleetEnabled {
 		logger.Warn("fleet disabled: FEATURE_FLEET_ENABLED=false; fleet tickets stay queued")
 		return nil, nil, nil
 	}
-	if cfg.FleetBackend == "" {
+	if cfg.FleetBackend == "" && len(cfg.FleetProjectPlugins) == 0 {
 		logger.Warn("fleet disabled: FLEET_BACKEND unset; fleet tickets stay queued until a backend and a fleet are configured")
 		return nil, nil, nil
 	}
+	if grants == nil {
+		return nil, nil, errors.New("fleet: no grant reader: every grant check of a start would be refused")
+	}
 
-	backend, err := fleetbuild.New(fleetbuild.Config{
+	backends, err := fleetbuild.NewBackends(fleetbuild.Config{
 		Backend:                cfg.FleetBackend,
 		Region:                 cfg.FleetRegion,
 		PluginDir:              cfg.FleetPluginDir,
@@ -1004,53 +1025,162 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, lo
 		K3sAPIURL:              cfg.K3sAPIURL,
 		K3sSAToken:             cfg.K3sSAToken,
 		K3sCACertB64:           cfg.K3sCACertB64,
+		ProjectPlugins:         cfg.FleetProjectPlugins,
+		AllowedCIDRs:           fleetAllowedCIDRs(cfg),
+		AllowedPorts:           cfg.FleetConnectionAllowedPortList(),
+		ClientCacheSize:        cfg.FleetPluginClientCacheSize,
+		ClientIdleTTL:          cfg.FleetPluginClientIdleTTL,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("fleet: %w", err)
 	}
 
-	var closer io.Closer
-	if c, ok := backend.(io.Closer); ok {
-		closer = c
+	store, fleets, opts := fleetParts(cfg, pool, cipher, grants)
+	if len(backends.Project) > 0 {
+		conns, err := fleet.NewConnectionStore(pool, cipher)
+		if err != nil {
+			return nil, nil, errors.Join(fmt.Errorf("fleet: %w", err), backends.Close())
+		}
+		opts.ProjectBackends = backends.Project
+		opts.Connections = conns
+		opts.ConnectionAdmin = fleet.NewConnectionAdmin(conns, fleet.ConnectionAdminOptions{
+			Plugins:        backends.Project,
+			Grants:         grants,
+			MaxPerProject:  cfg.FleetMaxConnectionsPerProject,
+			TestTimeout:    cfg.FleetConnectionTestTimeout,
+			TestsPerMinute: cfg.FleetConnectionTestsPerMinute,
+			Policy:         fleetConnectionPolicy(cfg),
+		})
+	}
+	return fleet.NewManager(store, fleets, backends.Default, opts), backends, nil
+}
+
+// fleetConnectionPolicy is the address rule of the project connections.
+func fleetConnectionPolicy(cfg *config.Config) netguard.Policy {
+	return netguard.Policy{Allowed: cfg.FleetConnectionAllowedPrefixes(), Ports: cfg.FleetConnectionAllowedPortList()}
+}
+
+// fleetGrants reads the feature grants of the fleet: cached for the first
+// read of a start, and in the transaction for the reads under a lock.
+type fleetGrants interface {
+	fleet.GrantReader
+	fleet.TxGrantReader
+}
+
+// fleetParts builds the stores and the manager options of the fleet. Each
+// part that reads a grant gets grants: the backend grant of each start, the
+// connection grant read again under the project lock, and the grants of a
+// fleet write.
+func fleetParts(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, grants fleetGrants) (*fleet.PostgresStore, *fleet.PostgresFleetStore, fleet.ManagerOptions) {
+	store := fleet.NewPostgresStore(pool)
+	store.Grants = grants
+	opts := fleet.ManagerOptions{
+		Grants:                     grants,
+		Retries:                    3,
+		MaxCapacity:                cfg.FleetAllocationMaxCapacity,
+		MaxLiveAllocations:         cfg.FleetMaxLiveAllocationsPerProject,
+		ConnectionCallTimeout:      cfg.FleetConnectionCallTimeout,
+		MaxConnectionCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
+		StartTimeout:               cfg.FleetStartTimeout,
 	}
 	fleets := fleet.NewPostgresFleetStore(pool, cipher)
 	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation
-	return fleet.NewManager(
-		fleet.NewPostgresStore(pool),
-		fleets,
-		backend,
-		fleet.ManagerOptions{
-			Retries:            3,
-			MaxCapacity:        cfg.FleetAllocationMaxCapacity,
-			MaxLiveAllocations: cfg.FleetMaxLiveAllocationsPerProject,
-		},
-	), closer, nil
+	fleets.Grants = grants
+	return store, fleets, opts
+}
+
+// fleetConnectionJobs are the settings of the connection work of the fleet
+// cleanup job.
+func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, grants fleetGrants) jobs.FleetConnectionOptions {
+	o := jobs.FleetConnectionOptions{
+		Grants:        grants,
+		Budget:        cfg.FleetConnectionJobBudget,
+		StopsPerRun:   cfg.FleetConnectionStopsPerRun,
+		ProbesPerRun:  cfg.FleetConnectionProbesPerRun,
+		Workers:       cfg.FleetConnectionJobConcurrency,
+		CallTimeout:   cfg.FleetConnectionJobCallTimeout,
+		ProbeAge:      cfg.FleetConnectionProbeAge,
+		FailureMemory: cfg.FleetConnectionFailureMemory,
+	}
+	if fleetMgr != nil {
+		o.Connections = fleetMgr.ConnectionAdmin()
+	}
+	return o
+}
+
+// operatorRelease is the release of a server that no backend of this server
+// can stop, for the platform admin page, or nil with no fleet manager.
+func operatorRelease(cfg *config.Config, pool *db.Pool, fleetMgr *fleet.Manager) *fleet.OperatorRelease {
+	if fleetMgr == nil {
+		return nil
+	}
+	return fleet.NewOperatorRelease(pool, fleetMgr, operatorReleaseOptions(cfg))
+}
+
+// operatorReleaseOptions are the limits of the operator release:
+// FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS and FLEET_RELEASE_CANDIDATES_MAX.
+func operatorReleaseOptions(cfg *config.Config) fleet.OperatorReleaseOptions {
+	return fleet.OperatorReleaseOptions{
+		ReleaseAfterFailedStops: cfg.FleetConnectionReleaseAfterFailedStops,
+		CandidatesMax:           cfg.FleetReleaseCandidatesMax,
+	}
+}
+
+// fleetAllowedCIDRs is the address allow-list that the host sends in each
+// connection: the parsed, masked prefixes of FLEET_CONNECTION_ALLOWED_CIDRS.
+func fleetAllowedCIDRs(cfg *config.Config) []string {
+	var out []string
+	for _, p := range cfg.FleetConnectionAllowedPrefixes() {
+		out = append(out, p.String())
+	}
+	return out
+}
+
+// pluginState is the part of a plugin supervisor that the admin plugin page
+// shows.
+type pluginState interface {
+	Pid() int
+	RestartCount() int
+	TotalRestartCount() int
+	Manifest() *fleetplugin.Manifest
+	ProtocolVersion() int
+}
+
+// supervisorSnapshot is the page state of a plugin. The protocol version is
+// the version that the handshake chose, not the one in the manifest file.
+func supervisorSnapshot(sup pluginState) *controlpanel.PluginSnapshot {
+	snap := &controlpanel.PluginSnapshot{
+		Pid:               sup.Pid(),
+		RestartCount:      sup.RestartCount(),
+		TotalRestartCount: sup.TotalRestartCount(),
+		ProtocolVersion:   sup.ProtocolVersion(),
+	}
+	if mf := sup.Manifest(); mf != nil {
+		snap.Name = mf.Name
+		snap.Version = mf.Version
+	}
+	return snap
 }
 
 // pluginInfoFromCloser returns a snapshot closure for the control panel's
-// admin/plugins page when the fleet backend is a plugin supervisor. Returns
-// nil when no fleet backend runs, in which case the page renders
-// "no fleet backend configured".
+// admin/plugins page when the platform default backend is a plugin
+// supervisor. Returns nil when no platform default runs, in which case the
+// page renders "no fleet backend configured".
 func pluginInfoFromCloser(ctx context.Context, mgr *fleet.Manager, closer io.Closer) func() *controlpanel.PluginSnapshot {
-	sup, ok := closer.(*fleetplugin.Supervisor)
+	backends, ok := closer.(*fleetbuild.Backends)
+	if !ok {
+		return nil
+	}
+	sup, ok := backends.Default.(*fleetplugin.Supervisor)
 	if !ok {
 		return nil
 	}
 	return func() *controlpanel.PluginSnapshot {
-		snap := &controlpanel.PluginSnapshot{
-			Pid:               sup.Pid(),
-			RestartCount:      sup.RestartCount(),
-			TotalRestartCount: sup.TotalRestartCount(),
-		}
-		if mf := sup.Manifest(); mf != nil {
-			snap.Name = mf.Name
-			snap.Version = mf.Version
-			snap.ProtocolVersion = mf.ProtocolVersion
-		}
-		if mgr != nil {
+		snap := supervisorSnapshot(sup)
+		if mgr != nil && mgr.DefaultBackend() != nil {
 			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			if err := mgr.Backend().HealthCheck(probeCtx); err != nil {
+			if err := mgr.DefaultBackend().HealthCheck(probeCtx, nil); err != nil {
 				snap.HealthErr = err.Error()
 			}
 		}

@@ -25,6 +25,7 @@ import (
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // panelPlugin is a plugin backend that the edit page needs. No test
@@ -33,21 +34,23 @@ type panelPlugin struct{}
 
 func (panelPlugin) Name() string { return "plugin:demo" }
 
-func (panelPlugin) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (panelPlugin) Allocate(context.Context, *fleet.Connection, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (panelPlugin) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (panelPlugin) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (panelPlugin) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (panelPlugin) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusReady, nil
 }
 
-func (panelPlugin) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (panelPlugin) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (panelPlugin) HealthCheck(context.Context) error { return nil }
+func (panelPlugin) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 // A fleet with the backend name of an earlier release ("agones") shows the
 // Agones form. A save of that form must not store an empty config: the
@@ -75,7 +78,7 @@ func TestFleetEdit_should_keep_the_config_of_a_fleet_with_the_old_agones_name(t 
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Config: controlpanel.Config{Mount: true, FleetEnabled: true}, Mailer: noopMailer, RBAC: authorizer,
-		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{}),
+		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{Grants: testgrants.Allow{}}),
 		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv := httptest.NewServer(root)
@@ -138,7 +141,7 @@ func TestFleetEdit_should_not_open_a_value_copied_from_another_fleet_of_the_proj
 	root := chi.NewRouter()
 	root.Mount(pathControlPanel, controlpanel.New(controlpanel.Deps{
 		Pool: pool, Config: controlpanel.Config{Mount: true, FleetEnabled: true}, Mailer: noopMailer, RBAC: authorizer,
-		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{}),
+		Fleet:            fleet.NewManager(fleet.NewPostgresStore(pool), store, panelPlugin{}, fleet.ManagerOptions{Grants: testgrants.Allow{}}),
 		VerifySigningKey: []byte(testEmailVerifySigningKey), CSRFKey: []byte(testCSRFKey),
 	}))
 	srv := httptest.NewServer(root)

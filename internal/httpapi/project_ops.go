@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/automoto/gg-scale/internal/db"
+	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/managementtoken"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/rbac"
@@ -29,11 +30,13 @@ var managementTokenSecurity = []map[string][]string{{"ManagementToken": {}}}
 // reads them: managementToolMetadata marks an operation as a row of
 // projectOps (its value is the tool name), managementScopeMetadata is the
 // scope the row needs ("" for none), and managementAnyScopeMetadata is the
-// anyScope list of the row.
+// anyScope list of the row. managementNoToolMetadata is true for a row that
+// is not an MCP tool.
 const (
 	managementToolMetadata     = "managementTool"
 	managementScopeMetadata    = "managementScope"
 	managementAnyScopeMetadata = "managementAnyScope"
+	managementNoToolMetadata   = "managementNoTool"
 )
 
 // projectOp is one row of the permission table: one /v1/project operation
@@ -49,10 +52,13 @@ const (
 // from the wrapper; its handler calls requireScope for the scope the
 // request needs. fleet marks a dedicated-server row: it is registered only
 // when FEATURE_FLEET_ENABLED is on, and each request needs the
-// dedicated_servers feature grant of the tenant.
+// dedicated_servers feature grant of the tenant. connections marks a fleet
+// row that also needs the fleet_connections feature grant. noTool keeps a
+// row out of the MCP tools: it is an HTTP operation only.
 type projectOp struct {
 	// tool and description are the MCP tool name and description. The
 	// descriptions are constants in the binary: none comes from stored data.
+	// A noTool row uses the tool name only in its server log lines.
 	tool        string
 	description string
 	scope       string
@@ -60,6 +66,8 @@ type projectOp struct {
 	pair        func(projectID int64) string
 	action      string
 	fleet       bool
+	connections bool
+	noTool      bool
 	// op holds the method, path, operation ID, summary, and description for
 	// the API reference. The register helper adds the rest.
 	op      huma.Operation
@@ -88,8 +96,12 @@ func (row projectOp) operation() huma.Operation {
 		managementToolMetadata:     row.tool,
 		managementScopeMetadata:    row.scope,
 		managementAnyScopeMetadata: row.anyScope,
+		managementNoToolMetadata:   row.noTool,
 	}
 	op.MaxBodyBytes = 131072
+	if row.noTool {
+		return op
+	}
 	return mcp.WithTool(op, mcp.WithName(row.tool), mcp.WithDescription(row.description))
 }
 
@@ -133,7 +145,8 @@ func projectHandler[I, B any](run func(ctx context.Context, d Deps, p management
 }
 
 // authorize runs the scope check, then the row's own creator pair check,
-// then the feature grant of a fleet row.
+// then the feature grant of a fleet row, then the fleet_connections grant
+// of a connections row.
 func (row projectOp) authorize(ctx context.Context, d Deps, p managementtoken.Principal) error {
 	if row.scope != "" {
 		if err := requireScope(ctx, d, p, row.scope); err != nil {
@@ -158,7 +171,17 @@ func (row projectOp) authorize(ctx context.Context, d Deps, p managementtoken.Pr
 		return serverError(ctx, "project management: feature check", err)
 	}
 	if !on {
-		return huma.Error403Forbidden("Dedicated servers are not enabled for this Account Tenant.")
+		return huma.Error403Forbidden(fleet.DedicatedServersOffText)
+	}
+	if !row.connections {
+		return nil
+	}
+	on, err = d.RBAC.FeatureEnabled(ctx, p.TenantID, p.ProjectID, rbac.FeatureFleetConnections)
+	if err != nil {
+		return serverError(ctx, "project management: feature check", err)
+	}
+	if !on {
+		return errConnectionsNotEnabled()
 	}
 	return nil
 }
@@ -262,8 +285,9 @@ func projectWriteError(err error) error {
 	return err
 }
 
-// projectOps is the permission table.
-var projectOps = []projectOp{
+// projectOps is the permission table. The fleet connection rows are in
+// project_fleet_connections.go.
+var projectOps = slices.Concat([]projectOp{
 	{
 		tool: "project_health_check",
 		description: "Find setup problems in this Game Project: API keys, key scopes, feature grants, " +
@@ -914,4 +938,4 @@ var projectOps = []projectOp{
 		},
 		handler: projectHandler(setProjectStorageLimit),
 	},
-}
+}, fleetConnectionOps)

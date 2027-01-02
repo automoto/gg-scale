@@ -123,6 +123,7 @@ func TestMigrations_feature_grants_check_allows_every_code_feature(t *testing.T)
 		rbac.FeatureFleetAgonesBackend,
 		rbac.FeatureFleetPluginBackend,
 		rbac.FeatureMatchmaker,
+		rbac.FeatureFleetConnections,
 	}
 	for _, feature := range features {
 		_, err := dbc.Exec(

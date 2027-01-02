@@ -38,9 +38,9 @@ type pluginSpy struct {
 
 func (pluginSpy) Name() string { return "plugin:demo" }
 
-func (b pluginSpy) Allocate(ctx context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b pluginSpy) Allocate(ctx context.Context, conn *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	*b.got = append(*b.got, req.Config)
-	return b.fakeBackend.Allocate(ctx, req)
+	return b.fakeBackend.Allocate(ctx, conn, req)
 }
 
 // openForRow opens a stored config value as sealed for the given row data,

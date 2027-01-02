@@ -19,6 +19,7 @@ import (
 	"github.com/automoto/gg-scale/internal/secretconvert"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/twofactor"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 func base64Std(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
@@ -206,7 +207,7 @@ func TestLoad_should_keep_a_fleet_value_that_a_host_of_the_previous_release_wrot
 	require.NoError(t, err)
 	backend := &configRecorder{}
 	mgr := fleet.NewManager(fleet.NewPostgresStore(d.app), fleet.NewPostgresFleetStore(d.app, cred), backend,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{}})
 	_, err = mgr.Allocate(db.WithTenant(context.Background(), tenantID), fleet.AllocationRequest{
 		TenantID: tenantID, ProjectID: projectID, FleetID: id, Region: "local", Capacity: 1,
 	})
@@ -222,22 +223,24 @@ type configRecorder struct{ got map[string]string }
 
 func (*configRecorder) Name() string { return "plugin:x" }
 
-func (b *configRecorder) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *configRecorder) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b.got = req.Config
 	return &fleet.Allocation{BackendRef: "ref-1", Address: "127.0.0.1:7777", Status: fleet.StatusReady}, nil
 }
 
-func (*configRecorder) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (*configRecorder) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (*configRecorder) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (*configRecorder) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusAllocated, nil
 }
 
-func (*configRecorder) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (*configRecorder) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (*configRecorder) HealthCheck(context.Context) error { return nil }
+func (*configRecorder) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 func TestRun_should_count_nothing_at_a_second_run_with_nothing_left(t *testing.T) {
 	// Arrange

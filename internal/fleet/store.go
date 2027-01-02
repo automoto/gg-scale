@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,10 @@ import (
 // keep out of the API.
 type PostgresStore struct {
 	pool *db.Pool
+	// Grants reads the dedicated_servers and fleet_connections grants in the
+	// insert transaction of a start on a connection. With none, such a start
+	// is refused.
+	Grants TxGrantReader
 }
 
 // NewPostgresStore returns a Store bound to the given pool.
@@ -27,22 +32,36 @@ func NewPostgresStore(pool *db.Pool) *PostgresStore {
 }
 
 // InsertPending creates a row in state 'pending'. The caller is expected to
-// follow up with MarkReady or MarkFailed. When req.MaxLive is above 0, a
-// per-project lock holds the count and the insert in one transaction, so
-// parallel requests cannot pass the cap.
-func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest, backend string) (AllocationID, error) {
-	meta, err := encodeLabels(req.Labels)
+// follow up with MarkReady or MarkFailed. In one transaction: the project
+// lock (always), with ref the second read of the connection and of its grant,
+// with req.MaxLive above 0 the count of every unreleased row of the project,
+// then the insert with the connection id. With ref it returns the connection
+// row that it read, credentials still sealed.
+func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest, backend string, ref *ConnectionRef) (AllocationID, *Connection, error) {
+	meta, err := encodeLabels(rowMetadata(req))
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	var id AllocationID
+	var conn *Connection
 	err = s.pool.Q(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		if req.MaxLive > 0 {
-			if err := q.LockProjectForAllocationCap(ctx, req.ProjectID); err != nil {
+		// Always, also with no limit: a delete or a change of a connection
+		// takes the same lock before its check, so it commits before the
+		// read below or waits until this row is in.
+		if err := q.LockProjectForAllocationCap(ctx, req.ProjectID); err != nil {
+			return err
+		}
+		var connID *int64
+		if ref != nil {
+			c, err := s.recheckConnection(ctx, tx, req, *ref)
+			if err != nil {
 				return err
 			}
-			n, err := q.CountLiveAllocationsOfBackend(ctx, sqlcgen.CountLiveAllocationsOfBackendParams{ProjectID: req.ProjectID, Backend: backend})
+			conn, connID = c, &c.ID
+		}
+		if req.MaxLive > 0 {
+			n, err := q.CountUnreleasedAllocationsForProject(ctx, req.ProjectID)
 			if err != nil {
 				return err
 			}
@@ -51,11 +70,12 @@ func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest
 			}
 		}
 		row, qerr := q.CreatePendingAllocation(ctx, sqlcgen.CreatePendingAllocationParams{
-			ProjectID: req.ProjectID,
-			FleetID:   &req.FleetID,
-			Backend:   backend,
-			Region:    req.Region,
-			Metadata:  meta,
+			ProjectID:    req.ProjectID,
+			FleetID:      &req.FleetID,
+			Backend:      backend,
+			Region:       req.Region,
+			Metadata:     meta,
+			ConnectionID: connID,
 		})
 		if qerr != nil {
 			return qerr
@@ -64,9 +84,57 @@ func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("fleet: insert pending: %w", err)
+		return 0, nil, fmt.Errorf("fleet: insert pending: %w", err)
 	}
-	return id, nil
+	return id, conn, nil
+}
+
+// recheckConnection is the second read of a start, under the project lock:
+// the connection must still be live in the project and tenant, with the
+// locked version that the first read found, and the dedicated_servers and
+// fleet_connections grants must still be on. The grants are read in tx with
+// no cache.
+func (s *PostgresStore) recheckConnection(ctx context.Context, tx pgx.Tx, req AllocationRequest, ref ConnectionRef) (*Connection, error) {
+	row, err := sqlcgen.New(tx).GetFleetConnection(ctx, sqlcgen.GetFleetConnectionParams{ProjectID: req.ProjectID, ID: ref.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrConnectionGone
+	}
+	if err != nil {
+		return nil, err
+	}
+	c, err := connectionRowToModel(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRechecked(c, req, ref); err != nil {
+		return nil, err
+	}
+	if s.Grants == nil {
+		return nil, fmt.Errorf("%w: no grant reader", ErrFeatureRevoked)
+	}
+	for _, feature := range connectionFeatures {
+		granted, err := s.Grants.FeatureGrantedTx(ctx, tx, req.TenantID, req.ProjectID, feature)
+		if err != nil {
+			return nil, err
+		}
+		if !granted {
+			return nil, featureOff(feature)
+		}
+	}
+	return c, nil
+}
+
+// checkRechecked compares the connection of the second read with the start:
+// the tenant and the project again (the query and row level security filter
+// them too), and the locked version of the first read.
+func checkRechecked(c *Connection, req AllocationRequest, ref ConnectionRef) error {
+	if c.TenantID != req.TenantID || c.ProjectID != req.ProjectID {
+		return ErrConnectionGone
+	}
+	if c.LockedVersion != ref.LockedVersion {
+		return ErrConnectionChanged
+	}
+	return nil
 }
 
 type commitHookKey struct{}
@@ -104,27 +172,51 @@ func (s *PostgresStore) MarkReady(ctx context.Context, id AllocationID, backendR
 			return err
 		}
 		if n == 0 {
-			return fmt.Errorf("allocation %d is no longer pending", id)
+			return fmt.Errorf("allocation %d: %w", id, ErrNotPending)
 		}
 		return runCommitHook(ctx, tx, id)
 	})
 }
 
-// MarkFailed is invoked once the manager has exhausted its retries.
+// MarkFailed is invoked once the manager has exhausted its retries. With
+// mayRun, a row that changes not is ErrRowNotLive.
 func (s *PostgresStore) MarkFailed(ctx context.Context, id AllocationID, backendRef string, mayRun bool) error {
 	return s.pool.Q(ctx, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).MarkAllocationFailed(ctx, sqlcgen.MarkAllocationFailedParams{ID: int64(id), BackendRef: backendRef, MayRun: mayRun})
+		n, err := sqlcgen.New(tx).MarkAllocationFailed(ctx, sqlcgen.MarkAllocationFailedParams{ID: int64(id), BackendRef: backendRef, MayRun: mayRun})
+		if err == nil && n == 0 && mayRun {
+			return fmt.Errorf("allocation %d: %w", id, ErrRowNotLive)
+		}
+		return err
 	})
 }
 
-// Release marks the row 'shutdown' and stamps released_at.
-func (s *PostgresStore) Release(ctx context.Context, id AllocationID) error {
+// MarkNotUsed keeps the row failed and live with the reference, with the mark
+// of a start that did not use its connection. A row that changes not is
+// ErrRowNotLive.
+func (s *PostgresStore) MarkNotUsed(ctx context.Context, id AllocationID, backendRef string) error {
 	return s.pool.Q(ctx, func(tx pgx.Tx) error {
-		if err := sqlcgen.New(tx).ReleaseAllocation(ctx, int64(id)); err != nil {
+		n, err := sqlcgen.New(tx).MarkAllocationNotUsed(ctx, sqlcgen.MarkAllocationNotUsedParams{ID: int64(id), BackendRef: backendRef})
+		if err == nil && n == 0 {
+			return fmt.Errorf("allocation %d: %w", id, ErrRowNotLive)
+		}
+		return err
+	})
+}
+
+// Release marks the row 'shutdown' and stamps released_at, only while it is
+// not released. It reports false when another release ended the row first;
+// the commit hook then does not run, so no second audit row is written.
+func (s *PostgresStore) Release(ctx context.Context, id AllocationID) (bool, error) {
+	released := false
+	err := s.pool.Q(ctx, func(tx pgx.Tx) error {
+		n, err := sqlcgen.New(tx).ReleaseAllocation(ctx, int64(id))
+		if err != nil || n == 0 {
 			return err
 		}
+		released = true
 		return runCommitHook(ctx, tx, id)
 	})
+	return released && err == nil, err
 }
 
 // ReleasePendingWithoutRef marks the row 'shutdown' only while it is pending
@@ -293,16 +385,18 @@ func rowToAllocation(row sqlcgen.GetAllocationRow) (*Allocation, error) {
 		fleetID = *row.FleetID
 	}
 	return &Allocation{
-		ID:         AllocationID(row.ID),
-		TenantID:   row.TenantID,
-		ProjectID:  row.ProjectID,
-		FleetID:    fleetID,
-		Backend:    row.Backend,
-		BackendRef: row.BackendRef,
-		Region:     row.Region,
-		Address:    row.Address,
-		Status:     status,
-		Metadata:   labels,
+		ID:           AllocationID(row.ID),
+		TenantID:     row.TenantID,
+		ProjectID:    row.ProjectID,
+		FleetID:      fleetID,
+		Backend:      row.Backend,
+		BackendRef:   row.BackendRef,
+		Region:       row.Region,
+		Address:      row.Address,
+		Status:       status,
+		Metadata:     labels,
+		ConnectionID: row.ConnectionID,
+		RequestedAt:  row.RequestedAt.Time,
 	}, nil
 }
 
@@ -317,6 +411,33 @@ func toInt32(n int) int32 {
 		return math.MaxInt32
 	}
 	return int32(n)
+}
+
+// StartNamespaceKey is a row metadata key: the namespace of the plain
+// config that the start sent, empty when the config had none (the default
+// namespace of the backend). The label search of the platform default looks
+// there, also after the fleet moved or its namespace changed. A row of an
+// earlier release, or of a secret config, has no such key. It is never a
+// label of the server.
+const StartNamespaceKey = "ggscale.dev/start-namespace"
+
+// rowMetadata is the metadata of the row of a start: the labels of req, and
+// for a plain config the namespace of the config, also when it is empty. A
+// request label never sets StartNamespaceKey.
+func rowMetadata(req AllocationRequest) map[string]string {
+	record := !ConfigIsSecret(req.Backend)
+	if _, set := req.Labels[StartNamespaceKey]; !set && !record {
+		return req.Labels
+	}
+	out := maps.Clone(req.Labels)
+	delete(out, StartNamespaceKey)
+	if record {
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[StartNamespaceKey] = req.Config["namespace"]
+	}
+	return out
 }
 
 func encodeLabels(m map[string]string) ([]byte, error) {

@@ -31,6 +31,9 @@ func TestScopes_read_scopes_should_use_the_pair_of_the_dashboard_page(t *testing
 		ScopeMatchmakingRead:  {"project:42:matchmaker", rbac.ActionRead},
 		ScopePlayersRead:      {"project:42:players", rbac.ActionManage},
 		ScopePlayersPII:       {"project:42:players", rbac.ActionManage},
+		// The fleet connection object is not matched by the fleet glob, so
+		// fleet:read does not give it.
+		ScopeFleetConnectionsRead: {"project:42:fleet_connection", rbac.ActionRead},
 	}
 	for scope, want := range cases {
 		t.Run(scope, func(t *testing.T) {
@@ -74,6 +77,9 @@ func TestScopes_risky_scopes_should_have_their_pair_and_dependency(t *testing.T)
 		ScopePlayersInvite:    {rbac.ProjectPlayersObject(42), rbac.ActionManage, "players", ScopePlayersRead},
 		ScopePlayersWrite:     {rbac.ProjectPlayersObject(42), rbac.ActionManage, "players", ScopePlayersRead},
 		ScopeAllocationsWrite: {rbac.ProjectAllocationObject(42), rbac.ActionAllocate, "fleets", ScopeFleetRead},
+		// The connection page runs the test only with the manage pair. The
+		// token can have the test without the read scope.
+		ScopeFleetConnectionsTest: {rbac.ProjectFleetConnectionObject(42), rbac.ActionManage, "fleet_connections", ""},
 	}
 	for scope, want := range cases {
 		t.Run(scope, func(t *testing.T) {

@@ -34,7 +34,16 @@ type Runner struct {
 	// lock waits until no other server migrates. A field so the stub tests can
 	// set it.
 	lock func() (unlock func(), err error)
+	// raiseFloor raises schema_compat.min_bundled_version and reports whether
+	// it went up. A field so the stub tests can set it.
+	raiseFloor func(version uint) (bool, error)
 }
+
+// FleetConnectionsFloor is the newest migration that a server needs to handle
+// fleets on project connections. An earlier release ignores
+// fleets.connection_id and would start such a fleet on the platform default
+// backend. The server raises the floor to it when FLEET_PROJECT_PLUGINS is set.
+const FleetConnectionsFloor = 101
 
 // New constructs a Runner reading SQL migrations from migrationsDir and
 // applying them to databaseURL (a postgres:// connection string).
@@ -69,6 +78,7 @@ func New(databaseURL, migrationsDir string) (*Runner, error) {
 		minBundled:     func() (uint, error) { return readMinBundled(databaseURL) },
 		invalidIndexes: func() ([]string, error) { return readInvalidIndexes(databaseURL) },
 		lock:           func() (func(), error) { return lockMigrations(databaseURL) },
+		raiseFloor:     func(v uint) (bool, error) { return raiseMinBundled(databaseURL, v) },
 	}, nil
 }
 
@@ -163,6 +173,27 @@ func (r *Runner) Force(version int) error {
 	return r.m.Force(version)
 }
 
+// RaiseFloor raises the release floor to version, so a release that bundles
+// fewer migrations refuses to start against the database. It never lowers
+// the floor. A feature switch calls it before the server writes data that an
+// earlier release would handle wrongly.
+func (r *Runner) RaiseFloor(version uint) error {
+	unlock, err := r.lock()
+	if err != nil {
+		return fmt.Errorf("migration lock: %w", err)
+	}
+	defer unlock()
+	raised, err := r.raiseFloor(version)
+	if err != nil {
+		return fmt.Errorf("raise schema_compat: %w", err)
+	}
+	if raised {
+		slog.Info("release floor raised: a release that bundles fewer migrations no longer starts against this database",
+			"min_bundled_version", version)
+	}
+	return nil
+}
+
 // Version returns the current schema version and whether the schema is dirty.
 // A pristine database returns (0, false, nil).
 func (r *Runner) Version() (uint, bool, error) {
@@ -191,6 +222,18 @@ func readMinBundled(databaseURL string) (uint, error) {
 		return conn.QueryRow(ctx, `SELECT min_bundled_version FROM schema_compat`).Scan(&v)
 	})
 	return v, err
+}
+
+// raiseMinBundled sets min_bundled_version to version when it is lower, and
+// reports whether it did.
+func raiseMinBundled(databaseURL string, version uint) (bool, error) {
+	var raised bool
+	err := withConn(databaseURL, func(ctx context.Context, conn *pgx.Conn) error {
+		tag, err := conn.Exec(ctx, `UPDATE schema_compat SET min_bundled_version = $1 WHERE min_bundled_version < $1`, version)
+		raised = tag.RowsAffected() > 0
+		return err
+	})
+	return raised, err
 }
 
 // readInvalidIndexes returns the names of the invalid indexes.

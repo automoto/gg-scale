@@ -41,6 +41,11 @@ const (
 // this guard an approval would silently downgrade the tenant's quotas/caps.
 var errNotAnUpgrade = errors.New("requested tier is not above the current tier")
 
+// errFeatureSwitchOff refuses a grant of fleet_connections while its switch
+// is off on this server. Only a server with the switch on raised the release
+// floor, so only such a server writes the grant.
+var errFeatureSwitchOff = errors.New("the server switch of the feature is off")
+
 var errFeatureAlreadyEnabled = errors.New("requested feature is already enabled")
 
 // tierIsUpgrade reports whether requested is a strictly higher class than the
@@ -54,9 +59,11 @@ func tierIsUpgrade(requested, current int16) bool {
 // is offered only when its server-side env switch is on and the tenant doesn't
 // already hold it. The fleet backends are governed by the same switch as
 // dedicated_servers, so only the umbrella feature is offered here.
+// fleet_connections has its own switch: it also needs FLEET_PROJECT_PLUGINS.
 var requestableFeatures = []struct{ Value, Label string }{
 	{"p2p_relay", "P2P relay (TURN)"},
 	{"dedicated_servers", "Dedicated game-server fleets"},
+	{string(rbac.FeatureFleetConnections), "Fleet backend connections of each Game Project"},
 }
 
 // quotaOverrideAxes are the per-tenant quota axes a tenant may request an
@@ -169,6 +176,8 @@ func (h *Handler) featureSwitch(feature string) (on, known bool) {
 		return h.cfg.RelayEnabled, true
 	case "dedicated_servers", "fleet_agones_backend", "fleet_plugin_backend":
 		return h.cfg.FleetEnabled, true
+	case string(rbac.FeatureFleetConnections):
+		return h.cfg.FleetEnabled && len(h.cfg.FleetProjectPlugins) > 0, true
 	default:
 		return false, false
 	}
@@ -519,6 +528,10 @@ func (h *Handler) approveChangeRequestHandler(w http.ResponseWriter, r *http.Req
 			h.redirectChangeAdmin(w, r, flashRequestCapNotApproved)
 			return
 		}
+		if errors.Is(err, errFeatureSwitchOff) {
+			h.redirectChangeAdmin(w, r, flashFeatureSwitchOff)
+			return
+		}
 		webutil.InternalError(w, "change request: approve", err)
 		return
 	}
@@ -545,6 +558,9 @@ func (h *Handler) applyChangeRequest(ctx context.Context, tx sqlcgen.DBTX, req s
 		}
 		return cacheinvalidation.NotifyAPIKeys(ctx, tx, req.TenantID)
 	case req.Kind == changeKindFeature && req.Feature != nil:
+		if *req.Feature == string(rbac.FeatureFleetConnections) && !h.featureEnabledByEnv(*req.Feature) {
+			return errFeatureSwitchOff
+		}
 		return q.UpsertTenantFeatureGrant(ctx, sqlcgen.UpsertTenantFeatureGrantParams{
 			Feature:    *req.Feature,
 			ApprovedBy: &actorID,

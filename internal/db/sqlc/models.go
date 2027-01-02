@@ -324,15 +324,16 @@ type FeatureGrant struct {
 }
 
 type Fleet struct {
-	ID        int64
-	TenantID  int64
-	ProjectID int64
-	Name      string
-	Backend   string
-	Config    []byte
-	CreatedAt pgtype.Timestamptz
-	UpdatedAt pgtype.Timestamptz
-	DeletedAt pgtype.Timestamptz
+	ID           int64
+	TenantID     int64
+	ProjectID    int64
+	Name         string
+	Backend      string
+	Config       []byte
+	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
+	DeletedAt    pgtype.Timestamptz
+	ConnectionID *int64
 }
 
 type FleetAllocationEvent struct {
@@ -343,6 +344,27 @@ type FleetAllocationEvent struct {
 	Address      string
 	ErrMessage   string
 	CreatedAt    pgtype.Timestamptz
+}
+
+type FleetConnection struct {
+	ID                   int64
+	TenantID             int64
+	ProjectID            int64
+	Name                 string
+	Plugin               string
+	Settings             []byte
+	Credentials          []byte
+	Version              int64
+	LockedVersion        int64
+	HealthClass          *string
+	HealthCheckedAt      pgtype.Timestamptz
+	JobAttemptedAt       pgtype.Timestamptz
+	JobStopFailedAt      pgtype.Timestamptz
+	JobReconcileFailedAt pgtype.Timestamptz
+	JobProbeFailedAt     pgtype.Timestamptz
+	CreatedAt            pgtype.Timestamptz
+	UpdatedAt            pgtype.Timestamptz
+	DeletedAt            pgtype.Timestamptz
 }
 
 type FriendEdge struct {
@@ -367,19 +389,22 @@ type GameInvite struct {
 }
 
 type GameServerAllocation struct {
-	ID          int64
-	TenantID    int64
-	ProjectID   int64
-	Backend     string
-	BackendRef  string
-	Region      string
-	Address     string
-	Status      AllocationStatus
-	Metadata    []byte
-	RequestedAt pgtype.Timestamptz
-	ReadyAt     pgtype.Timestamptz
-	ReleasedAt  pgtype.Timestamptz
-	FleetID     *int64
+	ID           int64
+	TenantID     int64
+	ProjectID    int64
+	Backend      string
+	BackendRef   string
+	Region       string
+	Address      string
+	Status       AllocationStatus
+	Metadata     []byte
+	RequestedAt  pgtype.Timestamptz
+	ReadyAt      pgtype.Timestamptz
+	ReleasedAt   pgtype.Timestamptz
+	FleetID      *int64
+	ConnectionID *int64
+	StopFailures int32
+	StopFailedAt pgtype.Timestamptz
 }
 
 type GameServerHeartbeat struct {

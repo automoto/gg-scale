@@ -16,6 +16,7 @@ import (
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 func testDataCipher(t *testing.T) *secretseal.Cipher {
@@ -54,7 +55,7 @@ func allocateOn(t *testing.T, ctx context.Context, pool *db.Pool, c *secretseal.
 	t.Helper()
 	backend := &recordingBackend{fakeBackend: fakeBackend{name: "plugin:x"}}
 	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, c), backend, fleet.ManagerOptions{
-		Clock: func(int) time.Duration { return 0 },
+		Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{},
 	})
 	_, err := mgr.Allocate(ctx, fleet.AllocationRequest{
 		TenantID: tenantID, ProjectID: projectID, FleetID: fleetID, Region: "local", Capacity: 1,

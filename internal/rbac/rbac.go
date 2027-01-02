@@ -130,6 +130,9 @@ const (
 	FeatureDedicatedServers   Feature = "dedicated_servers"
 	FeatureFleetPluginBackend Feature = "fleet_plugin_backend"
 	FeatureMatchmaker         Feature = "matchmaker"
+	// FeatureFleetConnections lets the projects of a tenant use their own
+	// fleet backend connections instead of the platform default.
+	FeatureFleetConnections Feature = "fleet_connections"
 
 	// FeatureFleetAgonesBackend gates nothing now: the Agones backend is the
 	// plugin plugin:agones and needs FeatureFleetPluginBackend. Old rows keep
@@ -351,19 +354,72 @@ func (a *Authorizer) FeatureEnabledTx(ctx context.Context, tx pgx.Tx, tenantID, 
 	return a.featureEnabled(ctx, tenantID, projectID, feature, func(fn func(pgx.Tx) error) error { return fn(tx) })
 }
 
-// featureEnabled runs its query with inTx when the answer is not in the cache.
-func (a *Authorizer) featureEnabled(ctx context.Context, tenantID, projectID int64, feature Feature, inTx func(func(pgx.Tx) error) error) (bool, error) {
-	if a == nil {
+// FeatureGrantedTx reads the grant row in tx and never uses the process
+// cache, so it sees a grant removal that another host committed a moment ago.
+// A check that must not act on a removed grant (for example the insert of an
+// allocation on a project fleet connection) calls it after the cached check.
+// It does not write the cache. A nil authorizer, an authorizer with no pool
+// and the test override answer as for FeatureEnabled.
+func (a *Authorizer) FeatureGrantedTx(ctx context.Context, tx pgx.Tx, tenantID, projectID int64, feature Feature) (bool, error) {
+	if enabled, fixed := a.fixedFeature(feature); fixed {
+		return enabled, nil
+	}
+	enabled, found, err := readGrant(ctx, tx, tenantID, projectID, feature)
+	if err != nil {
+		return false, err
+	}
+	if !found {
 		return featureDefault(feature), nil
+	}
+	return enabled, nil
+}
+
+// fixedFeature returns the answer that needs no database read: the default
+// for a nil authorizer or one with no pool, or the test override.
+func (a *Authorizer) fixedFeature(feature Feature) (enabled, fixed bool) {
+	if a == nil {
+		return featureDefault(feature), true
 	}
 	a.featureMu.Lock()
-	if v, ok := a.featureOverrides[feature]; ok {
-		a.featureMu.Unlock()
-		return v, nil
-	}
+	v, ok := a.featureOverrides[feature]
 	a.featureMu.Unlock()
+	if ok {
+		return v, true
+	}
 	if a.pool == nil {
-		return featureDefault(feature), nil
+		return featureDefault(feature), true
+	}
+	return false, false
+}
+
+// readGrant reads the grant row of the feature: a project row wins over the
+// tenant row. found is false when the tenant has neither.
+func readGrant(ctx context.Context, tx pgx.Tx, tenantID, projectID int64, feature Feature) (enabled, found bool, err error) {
+	const query = `
+SELECT enabled
+FROM feature_grants
+WHERE tenant_id = $1
+  AND feature = $2
+  AND (
+    project_id IS NULL
+    OR ($3::bigint > 0 AND project_id = $3)
+  )
+ORDER BY (project_id IS NULL), updated_at DESC, id DESC
+LIMIT 1`
+	err = tx.QueryRow(ctx, query, tenantID, string(feature), projectID).Scan(&enabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return enabled, true, nil
+}
+
+// featureEnabled runs its query with inTx when the answer is not in the cache.
+func (a *Authorizer) featureEnabled(ctx context.Context, tenantID, projectID int64, feature Feature, inTx func(func(pgx.Tx) error) error) (bool, error) {
+	if enabled, fixed := a.fixedFeature(feature); fixed {
+		return enabled, nil
 	}
 	key := featureCacheKey{tenantID: tenantID, projectID: projectID, feature: feature}
 	now := time.Now()
@@ -375,31 +431,20 @@ func (a *Authorizer) featureEnabled(ctx context.Context, tenantID, projectID int
 	drops := a.featureDrops
 	a.featureMu.Unlock()
 
-	var enabled bool
+	var enabled, found bool
 	err := inTx(func(tx pgx.Tx) error {
-		const query = `
-SELECT enabled
-FROM feature_grants
-WHERE tenant_id = $1
-  AND feature = $2
-  AND (
-    project_id IS NULL
-    OR ($3::bigint > 0 AND project_id = $3)
-  )
-ORDER BY (project_id IS NULL), updated_at DESC, id DESC
-LIMIT 1`
-		return tx.QueryRow(ctx, query, tenantID, string(feature), projectID).Scan(&enabled)
+		var err error
+		enabled, found, err = readGrant(ctx, tx, tenantID, projectID, feature)
+		return err
 	})
-	if err == nil {
-		a.storeFeatureCache(key, enabled, now, drops)
-		return enabled, nil
+	if err != nil {
+		return false, err
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		def := featureDefault(feature)
-		a.storeFeatureCache(key, def, now, drops)
-		return def, nil
+	if !found {
+		enabled = featureDefault(feature)
 	}
-	return false, err
+	a.storeFeatureCache(key, enabled, now, drops)
+	return enabled, nil
 }
 
 // storeFeatureCache keeps a grant decision. drops is featureDrops from before
@@ -797,6 +842,12 @@ func ProjectDedicatedMatchmakingObject(projectID int64) string {
 // object the player/secret-key APIs read and submit against).
 func ProjectLeaderboardObject(projectID int64) string {
 	return projectObject(projectID, "leaderboard")
+}
+
+// ProjectFleetConnectionObject returns the project fleet connection object
+// name. The glob project:*:fleet does not match it.
+func ProjectFleetConnectionObject(projectID int64) string {
+	return projectObject(projectID, "fleet_connection")
 }
 
 func projectObject(projectID int64, suffix string) string {

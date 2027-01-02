@@ -99,7 +99,7 @@ test.describe('table refresh fragments', () => {
       await openPage(page, `${project}/${name}`);
 
       // The page's own poll is <section class="card" hx-get=".../{name}/table" hx-swap="innerHTML"> and swaps into itself.
-      // The allocations page renders that section only when a fleet backend is set; this stack has none, so use its last card.
+      // The allocations page renders that section only when the fleet is configured; without it, use its last card.
       const polled = `main section.card[hx-get*="/${name}/table"]`;
       const card = (await page.locator(polled).count()) > 0 ? polled : 'main section.card:last-of-type';
       await page.evaluate((card) => {

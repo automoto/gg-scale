@@ -45,6 +45,7 @@ func (h *Handler) allocationsListPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := sessionFromContext(r.Context())
+	conns := h.projectConnections(r.Context(), tenantID, projectID).choices()
 	webutil.Render(r, w, FleetPage(FleetView{
 		UserEmail:       session.User.Email,
 		CSRFToken:       session.CSRFToken,
@@ -53,6 +54,7 @@ func (h *Handler) allocationsListPage(w http.ResponseWriter, r *http.Request) {
 		BackendName:     h.fleetBackendName(),
 		Enabled:         h.fleetEnabled(),
 		IncludeTerminal: includeTerminal,
+		Connections:     connectionRows(conns),
 		Allocations:     allocs,
 		Total:           total,
 		Page:            page,
@@ -60,6 +62,15 @@ func (h *Handler) allocationsListPage(w http.ResponseWriter, r *http.Request) {
 		HasNext:         int64(page*fleetPageSize) < total,
 		Message:         flashMessage(r),
 	}))
+}
+
+// connectionRows are the rows of conns with their stored health.
+func connectionRows(conns []*fleet.Connection) []ConnectionRowView {
+	out := make([]ConnectionRowView, 0, len(conns))
+	for _, c := range conns {
+		out = append(out, ConnectionRowView{ID: c.ID, Name: c.Name, Plugin: c.Plugin, Health: connectionHealth(c.HealthClass, c.HealthCheckedAt)})
+	}
+	return out
 }
 
 // allocationsListFragment serves the polled body of the fleet list. Same view model
@@ -261,14 +272,28 @@ func (h *Handler) loadFleetOptions(ctx context.Context, tenantID, projectID int6
 	}
 	out := make([]FleetOption, 0, len(rows))
 	backend := h.fleetBackendName()
+	cv := h.projectConnections(ctx, tenantID, projectID)
 	for _, f := range rows {
-		out = append(out, FleetOption{
+		opt := FleetOption{
 			ID:                f.ID,
 			Name:              f.Name,
 			Backend:           f.Backend,
 			BackendMatches:    fleet.BackendMatches(f.Backend, backend),
 			BackendConfigured: backend,
-		})
+		}
+		// A fleet on a connection starts on the connection, never on the
+		// platform default. A user who may not read the connections sees
+		// no connection name and may pick the fleet: the start checks the
+		// connection. Without the grants the fleet is not available.
+		if f.ConnectionID != nil {
+			target := runsOn(f, cv)
+			opt.BackendMatches = cv.startable(target)
+			opt.Note = target.Note
+			if target.Live && opt.BackendMatches {
+				opt.Connection = target.Name
+			}
+		}
+		out = append(out, opt)
 	}
 	return out
 }
@@ -338,6 +363,10 @@ func (h *Handler) allocationsDeallocateHandler(w http.ResponseWriter, r *http.Re
 		h.renderDeallocateError(w, r, tenantID, projectID, allocID, "Deallocate failed: "+invalid.Error())
 		return
 	}
+	if text, ok := fleet.StopRefusalText(err); ok {
+		h.renderDeallocateErrorStatus(w, r, http.StatusConflict, tenantID, projectID, allocID, "Deallocate failed: "+text)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "manual deallocate failed", "err", err, "alloc", allocID)
 		http.Error(w, "deallocate failed", http.StatusInternalServerError)
@@ -348,13 +377,18 @@ func (h *Handler) allocationsDeallocateHandler(w http.ResponseWriter, r *http.Re
 
 // renderDeallocateError shows the confirm page again with msg and a 422.
 func (h *Handler) renderDeallocateError(w http.ResponseWriter, r *http.Request, tenantID, projectID, allocID int64, msg string) {
+	h.renderDeallocateErrorStatus(w, r, http.StatusUnprocessableEntity, tenantID, projectID, allocID, msg)
+}
+
+// renderDeallocateErrorStatus shows the confirm page again with msg and status.
+func (h *Handler) renderDeallocateErrorStatus(w http.ResponseWriter, r *http.Request, status int, tenantID, projectID, allocID int64, msg string) {
 	session, _ := sessionFromContext(r.Context())
 	alloc, _, err := h.loadAllocationDetail(r.Context(), tenantID, projectID, allocID)
 	if err != nil {
 		http.Error(w, msgFleetDetailFailed, http.StatusInternalServerError)
 		return
 	}
-	webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, DeallocateConfirmPage(DeallocateConfirmView{
+	webutil.RenderStatus(r, w, status, DeallocateConfirmPage(DeallocateConfirmView{
 		UserEmail: session.User.Email, CSRFToken: session.CSRFToken,
 		TenantID: tenantID, ProjectID: projectID, Allocation: allocToView(alloc),
 		Error: msg,
@@ -396,12 +430,39 @@ func (h *Handler) fleetBackendsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := h.fleet.Backend().HealthCheck(probeCtx); err != nil {
+	if b := h.fleet.DefaultBackend(); b == nil {
+		view.HealthErr = "this server has no platform default fleet backend."
+	} else if err := b.HealthCheck(probeCtx, nil); err != nil {
 		// The error can have internal addresses of the cluster.
 		slog.WarnContext(r.Context(), "fleet backend health check failed", "err", err)
 		view.HealthErr = "the cluster does not answer. The server log has the details."
 	}
+	view.Connections = h.tenantConnections(r.Context(), tenantID)
 	webutil.Render(r, w, FleetBackendsPage(view))
+}
+
+// tenantConnections are the backend connections of each project of the
+// tenant that the user may read, with their stored health, when the tenant
+// has the grants. It calls no connection. A read error is logged and shows
+// none.
+func (h *Handler) tenantConnections(ctx context.Context, tenantID int64) []ProjectConnectionsView {
+	if !h.featureEnabledByEnv(string(rbac.FeatureFleetConnections)) || h.connectionAdmin() == nil {
+		return nil
+	}
+	projects, err := h.listProjects(ctx, tenantID)
+	if err != nil {
+		slog.ErrorContext(ctx, "fleet connections: project list failed", "err", err)
+		return nil
+	}
+	var out []ProjectConnectionsView
+	for _, p := range projects {
+		conns := h.projectConnections(ctx, tenantID, p.ID).choices()
+		if len(conns) == 0 {
+			continue
+		}
+		out = append(out, ProjectConnectionsView{ProjectID: p.ID, ProjectName: p.Name, Connections: connectionRows(conns)})
+	}
+	return out
 }
 
 func (h *Handler) matchmakerQueuePage(w http.ResponseWriter, r *http.Request) {
@@ -560,7 +621,7 @@ func (h *Handler) fleetBackendName() string {
 	if h.fleet == nil {
 		return ""
 	}
-	if b := h.fleet.Backend(); b != nil {
+	if b := h.fleet.DefaultBackend(); b != nil {
 		return b.Name()
 	}
 	return ""

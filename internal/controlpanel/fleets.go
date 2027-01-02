@@ -1,13 +1,13 @@
 package controlpanel
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/automoto/gg-scale/internal/db"
@@ -51,17 +51,48 @@ func (h *Handler) fleetsListPage(w http.ResponseWriter, r *http.Request) {
 		for _, f := range deleted {
 			view.DeletedFleets = append(view.DeletedFleets, FleetRowView{ID: f.ID, Name: f.Name, Backend: f.Backend})
 		}
+		cv := h.projectConnections(r.Context(), tenantID, projectID)
+		// Without the grants the link opens the locked section.
+		view.ConnectionsLink = cv.read
 		for _, f := range fleets {
-			view.Fleets = append(view.Fleets, FleetRowView{
-				ID:             f.ID,
-				Name:           f.Name,
-				Backend:        f.Backend,
-				BackendMatches: fleet.BackendMatches(f.Backend, view.BackendConfigured),
-				Summary:        summarizeFleetConfig(f.Backend, f.Config),
-			})
+			row := FleetRowView{
+				ID:               f.ID,
+				Name:             f.Name,
+				Backend:          f.Backend,
+				BackendMatches:   fleet.BackendMatches(f.Backend, view.BackendConfigured),
+				Summary:          summarizeFleetConfig(f.Backend, f.Config),
+				RunsOn:           runsOn(f, cv),
+				NeedsConfigEntry: f.NeedsConfigEntry(),
+			}
+			// A fleet on a connection starts on the connection, never on
+			// the platform default.
+			if f.ConnectionID != nil {
+				row.BackendMatches = cv.startable(row.RunsOn)
+			}
+			view.Fleets = append(view.Fleets, row)
 		}
 	}
 	webutil.Render(r, w, FleetsListPage(view))
+}
+
+// idOrEmpty is the form value of a connection id: "" for none.
+func idOrEmpty(id *int64) string {
+	if id == nil {
+		return ""
+	}
+	return strconv.FormatInt(*id, 10)
+}
+
+// setEditConnections fills the connection part of the edit form of f. The
+// choice is shown only with the grants; else the page shows the connection
+// of the fleet as text. It also marks a saved config that must be entered
+// again, for example after a change of the connection settings.
+func setEditConnections(view *EditFleetView, f *fleet.Fleet, cv projectConnectionsView) {
+	view.NeedsConfigEntry = f.NeedsConfigEntry()
+	view.RunsOn = runsOn(f, cv)
+	view.ShowConnections = cv.open()
+	view.Connections = connectionOptions(cv.choices(), f.Backend)
+	view.ConnectionID = idOrEmpty(f.ConnectionID)
 }
 
 // fleetsNewPage renders the empty create form. The backend dropdown defaults
@@ -82,6 +113,8 @@ func (h *Handler) fleetsNewPage(w http.ResponseWriter, r *http.Request) {
 		AgonesProjectIsolation: h.agonesProjectIsolation(),
 		Backend:                h.fleetBackendName(),
 	}
+	cv := h.projectConnections(r.Context(), tenantID, projectID)
+	view.ShowConnections, view.Connections = cv.open(), connectionOptions(cv.choices(), "")
 	webutil.Render(r, w, NewFleetPage(view))
 }
 
@@ -139,6 +172,16 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 	if backend == "" {
 		fieldErrors["backend"] = "Backend is required."
 	}
+	// The choice is read only where the page shows it.
+	cv := h.projectConnections(r.Context(), tenantID, projectID)
+	var connectionID *int64
+	chosen := strings.TrimSpace(r.Form.Get("connection_id"))
+	if cv.open() {
+		var errText string
+		if connectionID, errText = parseConnectionChoice(chosen, cv.choices(), backend); errText != "" {
+			fieldErrors["connection_id"] = errText
+		}
+	}
 	view := NewFleetView{
 		UserEmail:              session.User.Email,
 		CSRFToken:              session.CSRFToken,
@@ -151,6 +194,9 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 		Config:                 fleetFormConfig(backend, cfg),
 		Retry:                  true,
 		FieldErrors:            fieldErrors,
+		ShowConnections:        cv.open(),
+		Connections:            connectionOptions(cv.choices(), ""),
+		ConnectionID:           chosen,
 	}
 	if len(fieldErrors) > 0 {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, NewFleetPage(view))
@@ -161,10 +207,11 @@ func (h *Handler) fleetsCreateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, err := h.fleet.FleetAdmin().CreateFleet(r.Context(), tenantID, fleet.FleetCreate{
-		ProjectID: projectID,
-		Name:      name,
-		Backend:   backend,
-		Config:    cfg,
+		ProjectID:    projectID,
+		Name:         name,
+		Backend:      backend,
+		Config:       cfg,
+		ConnectionID: connectionID,
 	}, projectadmin.Actor{UserID: session.User.ID})
 	if err != nil {
 		var status int
@@ -197,7 +244,7 @@ func (h *Handler) fleetsEditPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := sessionFromContext(r.Context())
-	webutil.Render(r, w, EditFleetPage(EditFleetView{
+	view := EditFleetView{
 		UserEmail:              session.User.Email,
 		CSRFToken:              session.CSRFToken,
 		TenantID:               tenantID,
@@ -208,7 +255,9 @@ func (h *Handler) fleetsEditPage(w http.ResponseWriter, r *http.Request) {
 		Config:                 fleetFormConfig(f.Backend, f.Config),
 		BackendConfigured:      h.fleetBackendName(),
 		AgonesProjectIsolation: h.agonesProjectIsolation(),
-	}))
+	}
+	setEditConnections(&view, f, h.projectConnections(r.Context(), tenantID, projectID))
+	webutil.Render(r, w, EditFleetPage(view))
 }
 
 // fleetsUpdateHandler persists changes to name / config. Backend is fixed
@@ -223,13 +272,29 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.Form.Get("name"))
 	cfg, fieldErrors := parseFleetConfigForm(existing.Backend, r.Form)
 	h.checkAgonesServerSetKeys(existing.Backend, cfg, fieldErrors)
-	if fleet.ConfigIsSecret(existing.Backend) {
-		if err := keepStoredPluginValues(r.Context(), cfg, existing); err != nil {
-			fieldErrors["config_key"] = err.Error()
-		}
-	}
 	if name == "" {
 		fieldErrors["name"] = "Name is required."
+	}
+	// The fleet moves only when the page shows the choice and the choice is
+	// not the stored one.
+	cv := h.projectConnections(r.Context(), tenantID, projectID)
+	chosen := strings.TrimSpace(r.Form.Get("connection_id"))
+	move := cv.open() && r.Form.Has("connection_id") && chosen != idOrEmpty(existing.ConnectionID)
+	var target *int64
+	if move {
+		var errText string
+		if target, errText = parseConnectionChoice(chosen, cv.choices(), existing.Backend); errText != "" {
+			fieldErrors["connection_id"] = errText
+		}
+	}
+	// A saved secret value is for one backend target: a move needs each
+	// value again.
+	var keep []string
+	if fleet.ConfigIsSecret(existing.Backend) {
+		keep = keptPluginKeys(cfg, existing)
+		if move && len(keep) > 0 {
+			fieldErrors["config_key"] = fleet.RetypeSealedError(keep).Error()
+		}
 	}
 	view := EditFleetView{
 		UserEmail:              session.User.Email,
@@ -245,22 +310,38 @@ func (h *Handler) fleetsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		Retry:                  true,
 		FieldErrors:            fieldErrors,
 	}
+	setEditConnections(&view, existing, cv)
 	if len(fieldErrors) > 0 {
 		webutil.RenderStatus(r, w, http.StatusUnprocessableEntity, EditFleetPage(view))
 		return
 	}
-	if _, err := h.fleet.FleetAdmin().UpdateFleet(r.Context(), tenantID, projectID, fleetID, &name, cfg, projectadmin.Actor{UserID: session.User.ID}); err != nil {
-		if errors.Is(err, fleet.ErrFleetNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		var status int
-		view.Error, status = fleetFormError("Update failed", err)
-		slog.ErrorContext(r.Context(), "update fleet failed", "err", err)
-		webutil.RenderStatus(r, w, status, EditFleetPage(view))
+	actor := projectadmin.Actor{UserID: session.User.ID}
+	admin := h.fleet.FleetAdmin()
+	var err error
+	if move {
+		// One write: a refused move or change writes nothing.
+		_, err = admin.UpdateFleetWithConnection(r.Context(), tenantID, projectID, fleetID, &name, cfg, target, actor)
+	} else {
+		_, err = admin.UpdateFleetKeeping(r.Context(), tenantID, projectID, fleetID, &name, cfg, keep, actor)
+	}
+	if err != nil {
+		h.renderFleetUpdateError(w, r, view, err)
 		return
 	}
 	redirectFlash(w, r, fleetsBasePath(tenantID, projectID), flashFleetUpdated)
+}
+
+// renderFleetUpdateError shows the edit form again with the fixed text of a
+// failed fleet write.
+func (h *Handler) renderFleetUpdateError(w http.ResponseWriter, r *http.Request, view EditFleetView, err error) {
+	if errors.Is(err, fleet.ErrFleetNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	var status int
+	view.Error, status = fleetFormError("Update failed", err)
+	slog.ErrorContext(r.Context(), "update fleet failed", "err", err)
+	webutil.RenderStatus(r, w, status, EditFleetPage(view))
 }
 
 // fleetsDeleteHandler soft-deletes the template. Historical allocations
@@ -362,12 +443,22 @@ func fleetFormError(prefix string, err error) (string, int) {
 		return prefix + ": a fleet with that name already exists.", http.StatusConflict
 	case errors.Is(err, fleet.ErrLiveAllocationLimit):
 		return prefix + ": " + fleet.ErrLiveAllocationLimit.Error() + ".", http.StatusConflict
-	case errors.Is(err, fleet.ErrCapacity):
+	case errors.Is(err, fleet.ErrCapacity), errors.Is(err, fleet.ErrConnectionBusy), errors.Is(err, fleet.ErrConnectionChanged):
 		return prefix + ": the fleet has no free game server now.", http.StatusConflict
 	case errors.Is(err, fleet.ErrFleetBackendMismatch):
 		return prefix + ": the fleet backend does not match the server backend.", http.StatusConflict
-	case errors.Is(err, fleet.ErrStartedByOtherBackend):
-		return prefix + ": another fleet backend started this server, so it cannot be stopped here. Set FLEET_BACKEND to that backend first.", http.StatusConflict
+	}
+	if text, ok := fleet.StopRefusalText(err); ok {
+		return prefix + ": " + text, http.StatusConflict
+	}
+	if errors.Is(err, fleet.ErrStartedByOtherBackend) {
+		return prefix + ": another fleet backend started this server, so this server cannot stop it. A platform operator must release this server.", http.StatusConflict
+	}
+	if text, status, ok := fleet.ConnectionErrorText(err); ok {
+		if !strings.HasSuffix(text, ".") {
+			text += "."
+		}
+		return prefix + ": " + text, status
 	}
 	return prefix + ".", http.StatusInternalServerError
 }
@@ -499,21 +590,17 @@ func fleetFormConfig(backend string, cfg map[string]string) map[string]string {
 	return out
 }
 
-// keepStoredPluginValues gives each key of cfg that has an empty value the
-// stored value of existing. The edit page never shows a stored value, so an
-// empty value means "keep it". A key that is not in cfg is removed by the
-// update. It returns fleet.ErrConfigNotOpened when a value must be kept and
-// the stored config does not open.
-func keepStoredPluginValues(ctx context.Context, cfg map[string]string, existing *fleet.Fleet) error {
+// keptPluginKeys returns, in order, the keys of cfg that have an empty value
+// and a saved value in existing. The edit page never shows a saved value, so
+// an empty value means "keep it": the store fills it in the transaction of
+// the write. A key that is not in cfg is removed by the update.
+func keptPluginKeys(cfg map[string]string, existing *fleet.Fleet) []string {
+	var keep []string
 	for k, v := range cfg {
-		if _, ok := existing.Config[k]; !ok || v != "" {
-			continue
+		if _, ok := existing.Config[k]; ok && v == "" {
+			keep = append(keep, k)
 		}
-		stored, err := existing.OpenedConfig(ctx)
-		if err != nil {
-			return err
-		}
-		cfg[k] = stored[k]
 	}
-	return nil
+	slices.Sort(keep)
+	return keep
 }

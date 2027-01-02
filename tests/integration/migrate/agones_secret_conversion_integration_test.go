@@ -27,6 +27,7 @@ import (
 	"github.com/automoto/gg-scale/internal/migrate"
 	"github.com/automoto/gg-scale/internal/secretconvert"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // appRolePool opens a pool that runs as ggscale_app, as the server does, so
@@ -54,22 +55,24 @@ type configRecorder struct {
 
 func (b *configRecorder) Name() string { return b.name }
 
-func (b *configRecorder) Allocate(_ context.Context, req fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (b *configRecorder) Allocate(_ context.Context, _ *fleet.Connection, req fleet.AllocationRequest) (*fleet.Allocation, error) {
 	b.got = append(b.got, req.Config)
 	return &fleet.Allocation{BackendRef: "ref-1", Address: "127.0.0.1:7777", Status: fleet.StatusReady}, nil
 }
 
-func (*configRecorder) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (*configRecorder) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (*configRecorder) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (*configRecorder) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusAllocated, nil
 }
 
-func (*configRecorder) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (*configRecorder) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (*configRecorder) HealthCheck(context.Context) error { return nil }
+func (*configRecorder) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 // conversionRows are the fleets of a database of the release before secret
 // encryption, after all migrations and the start conversion.
@@ -138,7 +141,7 @@ func startAfterSecretConversion(t *testing.T) (*sql.DB, conversionRows) {
 func (r conversionRows) allocate(t *testing.T, backend *configRecorder, fleetID int64) error {
 	t.Helper()
 	mgr := fleet.NewManager(fleet.NewPostgresStore(r.pool), fleet.NewPostgresFleetStore(r.pool, r.cred), backend,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{}})
 	_, err := mgr.Allocate(db.WithTenant(context.Background(), r.tenantID), fleet.AllocationRequest{
 		TenantID: r.tenantID, ProjectID: r.projectID, FleetID: fleetID, Region: "local", Capacity: 1,
 	})
@@ -331,7 +334,9 @@ func TestUp_should_recover_as_the_text_says_when_the_migration_role_does_not_own
 	u, err := url.Parse(dsn)
 	require.NoError(t, err)
 	u.User = url.UserPassword("other_migrator", "pw")
-	limited, err := migrate.New(u.String(), migrationsDir(t))
+	// The files stop at 98: a later migration changes tables that this role
+	// does not own, which is not what this test is about.
+	limited, err := migrate.New(u.String(), migrationsUpTo(t, 98))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = limited.Close() })
 	upErr := limited.Up()

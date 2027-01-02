@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -26,19 +27,39 @@ type fakeBackend struct {
 	allocateImpl   func(int) (*fleet.Allocation, error)
 	watchImpl      func() <-chan fleet.StatusUpdate
 	deallocateImpl func(context.Context, fleet.AllocationID, string) error
+	// allocateCtx ends each Allocate call at the end of its context.
+	allocateCtx bool
 }
 
 func (f *fakeBackend) Name() string { return f.name }
 
-func (f *fakeBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (f *fakeBackend) Allocate(ctx context.Context, _ *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
 	f.mu.Lock()
 	f.allocateCalls++
 	n := f.allocateCalls
 	f.mu.Unlock()
-	return f.allocateImpl(n)
+	if !f.allocateCtx {
+		return f.allocateImpl(n)
+	}
+	// The call ends with its context, as a plugin call does.
+	type answer struct {
+		a   *fleet.Allocation
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		a, err := f.allocateImpl(n)
+		done <- answer{a, err}
+	}()
+	select {
+	case got := <-done:
+		return got.a, got.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
-func (f *fakeBackend) Deallocate(ctx context.Context, id fleet.AllocationID, ref string) error {
+func (f *fakeBackend) Deallocate(ctx context.Context, _ *fleet.Connection, id fleet.AllocationID, ref string) error {
 	f.mu.Lock()
 	f.deallocateIDs = append(f.deallocateIDs, id)
 	f.deallocateRefs = append(f.deallocateRefs, ref)
@@ -49,11 +70,11 @@ func (f *fakeBackend) Deallocate(ctx context.Context, id fleet.AllocationID, ref
 	return nil
 }
 
-func (f *fakeBackend) Status(_ context.Context, _ fleet.AllocationID, _ string) (fleet.Status, error) {
+func (f *fakeBackend) Status(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (fleet.Status, error) {
 	return fleet.StatusReady, nil
 }
 
-func (f *fakeBackend) Watch(_ context.Context, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
+func (f *fakeBackend) Watch(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
 	if f.watchImpl == nil {
 		ch := make(chan fleet.StatusUpdate)
 		close(ch)
@@ -62,7 +83,7 @@ func (f *fakeBackend) Watch(_ context.Context, _ fleet.AllocationID, _ string) (
 	return f.watchImpl(), nil
 }
 
-func (f *fakeBackend) HealthCheck(_ context.Context) error { return nil }
+func (f *fakeBackend) HealthCheck(_ context.Context, _ *fleet.Connection) error { return nil }
 
 // fakeStore is an in-memory replacement for the Postgres-backed store. It
 // hands out monotonic IDs and lets tests inspect the persisted lifecycle.
@@ -74,33 +95,54 @@ type fakeStore struct {
 	markReadyErr       error
 	markReadyCancel    context.CancelFunc
 	markFailedIDs      []fleet.AllocationID
+	markFailedMayRun   bool
 	markFailedActive   bool
 	markFailedDeadline bool
+	// recheck is the second read of the connection in the insert.
+	recheck func(ref fleet.ConnectionRef) (*fleet.Connection, error)
+	// onMarkReady changes the row before MarkReady answers.
+	onMarkReady func(a *fleet.Allocation)
+	// releaseErr is the answer of Release, when set.
+	releaseErr error
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{allocations: map[fleet.AllocationID]*fleet.Allocation{}}
 }
 
-func (s *fakeStore) InsertPending(_ context.Context, req fleet.AllocationRequest, backend string) (fleet.AllocationID, error) {
+func (s *fakeStore) InsertPending(_ context.Context, req fleet.AllocationRequest, backend string, ref *fleet.ConnectionRef) (fleet.AllocationID, *fleet.Connection, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var conn *fleet.Connection
+	var connID *int64
+	if ref != nil {
+		if s.recheck == nil {
+			return 0, nil, errors.New("fake store: no second read of the connection")
+		}
+		c, err := s.recheck(*ref)
+		if err != nil {
+			return 0, nil, err
+		}
+		conn, connID = c, &c.ID
+	}
 	if req.MaxLive > 0 && s.countLive(req.ProjectID) >= int64(req.MaxLive) {
-		return 0, fleet.ErrLiveAllocationLimit
+		return 0, nil, fleet.ErrLiveAllocationLimit
 	}
 	s.next++
 	a := &fleet.Allocation{
-		ID:        s.next,
-		TenantID:  req.TenantID,
-		ProjectID: req.ProjectID,
-		FleetID:   req.FleetID,
-		Backend:   backend,
-		Region:    req.Region,
-		Status:    fleet.StatusPending,
-		Metadata:  req.Labels,
+		ID:           s.next,
+		TenantID:     req.TenantID,
+		ProjectID:    req.ProjectID,
+		FleetID:      req.FleetID,
+		Backend:      backend,
+		Region:       req.Region,
+		Status:       fleet.StatusPending,
+		Metadata:     fleet.RowMetadataForTest(req),
+		ConnectionID: connID,
+		RequestedAt:  time.Now(),
 	}
 	s.allocations[s.next] = a
-	return s.next, nil
+	return s.next, conn, nil
 }
 
 func (s *fakeStore) MarkReady(_ context.Context, id fleet.AllocationID, ref, address string) error {
@@ -108,6 +150,9 @@ func (s *fakeStore) MarkReady(_ context.Context, id fleet.AllocationID, ref, add
 	defer s.mu.Unlock()
 	if s.markReadyCancel != nil {
 		s.markReadyCancel()
+	}
+	if s.onMarkReady != nil {
+		s.onMarkReady(s.allocations[id])
 	}
 	if s.markReadyErr != nil {
 		return s.markReadyErr
@@ -122,15 +167,24 @@ func (s *fakeStore) MarkReady(_ context.Context, id fleet.AllocationID, ref, add
 	return nil
 }
 
-func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string, _ bool) error {
+func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref string, mayRun bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.markFailedIDs = append(s.markFailedIDs, id)
+	s.markFailedMayRun = mayRun
 	s.markFailedActive = ctx.Err() == nil
 	_, s.markFailedDeadline = ctx.Deadline()
 	a, ok := s.allocations[id]
 	if !ok {
 		return fleet.ErrNotFound
+	}
+	// As the query: a released row stays, unless a server may run and the
+	// row was ended with no reference.
+	if a.Status == fleet.StatusShutdown && (!mayRun || a.BackendRef != "") {
+		if mayRun {
+			return fleet.ErrRowNotLive
+		}
+		return nil
 	}
 	a.Status = fleet.StatusFailed
 	if ref != "" {
@@ -139,15 +193,21 @@ func (s *fakeStore) MarkFailed(ctx context.Context, id fleet.AllocationID, ref s
 	return nil
 }
 
-func (s *fakeStore) Release(_ context.Context, id fleet.AllocationID) error {
+func (s *fakeStore) Release(_ context.Context, id fleet.AllocationID) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.releaseErr != nil {
+		return false, s.releaseErr
+	}
 	a, ok := s.allocations[id]
 	if !ok {
-		return fleet.ErrNotFound
+		return false, fleet.ErrNotFound
+	}
+	if a.Status == fleet.StatusShutdown {
+		return false, nil
 	}
 	a.Status = fleet.StatusShutdown
-	return nil
+	return true, nil
 }
 
 func (s *fakeStore) ReleasePendingWithoutRef(_ context.Context, id fleet.AllocationID) (bool, error) {
@@ -168,6 +228,40 @@ func (s *fakeStore) DeletePendingWithoutRef(_ context.Context, id fleet.Allocati
 		delete(s.allocations, id)
 	}
 	return nil
+}
+
+// MarkNotUsed keeps the row failed and live with the reference, with the
+// mark of a start that did not use its connection.
+func (s *fakeStore) MarkNotUsed(_ context.Context, id fleet.AllocationID, ref string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.markFailedIDs = append(s.markFailedIDs, id)
+	s.markFailedMayRun = true
+	a, ok := s.allocations[id]
+	if !ok {
+		return fleet.ErrNotFound
+	}
+	a.Status = fleet.StatusFailed
+	if ref != "" {
+		a.BackendRef = ref
+	}
+	a.Metadata = maps.Clone(a.Metadata)
+	if a.Metadata == nil {
+		a.Metadata = map[string]string{}
+	}
+	a.Metadata[fleet.ConnectionNotUsedLabel] = "true"
+	return nil
+}
+
+func (s *fakeStore) setLabel(id fleet.AllocationID, key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.allocations[id]
+	a.Metadata = maps.Clone(a.Metadata)
+	if a.Metadata == nil {
+		a.Metadata = map[string]string{}
+	}
+	a.Metadata[key] = value
 }
 
 func (s *fakeStore) Get(_ context.Context, id fleet.AllocationID) (*fleet.Allocation, error) {
@@ -342,7 +436,7 @@ func TestManager_Allocate_persists_pending_then_ready(t *testing.T) {
 			return &fleet.Allocation{BackendRef: "container-abc", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 0, Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 0, Clock: zeroClock})
 
 	got, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
@@ -366,7 +460,7 @@ func TestManager_Allocate_retries_then_succeeds(t *testing.T) {
 			return &fleet.Allocation{BackendRef: "ok", Address: "10.0.0.2:7777", Status: fleet.StatusReady}, nil
 		},
 	}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 3, Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 3, Clock: zeroClock})
 
 	got, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
@@ -389,7 +483,7 @@ func TestManager_Allocate_with_no_free_server(t *testing.T) {
 			backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake", allocateImpl: func(call int) (*fleet.Allocation, error) {
 				return nil, tc.answers[min(call, len(tc.answers))-1]
 			}}}
-			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 2, Clock: zeroClock})
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 2, Clock: zeroClock})
 
 			_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -411,7 +505,7 @@ func TestManager_Allocate_marks_failed_after_exhausting_retries(t *testing.T) {
 			return nil, errors.New("backend down")
 		},
 	}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 2, Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 2, Clock: zeroClock})
 
 	got, err := mgr.Allocate(context.Background(), sampleReq())
 	require.Error(t, err)
@@ -444,7 +538,7 @@ func TestManager_Allocate_markReadyFailureCleansBackendAndPersistsFailure(t *tes
 			return cleanupErr
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 	got, err := mgr.Allocate(ctx, sampleReq())
 
@@ -477,7 +571,7 @@ func TestManager_Deallocate_calls_backend_and_releases_row(t *testing.T) {
 			return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
 
@@ -503,7 +597,7 @@ func TestManager_Watch_pipes_backend_updates_to_caller(t *testing.T) {
 		},
 		watchImpl: func() <-chan fleet.StatusUpdate { return src },
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
 
@@ -522,7 +616,7 @@ func TestManager_Allocate_appends_pending_and_ready_events(t *testing.T) {
 			return &fleet.Allocation{BackendRef: "ref", Address: "1.2.3.4:1", Status: fleet.StatusReady}, nil
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	a, err := mgr.Allocate(context.Background(), sampleReq())
 	require.NoError(t, err)
 
@@ -543,7 +637,7 @@ func TestManager_Allocate_appends_failed_event_after_exhausting_retries(t *testi
 			return nil, errors.New("backend down")
 		},
 	}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Retries: 1, Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 1, Clock: zeroClock})
 	_, err := mgr.Allocate(context.Background(), sampleReq())
 	require.Error(t, err)
 
@@ -579,7 +673,7 @@ func TestManagerDeallocatesKnownResolutionWithoutOptionalCleaner(t *testing.T) {
 	backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
 		return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 	}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_known"}
 	a, err := mgr.Allocate(t.Context(), req)
@@ -596,13 +690,14 @@ func TestManagerDeallocatesKnownResolutionWithoutOptionalCleaner(t *testing.T) {
 func TestManagerRetainsUnknownResolutionWithoutOptionalCleaner(t *testing.T) {
 	store := newFakeStore()
 	backend := &fakeBackend{name: "fake"}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_unknown"}
-	id, err := store.InsertPending(t.Context(), req, backend.name)
+	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
 	if !assert.NoError(t, err) {
 		return
 	}
+	store.allocations[id].RequestedAt = staleStart
 
 	err = mgr.Deallocate(t.Context(), id)
 
@@ -619,7 +714,7 @@ type cleanupBackend struct {
 	cleanupProject int64
 }
 
-func (b *cleanupBackend) CleanupResolution(_ context.Context, projectID int64, _ string, _ map[string]string) error {
+func (b *cleanupBackend) CleanupResolution(_ context.Context, _ *fleet.Connection, projectID int64, _ string, _ map[string]string) error {
 	b.cleanupProject = projectID
 	return b.cleanupErr
 }
@@ -628,7 +723,7 @@ func TestManagerResolutionCleanup_should_pass_the_project_of_the_allocation(t *t
 	backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
 		return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 	}}}
-	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_cleanup"}
 	a, err := mgr.Allocate(t.Context(), req)
@@ -649,7 +744,7 @@ func TestManagerResolutionCleanupHandlesMissingFleetAndAuditsShutdown(t *testing
 				return &fleet.Allocation{BackendRef: "ref-1", Address: "10.0.0.1:7777", Status: fleet.StatusReady}, nil
 			}}}
 			fleets := newFakeFleetStoreSeed(backend.name)
-			mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Clock: zeroClock})
+			mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 			req := sampleReq()
 			req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_cleanup"}
 			a, err := mgr.Allocate(t.Context(), req)
@@ -677,7 +772,7 @@ func TestManager_Allocate_should_refuse_a_deleted_fleet(t *testing.T) {
 	fleets := newFakeFleetStoreSeed(backend.name)
 	deletedAt := time.Now()
 	fleets.byID[1].DeletedAt = &deletedAt
-	mgr := fleet.NewManager(newFakeStore(), fleets, backend, fleet.ManagerOptions{Retries: 0, Clock: zeroClock})
+	mgr := fleet.NewManager(newFakeStore(), fleets, backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 0, Clock: zeroClock})
 
 	_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -689,7 +784,7 @@ func TestManager_Allocate_should_refuse_a_fleet_of_another_project(t *testing.T)
 	fleets := newFakeFleetStoreSeed(backend.name)
 	fleets.byID[1].ProjectID = 3
 	store := newFakeStore()
-	mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Retries: 0, Clock: zeroClock})
+	mgr := fleet.NewManager(store, fleets, backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Retries: 0, Clock: zeroClock})
 
 	_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -715,7 +810,7 @@ func TestManagerAllocate_plugin_backend_names(t *testing.T) {
 			backend := &fakeBackend{name: tc.running, allocateImpl: func(int) (*fleet.Allocation, error) {
 				return &fleet.Allocation{BackendRef: "ref", Address: "127.0.0.1:1", Status: fleet.StatusReady}, nil
 			}}
-			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(tc.stored), backend, fleet.ManagerOptions{Clock: zeroClock})
+			mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed(tc.stored), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 
 			_, err := mgr.Allocate(context.Background(), sampleReq())
 
@@ -728,9 +823,62 @@ func TestManagerAllocate_plugin_backend_names(t *testing.T) {
 	}
 }
 
-// A pending row with no backend ref still gets its backend call (a plugin
-// can track the server by allocation id), then it is released only while it
-// is still pending with no ref.
+// staleStart is the request time of a pending row whose start no live host
+// still runs.
+var staleStart = time.Now().Add(-16 * time.Minute)
+
+// While the start of a pending row with no reference can still run, a stop
+// is refused: releasing the row would leave the server that the start makes
+// with no live row. No plugin call is made.
+func TestManager_Deallocate_should_refuse_a_pending_row_whose_start_can_still_run(t *testing.T) {
+	store := newFakeStore()
+	backend := &fakeBackend{name: "fake"}
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
+	id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
+	require.NoError(t, err)
+
+	err = mgr.Deallocate(t.Context(), id)
+
+	a, getErr := store.Get(t.Context(), id)
+	require.NoError(t, getErr)
+	assert.Equal(t, []any{true, 0, fleet.StatusPending}, []any{errors.Is(err, fleet.ErrStartInProgress), len(backend.deallocateRefs), a.Status})
+}
+
+// FLEET_START_TIMEOUT with a margin of 5 minutes decides when a start can no
+// longer run.
+func TestManager_Deallocate_should_take_the_stale_start_age_of_the_options(t *testing.T) {
+	tests := map[string]struct {
+		start      time.Duration
+		inProgress bool
+	}{
+		"row younger than the age": {start: 4 * time.Minute, inProgress: true},
+		"row older than the age":   {start: 2 * time.Minute, inProgress: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeStore()
+			backend := &fakeBackend{name: "fake"}
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock, StartTimeout: tt.start})
+			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
+			require.NoError(t, err)
+			store.allocations[id].RequestedAt = time.Now().Add(-8 * time.Minute)
+
+			err = mgr.Deallocate(t.Context(), id)
+
+			assert.Equal(t, tt.inProgress, errors.Is(err, fleet.ErrStartInProgress))
+		})
+	}
+}
+
+func TestManager_StaleRowAge_should_add_the_clock_margin_to_the_stale_start_age(t *testing.T) {
+	mgr := fleet.NewManager(newFakeStore(), newFakeFleetStoreSeed("fake"), &fakeBackend{name: "fake"}, fleet.ManagerOptions{Grants: &fakeGrants{}, StartTimeout: 15 * time.Minute})
+
+	assert.Equal(t, 25*time.Minute, mgr.StaleRowAge())
+}
+
+// A pending row with no backend ref whose start is stale still gets its
+// backend call (a plugin can track the server by allocation id), then it is
+// released only while it is still pending with no ref.
 func TestManager_Deallocate_pending_row_with_no_ref(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -747,9 +895,10 @@ func TestManager_Deallocate_pending_row_with_no_ref(t *testing.T) {
 			backend := &fakeBackend{name: "fake", deallocateImpl: func(context.Context, fleet.AllocationID, string) error {
 				return tc.backendErr
 			}}
-			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
-			id, err := store.InsertPending(t.Context(), sampleReq(), backend.name)
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
+			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 			require.NoError(t, err)
+			store.allocations[id].RequestedAt = staleStart
 
 			err = mgr.Deallocate(t.Context(), id)
 
@@ -764,15 +913,53 @@ func TestManager_Deallocate_pending_row_with_no_ref(t *testing.T) {
 func TestManager_Deallocate_should_add_a_shutdown_event_with_no_address_for_a_pending_row_with_no_ref(t *testing.T) {
 	store := newFakeStore()
 	backend := &fakeBackend{name: "fake"}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
-	id, err := store.InsertPending(t.Context(), sampleReq(), backend.name)
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
+	id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 	require.NoError(t, err)
 	store.allocations[id].Address = "203.0.113.1:7777"
+	store.allocations[id].RequestedAt = staleStart
 
 	require.NoError(t, mgr.Deallocate(t.Context(), id))
 
 	events, _ := store.ListEvents(t.Context(), id, 1)
 	assert.Equal(t, []fleet.Event{{ID: 1, AllocationID: id, Status: fleet.StatusShutdown}}, events)
+}
+
+// A start on the platform default has no call timeout, so the whole start
+// has a time limit: a pending row is then never older than its start.
+func TestAllocate_should_end_a_start_on_the_platform_default_at_the_start_timeout(t *testing.T) {
+	store := newFakeStore()
+	backend := &fakeBackend{name: "fake", allocateImpl: func(int) (*fleet.Allocation, error) {
+		time.Sleep(5 * time.Second)
+		return nil, errors.New("the call was not ended")
+	}}
+	backend.allocateCtx = true
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock, StartTimeout: 50 * time.Millisecond})
+	begin := time.Now()
+
+	_, err := mgr.Allocate(t.Context(), sampleReq())
+
+	assert.Equal(t, []bool{true, true}, []bool{errors.Is(err, context.DeadlineExceeded), time.Since(begin) < 3*time.Second}, err)
+}
+
+// The start answered after its row was already ended (the cleanup job ended
+// a stale pending row). The host stops that server; when the stop fails, the
+// row comes back as a failed row that may run, with the reference.
+func TestAllocate_should_bring_back_the_row_when_the_stop_after_an_ended_row_fails(t *testing.T) {
+	store := newFakeStore()
+	store.markReadyErr = fleet.ErrNotPending
+	backend := &fakeBackend{name: "fake", allocateImpl: readyAnswer, deallocateImpl: func(context.Context, fleet.AllocationID, string) error {
+		return errors.New("plugin down")
+	}}
+	store.onMarkReady = func(a *fleet.Allocation) { a.Status = fleet.StatusShutdown }
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
+
+	_, err := mgr.Allocate(t.Context(), sampleReq())
+
+	require.Error(t, err)
+	a, getErr := store.Get(t.Context(), 1)
+	require.NoError(t, getErr)
+	assert.Equal(t, []any{fleet.StatusFailed, true, "ref-1"}, []any{a.Status, store.markFailedMayRun, a.BackendRef})
 }
 
 // staleGetStore returns a pending row with no ref on the first Get, while the
@@ -787,7 +974,7 @@ func (s *staleGetStore) Get(ctx context.Context, id fleet.AllocationID) (*fleet.
 	a, err := s.fakeStore.Get(ctx, id)
 	s.reads++
 	if err == nil && s.reads == 1 {
-		a.Status, a.BackendRef = fleet.StatusPending, ""
+		a.Status, a.BackendRef, a.RequestedAt = fleet.StatusPending, "", staleStart
 	}
 	return a, err
 }
@@ -811,8 +998,8 @@ func TestManager_Deallocate_should_stop_the_server_when_mark_ready_wins_the_race
 				}
 				return tc.backendErr
 			}}
-			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
-			id, err := store.InsertPending(t.Context(), sampleReq(), backend.name)
+			mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
+			id, _, err := store.InsertPending(t.Context(), sampleReq(), backend.name, nil)
 			require.NoError(t, err)
 			require.NoError(t, store.MarkReady(t.Context(), id, "ns/gs-1", "203.0.113.1:7777"))
 
@@ -832,10 +1019,10 @@ func TestManager_Deallocate_should_stop_the_server_when_mark_ready_wins_the_race
 func TestManagerResolutionCleanup_should_stop_the_server_when_mark_ready_wins_the_race(t *testing.T) {
 	store := &staleGetStore{fakeStore: newFakeStore()}
 	backend := &cleanupBackend{fakeBackend: &fakeBackend{name: "fake"}}
-	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Clock: zeroClock})
+	mgr := fleet.NewManager(store, newFakeFleetStoreSeed(backend.name), backend, fleet.ManagerOptions{Grants: &fakeGrants{}, Clock: zeroClock})
 	req := sampleReq()
 	req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_race"}
-	id, err := store.InsertPending(t.Context(), req, backend.name)
+	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
 	require.NoError(t, err)
 	require.NoError(t, store.MarkReady(t.Context(), id, "ns/gs-late", "203.0.113.1:7777"))
 

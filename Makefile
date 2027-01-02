@@ -2,7 +2,7 @@
 	test-integration test-integration-ci test-e2e test-e2e-a test-e2e-b test-e2e-ci \
 	test-plugins e2e e2e-agones \
 	lint check quint quint-docker sqlc-gen templ-generate openapi \
-	proto build-example-plugin build-agones-plugin seed \
+	proto proto-docker build-example-plugin build-agones-plugin seed \
 	up down logs psql migrate migrate-new \
 	up-full down-full \
 	bootstrap-token \
@@ -44,10 +44,12 @@ INTEGRATION_TEST_PACKAGES := \
 	./tests/integration/auth/... \
 	./tests/integration/db/... \
 	./tests/integration/fleet/... \
+	./tests/integration/internal/... \
 	./tests/integration/jobs/... \
 	./tests/integration/managementapi/... \
 	./tests/integration/players/... \
 	./tests/integration/projectadmin/... \
+	./tests/integration/rbac/... \
 	./tests/integration/secretconvert/... \
 	./tests/integration/secretseal/... \
 	./tests/integration/tenant/... \
@@ -156,14 +158,18 @@ lint: ## golangci-lint
 
 check: lint test ## Local CI mirror: lint + unit tests
 
-quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 21+)
-	./specs/quint/check.sh $(QUINT_FILTER)
+# Checks that run at the same time (QUINT_JOBS or JOBS). Each uses 2 TLC
+# workers, so 2 jobs use 4 cores.
+QUINT_JOBS ?= $(or $(JOBS),4)
+
+quint: ## Model-check the Quint models in specs/quint (needs Node.js and Java 21+). QUINT_JOBS=<n> (or JOBS=<n>) sets the checks that run at the same time
+	JOBS=$(QUINT_JOBS) ./specs/quint/check.sh $(QUINT_FILTER)
 
 QUINT_IMAGE ?= ggscale-quint:local
 
 quint-docker: ## Same as `make quint`, in Docker (no Node.js or Java on the host). QUINT_FILTER=<part of a module name> narrows the run
 	docker build -q -t $(QUINT_IMAGE) - < specs/quint/Dockerfile
-	docker run --rm -e QUINT=quint -v $(CURDIR)/specs/quint:/work -v ggscale-quint-cache:/root/.quint $(QUINT_IMAGE) ./check.sh $(QUINT_FILTER)
+	docker run --rm -e QUINT=quint -e JOBS=$(QUINT_JOBS) -v $(CURDIR)/specs/quint:/work -v ggscale-quint-cache:/root/.quint $(QUINT_IMAGE) ./check.sh $(QUINT_FILTER)
 
 # ─── Codegen ────────────────────────────────────────────────────────────
 
@@ -194,6 +200,18 @@ openapi: ## Regenerate openapi.yaml from the /v1 routes
 # `go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest`).
 proto: ## Regenerate fleet plugin gRPC stubs (needs protoc)
 	PATH="$$PATH:$$(go env GOPATH)/bin" protoc \
+		--go_out=. --go_opt=paths=source_relative \
+		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
+		internal/fleet/plugin/proto/fleet.proto
+
+PROTO_IMAGE ?= ggscale-proto:local
+
+# Same as `make proto`, in Docker with the pinned protoc and plugin versions
+# of internal/fleet/plugin/proto/Dockerfile, so nothing is installed on the
+# host and the output is the same on each computer.
+proto-docker: ## Regenerate fleet plugin gRPC stubs in Docker (no protoc on the host)
+	docker build -q -t $(PROTO_IMAGE) - < internal/fleet/plugin/proto/Dockerfile
+	docker run --rm -v $(CURDIR):/src -w /src $(PROTO_IMAGE) protoc \
 		--go_out=. --go_opt=paths=source_relative \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		internal/fleet/plugin/proto/fleet.proto

@@ -16,6 +16,7 @@ import (
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/secretconvert"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // conversionTenants is the list of tenants that secret_conversion_tenants
@@ -109,7 +110,7 @@ func TestManagerAllocate_should_refuse_a_leftover_agones_row(t *testing.T) {
 	_, cred, err := d.load(t, d.app, secretconvert.Settings{})
 	require.NoError(t, err)
 	backend := agonesRecorder{&configRecorder{}}
-	mgr := fleet.NewManager(fleet.NewPostgresStore(d.app), fleet.NewPostgresFleetStore(d.app, cred), backend, fleet.ManagerOptions{})
+	mgr := fleet.NewManager(fleet.NewPostgresStore(d.app), fleet.NewPostgresFleetStore(d.app, cred), backend, fleet.ManagerOptions{Grants: testgrants.Allow{}})
 
 	// Act
 	var refused []bool

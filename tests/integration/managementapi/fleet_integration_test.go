@@ -19,6 +19,7 @@ import (
 	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/managementtoken"
 	"github.com/automoto/gg-scale/internal/secretseal"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // newFleetFixture serves the router with the fleet switch on and a fleet
@@ -46,6 +47,9 @@ func newFleetFixtureWithStore(t *testing.T, cipher *secretseal.Cipher, backend f
 // manager options.
 func newFleetFixtureWithOptions(t *testing.T, cipher *secretseal.Cipher, backend fleet.Backend, isolation bool, opts fleet.ManagerOptions) *fixture {
 	t.Helper()
+	if opts.Grants == nil {
+		opts.Grants = testgrants.Allow{}
+	}
 	var pool *db.Pool
 	f := newFixtureWith(t, func(d *httpapi.Deps) {
 		d.ControlPanel.FleetEnabled = true
@@ -66,21 +70,23 @@ type fakeBackend struct{}
 
 func (fakeBackend) Name() string { return "plugin:agones" }
 
-func (fakeBackend) Allocate(context.Context, fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (fakeBackend) Allocate(context.Context, *fleet.Connection, fleet.AllocationRequest) (*fleet.Allocation, error) {
 	return &fleet.Allocation{BackendRef: "gs-new", Address: "198.51.100.1:7777", Status: fleet.StatusReady}, nil
 }
 
-func (fakeBackend) Deallocate(context.Context, fleet.AllocationID, string) error { return nil }
+func (fakeBackend) Deallocate(context.Context, *fleet.Connection, fleet.AllocationID, string) error {
+	return nil
+}
 
-func (fakeBackend) Status(context.Context, fleet.AllocationID, string) (fleet.Status, error) {
+func (fakeBackend) Status(context.Context, *fleet.Connection, fleet.AllocationID, string) (fleet.Status, error) {
 	return fleet.StatusReady, nil
 }
 
-func (fakeBackend) Watch(context.Context, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
+func (fakeBackend) Watch(context.Context, *fleet.Connection, fleet.AllocationID, string) (<-chan fleet.StatusUpdate, error) {
 	return nil, fleet.ErrUnsupported
 }
 
-func (fakeBackend) HealthCheck(context.Context) error { return nil }
+func (fakeBackend) HealthCheck(context.Context, *fleet.Connection) error { return nil }
 
 func (f *fixture) fleet(projectID int64, name string) int64 {
 	f.t.Helper()

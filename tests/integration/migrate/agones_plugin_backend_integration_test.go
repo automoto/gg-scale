@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,7 @@ import (
 	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
 	"github.com/automoto/gg-scale/internal/fleet"
 	fleetbuild "github.com/automoto/gg-scale/internal/fleet/build"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // agonesRows are the rows that a database of the previous release holds for
@@ -444,7 +446,7 @@ func TestAgonesPluginMigration_should_let_the_plugin_manage_the_old_rows(t *test
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.(interface{ Close() error }).Close() })
 	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleet.NewPostgresFleetStore(pool, nil), backend,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{}})
 	ctx := db.WithTenant(context.Background(), r.tenantID)
 	queries := func(fn func(q *sqlcgen.Queries) error) {
 		t.Helper()
@@ -465,7 +467,9 @@ func TestAgonesPluginMigration_should_let_the_plugin_manage_the_old_rows(t *test
 	t.Run("should_check_the_live_allocation", func(t *testing.T) {
 		var ids []int64
 		queries(func(q *sqlcgen.Queries) error {
-			rows, err := q.ListAllocationsToCheck(ctx, "plugin:agones")
+			rows, err := q.ListAllocationsToCheck(ctx, sqlcgen.ListAllocationsToCheckParams{
+				Backend: "plugin:agones", StaleAge: pgtype.Interval{Microseconds: (15 * time.Minute).Microseconds(), Valid: true},
+			})
 			for _, row := range rows {
 				ids = append(ids, row.ID)
 			}

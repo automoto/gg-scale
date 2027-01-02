@@ -189,7 +189,7 @@ func TestFillAccess_should_select_read_in_each_row_by_default(t *testing.T) {
 
 	fillAccess(url.Values{}, rows, risky)
 
-	assert.Equal(t, map[string]string{"config": "read", "leaderboards": "read", "keys": "read", "matchmaking": "read", "players": "read", "limits": "read", "fleets": "read"}, selections(rows))
+	assert.Equal(t, map[string]string{"config": "read", "leaderboards": "read", "keys": "read", "matchmaking": "read", "players": "read", "limits": "read", "fleets": "read", "fleet_connections": "read"}, selections(rows))
 }
 
 func TestFillAccess_should_step_down_from_a_disabled_option(t *testing.T) {
@@ -197,7 +197,7 @@ func TestFillAccess_should_step_down_from_a_disabled_option(t *testing.T) {
 
 	fillAccess(url.Values{"fill": {"read_write"}}, rows, risky)
 
-	assert.Equal(t, map[string]string{"config": "read", "leaderboards": "none", "keys": "none", "matchmaking": "none", "players": "none", "limits": "none", "fleets": "none"}, selections(rows))
+	assert.Equal(t, map[string]string{"config": "read", "leaderboards": "none", "keys": "none", "matchmaking": "none", "players": "none", "limits": "none", "fleets": "none", "fleet_connections": "none"}, selections(rows))
 }
 
 func TestFillAccess_read_write_should_write_where_possible(t *testing.T) {
@@ -205,7 +205,7 @@ func TestFillAccess_read_write_should_write_where_possible(t *testing.T) {
 
 	fillAccess(url.Values{"fill": {"read_write"}}, rows, risky)
 
-	assert.Equal(t, map[string]string{"config": "write", "leaderboards": "write", "keys": "write", "matchmaking": "read", "players": "read", "limits": "write", "fleets": "write"}, selections(rows))
+	assert.Equal(t, map[string]string{"config": "write", "leaderboards": "write", "keys": "write", "matchmaking": "read", "players": "read", "limits": "write", "fleets": "write", "fleet_connections": "read"}, selections(rows))
 }
 
 // riskyScopes returns every class 2 scope of the table.
@@ -262,12 +262,13 @@ func TestAccessRows_read_and_write_should_give_no_risky_scope(t *testing.T) {
 
 func TestAccessOptions_should_build_the_risky_boxes_from_the_scope_table(t *testing.T) {
 	needs := map[string]string{
-		managementtoken.ScopeKeysRevoke:       "Needs read access to API keys",
-		managementtoken.ScopeKeysSecret:       "",
-		managementtoken.ScopeSteamWrite:       "",
-		managementtoken.ScopePlayersPII:       "Needs read access to Players",
-		managementtoken.ScopePlayersInvite:    "Needs read access to Players and access to player email and display name",
-		managementtoken.ScopeAllocationsWrite: "Needs read access to Fleets",
+		managementtoken.ScopeKeysRevoke:           "Needs read access to API keys",
+		managementtoken.ScopeKeysSecret:           "",
+		managementtoken.ScopeSteamWrite:           "",
+		managementtoken.ScopePlayersPII:           "Needs read access to Players",
+		managementtoken.ScopePlayersInvite:        "Needs read access to Players and access to player email and display name",
+		managementtoken.ScopeAllocationsWrite:     "Needs read access to Fleets",
+		managementtoken.ScopeFleetConnectionsTest: "",
 	}
 	_, risky := accessOptions(managementtoken.ScopeNames(), nil)
 	for scope, need := range needs {
@@ -406,6 +407,27 @@ func TestAccessOptions_should_give_each_reason_on_the_fleets_row(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// The test box follows the gate of the fleet connections row: the switch
+// and both grants.
+func TestAccessOptions_should_give_the_gate_of_the_fleet_connections_row_to_the_test_box(t *testing.T) {
+	for _, gate := range []string{reasonSwitch, reasonGrant} {
+		t.Run(gate, func(t *testing.T) {
+			_, risky := accessOptions(managementtoken.ScopeNames(), map[string]string{"fleet_connections": gate})
+
+			assert.Equal(t, gate, riskyBox(t, risky, managementtoken.ScopeFleetConnectionsTest).Reason)
+		})
+	}
+}
+
+func TestScopesFromAccessForm_should_give_the_test_without_the_read(t *testing.T) {
+	rows, risky := accessOptions(managementtoken.ScopeNames(), nil)
+
+	got, err := scopesFromAccessForm(url.Values{"access_fleet_connections": {"none"}, "risky": {managementtoken.ScopeFleetConnectionsTest}}, rows, risky)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{managementtoken.ScopeFleetConnectionsTest}, got)
 }
 
 func TestValidManagementTokenLabel(t *testing.T) {

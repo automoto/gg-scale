@@ -39,13 +39,13 @@ func TestProjectOps_should_use_only_project_level_casbin_objects(t *testing.T) {
 }
 
 // A risky tool says its risk first, because MCP clients have no other mark
-// for a risky tool.
+// for a risky tool. A row that is not a tool has no tool description.
 func TestProjectOps_risky_tools_should_start_with_a_risk_sentence(t *testing.T) {
 	sentences := []string{"Cannot be undone.", "Sends an email.", "Returns a secret.", "Costs money.", "Changes player access."}
 	var missing []string
 	for _, row := range projectOps {
 		s, _ := managementtoken.Scope(row.scope)
-		if s.Class != managementtoken.ClassRisky {
+		if s.Class != managementtoken.ClassRisky || row.noTool {
 			continue
 		}
 		if !slices.ContainsFunc(sentences, func(p string) bool { return strings.HasPrefix(row.description, p) }) {
@@ -250,12 +250,12 @@ func TestProjectOps_should_not_share_schemas_with_other_operations(t *testing.T)
 	assert.Empty(t, shared)
 }
 
-func TestManagementToolArguments_should_have_an_entry_for_each_row(t *testing.T) {
+func TestManagementToolArguments_should_have_an_entry_for_each_tool_row(t *testing.T) {
 	tools := managementToolArguments(OpenAPIDoc("1.0.0"))
 
 	for _, row := range projectOps {
 		_, ok := tools[row.tool]
-		assert.True(t, ok, row.tool)
+		assert.Equal(t, !row.noTool, ok, row.tool)
 	}
 }
 

@@ -7,6 +7,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Status reports the lifecycle position of an Allocation. The state machine
@@ -143,6 +144,12 @@ type Allocation struct {
 	Protocol string
 	Status   Status
 	Metadata map[string]string
+	// ConnectionID is the project connection that the row was started on, or
+	// nil for the platform default. Each stop uses it, never the connection
+	// of the fleet now.
+	ConnectionID *int64
+	// RequestedAt is the time of the pending insert.
+	RequestedAt time.Time
 }
 
 // StatusUpdate is the unit of progress a Backend.Watch pushes back to the
@@ -162,13 +169,18 @@ type StatusUpdate struct {
 // channel the backend closes when it has no further updates to send or when
 // ctx is cancelled — the manager treats a closed channel as a clean end of
 // stream, not a failure.
+//
+// conn is the project connection that the call uses, with its secrets
+// opened, or nil for the platform default (FLEET_BACKEND). A backend that
+// cannot serve a connection refuses a call with one; it never serves such a
+// call from its platform cluster.
 type Backend interface {
 	Name() string
-	Allocate(ctx context.Context, req AllocationRequest) (*Allocation, error)
-	Deallocate(ctx context.Context, id AllocationID, backendRef string) error
-	Status(ctx context.Context, id AllocationID, backendRef string) (Status, error)
-	Watch(ctx context.Context, id AllocationID, backendRef string) (<-chan StatusUpdate, error)
-	HealthCheck(ctx context.Context) error
+	Allocate(ctx context.Context, conn *Connection, req AllocationRequest) (*Allocation, error)
+	Deallocate(ctx context.Context, conn *Connection, id AllocationID, backendRef string) error
+	Status(ctx context.Context, conn *Connection, id AllocationID, backendRef string) (Status, error)
+	Watch(ctx context.Context, conn *Connection, id AllocationID, backendRef string) (<-chan StatusUpdate, error)
+	HealthCheck(ctx context.Context, conn *Connection) error
 }
 
 // ErrNotFound is returned by Backend implementations when the manager
@@ -196,16 +208,21 @@ type RunningServer struct {
 // ServerLister is a Backend that can list its labelled servers. The cleanup job
 // uses it to find a server that no live row names.
 type ServerLister interface {
-	ListServers(ctx context.Context) ([]RunningServer, error)
+	ListServers(ctx context.Context, conn *Connection) ([]RunningServer, error)
 }
 
 // ErrUnsupported is returned by a Backend when asked to perform an operation
 // it does not implement (e.g. Watch on a backend that only supports polling).
 var ErrUnsupported = errors.New("fleet: operation not supported by backend")
 
+// ErrPluginTooOld refuses a call with a project connection to a plugin that
+// speaks only plugin protocol version 1. Such a plugin ignores the connection
+// and would serve the call from its platform cluster.
+var ErrPluginTooOld = errors.New("fleet: the plugin speaks plugin protocol version 1 only and cannot use a project connection")
+
 // ResolutionCleaner removes resources created before the backend reference was
 // saved. Backends use the durable ResolutionLabel of the allocation.
 // projectID is the project of the allocation.
 type ResolutionCleaner interface {
-	CleanupResolution(ctx context.Context, projectID int64, resolutionID string, config map[string]string) error
+	CleanupResolution(ctx context.Context, conn *Connection, projectID int64, resolutionID string, config map[string]string) error
 }

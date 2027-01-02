@@ -5,7 +5,6 @@ package fleet_test
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,42 +12,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/automoto/gg-scale/internal/db"
 	"github.com/automoto/gg-scale/internal/fleet"
-	"github.com/automoto/gg-scale/internal/migrate"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 )
 
 func startMigratedDB(t *testing.T) (*db.Pool, int64, int64) {
 	t.Helper()
 	ctx := context.Background()
-	ctr, err := tcpostgres.Run(ctx,
-		"postgres:17",
-		tcpostgres.WithDatabase("ggscale_test"),
-		tcpostgres.WithUsername("ggscale"),
-		tcpostgres.WithPassword("ggscale"),
-		tcpostgres.BasicWaitStrategies(),
-	)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = ctr.Terminate(shutdownCtx)
-	})
-
-	dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
-	require.NoError(t, err)
-
-	migrationsDir, err := filepath.Abs(filepath.Join("..", "..", "..", "db", "migrations"))
-	require.NoError(t, err)
-	r, err := migrate.New(dsn, migrationsDir)
-	require.NoError(t, err)
-	require.NoError(t, r.Up())
-	require.NoError(t, r.Close())
-
-	raw, err := pgxpool.New(ctx, dsn)
+	raw, err := pgxpool.New(ctx, fleetPostgres.Database(t))
 	require.NoError(t, err)
 	t.Cleanup(raw.Close)
 	pool := db.NewPool(raw)
@@ -309,7 +282,7 @@ func TestUpdateFleet_should_keep_a_config_that_was_saved_during_a_rename(t *test
 		}()
 		require.Eventually(t, func() bool {
 			var waiting bool
-			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)`).Scan(&waiting)
+			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database())`).Scan(&waiting)
 			return err == nil && waiting
 		}, 10*time.Second, 20*time.Millisecond)
 		return nil

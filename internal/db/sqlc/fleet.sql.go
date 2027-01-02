@@ -54,23 +54,43 @@ func (q *Queries) CountLiveAllocationsOfBackend(ctx context.Context, arg CountLi
 	return column_1, err
 }
 
+const countUnreleasedAllocationsForProject = `-- name: CountUnreleasedAllocationsForProject :one
+SELECT count(*)::bigint
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND project_id = $1
+  AND released_at IS NULL
+`
+
+// For the live limit: every row of the project that is not released, of the
+// platform default and of each connection. A row of a backend that no longer
+// runs counts too, until it is released.
+func (q *Queries) CountUnreleasedAllocationsForProject(ctx context.Context, projectID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnreleasedAllocationsForProject, projectID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createPendingAllocation = `-- name: CreatePendingAllocation :one
 INSERT INTO game_server_allocations (
-    tenant_id, project_id, fleet_id, backend, region, status, metadata
+    tenant_id, project_id, fleet_id, backend, region, status, metadata, connection_id
 )
 VALUES (
     current_setting('app.tenant_id', true)::bigint,
-    $1, $2, $3, $4, 'pending', $5
+    $1, $2, $3, $4, 'pending', $5,
+    $6
 )
 RETURNING id, requested_at
 `
 
 type CreatePendingAllocationParams struct {
-	ProjectID int64
-	FleetID   *int64
-	Backend   string
-	Region    string
-	Metadata  []byte
+	ProjectID    int64
+	FleetID      *int64
+	Backend      string
+	Region       string
+	Metadata     []byte
+	ConnectionID *int64
 }
 
 type CreatePendingAllocationRow struct {
@@ -78,6 +98,7 @@ type CreatePendingAllocationRow struct {
 	RequestedAt pgtype.Timestamptz
 }
 
+// connection_id NULL starts the server on the platform default backend.
 func (q *Queries) CreatePendingAllocation(ctx context.Context, arg CreatePendingAllocationParams) (CreatePendingAllocationRow, error) {
 	row := q.db.QueryRow(ctx, createPendingAllocation,
 		arg.ProjectID,
@@ -85,6 +106,7 @@ func (q *Queries) CreatePendingAllocation(ctx context.Context, arg CreatePending
 		arg.Backend,
 		arg.Region,
 		arg.Metadata,
+		arg.ConnectionID,
 	)
 	var i CreatePendingAllocationRow
 	err := row.Scan(&i.ID, &i.RequestedAt)
@@ -125,28 +147,30 @@ func (q *Queries) DeletePendingAllocationWithoutRef(ctx context.Context, id int6
 
 const getAllocation = `-- name: GetAllocation :one
 SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
-       status::text AS status, metadata, requested_at, ready_at, released_at
+       status::text AS status, metadata, requested_at, ready_at, released_at, connection_id
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
 `
 
 type GetAllocationRow struct {
-	ID          int64
-	TenantID    int64
-	ProjectID   int64
-	FleetID     *int64
-	Backend     string
-	BackendRef  string
-	Region      string
-	Address     string
-	Status      string
-	Metadata    []byte
-	RequestedAt pgtype.Timestamptz
-	ReadyAt     pgtype.Timestamptz
-	ReleasedAt  pgtype.Timestamptz
+	ID           int64
+	TenantID     int64
+	ProjectID    int64
+	FleetID      *int64
+	Backend      string
+	BackendRef   string
+	Region       string
+	Address      string
+	Status       string
+	Metadata     []byte
+	RequestedAt  pgtype.Timestamptz
+	ReadyAt      pgtype.Timestamptz
+	ReleasedAt   pgtype.Timestamptz
+	ConnectionID *int64
 }
 
+// A stop uses connection_id of the row, not the connection of the fleet now.
 func (q *Queries) GetAllocation(ctx context.Context, id int64) (GetAllocationRow, error) {
 	row := q.db.QueryRow(ctx, getAllocation, id)
 	var i GetAllocationRow
@@ -164,8 +188,75 @@ func (q *Queries) GetAllocation(ctx context.Context, id int64) (GetAllocationRow
 		&i.RequestedAt,
 		&i.ReadyAt,
 		&i.ReleasedAt,
+		&i.ConnectionID,
 	)
 	return i, err
+}
+
+const getAllocationForOperatorRelease = `-- name: GetAllocationForOperatorRelease :one
+SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
+       status::text AS status, metadata, requested_at, ready_at, released_at, connection_id,
+       stop_failures
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+FOR UPDATE
+`
+
+type GetAllocationForOperatorReleaseRow struct {
+	ID           int64
+	TenantID     int64
+	ProjectID    int64
+	FleetID      *int64
+	Backend      string
+	BackendRef   string
+	Region       string
+	Address      string
+	Status       string
+	Metadata     []byte
+	RequestedAt  pgtype.Timestamptz
+	ReadyAt      pgtype.Timestamptz
+	ReleasedAt   pgtype.Timestamptz
+	ConnectionID *int64
+	StopFailures int32
+}
+
+// The row of a release by a platform admin, locked until the release commits.
+func (q *Queries) GetAllocationForOperatorRelease(ctx context.Context, id int64) (GetAllocationForOperatorReleaseRow, error) {
+	row := q.db.QueryRow(ctx, getAllocationForOperatorRelease, id)
+	var i GetAllocationForOperatorReleaseRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.FleetID,
+		&i.Backend,
+		&i.BackendRef,
+		&i.Region,
+		&i.Address,
+		&i.Status,
+		&i.Metadata,
+		&i.RequestedAt,
+		&i.ReadyAt,
+		&i.ReleasedAt,
+		&i.ConnectionID,
+		&i.StopFailures,
+	)
+	return i, err
+}
+
+const getAllocationStopFailures = `-- name: GetAllocationStopFailures :one
+SELECT stop_failures
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+`
+
+func (q *Queries) GetAllocationStopFailures(ctx context.Context, id int64) (int32, error) {
+	row := q.db.QueryRow(ctx, getAllocationStopFailures, id)
+	var stop_failures int32
+	err := row.Scan(&stop_failures)
+	return stop_failures, err
 }
 
 const insertAllocationEvent = `-- name: InsertAllocationEvent :exec
@@ -288,7 +379,7 @@ func (q *Queries) ListAllocationEvents(ctx context.Context, arg ListAllocationEv
 
 const listAllocationsForProject = `-- name: ListAllocationsForProject :many
 SELECT id, tenant_id, project_id, fleet_id, backend, backend_ref, region, address,
-       status::text AS status, metadata, requested_at, ready_at, released_at
+       status::text AS status, metadata, requested_at, ready_at, released_at, connection_id
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND project_id = $1
@@ -306,24 +397,26 @@ type ListAllocationsForProjectParams struct {
 }
 
 type ListAllocationsForProjectRow struct {
-	ID          int64
-	TenantID    int64
-	ProjectID   int64
-	FleetID     *int64
-	Backend     string
-	BackendRef  string
-	Region      string
-	Address     string
-	Status      string
-	Metadata    []byte
-	RequestedAt pgtype.Timestamptz
-	ReadyAt     pgtype.Timestamptz
-	ReleasedAt  pgtype.Timestamptz
+	ID           int64
+	TenantID     int64
+	ProjectID    int64
+	FleetID      *int64
+	Backend      string
+	BackendRef   string
+	Region       string
+	Address      string
+	Status       string
+	Metadata     []byte
+	RequestedAt  pgtype.Timestamptz
+	ReadyAt      pgtype.Timestamptz
+	ReleasedAt   pgtype.Timestamptz
+	ConnectionID *int64
 }
 
 // Control panel fleet list: optionally include terminal rows (shutdown/failed)
 // and paginate. include_terminal=false keeps the page focused on live
-// allocations; the UI toggles it via a query param.
+// allocations; the UI toggles it via a query param. The columns are those of
+// GetAllocation, so a row converts to its row type.
 func (q *Queries) ListAllocationsForProject(ctx context.Context, arg ListAllocationsForProjectParams) ([]ListAllocationsForProjectRow, error) {
 	rows, err := q.db.Query(ctx, listAllocationsForProject,
 		arg.ProjectID,
@@ -352,6 +445,7 @@ func (q *Queries) ListAllocationsForProject(ctx context.Context, arg ListAllocat
 			&i.RequestedAt,
 			&i.ReadyAt,
 			&i.ReleasedAt,
+			&i.ConnectionID,
 		); err != nil {
 			return nil, err
 		}
@@ -431,9 +525,15 @@ SELECT id, status::text AS status, backend_ref
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND backend = $1
+  AND connection_id IS NULL
   AND released_at IS NULL
-  AND (status <> 'pending' OR requested_at < now() - interval '15 minutes')
+  AND (status <> 'pending' OR requested_at < now() - $2::interval)
 `
+
+type ListAllocationsToCheckParams struct {
+	Backend  string
+	StaleAge pgtype.Interval
+}
 
 type ListAllocationsToCheckRow struct {
 	ID         int64
@@ -441,10 +541,13 @@ type ListAllocationsToCheckRow struct {
 	BackendRef string
 }
 
-// Rows whose server can be gone. A start takes less than a minute, so a row
-// that is pending for 15 minutes belongs to a server process that stopped.
-func (q *Queries) ListAllocationsToCheck(ctx context.Context, backend string) ([]ListAllocationsToCheckRow, error) {
-	rows, err := q.db.Query(ctx, listAllocationsToCheck, backend)
+// Rows whose server can be gone. A pending row older than stale_age (the
+// stale start age of the server plus a margin for clock difference, on the
+// database clock) belongs to a start that ended or a process that stopped.
+// Only rows of the platform default backend: the servers of a project
+// connection are listed on that connection.
+func (q *Queries) ListAllocationsToCheck(ctx context.Context, arg ListAllocationsToCheckParams) ([]ListAllocationsToCheckRow, error) {
+	rows, err := q.db.Query(ctx, listAllocationsToCheck, arg.Backend, arg.StaleAge)
 	if err != nil {
 		return nil, err
 	}
@@ -463,11 +566,103 @@ func (q *Queries) ListAllocationsToCheck(ctx context.Context, backend string) ([
 	return items, nil
 }
 
+const listConnectionAllocationsToCheck = `-- name: ListConnectionAllocationsToCheck :many
+SELECT id, status::text AS status, backend_ref, stop_failures
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = $1
+  AND released_at IS NULL
+  AND NOT metadata ? 'ggscale.dev/connection-not-used'
+  AND (status <> 'pending' OR requested_at < now() - $2::interval)
+ORDER BY stop_failed_at NULLS FIRST, id
+`
+
+type ListConnectionAllocationsToCheckParams struct {
+	ConnectionID *int64
+	StaleAge     pgtype.Interval
+}
+
+type ListConnectionAllocationsToCheckRow struct {
+	ID           int64
+	Status       string
+	BackendRef   string
+	StopFailures int32
+}
+
+// As ListAllocationsToCheck, for the rows of one connection. A row that the
+// plugin did not run on its connection is left out: a stop would go to a
+// server of another cluster.
+func (q *Queries) ListConnectionAllocationsToCheck(ctx context.Context, arg ListConnectionAllocationsToCheckParams) ([]ListConnectionAllocationsToCheckRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionAllocationsToCheck, arg.ConnectionID, arg.StaleAge)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConnectionAllocationsToCheckRow
+	for rows.Next() {
+		var i ListConnectionAllocationsToCheckRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.BackendRef,
+			&i.StopFailures,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listConnectionEndedAllocationLabels = `-- name: ListConnectionEndedAllocationLabels :many
+SELECT id, (metadata->>'ggscale.dev/resolution-id')::text AS label
+FROM game_server_allocations
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND connection_id = $1
+  AND released_at IS NOT NULL
+  AND metadata->>'ggscale.dev/resolution-id' = ANY($2::text[])
+`
+
+type ListConnectionEndedAllocationLabelsParams struct {
+	ConnectionID *int64
+	Labels       []string
+}
+
+type ListConnectionEndedAllocationLabelsRow struct {
+	ID    int64
+	Label string
+}
+
+// As ListEndedAllocationLabels, for the rows of one connection.
+func (q *Queries) ListConnectionEndedAllocationLabels(ctx context.Context, arg ListConnectionEndedAllocationLabelsParams) ([]ListConnectionEndedAllocationLabelsRow, error) {
+	rows, err := q.db.Query(ctx, listConnectionEndedAllocationLabels, arg.ConnectionID, arg.Labels)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConnectionEndedAllocationLabelsRow
+	for rows.Next() {
+		var i ListConnectionEndedAllocationLabelsRow
+		if err := rows.Scan(&i.ID, &i.Label); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEndedAllocationLabels = `-- name: ListEndedAllocationLabels :many
 SELECT id, (metadata->>'ggscale.dev/resolution-id')::text AS label
 FROM game_server_allocations
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND backend = $1
+  AND connection_id IS NULL
   AND released_at IS NOT NULL
   AND metadata->>'ggscale.dev/resolution-id' = ANY($2::text[])
 `
@@ -483,6 +678,7 @@ type ListEndedAllocationLabelsRow struct {
 }
 
 // Those of the given labels whose row has ended: their servers must not run.
+// Only rows of the platform default backend, as ListAllocationsToCheck.
 func (q *Queries) ListEndedAllocationLabels(ctx context.Context, arg ListEndedAllocationLabelsParams) ([]ListEndedAllocationLabelsRow, error) {
 	rows, err := q.db.Query(ctx, listEndedAllocationLabels, arg.Backend, arg.Labels)
 	if err != nil {
@@ -493,6 +689,86 @@ func (q *Queries) ListEndedAllocationLabels(ctx context.Context, arg ListEndedAl
 	for rows.Next() {
 		var i ListEndedAllocationLabelsRow
 		if err := rows.Scan(&i.ID, &i.Label); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOperatorReleaseCandidates = `-- name: ListOperatorReleaseCandidates :many
+SELECT a.id, a.tenant_id, a.project_id, a.backend, a.backend_ref,
+       a.status::text AS status, a.connection_id, a.requested_at, a.stop_failures,
+       (a.metadata ? 'ggscale.dev/connection-not-used')::boolean AS not_used,
+       (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
+FROM game_server_allocations a
+LEFT JOIN fleet_connections c ON c.id = a.connection_id AND c.tenant_id = a.tenant_id
+WHERE a.tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND a.released_at IS NULL
+  AND (
+      (a.connection_id IS NULL AND NOT (a.backend = ANY($1::text[])))
+      OR (a.connection_id IS NOT NULL AND NOT (a.backend = ANY($2::text[])))
+      OR a.metadata ? 'ggscale.dev/connection-not-used'
+      OR c.deleted_at IS NOT NULL
+      OR a.stop_failures >= $3::integer)
+ORDER BY a.id
+LIMIT $4
+`
+
+type ListOperatorReleaseCandidatesParams struct {
+	DefaultBackends         []string
+	ProjectBackends         []string
+	ReleaseAfterFailedStops int32
+	RowLimit                int32
+}
+
+type ListOperatorReleaseCandidatesRow struct {
+	ID                int64
+	TenantID          int64
+	ProjectID         int64
+	Backend           string
+	BackendRef        string
+	Status            string
+	ConnectionID      *int64
+	RequestedAt       pgtype.Timestamptz
+	StopFailures      int32
+	NotUsed           bool
+	ConnectionDeleted bool
+}
+
+// For the platform admin view, in a transaction of the tenant: rows that are
+// not released and that this server may not be able to stop. The server
+// decides each row again before a release; this list only narrows it.
+func (q *Queries) ListOperatorReleaseCandidates(ctx context.Context, arg ListOperatorReleaseCandidatesParams) ([]ListOperatorReleaseCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listOperatorReleaseCandidates,
+		arg.DefaultBackends,
+		arg.ProjectBackends,
+		arg.ReleaseAfterFailedStops,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOperatorReleaseCandidatesRow
+	for rows.Next() {
+		var i ListOperatorReleaseCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.Backend,
+			&i.BackendRef,
+			&i.Status,
+			&i.ConnectionID,
+			&i.RequestedAt,
+			&i.StopFailures,
+			&i.NotUsed,
+			&i.ConnectionDeleted,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -514,14 +790,14 @@ func (q *Queries) LockProjectForAllocationCap(ctx context.Context, projectID int
 	return err
 }
 
-const markAllocationFailed = `-- name: MarkAllocationFailed :exec
+const markAllocationFailed = `-- name: MarkAllocationFailed :execrows
 UPDATE game_server_allocations
 SET status      = 'failed',
     backend_ref = CASE WHEN $1::text = '' THEN backend_ref ELSE $1::text END,
     released_at = CASE WHEN $2::boolean THEN NULL ELSE COALESCE(released_at, now()) END
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $3
-  AND status <> 'shutdown'
+  AND (status <> 'shutdown' OR ($2::boolean AND backend_ref = ''))
 `
 
 type MarkAllocationFailedParams struct {
@@ -533,10 +809,44 @@ type MarkAllocationFailedParams struct {
 // A released row stays 'shutdown'. A 'ready' row can still fail, because the
 // commit of MarkAllocationReady can succeed and report an error. may_run: a
 // server of the row can still run, so the row stays live. It then counts for the
-// limit, and the cleanup job stops the server.
-func (q *Queries) MarkAllocationFailed(ctx context.Context, arg MarkAllocationFailedParams) error {
-	_, err := q.db.Exec(ctx, markAllocationFailed, arg.BackendRef, arg.MayRun, arg.ID)
-	return err
+// limit, and the cleanup job stops the server. With may_run, a row that was
+// ended with no reference (the cleanup job ended a stale pending row while its
+// start still ran) comes back live: the start made a server after the end.
+func (q *Queries) MarkAllocationFailed(ctx context.Context, arg MarkAllocationFailedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markAllocationFailed, arg.BackendRef, arg.MayRun, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markAllocationNotUsed = `-- name: MarkAllocationNotUsed :execrows
+UPDATE game_server_allocations
+SET status      = 'failed',
+    backend_ref = CASE WHEN $1::text = '' THEN backend_ref ELSE $1::text END,
+    released_at = NULL,
+    metadata    = metadata || '{"ggscale.dev/connection-not-used": "true"}'::jsonb
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $2
+  AND (status <> 'shutdown' OR backend_ref = '')
+`
+
+type MarkAllocationNotUsedParams struct {
+	BackendRef string
+	ID         int64
+}
+
+// A start that the plugin did not run on the connection of the request: the
+// server can run on another cluster, which no stop reaches. The row stays
+// live and failed, and the mark keeps the cleanup job and the stop after a
+// grant removal from sending it stops. Only a platform admin ends it. A row
+// that was ended with no reference while the start ran comes back live.
+func (q *Queries) MarkAllocationNotUsed(ctx context.Context, arg MarkAllocationNotUsedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markAllocationNotUsed, arg.BackendRef, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const markAllocationReady = `-- name: MarkAllocationReady :execrows
@@ -566,17 +876,41 @@ func (q *Queries) MarkAllocationReady(ctx context.Context, arg MarkAllocationRea
 	return result.RowsAffected(), nil
 }
 
-const releaseAllocation = `-- name: ReleaseAllocation :exec
+const releaseAllocation = `-- name: ReleaseAllocation :execrows
 UPDATE game_server_allocations
 SET status      = 'shutdown',
     released_at = now()
 WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
   AND id = $1
+  AND released_at IS NULL
 `
 
-func (q *Queries) ReleaseAllocation(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, releaseAllocation, id)
-	return err
+// 0 rows = another release ended the row first: the caller writes no audit
+// row and no event for it.
+func (q *Queries) ReleaseAllocation(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseAllocation, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseAllocationByOperator = `-- name: ReleaseAllocationByOperator :execrows
+UPDATE game_server_allocations
+SET status      = 'shutdown',
+    released_at = now()
+WHERE tenant_id = current_setting('app.tenant_id', true)::bigint
+  AND id = $1
+  AND released_at IS NULL
+`
+
+// A platform admin confirms that the server of the row is gone.
+func (q *Queries) ReleaseAllocationByOperator(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseAllocationByOperator, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const releasePendingAllocationWithoutRef = `-- name: ReleasePendingAllocationWithoutRef :execrows

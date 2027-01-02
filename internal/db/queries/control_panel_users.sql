@@ -137,6 +137,16 @@ SELECT
 FROM control_panel_users
 WHERE id = sqlc.arg(id);
 
+-- name: IsActivePlatformAdmin :one
+-- A fresh read for a platform admin action, in the transaction of the action:
+-- the user is a platform admin and is not disabled.
+SELECT EXISTS (
+    SELECT 1 FROM control_panel_users
+    WHERE id = sqlc.arg(id)
+      AND is_platform_admin
+      AND disabled_at IS NULL
+)::boolean AS active;
+
 -- name: RecordControlPanelLoginSuccess :exec
 UPDATE control_panel_users
 SET login_failures = 0,

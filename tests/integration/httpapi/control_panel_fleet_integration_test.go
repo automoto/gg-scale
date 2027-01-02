@@ -30,6 +30,7 @@ import (
 	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/internal/tenant"
+	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
 
 // stubBackend is the deterministic in-process fleet.Backend the fleet UI
@@ -51,7 +52,7 @@ func newStubBackend(name string) *stubBackend {
 
 func (s *stubBackend) Name() string { return s.name }
 
-func (s *stubBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
+func (s *stubBackend) Allocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationRequest) (*fleet.Allocation, error) {
 	n := s.allocateN.Add(1)
 	return &fleet.Allocation{
 		BackendRef: "ref-" + strconv.FormatInt(n, 10),
@@ -60,22 +61,22 @@ func (s *stubBackend) Allocate(_ context.Context, _ fleet.AllocationRequest) (*f
 	}, nil
 }
 
-func (s *stubBackend) Deallocate(_ context.Context, _ fleet.AllocationID, _ string) error {
+func (s *stubBackend) Deallocate(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) error {
 	s.deallocateN.Add(1)
 	return nil
 }
 
-func (s *stubBackend) Status(_ context.Context, _ fleet.AllocationID, _ string) (fleet.Status, error) {
+func (s *stubBackend) Status(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (fleet.Status, error) {
 	return fleet.StatusReady, nil
 }
 
-func (s *stubBackend) Watch(_ context.Context, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
+func (s *stubBackend) Watch(_ context.Context, _ *fleet.Connection, _ fleet.AllocationID, _ string) (<-chan fleet.StatusUpdate, error) {
 	ch := make(chan fleet.StatusUpdate)
 	close(ch)
 	return ch, nil
 }
 
-func (s *stubBackend) HealthCheck(_ context.Context) error {
+func (s *stubBackend) HealthCheck(_ context.Context, _ *fleet.Connection) error {
 	if s.healthy.Load() {
 		return nil
 	}
@@ -118,13 +119,16 @@ func newControlPanelFleetServer(t *testing.T, c *cluster, backend fleet.Backend,
 func newControlPanelFleetServerWithCipher(t *testing.T, c *cluster, backend fleet.Backend, pluginInfo func() *controlpanel.PluginSnapshot, cipher *secretseal.Cipher) (*httptest.Server, *fleet.Manager) {
 	t.Helper()
 	return newControlPanelFleetServerWithOptions(t, c, backend, pluginInfo, cipher,
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10, Grants: testgrants.Allow{}})
 }
 
 // newControlPanelFleetServerWithOptions is newControlPanelFleetServerWithCipher
 // with the given manager options.
 func newControlPanelFleetServerWithOptions(t *testing.T, c *cluster, backend fleet.Backend, pluginInfo func() *controlpanel.PluginSnapshot, cipher *secretseal.Cipher, opts fleet.ManagerOptions) (*httptest.Server, *fleet.Manager) {
 	t.Helper()
+	if opts.Grants == nil {
+		opts.Grants = testgrants.Allow{}
+	}
 	pool := db.NewPool(c.appPool)
 	mgr := fleet.NewManager(
 		fleet.NewPostgresStore(pool),
@@ -785,8 +789,8 @@ func TestControlPanelFleet_deallocate_should_release_a_pending_row_with_no_backe
 	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
 	var stuck int64
 	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
-		`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status)
-		 SELECT tenant_id, project_id, id, backend, 'eu', 'pending' FROM fleets WHERE name = $1 RETURNING id`,
+		`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status, requested_at)
+		 SELECT tenant_id, project_id, id, backend, 'eu', 'pending', now() - interval '1 hour' FROM fleets WHERE name = $1 RETURNING id`,
 		fleetName).Scan(&stuck))
 	base := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantID, 10) +
 		"/projects/" + strconv.FormatInt(projectID, 10) + "/allocations"
@@ -805,6 +809,41 @@ func TestControlPanelFleet_deallocate_should_release_a_pending_row_with_no_backe
 
 	assert.Equal(t, []any{http.StatusConflict, http.StatusSeeOther, "shutdown", int64(1), http.StatusSeeOther},
 		[]any{atCap.StatusCode, stop.StatusCode, status, backend.deallocateN.Load(), start.StatusCode})
+}
+
+// While the start of a pending row with no backend ref can still run, the
+// stop shows a try again text with a 409, and the row stays pending.
+func TestControlPanelFleet_deallocate_should_refuse_a_start_in_progress(t *testing.T) {
+	c := startCluster(t)
+	tenantID, projectID := seedTenantWithAPIKey(t, c.bootstrapPool, 0, "fleet-token-fresh")
+	ownerID := seedControlPanelUser(t, c, "owner@example.com", "correct-horse-battery-staple", false)
+	seedControlPanelMembership(t, c, ownerID, tenantID, "owner")
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureDedicatedServers)
+	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
+	backend := newStubBackend("plugin:agones")
+	srv, _ := newControlPanelFleetServerWithOptions(t, c, backend, nil, nil,
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10})
+	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
+	fleetName := seedFleetTemplate(t, c, tenantID, projectID, backend.Name())
+	var fresh int64
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status)
+		 SELECT tenant_id, project_id, id, backend, 'eu', 'pending' FROM fleets WHERE name = $1 RETURNING id`,
+		fleetName).Scan(&fresh))
+	base := srv.URL + "/v1/control-panel/tenants/" + strconv.FormatInt(tenantID, 10) +
+		"/projects/" + strconv.FormatInt(projectID, 10) + "/allocations"
+
+	stop := postFormWithCookie(t, base+"/"+strconv.FormatInt(fresh, 10)+"/deallocate",
+		url.Values{"_csrf": {csrf}, "confirm_id": {strconv.FormatInt(fresh, 10)}}, cookie)
+	body, err := io.ReadAll(stop.Body)
+	stop.Body.Close()
+	require.NoError(t, err)
+
+	var status string
+	require.NoError(t, c.bootstrapPool.QueryRow(context.Background(),
+		`SELECT status::text FROM game_server_allocations WHERE id = $1`, fresh).Scan(&status))
+	assert.Equal(t, []any{http.StatusConflict, true, "pending", int64(0)},
+		[]any{stop.StatusCode, strings.Contains(string(body), "try again"), status, backend.deallocateN.Load()})
 }
 
 // A tenant_admin passes the project:manage route gate but has no fleet or
@@ -881,8 +920,8 @@ func (failingLookupStore) GetByName(context.Context, int64, string) (*fleet.Flee
 // failingInsertStore is an allocation store whose insert fails with a marker.
 type failingInsertStore struct{ fleet.Store }
 
-func (failingInsertStore) InsertPending(context.Context, fleet.AllocationRequest, string) (fleet.AllocationID, error) {
-	return 0, errors.New("insert-store-marker")
+func (failingInsertStore) InsertPending(context.Context, fleet.AllocationRequest, string, *fleet.ConnectionRef) (fleet.AllocationID, *fleet.Connection, error) {
+	return 0, nil, errors.New("insert-store-marker")
 }
 
 // newAllocateErrorServer serves the control panel for an owner with the
@@ -898,7 +937,7 @@ func newAllocateErrorServer(t *testing.T, store func(*db.Pool) fleet.Store, flee
 	seedFeatureGrant(t, c, tenantID, projectID, rbac.FeatureFleetPluginBackend)
 	pool := db.NewPool(c.appPool)
 	mgr := fleet.NewManager(store(pool), fleets(pool), newStubBackend("plugin:agones"),
-		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10})
+		fleet.ManagerOptions{Clock: func(int) time.Duration { return 0 }, MaxCapacity: 10, Grants: testgrants.Allow{}})
 	srv := newControlPanelFleetServerWithManager(t, c, mgr, nil, nil)
 	cookie, csrf := controlPanelLoginCookieAndCSRF(t, srv.URL, "owner@example.com", "correct-horse-battery-staple")
 	name := seedFleetTemplate(t, c, tenantID, projectID, "plugin:agones")
