@@ -29,12 +29,14 @@ type fakeAPI struct {
 	lastSpec        allocationv1.GameServerAllocationSpec
 	lastNamespace   string
 	lastDeletedName string
-	createResult    *allocationv1.GameServerAllocation
-	createErr       error
-	getResult       *agonesv1.GameServer
-	getErr          error
-	watchEvents     []agonesbackend.GameServerEvent
-	pingErr         error
+	// lastDeletedNamespace is the namespace of the last delete.
+	lastDeletedNamespace string
+	createResult         *allocationv1.GameServerAllocation
+	createErr            error
+	getResult            *agonesv1.GameServer
+	getErr               error
+	watchEvents          []agonesbackend.GameServerEvent
+	pingErr              error
 }
 
 func (f *fakeAPI) CreateGameServerAllocation(_ context.Context, namespace string, gsa *allocationv1.GameServerAllocation) (*allocationv1.GameServerAllocation, error) {
@@ -49,10 +51,11 @@ func (f *fakeAPI) CreateGameServerAllocation(_ context.Context, namespace string
 	return f.createResult, nil
 }
 
-func (f *fakeAPI) DeleteGameServer(_ context.Context, _, name string, _ metav1.DeleteOptions) error {
+func (f *fakeAPI) DeleteGameServer(_ context.Context, namespace, name string, _ metav1.DeleteOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteCalls++
+	f.lastDeletedNamespace = namespace
 	f.lastDeletedName = name
 	return nil
 }
@@ -419,6 +422,20 @@ func TestBackend_Allocate_backend_ref_should_name_the_server_namespace_when_isol
 
 	require.NoError(t, err)
 	assert.Equal(t, "games/gs-1", got.BackendRef)
+}
+
+func TestCleanupResolution_should_search_and_delete_in_the_namespace_of_the_config(t *testing.T) {
+	// Arrange
+	api := &recoveringAPI{}
+	backend, err := agonesbackend.New(agonesbackend.Config{API: api, Namespace: "games"})
+	require.NoError(t, err)
+
+	// Act
+	err = backend.CleanupResolution(context.Background(), nil, 2, "mm_lost", map[string]string{"namespace": "games-x"})
+
+	// Assert
+	assert.Equal(t, []any{nil, "games-x", "games-x", "orphan"},
+		[]any{err, api.listNamespace, api.lastDeletedNamespace, api.lastDeletedName})
 }
 
 func TestCleanupResolution_should_use_the_server_namespace_when_isolation_is_on(t *testing.T) {

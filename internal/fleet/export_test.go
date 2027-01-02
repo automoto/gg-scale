@@ -17,6 +17,8 @@ func EncodeFleetConfigForTest(cipher *secretseal.Cipher, projectID, fleetID int6
 	return encodeFleetConfig(cipher, projectID, fleetID, "", backend, m)
 }
 
+func RowMetadataForTest(req AllocationRequest) map[string]string { return rowMetadata(req) }
+
 func FleetRowToModelForTest(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, error) {
 	return fleetRowToModel(cipher, row, "")
 }

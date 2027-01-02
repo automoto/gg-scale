@@ -623,11 +623,14 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 }
 
 // stopByLabel stops each server that carries the label of the allocation. It
-// returns ErrUnsupported when there is no such search: the backend has none, or
-// the fleet template is gone and the row has a reference instead, or the
-// fleet moved to a connection: its config is then for the connection and
-// never goes to the platform default. On a connection it reads no fleet: the
-// plugin searches the connection of the row.
+// returns ErrUnsupported when there is no such search: the backend has none,
+// or the fleet template is gone and the row has a reference instead. On the
+// platform default it searches where the server started: the namespace of
+// the start (StartNamespaceKey) wins over the fleet config now. A sealed
+// config of a fleet that moved to a connection is for the connection only and
+// never goes. On a connection it reads no fleet: the plugin searches the
+// connection of the row, whose locked fields do not change while the row is
+// not released.
 func (m *Manager) stopByLabel(ctx context.Context, t target, a *Allocation, label string) error {
 	cleaner, ok := t.backend.(ResolutionCleaner)
 	if !ok {
@@ -650,6 +653,7 @@ func (m *Manager) stopByLabel(ctx context.Context, t target, a *Allocation, labe
 				return err
 			}
 		}
+		cfg = withStartNamespace(cfg, a.Metadata)
 	}
 	err := m.limited(ctx, t, func(ctx context.Context) error {
 		return cleaner.CleanupResolution(ctx, t.conn, a.ProjectID, label, cfg)
@@ -658,6 +662,22 @@ func (m *Manager) stopByLabel(ctx context.Context, t target, a *Allocation, labe
 		return t.safe(err)
 	}
 	return nil
+}
+
+// withStartNamespace returns cfg with the namespace of the start from the row
+// metadata, when the row has one. A row of an earlier release has none and
+// keeps cfg.
+func withStartNamespace(cfg, metadata map[string]string) map[string]string {
+	ns, ok := metadata[StartNamespaceKey]
+	if !ok {
+		return cfg
+	}
+	out := maps.Clone(cfg)
+	if out == nil {
+		out = map[string]string{}
+	}
+	out["namespace"] = ns
+	return out
 }
 
 // StopServer stops a server of the platform default backend and changes no

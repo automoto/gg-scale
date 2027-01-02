@@ -137,7 +137,7 @@ func (s *fakeStore) InsertPending(_ context.Context, req fleet.AllocationRequest
 		Backend:      backend,
 		Region:       req.Region,
 		Status:       fleet.StatusPending,
-		Metadata:     req.Labels,
+		Metadata:     fleet.RowMetadataForTest(req),
 		ConnectionID: connID,
 		RequestedAt:  time.Now(),
 	}

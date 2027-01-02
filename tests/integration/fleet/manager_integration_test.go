@@ -114,6 +114,33 @@ func TestManager_refuses_missing_fleet(t *testing.T) {
 	assert.True(t, errors.Is(err, fleet.ErrFleetNotFound))
 }
 
+// The row of a start records the namespace of the plain config that the
+// start sent, so a later label search looks where the server started.
+func TestManager_should_record_the_namespace_of_the_start_on_the_row(t *testing.T) {
+	// Arrange
+	pool, tenantID, projectID := startMigratedDB(t)
+	ctx := db.WithTenant(context.Background(), tenantID)
+	fleetStore := fleet.NewPostgresFleetStore(pool, nil)
+	mgr := fleet.NewManager(fleet.NewPostgresStore(pool), fleetStore, fakeBackend{name: "plugin:agones"}, fleet.ManagerOptions{
+		Clock: func(int) time.Duration { return 0 }, Grants: testgrants.Allow{},
+	})
+	tmpl, err := fleetStore.CreateFleet(ctx, tenantID, fleet.FleetCreate{
+		ProjectID: projectID, Name: "in-x", Backend: "plugin:agones",
+		Config: map[string]string{"fleet_name": "gs", "namespace": "games-x"},
+	}, actor)
+	require.NoError(t, err)
+
+	// Act
+	alloc, err := mgr.Allocate(ctx, fleet.AllocationRequest{TenantID: tenantID, ProjectID: projectID, FleetID: tmpl.ID, Region: "local", Capacity: 1})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mgr.Deallocate(ctx, alloc.ID) })
+
+	// Assert
+	persisted, err := mgr.Get(ctx, alloc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "games-x", persisted.Metadata[fleet.StartNamespaceKey])
+}
+
 // gatedBackend holds Allocate open until gate closes, and records every
 // Deallocate reference, so a test can release a row during a backend call.
 type gatedBackend struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 
 	"github.com/jackc/pgx/v5"
@@ -37,7 +38,7 @@ func NewPostgresStore(pool *db.Pool) *PostgresStore {
 // then the insert with the connection id. With ref it returns the connection
 // row that it read, credentials still sealed.
 func (s *PostgresStore) InsertPending(ctx context.Context, req AllocationRequest, backend string, ref *ConnectionRef) (AllocationID, *Connection, error) {
-	meta, err := encodeLabels(req.Labels)
+	meta, err := encodeLabels(rowMetadata(req))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -410,6 +411,32 @@ func toInt32(n int) int32 {
 		return math.MaxInt32
 	}
 	return int32(n)
+}
+
+// StartNamespaceKey is a row metadata key: the namespace of the plain
+// config that the start sent. The label search of the platform default
+// looks there, also after the fleet moved or its namespace changed. It is
+// never a label of the server.
+const StartNamespaceKey = "ggscale.dev/start-namespace"
+
+// rowMetadata is the metadata of the row of a start: the labels of req, and
+// the namespace of its config when the config is plain. A request label never
+// sets StartNamespaceKey.
+func rowMetadata(req AllocationRequest) map[string]string {
+	ns, ok := req.Config["namespace"]
+	record := ok && !ConfigIsSecret(req.Backend)
+	if _, set := req.Labels[StartNamespaceKey]; !set && !record {
+		return req.Labels
+	}
+	out := maps.Clone(req.Labels)
+	delete(out, StartNamespaceKey)
+	if record {
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[StartNamespaceKey] = ns
+	}
+	return out
 }
 
 func encodeLabels(m map[string]string) ([]byte, error) {
