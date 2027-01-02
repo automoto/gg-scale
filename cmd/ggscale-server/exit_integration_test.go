@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+
+	migraterunner "github.com/automoto/gg-scale/internal/migrate"
 )
 
 // exitTestDSN gives a new database.
@@ -106,4 +108,42 @@ func TestRun_should_exit_after_sigterm_when_the_port_is_free(t *testing.T) {
 
 	require.True(t, returned)
 	assert.NoError(t, err)
+}
+
+// run() fails after the migrations (a project plugin that is not there, or
+// the port in use), so each case reads the floor that the start left.
+func TestRun_should_raise_the_release_floor_only_with_the_fleet_connections_on(t *testing.T) {
+	cases := []struct {
+		name    string
+		env     map[string]string
+		wantMin uint
+	}{
+		{"should_raise_the_floor_with_the_switch_on", map[string]string{
+			"FEATURE_FLEET_ENABLED": "true", "FLEET_PROJECT_PLUGINS": "missing",
+			"SERVER_ENC_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		}, migraterunner.FleetConnectionsFloor},
+		{"should_keep_the_floor_of_the_migrations_with_the_switch_off", nil, 98},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer ln.Close() //nolint:errcheck
+			t.Setenv("FLEET_PLUGIN_DIR", t.TempDir())
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			dsn := exitTestDSN(t)
+
+			returned, _ := runWithDSN(t, ln.Addr().String(), dsn, nil)
+
+			require.True(t, returned, "run() did not return")
+			conn, err := pgx.Connect(context.Background(), dsn)
+			require.NoError(t, err)
+			defer conn.Close(context.Background()) //nolint:errcheck
+			var floor uint
+			require.NoError(t, conn.QueryRow(context.Background(), `SELECT min_bundled_version FROM schema_compat`).Scan(&floor))
+			assert.Equal(t, tc.wantMin, floor)
+		})
+	}
 }
