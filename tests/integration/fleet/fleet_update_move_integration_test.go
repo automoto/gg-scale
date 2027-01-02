@@ -62,7 +62,7 @@ func TestUpdateFleetWithConnection_should_check_the_new_config_for_the_move(t *t
 
 // A move while a server of the fleet runs is allowed: the server stays on
 // the connection of its row, and its stop uses that connection.
-func TestSetFleetConnection_should_move_a_fleet_with_a_running_server(t *testing.T) {
+func TestUpdateFleetWithConnection_should_move_a_fleet_with_a_running_server(t *testing.T) {
 	w := startAdminWorld(t, 5)
 	c1, c2 := w.create(t, "first"), w.create(t, "second")
 	f, err := w.createFleetOn(t, &c1.ID, nil)

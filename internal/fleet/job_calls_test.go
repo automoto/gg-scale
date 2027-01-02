@@ -48,7 +48,7 @@ func TestWithJobCall_should_report_no_plugin_call_for_a_row_with_nothing_to_stop
 
 // A request handler learns whether a plugin call started, with no change of
 // the call timeout of the connection.
-func TestWatchPluginCall_should_report_a_plugin_call_and_keep_the_call_timeout(t *testing.T) {
+func TestJobCall_with_no_timeout_should_report_a_plugin_call_and_keep_the_call_timeout(t *testing.T) {
 	w := newConnWorld()
 	w.opts.ConnectionCallTimeout = 30 * time.Second
 	mgr := w.manager()
@@ -65,7 +65,7 @@ func TestWatchPluginCall_should_report_a_plugin_call_and_keep_the_call_timeout(t
 	assert.Equal(t, []bool{true, true}, []bool{started(), limit > 20*time.Second}, limit)
 }
 
-func TestWatchPluginCall_should_report_no_plugin_call_when_none_started(t *testing.T) {
+func TestJobCall_with_no_timeout_should_report_no_plugin_call_when_none_started(t *testing.T) {
 	w := newConnWorld()
 	mgr := w.manager()
 	id := startOnConnection(t, w, mgr, nil)
@@ -116,7 +116,7 @@ func TestPluginCallFailed(t *testing.T) {
 
 // A stop that reached the plugin and that the end of the caller cut is a
 // failed stop: the plugin did not stop the server in time.
-func TestStopFailedAtPlugin_should_be_true_for_a_stop_that_the_end_of_the_caller_cut(t *testing.T) {
+func TestJobPluginCallFailed_should_be_true_for_a_stop_that_the_end_of_the_caller_cut(t *testing.T) {
 	w := newConnWorld()
 	mgr := w.manager()
 	id := startOnConnection(t, w, mgr, nil)
@@ -133,7 +133,7 @@ func TestStopFailedAtPlugin_should_be_true_for_a_stop_that_the_end_of_the_caller
 
 // A database step that times out after a stop that worked is no failed
 // stop: the plugin stopped the server.
-func TestStopFailedAtPlugin_should_be_false_for_a_database_timeout_after_a_stop_that_worked(t *testing.T) {
+func TestJobPluginCallFailed_should_be_false_for_a_database_timeout_after_a_stop_that_worked(t *testing.T) {
 	w := newConnWorld()
 	mgr := w.manager()
 	id := startOnConnection(t, w, mgr, nil)
@@ -145,7 +145,7 @@ func TestStopFailedAtPlugin_should_be_false_for_a_database_timeout_after_a_stop_
 	assert.Equal(t, []bool{true, false}, []bool{err != nil, fleet.JobPluginCallFailed(ctx)})
 }
 
-func TestStopFailedAtPlugin_should_be_false_when_the_caller_has_ended(t *testing.T) {
+func TestJobPluginCallFailed_should_be_false_when_the_caller_has_ended(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 

@@ -12,7 +12,7 @@ import (
 
 // A stop on the platform default runs a plugin call (the backend records a
 // deallocate), so a watcher sees it, as for a stop on a connection.
-func TestWatchPluginCall_should_report_a_stop_on_the_platform_default(t *testing.T) {
+func TestJobCall_should_report_a_stop_on_the_platform_default(t *testing.T) {
 	w := newConnWorld()
 	mgr := w.manager()
 	alloc, err := mgr.Allocate(t.Context(), connReq(defaultFleetID))
@@ -39,7 +39,7 @@ func (hostRefusingBackend) Deallocate(context.Context, *fleet.Connection, fleet.
 }
 
 // A refusal of the host is no plugin call: a watcher sees none.
-func TestWatchPluginCall_should_not_report_a_stop_that_the_host_refuses(t *testing.T) {
+func TestJobCall_should_not_report_a_stop_that_the_host_refuses(t *testing.T) {
 	w := newConnWorld()
 	alloc, err := w.manager().Allocate(t.Context(), connReq(connFleetID))
 	require.NoError(t, err)
@@ -68,7 +68,7 @@ func (b cancelThenRefuseBackend) Deallocate(context.Context, *fleet.Connection, 
 
 // A host refusal is no plugin call, so it never counts as a failed stop at
 // the plugin, also when the context ends during the refusal.
-func TestStopFailedAtPlugin_should_not_count_a_host_refusal_when_the_context_ends(t *testing.T) {
+func TestJobPluginCallFailed_should_not_count_a_host_refusal_when_the_context_ends(t *testing.T) {
 	// Arrange
 	w := newConnWorld()
 	alloc, err := w.manager().Allocate(t.Context(), connReq(connFleetID))

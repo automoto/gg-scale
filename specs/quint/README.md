@@ -1103,7 +1103,7 @@ the plugin and fail, and `tryStop` refuses first when the request context
 ended. Fixed: `noted` runs `notePluginEnd` only when a plugin call started
 during the call, and `JobPluginCallFailed` needs a started call.
 `failuresOnlyFromPluginCalls` now holds in `fleet_release_current`. Test:
-`TestStopFailedAtPlugin_should_not_count_a_host_refusal_when_the_context_ends`.
+`TestJobPluginCallFailed_should_not_count_a_host_refusal_when_the_context_ends`.
 
 ### Fixed: a URL field marked not_address kept the secrets when it changed
 

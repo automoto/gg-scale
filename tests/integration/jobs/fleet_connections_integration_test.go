@@ -505,7 +505,7 @@ func TestReconcile_should_send_no_call_for_a_row_that_did_not_use_its_connection
 	assert.Equal(t, []any{false, false}, []any{w.released(t, id), slices.Contains(w.cluster.called(), fmt.Sprintf("stop:%d", c))})
 }
 
-func TestSweepFleet_should_end_the_connection_work_at_the_budget(t *testing.T) {
+func TestSweepFleetWith_should_end_the_connection_work_at_the_budget(t *testing.T) {
 	w := newConnWorld(t)
 	c := w.connection(t, "own")
 	w.row(t, c, "ready", "ref-1", false)

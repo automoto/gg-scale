@@ -35,7 +35,7 @@ func (FleetCleanupArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{MaxAttempts: 1, Queue: FleetCleanupQueue, UniqueOpts: oneOpenRun()}
 }
 
-// FleetCleanupWorker runs SweepFleet.
+// FleetCleanupWorker runs SweepFleetWith with its settings.
 type FleetCleanupWorker struct {
 	river.WorkerDefaults[FleetCleanupArgs]
 	pool         *db.Pool

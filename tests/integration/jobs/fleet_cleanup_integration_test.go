@@ -144,7 +144,7 @@ func (w *fleetWorld) sweep(t *testing.T) error {
 
 func (w *fleetWorld) running() []string { return slices.Sorted(maps.Keys(w.cluster.servers)) }
 
-func TestSweepFleet_rows(t *testing.T) {
+func TestSweepFleetWith_rows(t *testing.T) {
 	const hour = time.Hour
 	for name, tc := range map[string]struct {
 		status  string
@@ -183,7 +183,7 @@ func TestSweepFleet_rows(t *testing.T) {
 
 // Two installations can share a cluster. A label that this database does not
 // know belongs to the other one.
-func TestSweepFleet_should_stop_only_a_server_whose_row_has_ended(t *testing.T) {
+func TestSweepFleetWith_should_stop_only_a_server_whose_row_has_ended(t *testing.T) {
 	w := newFleetWorld(t)
 	w.row(t, "ended", "shutdown", time.Hour)
 	w.row(t, "live", "ready", time.Hour)
@@ -194,7 +194,7 @@ func TestSweepFleet_should_stop_only_a_server_whose_row_has_ended(t *testing.T) 
 	assert.Equal(t, []string{"ns/live", "ns/other"}, w.running())
 }
 
-func TestSweepFleet_should_stop_a_match_server_that_no_player_asked_for(t *testing.T) {
+func TestSweepFleetWith_should_stop_a_match_server_that_no_player_asked_for(t *testing.T) {
 	for name, tc := range map[string]struct {
 		age     time.Duration
 		claimed bool
@@ -218,7 +218,7 @@ func TestSweepFleet_should_stop_a_match_server_that_no_player_asked_for(t *testi
 }
 
 // The hourly limit of server starts for each player counts these rows.
-func TestSweepFleet_should_keep_the_match_row_for_an_hour(t *testing.T) {
+func TestSweepFleetWith_should_keep_the_match_row_for_an_hour(t *testing.T) {
 	w := newFleetWorld(t)
 	w.match(t, "mm_new", w.row(t, "a", "ready", time.Hour), 10*time.Minute, false)
 	w.match(t, "mm_old", w.row(t, "b", "ready", time.Hour), 2*time.Hour, false)
@@ -231,7 +231,7 @@ func TestSweepFleet_should_keep_the_match_row_for_an_hour(t *testing.T) {
 	})
 }
 
-func TestSweepFleet_should_try_a_failed_stop_again_on_the_next_run(t *testing.T) {
+func TestSweepFleetWith_should_try_a_failed_stop_again_on_the_next_run(t *testing.T) {
 	w := newFleetWorld(t)
 	w.row(t, "ended", "shutdown", time.Hour)
 	w.cluster.servers["ns/ended"] = "ended"
@@ -285,7 +285,7 @@ func (p *pluginLike) CleanupResolution(ctx context.Context, conn *fleet.Connecti
 	return err
 }
 
-func TestSweepFleet_should_stop_the_server_of_a_lost_start(t *testing.T) {
+func TestSweepFleetWith_should_stop_the_server_of_a_lost_start(t *testing.T) {
 	for name, late := range map[string]bool{"plugin exits during the start": false, "server appears after the cleanup": true} {
 		t.Run(name, func(t *testing.T) {
 			w := newFleetWorld(t)

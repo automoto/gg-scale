@@ -79,7 +79,7 @@ func TestCreateFleet_should_refuse_a_bad_connection(t *testing.T) {
 	}
 }
 
-func TestSetFleetConnection_should_move_a_fleet_to_a_connection_and_back(t *testing.T) {
+func TestUpdateFleetWithConnection_should_move_a_fleet_to_a_connection_and_back(t *testing.T) {
 	w := startAdminWorld(t, 5)
 	c := w.create(t, "own")
 	f, err := w.createFleetOn(t, nil, nil)
@@ -95,7 +95,7 @@ func TestSetFleetConnection_should_move_a_fleet_to_a_connection_and_back(t *test
 
 // A delete that holds the connection row commits while the move waits for
 // it: the move reads the row again and refuses.
-func TestSetFleetConnection_should_not_move_to_a_connection_deleted_at_the_same_time(t *testing.T) {
+func TestUpdateFleetWithConnection_should_not_move_to_a_connection_deleted_at_the_same_time(t *testing.T) {
 	w := startAdminWorld(t, 5)
 	c := w.create(t, "own")
 	f, err := w.createFleetOn(t, nil, nil)
@@ -122,7 +122,7 @@ func TestSetFleetConnection_should_not_move_to_a_connection_deleted_at_the_same_
 	assert.ErrorIs(t, <-errs, fleet.ErrConnectionGone)
 }
 
-func TestSetFleetConnection_should_refuse_a_fleet_with_the_namespace_key(t *testing.T) {
+func TestUpdateFleetWithConnection_should_refuse_a_fleet_with_the_namespace_key(t *testing.T) {
 	w := startAdminWorld(t, 5)
 	c := w.create(t, "own")
 	f, err := w.createFleetOn(t, nil, map[string]string{"namespace": "other"})
