@@ -229,7 +229,7 @@ func readMinBundled(databaseURL string) (uint, error) {
 func raiseMinBundled(databaseURL string, version uint) (bool, error) {
 	var raised bool
 	err := withConn(databaseURL, func(ctx context.Context, conn *pgx.Conn) error {
-		tag, err := conn.Exec(ctx, `UPDATE schema_compat SET min_bundled_version = $1 WHERE min_bundled_version < $1`, int64(version))
+		tag, err := conn.Exec(ctx, `UPDATE schema_compat SET min_bundled_version = $1 WHERE min_bundled_version < $1`, version)
 		raised = tag.RowsAffected() > 0
 		return err
 	})
