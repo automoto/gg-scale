@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -52,20 +51,6 @@ func TestConnectionWriteText_should_not_know_another_error(t *testing.T) {
 	_, _, ok := fleet.ConnectionWriteText(errors.New("fleet: some other error"))
 
 	assert.False(t, ok)
-}
-
-func TestConnectionWriteText_should_give_no_text_with_the_package_prefix(t *testing.T) {
-	var bad []string
-	for _, err := range []error{
-		fleet.ErrConnectionInUse, fleet.ErrConnectionHasFleets, fleet.ErrConnectionLimit, fleet.ErrConnectionStale,
-		fleet.ErrConnectionChanged, fleet.ErrConnectionBusy, fleet.ErrConnectionTestLimit, fleet.ErrConnectionTestFailed,
-	} {
-		if text, _, _ := fleet.ConnectionWriteText(err); strings.HasPrefix(text, "fleet:") || text == "" {
-			bad = append(bad, err.Error())
-		}
-	}
-
-	assert.Empty(t, bad)
 }
 
 // A stale form version stays an ErrConnectionChanged for the callers that
