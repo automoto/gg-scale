@@ -35,46 +35,28 @@ func connReq() fleet.AllocationRequest {
 	}
 }
 
+// Each field is required; the address and the namespace are locked while a
+// server runs. Only the namespace cannot change where the client connects:
+// the address (api_url) and the TLS trust (ca_certificate) need the token
+// again.
 func TestFields_should_be_the_connection_fields_of_the_agones_plugin(t *testing.T) {
+	type field struct {
+		key, kind                    string
+		required, locked, notAddress bool
+	}
 	be, _ := connBackend(t)
 
-	keys := []string{}
+	var got []field
 	for _, f := range be.Fields() {
-		keys = append(keys, f.Key+":"+f.Type.String())
+		got = append(got, field{f.Key, f.Type.String(), f.Required, f.LockedWhileActive, f.NotAddress})
 	}
 
-	assert.Equal(t, []string{"api_url:url", "namespace:text", "service_account_token:secret", "ca_certificate:certificate"}, keys)
-}
-
-func TestFields_should_require_each_field_and_lock_the_address_and_namespace(t *testing.T) {
-	be, _ := connBackend(t)
-
-	got := map[string][2]bool{}
-	for _, f := range be.Fields() {
-		got[f.Key] = [2]bool{f.Required, f.LockedWhileActive}
-	}
-
-	assert.Equal(t, map[string][2]bool{
-		"api_url":               {true, true},
-		"namespace":             {true, true},
-		"service_account_token": {true, false},
-		"ca_certificate":        {true, false},
+	assert.Equal(t, []field{
+		{"api_url", "url", true, true, false},
+		{"namespace", "text", true, true, true},
+		{"service_account_token", "secret", true, false, false},
+		{"ca_certificate", "certificate", true, false, false},
 	}, got)
-}
-
-// Only the namespace cannot change where the client connects: the address
-// (api_url) and the TLS trust (ca_certificate) need the token again.
-func TestFields_should_mark_only_the_namespace_as_not_an_address(t *testing.T) {
-	be, _ := connBackend(t)
-
-	var marked []string
-	for _, f := range be.Fields() {
-		if f.NotAddress {
-			marked = append(marked, f.Key)
-		}
-	}
-
-	assert.Equal(t, []string{"namespace"}, marked)
 }
 
 func TestAllocate_with_a_connection_should_reach_the_cluster_of_the_connection(t *testing.T) {
