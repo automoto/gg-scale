@@ -18,10 +18,12 @@ import (
 
 // fleetConnectionOps are the rows of the fleet connection operations. They
 // read a connection and run its test only: no operation writes a connection.
-// They are not MCP tools. Each needs the fleet switch, the dedicated_servers
-// and fleet_connections grants, the fleet_connections:read scope, and the
-// (fleet_connection, read) pair of the creator, which is the pair of that
-// scope.
+// They are not MCP tools. Each needs the fleet switch and the
+// dedicated_servers and fleet_connections grants. The list and the health
+// read need the fleet_connections:read scope and the (fleet_connection,
+// read) pair of the creator. The test sends the stored credentials to the
+// backend, so it needs the fleet_connections:test scope and the
+// (fleet_connection, manage) pair, as on the connection page.
 var fleetConnectionOps = []projectOp{
 	{
 		tool:  "list_fleet_connections",
@@ -33,7 +35,8 @@ var fleetConnectionOps = []projectOp{
 			Description: "Returns the fleet backend connections of the Game Project, sorted by ID and paged: limit is at most 100 " +
 				"(the default); send next_cursor as cursor for the next page. Each connection has its plain settings, the keys of its " +
 				"secret fields with set true or false, its health, and its version. A secret value is never returned. " +
-				"Needs FEATURE_FLEET_ENABLED and the dedicated_servers and fleet_connections feature grants. This operation is not an MCP tool.",
+				"Needs the fleet_connections:read scope, FEATURE_FLEET_ENABLED, and the dedicated_servers and fleet_connections feature grants. " +
+				"This operation is not an MCP tool.",
 		},
 		handler: projectHandler(listFleetConnections),
 	},
@@ -45,18 +48,21 @@ var fleetConnectionOps = []projectOp{
 			Method: http.MethodGet, Path: "/v1/project/fleet-connections/{connection_id}/health", OperationID: "getProjectFleetConnectionHealth",
 			Summary: "Get the health of a fleet connection",
 			Description: "Returns the stored health of one fleet connection: the class of the last probe or test and its time. " +
-				"A connection of another Game Project answers 404, as a missing one does. This operation is not an MCP tool.",
+				"A connection of another Game Project answers 404, as a missing one does. Needs the fleet_connections:read scope. " +
+				"This operation is not an MCP tool.",
 		},
 		handler: projectHandler(getFleetConnectionHealth),
 	},
 	{
 		tool:  "test_fleet_connection",
-		scope: managementtoken.ScopeFleetConnectionsRead,
+		scope: managementtoken.ScopeFleetConnectionsTest,
 		fleet: true, connections: true, noTool: true,
 		op: huma.Operation{
 			Method: http.MethodPost, Path: "/v1/project/fleet-connections/{connection_id}/test", OperationID: "testProjectFleetConnection",
 			Summary: "Test a fleet connection",
 			Description: "Tests the stored values of one fleet connection against its backend and stores the result as its health. " +
+				"The test sends the stored credentials to the backend and uses the test budget of the Game Project, so it needs the " +
+				"fleet_connections:test scope; fleet_connections:read does not give it. " +
 				"Answers 422 with the class of the failure for each test that reached the backend and did not pass, and also when this " +
 				"server refuses the test before any backend call (a stored address that it does not allow or cannot resolve, a missing " +
 				"secret). Answers 429 when the Game Project used its tests of this minute (FLEET_CONNECTION_TESTS_PER_MINUTE), 503 when " +

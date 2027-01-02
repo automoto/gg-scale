@@ -606,7 +606,7 @@ func (w *agonesWorld) token(creator int64, scopes ...string) string {
 
 // allScopes are the scopes of the fleet and connection routes.
 var allScopes = []string{
-	managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetRead,
+	managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetConnectionsTest, managementtoken.ScopeFleetRead,
 	managementtoken.ScopeFleetWrite, managementtoken.ScopeAllocationsWrite,
 }
 

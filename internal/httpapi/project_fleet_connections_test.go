@@ -59,8 +59,9 @@ func TestFleetConnectionScope_should_have_no_write_route(t *testing.T) {
 			}
 			scope, _ := op.Metadata[managementScopeMetadata].(string)
 			anyScope, _ := op.Metadata[managementAnyScopeMetadata].([]string)
-			touches := scope == managementtoken.ScopeFleetConnectionsRead ||
-				slices.Contains(anyScope, managementtoken.ScopeFleetConnectionsRead) ||
+			connScopes := []string{managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetConnectionsTest}
+			touches := slices.Contains(connScopes, scope) ||
+				slices.ContainsFunc(anyScope, func(s string) bool { return slices.Contains(connScopes, s) }) ||
 				strings.Contains(path, "connection") ||
 				slices.ContainsFunc(bodyProperties(doc, op), func(p string) bool { return strings.Contains(p, "connection") })
 			if touches {
@@ -73,7 +74,9 @@ func TestFleetConnectionScope_should_have_no_write_route(t *testing.T) {
 	assert.Equal(t, fleetConnectionRoutes, got)
 }
 
-func TestFleetConnectionOps_should_need_the_scope_both_grants_and_no_tool(t *testing.T) {
+// The test sends the stored credentials to the backend, so the read scope
+// does not give it.
+func TestFleetConnectionOps_should_need_their_scope_both_grants_and_no_tool(t *testing.T) {
 	var got []string
 	for _, row := range projectOps {
 		if !row.connections {
@@ -82,9 +85,10 @@ func TestFleetConnectionOps_should_need_the_scope_both_grants_and_no_tool(t *tes
 		got = append(got, fmt.Sprint(row.op.Method+" "+row.op.Path, row.scope, row.fleet, row.noTool, row.pair == nil, len(row.anyScope)))
 	}
 
+	scopes := []string{managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetConnectionsTest}
 	var want []string
-	for _, route := range fleetConnectionRoutes {
-		want = append(want, fmt.Sprint(route, managementtoken.ScopeFleetConnectionsRead, true, true, true, 0))
+	for i, route := range fleetConnectionRoutes {
+		want = append(want, fmt.Sprint(route, scopes[i], true, true, true, 0))
 	}
 	assert.Equal(t, want, got)
 }
@@ -109,9 +113,9 @@ func TestProjectOps_operation_should_mark_only_the_tool_rows_as_mcp_tools(t *tes
 	assert.Empty(t, wrong)
 }
 
-// connectionProbe serves a fleet connection row with the two grants and the
-// role of the creator.
-func connectionProbe(t *testing.T, dedicated, connections bool, role string, scopes ...string) int {
+// connectionProbe serves a fleet connection row of rowScope with the two
+// grants and the role of the creator.
+func connectionProbe(t *testing.T, rowScope string, dedicated, connections bool, role string, scopes ...string) int {
 	t.Helper()
 	a, err := rbac.NewMemoryAuthorizer()
 	require.NoError(t, err)
@@ -123,10 +127,32 @@ func connectionProbe(t *testing.T, dedicated, connections bool, role string, sco
 	}
 	a.OverrideFeatureForTest(rbac.FeatureDedicatedServers, dedicated)
 	a.OverrideFeatureForTest(rbac.FeatureFleetConnections, connections)
-	row := probeRow(managementtoken.ScopeFleetConnectionsRead, nil, "", nil)
+	row := probeRow(rowScope, nil, "", nil)
 	row.fleet, row.connections, row.noTool = true, true, true
 
 	return serveProbeWith(t, row, a, creatorToken(scopes...)).Code
+}
+
+func TestProjectHandler_connection_test_row_should_need_the_test_scope_and_the_manage_pair(t *testing.T) {
+	read, test := managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetConnectionsTest
+	cases := map[string]struct {
+		role   string
+		scopes []string
+		want   int
+	}{
+		"should_refuse_a_token_with_only_the_read_scope":      {"owner", []string{read}, http.StatusForbidden},
+		"should_permit_a_token_with_only_the_test_scope":      {"owner", []string{test}, http.StatusOK},
+		"should_permit_a_token_with_both_scopes":              {"owner", []string{read, test}, http.StatusOK},
+		"should_refuse_a_fleet_operator_creator":              {rbac.RoleFleetOperator, []string{read, test}, http.StatusForbidden},
+		"should_refuse_a_creator_without_the_connection_pair": {"admin", []string{test}, http.StatusForbidden},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := connectionProbe(t, test, true, true, c.role, c.scopes...)
+
+			assert.Equal(t, c.want, got)
+		})
+	}
 }
 
 func TestProjectHandler_connection_row_should_check_the_scope_the_pair_and_both_grants(t *testing.T) {
@@ -148,7 +174,7 @@ func TestProjectHandler_connection_row_should_check_the_scope_the_pair_and_both_
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			got := connectionProbe(t, c.dedicated, c.connections, c.role, c.scopes...)
+			got := connectionProbe(t, scope, c.dedicated, c.connections, c.role, c.scopes...)
 
 			assert.Equal(t, c.want, got)
 		})

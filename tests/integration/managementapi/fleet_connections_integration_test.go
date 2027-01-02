@@ -20,6 +20,7 @@ import (
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/httpapi"
 	"github.com/automoto/gg-scale/internal/managementtoken"
+	"github.com/automoto/gg-scale/internal/rbac"
 	"github.com/automoto/gg-scale/internal/secretseal"
 	"github.com/automoto/gg-scale/tests/integration/internal/testgrants"
 )
@@ -141,6 +142,10 @@ func (cf *connFixture) tokenFor(projectID int64, scopes ...string) string {
 	return tok
 }
 
+// connScopes are the scopes of the three connection routes: the read of
+// the list and the health, and the test.
+var connScopes = []string{managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetConnectionsTest}
+
 func healthPath(id int64) string { return connectionsPath + "/" + fmt.Sprint(id) + "/health" }
 
 func testPath(id int64) string { return connectionsPath + "/" + fmt.Sprint(id) + "/test" }
@@ -157,7 +162,6 @@ func (cf *connFixture) readAll(tok string, id int64) []int {
 }
 
 func TestFleetConnectionAPI_should_refuse_without_scope_and_across_projects(t *testing.T) {
-	scope := managementtoken.ScopeFleetConnectionsRead
 	forbidden := []int{http.StatusForbidden, http.StatusForbidden, http.StatusForbidden}
 
 	t.Run("should_refuse_a_token_without_the_scope", func(t *testing.T) {
@@ -166,7 +170,7 @@ func TestFleetConnectionAPI_should_refuse_without_scope_and_across_projects(t *t
 
 		got := cf.readAll(cf.tokenFor(cf.projectA, managementtoken.ScopeFleetRead, managementtoken.ScopeFleetWrite), id)
 		calls := cf.plugin.calls()
-		owner := cf.do(cf.tokenFor(cf.projectA, scope), http.MethodPost, testPath(id), "").status
+		owner := cf.do(cf.tokenFor(cf.projectA, connScopes...), http.MethodPost, testPath(id), "").status
 
 		assert.Equal(t, []any{forbidden, 0, http.StatusOK}, []any{got, calls, owner})
 	})
@@ -183,7 +187,7 @@ func TestFleetConnectionAPI_should_refuse_without_scope_and_across_projects(t *t
 			id := cf.connection(cf.tenantA, cf.projectA, "owner-connection", "tok-a")
 			tenantID, projectID := c.project(cf)
 			own := cf.connection(tenantID, projectID, "own-connection", "tok-own")
-			tok := cf.tokenFor(projectID, scope)
+			tok := cf.tokenFor(projectID, connScopes...)
 
 			list := cf.do(tok, http.MethodGet, connectionsPath, "")
 			health := cf.do(tok, http.MethodGet, healthPath(id), "")
@@ -208,11 +212,11 @@ func TestFleetConnectionAPI_should_refuse_without_scope_and_across_projects(t *t
 		cf := newConnFixture(t, 1)
 		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
 		admin := cf.user("admin@example.com", cf.tenantA, "admin")
-		tok, _ := cf.token(cf.tenantA, cf.projectA, admin, []string{scope}, time.Hour)
+		tok, _ := cf.token(cf.tenantA, cf.projectA, admin, connScopes, time.Hour)
 
 		got := cf.readAll(tok, id)
 		calls := cf.plugin.calls()
-		owner := cf.do(cf.tokenFor(cf.projectA, scope), http.MethodPost, testPath(id), "").status
+		owner := cf.do(cf.tokenFor(cf.projectA, connScopes...), http.MethodPost, testPath(id), "").status
 
 		assert.Equal(t, []any{forbidden, 0, http.StatusOK}, []any{got, calls, owner})
 	})
@@ -223,7 +227,7 @@ func TestFleetConnectionAPI_should_refuse_without_scope_and_across_projects(t *t
 			id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
 			cf.exec(`UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = $2`, cf.tenantA, grant)
 
-			got := cf.readAll(cf.tokenFor(cf.projectA, scope), id)
+			got := cf.readAll(cf.tokenFor(cf.projectA, connScopes...), id)
 
 			assert.Equal(t, []any{forbidden, 0}, []any{got, cf.plugin.calls()})
 		})
@@ -232,7 +236,7 @@ func TestFleetConnectionAPI_should_refuse_without_scope_and_across_projects(t *t
 	t.Run("should_have_no_write_route", func(t *testing.T) {
 		cf := newConnFixture(t, 1)
 		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
-		tok := cf.tokenFor(cf.projectA, scope, managementtoken.ScopeFleetWrite)
+		tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetConnectionsTest, managementtoken.ScopeFleetWrite)
 		body := `{"name":"x","plugin":"fakeconn","settings":{},"secrets":{}}`
 		one := connectionsPath + "/" + fmt.Sprint(id)
 
@@ -250,10 +254,66 @@ func TestFleetConnectionAPI_should_refuse_without_scope_and_across_projects(t *t
 	})
 }
 
+// The test sends the stored credentials to the backend, stores the health
+// and uses the test budget, so it needs its own scope. The read scope
+// lists and reads the health only, and the test scope runs the test only.
+func TestFleetConnectionAPI_should_keep_the_test_apart_from_the_read(t *testing.T) {
+	read, test := managementtoken.ScopeFleetConnectionsRead, managementtoken.ScopeFleetConnectionsTest
+
+	// The budget is one test: the test of the owner after the refusal
+	// passes only when the refusal used none of it.
+	t.Run("should_refuse_the_test_to_a_token_with_only_the_read_scope", func(t *testing.T) {
+		cf := newConnFixture(t, 1)
+		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
+
+		got := cf.readAll(cf.tokenFor(cf.projectA, read), id)
+		calls := cf.plugin.calls()
+		health := cf.do(cf.tokenFor(cf.projectA, read), http.MethodGet, healthPath(id), "")
+		owner := cf.do(cf.tokenFor(cf.projectA, test), http.MethodPost, testPath(id), "").status
+
+		assert.Equal(t,
+			[]any{[]int{http.StatusOK, http.StatusOK, http.StatusForbidden}, 0, "", nil, float64(1), http.StatusOK},
+			[]any{got, calls, health.body["health_class"], health.body["health_checked_at"], health.body["version"], owner},
+			health.raw)
+	})
+
+	t.Run("should_run_only_the_test_with_only_the_test_scope", func(t *testing.T) {
+		cf := newConnFixture(t, 0)
+		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
+
+		got := cf.readAll(cf.tokenFor(cf.projectA, test), id)
+
+		assert.Equal(t, []any{[]int{http.StatusForbidden, http.StatusForbidden, http.StatusOK}, 1}, []any{got, cf.plugin.calls()})
+	})
+
+	t.Run("should_run_the_three_routes_with_both_scopes", func(t *testing.T) {
+		cf := newConnFixture(t, 0)
+		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
+
+		got := cf.readAll(cf.tokenFor(cf.projectA, read, test), id)
+
+		assert.Equal(t, []int{http.StatusOK, http.StatusOK, http.StatusOK}, got)
+	})
+
+	// A tenant admin who is a fleet operator has (fleet_connection, read)
+	// but not manage, so the connection page refuses the test too.
+	t.Run("should_refuse_the_test_to_a_token_of_a_fleet_operator", func(t *testing.T) {
+		cf := newConnFixture(t, 0)
+		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
+		operator := cf.user("operator@example.com", cf.tenantA, "admin")
+		require.NoError(t, cf.authz.AddControlPanelRole(operator, cf.tenantA, rbac.RoleFleetOperator))
+		tok, _ := cf.token(cf.tenantA, cf.projectA, operator, []string{read, test}, time.Hour)
+
+		got := cf.readAll(tok, id)
+
+		assert.Equal(t, []any{[]int{http.StatusOK, http.StatusOK, http.StatusForbidden}, 0}, []any{got, cf.plugin.calls()})
+	})
+}
+
 func TestFleetConnectionAPI_list_should_show_settings_secret_keys_health_and_version(t *testing.T) {
 	cf := newConnFixture(t, 0)
 	id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
-	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+	tok := cf.tokenFor(cf.projectA, connScopes...)
 	require.Equal(t, http.StatusOK, cf.do(tok, http.MethodPost, testPath(id), "").status)
 
 	got := cf.do(tok, http.MethodGet, connectionsPath, "")
@@ -273,7 +333,7 @@ func TestFleetConnectionAPI_list_should_page_by_id(t *testing.T) {
 	cf := newConnFixture(t, 0)
 	first := cf.connection(cf.tenantA, cf.projectA, "b-first", "tok-1")
 	second := cf.connection(cf.tenantA, cf.projectA, "a-second", "tok-2")
-	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+	tok := cf.tokenFor(cf.projectA, connScopes...)
 
 	page1 := cf.do(tok, http.MethodGet, connectionsPath+"?limit=1", "")
 	cursor, _ := page1.body["next_cursor"].(string)
@@ -295,7 +355,7 @@ func TestFleetConnectionAPI_list_should_page_by_id(t *testing.T) {
 func TestFleetConnectionAPI_health_should_return_the_stored_health(t *testing.T) {
 	cf := newConnFixture(t, 0)
 	id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
-	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+	tok := cf.tokenFor(cf.projectA, connScopes...)
 	before := cf.do(tok, http.MethodGet, healthPath(id), "")
 	cf.plugin.set(fleet.TestResult{Reachable: true}, nil)
 	cf.do(tok, http.MethodPost, testPath(id), "")
@@ -314,17 +374,15 @@ func TestFleetConnectionAPI_test_should_answer_200_when_the_test_passes(t *testi
 	cf := newConnFixture(t, 0)
 	id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
 
-	got := cf.do(cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead), http.MethodPost, testPath(id), "")
+	got := cf.do(cf.tokenFor(cf.projectA, connScopes...), http.MethodPost, testPath(id), "")
 
 	assert.Equal(t, []any{http.StatusOK, true, "ok", 1}, []any{got.status, got.body["passed"], got.body["health_class"], cf.plugin.calls()}, got.raw)
 }
 
 func TestFleetConnectionAPI_should_map_each_error_to_its_status(t *testing.T) {
-	scope := managementtoken.ScopeFleetConnectionsRead
-
 	t.Run("should_answer_404_for_a_missing_connection", func(t *testing.T) {
 		cf := newConnFixture(t, 0)
-		tok := cf.tokenFor(cf.projectA, scope)
+		tok := cf.tokenFor(cf.projectA, connScopes...)
 
 		got := []int{cf.do(tok, http.MethodGet, healthPath(999999), "").status, cf.do(tok, http.MethodPost, testPath(999999), "").status}
 
@@ -335,7 +393,7 @@ func TestFleetConnectionAPI_should_map_each_error_to_its_status(t *testing.T) {
 		cf := newConnFixture(t, 0)
 		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
 		cf.exec(`UPDATE fleet_connections SET deleted_at = now(), credentials = '{}', version = version + 1 WHERE id = $1`, id)
-		tok := cf.tokenFor(cf.projectA, scope)
+		tok := cf.tokenFor(cf.projectA, connScopes...)
 
 		got := []int{cf.do(tok, http.MethodGet, healthPath(id), "").status, cf.do(tok, http.MethodPost, testPath(id), "").status}
 
@@ -347,7 +405,7 @@ func TestFleetConnectionAPI_should_map_each_error_to_its_status(t *testing.T) {
 	t.Run("should_answer_403_when_the_grant_is_removed_after_the_cached_read", func(t *testing.T) {
 		cf := newConnFixture(t, 0)
 		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
-		tok := cf.tokenFor(cf.projectA, scope)
+		tok := cf.tokenFor(cf.projectA, connScopes...)
 		require.Equal(t, http.StatusOK, cf.do(tok, http.MethodGet, connectionsPath, "").status)
 		cf.exec(`UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = 'fleet_connections'`, cf.tenantA)
 
@@ -362,7 +420,7 @@ func TestFleetConnectionAPI_should_map_each_error_to_its_status(t *testing.T) {
 		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
 		cf.plugin.set(fleet.TestResult{}, nil)
 
-		got := cf.do(cf.tokenFor(cf.projectA, scope), http.MethodPost, testPath(id), "")
+		got := cf.do(cf.tokenFor(cf.projectA, connScopes...), http.MethodPost, testPath(id), "")
 
 		assert.Equal(t, []any{http.StatusUnprocessableEntity, "The connection test did not pass (unreachable). " + fleet.ErrConnectionUnreachable.Error()},
 			[]any{got.status, got.detail()}, got.raw)
@@ -376,7 +434,7 @@ func TestFleetConnectionAPI_should_map_each_error_to_its_status(t *testing.T) {
 		b := cf.connection(cf.tenantA, cf.projectA, "b", "tok-b")
 		cf.exec(`UPDATE fleet_connections SET credentials = (SELECT credentials FROM fleet_connections WHERE id = $1) WHERE id = $2`, a, b)
 
-		got := cf.do(cf.tokenFor(cf.projectA, scope), http.MethodPost, testPath(b), "")
+		got := cf.do(cf.tokenFor(cf.projectA, connScopes...), http.MethodPost, testPath(b), "")
 
 		assert.Equal(t, []any{http.StatusServiceUnavailable, 0}, []any{got.status, cf.plugin.calls()}, got.raw)
 	})
@@ -384,7 +442,7 @@ func TestFleetConnectionAPI_should_map_each_error_to_its_status(t *testing.T) {
 	t.Run("should_answer_429_when_the_test_limit_is_used", func(t *testing.T) {
 		cf := newConnFixture(t, 1)
 		id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
-		tok := cf.tokenFor(cf.projectA, scope)
+		tok := cf.tokenFor(cf.projectA, connScopes...)
 
 		first := cf.do(tok, http.MethodPost, testPath(id), "").status
 		second := cf.do(tok, http.MethodPost, testPath(id), "")
@@ -402,7 +460,7 @@ func TestFleetConnectionAPI_list_should_not_return_a_secret(t *testing.T) {
 	slog.Info("fleet connection log capture is on")
 	id := cf.connection(cf.tenantA, cf.projectA, "main", marker)
 	other := cf.connection(cf.tenantB, cf.projectC, "other", marker+"-other")
-	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+	tok := cf.tokenFor(cf.projectA, connScopes...)
 	var outputs []string
 	var statuses []int
 	send := func(method, path string) {
@@ -458,7 +516,7 @@ func TestManagementTools_should_not_list_a_fleet_connection_tool(t *testing.T) {
 func TestManagementTools_should_refuse_a_call_of_a_fleet_connection_row(t *testing.T) {
 	cf := newConnFixture(t, 0)
 	id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
-	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+	tok := cf.tokenFor(cf.projectA, connScopes...)
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_fleet_connection","arguments":{"connection_id":%d}}}`, id)
 
 	_, out := cf.post(tok, body)
@@ -541,7 +599,7 @@ func TestFleetConnectionAPI_test_should_answer_422_with_the_stored_class_for_a_p
 		t.Run(name, func(t *testing.T) {
 			cf := newConnFixture(t, 0)
 			id := cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
-			tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+			tok := cf.tokenFor(cf.projectA, connScopes...)
 			cf.plugin.set(fleet.TestResult{}, tc.err)
 
 			// Act
@@ -561,7 +619,7 @@ func TestFleetConnectionAPI_test_should_answer_422_with_the_stored_class_for_a_p
 func TestFleetConnectionAPI_bad_ids_should_answer_a_client_error(t *testing.T) {
 	cf := newConnFixture(t, 0)
 	cf.connection(cf.tenantA, cf.projectA, "main", "tok-a")
-	tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
+	tok := cf.tokenFor(cf.projectA, connScopes...)
 	var bad []string
 
 	// Act

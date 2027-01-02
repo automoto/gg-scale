@@ -6819,7 +6819,7 @@ paths:
         - Project Management
   /v1/project/fleet-connections:
     get:
-      description: "Returns the fleet backend connections of the Game Project, sorted by ID and paged: limit is at most 100 (the default); send next_cursor as cursor for the next page. Each connection has its plain settings, the keys of its secret fields with set true or false, its health, and its version. A secret value is never returned. Needs FEATURE_FLEET_ENABLED and the dedicated_servers and fleet_connections feature grants. This operation is not an MCP tool."
+      description: "Returns the fleet backend connections of the Game Project, sorted by ID and paged: limit is at most 100 (the default); send next_cursor as cursor for the next page. Each connection has its plain settings, the keys of its secret fields with set true or false, its health, and its version. A secret value is never returned. Needs the fleet_connections:read scope, FEATURE_FLEET_ENABLED, and the dedicated_servers and fleet_connections feature grants. This operation is not an MCP tool."
       operationId: listProjectFleetConnections
       parameters:
         - description: Rows per page, at most 100. The default is 100.
@@ -6858,7 +6858,7 @@ paths:
         - Project Management
   /v1/project/fleet-connections/{connection_id}/health:
     get:
-      description: "Returns the stored health of one fleet connection: the class of the last probe or test and its time. A connection of another Game Project answers 404, as a missing one does. This operation is not an MCP tool."
+      description: "Returns the stored health of one fleet connection: the class of the last probe or test and its time. A connection of another Game Project answers 404, as a missing one does. Needs the fleet_connections:read scope. This operation is not an MCP tool."
       operationId: getProjectFleetConnectionHealth
       parameters:
         - description: The connection ID.
@@ -6890,7 +6890,7 @@ paths:
         - Project Management
   /v1/project/fleet-connections/{connection_id}/test:
     post:
-      description: Tests the stored values of one fleet connection against its backend and stores the result as its health. Answers 422 with the class of the failure for each test that reached the backend and did not pass, and also when this server refuses the test before any backend call (a stored address that it does not allow or cannot resolve, a missing secret). Answers 429 when the Game Project used its tests of this minute (FLEET_CONNECTION_TESTS_PER_MINUTE), 503 when no live plugin can serve the connection, the connection has too many calls in progress, or this server cannot open its stored values, and 404 for a connection of another Game Project. This operation is not an MCP tool.
+      description: Tests the stored values of one fleet connection against its backend and stores the result as its health. The test sends the stored credentials to the backend and uses the test budget of the Game Project, so it needs the fleet_connections:test scope; fleet_connections:read does not give it. Answers 422 with the class of the failure for each test that reached the backend and did not pass, and also when this server refuses the test before any backend call (a stored address that it does not allow or cannot resolve, a missing secret). Answers 429 when the Game Project used its tests of this minute (FLEET_CONNECTION_TESTS_PER_MINUTE), 503 when no live plugin can serve the connection, the connection has too many calls in progress, or this server cannot open its stored values, and 404 for a connection of another Game Project. This operation is not an MCP tool.
       operationId: testProjectFleetConnection
       parameters:
         - description: The connection ID.

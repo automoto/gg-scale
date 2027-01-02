@@ -133,11 +133,13 @@ func TestAgonesChange_with_the_namespace_changed_and_an_empty_token_should_save(
 // signed-in fleet operator.
 type operatorWorld struct {
 	*agonesWorld
-	token    string
-	id       int64
-	operator *http.Client
-	csrf     string
-	opToken  string
+	token     string
+	id        int64
+	operator  *http.Client
+	csrf      string
+	opToken   string
+	owner     *http.Client
+	ownerCSRF string
 }
 
 // newOperatorWorld makes the world with the test budget of the project;
@@ -152,7 +154,7 @@ func newOperatorWorld(t *testing.T, testsPerMinute int) operatorWorld {
 	operator, csrf, operatorID := w.member("operator@example.com", "admin", true)
 	return operatorWorld{
 		agonesWorld: w, token: token, id: w.connectionID("eu"), operator: operator, csrf: csrf,
-		opToken: w.token(operatorID, managementtoken.ScopeFleetConnectionsRead),
+		opToken: w.token(operatorID, managementtoken.ScopeFleetConnectionsRead), owner: owner, ownerCSRF: ownerCSRF,
 	}
 }
 
@@ -223,33 +225,42 @@ func TestFleetOperator_should_not_write_or_test_a_connection_on_the_pages(t *tes
 		[]any{state(), w.plugin.tests.Load(), w.scalar(`SELECT count(*) FROM fleet_connections`)})
 }
 
-// The scope fleet_connections:read is "read and test": a token that a fleet
-// operator made on the token page lists the connections, reads their health
-// and runs the test of a saved connection inside the test budget of the
-// project. It has no create, change or delete route, and no answer holds a
-// secret.
-func TestFleetOperator_token_should_list_read_health_and_test_inside_the_test_budget(t *testing.T) {
-	// Arrange
-	// The page keeps the test behind the manage right; the scope does not.
-	w := newOperatorWorld(t, 2)
-	resp, page := tfPostForm(t, w.operator,
-		w.srv.URL+pathControlPanel+"/tenants/"+idString(w.tenantA)+"/projects/"+idString(w.a1)+"/management-tokens",
-		url.Values{"_csrf": {w.csrf}, "label": {"operator"}, "access_fleet_connections": {"read"}})
-	require.Less(t, resp.StatusCode, http.StatusBadRequest, page)
+// pageToken creates a token on the token page of project a1 with form and
+// returns the status and the token value shown ("" when none is shown).
+func (w operatorWorld) pageToken(t *testing.T, c *http.Client, csrf string, form url.Values) (int, string) {
+	t.Helper()
+	form.Set("_csrf", csrf)
+	form.Set("label", "api")
+	resp, page := tfPostForm(t, c,
+		w.srv.URL+pathControlPanel+"/tenants/"+idString(w.tenantA)+"/projects/"+idString(w.a1)+"/management-tokens", form)
 	start := strings.Index(page, managementtoken.TokenPrefix)
-	require.GreaterOrEqual(t, start, 0, "the page shows the new token")
-	opToken := page[start : start+len(managementtoken.TokenPrefix)+43]
+	if start < 0 {
+		return resp.StatusCode, ""
+	}
+	return resp.StatusCode, page[start : start+len(managementtoken.TokenPrefix)+43]
+}
+
+// A token that a fleet operator made on the token page lists the
+// connections and reads their health, but cannot run the test: the test
+// needs its own scope, which needs the manage right, as on the page. The
+// token has no create, change or delete route, and no answer holds a
+// secret.
+func TestFleetOperator_token_should_list_and_read_health_but_not_test(t *testing.T) {
+	// Arrange
+	w := newOperatorWorld(t, 0)
+	status, opToken := w.pageToken(t, w.operator, w.csrf, url.Values{"access_fleet_connections": {"read"}})
+	require.NotEmpty(t, opToken, "the page shows the new token: %d", status)
 	calls := w.plugin.tests.Load()
 	rec := &recorder{}
 	connPath := "/v1/project/fleet-connections"
 	one := connPath + "/" + idString(w.id)
 
 	// Act
+	testBox, _ := w.pageToken(t, w.operator, w.csrf, url.Values{"risky": {managementtoken.ScopeFleetConnectionsTest}})
 	reads := []int{
 		rec.api(t, w.agonesWorld, "list", opToken, http.MethodGet, connPath, "").status,
 		rec.api(t, w.agonesWorld, "health", opToken, http.MethodGet, one+"/health", "").status,
 		rec.api(t, w.agonesWorld, "test", opToken, http.MethodPost, one+"/test", "").status,
-		rec.api(t, w.agonesWorld, "test over the budget", opToken, http.MethodPost, one+"/test", "").status,
 	}
 	writes := []int{
 		rec.api(t, w.agonesWorld, "create", opToken, http.MethodPost, connPath, `{"name":"other","plugin":"agones"}`).status,
@@ -265,10 +276,35 @@ func TestFleetOperator_token_should_list_read_health_and_test_inside_the_test_bu
 		noRoute = append(noRoute, s == http.StatusNotFound || s == http.StatusMethodNotAllowed)
 	}
 	assert.Equal(t,
-		[]any{[]int{200, 200, 200, 429}, []bool{true, true, true, true}, calls + 1, false, "eu"},
-		[]any{reads, noRoute, w.plugin.tests.Load(), holdsMarker(answers, w.token),
+		[]any{http.StatusForbidden, []int{200, 200, 403}, []bool{true, true, true, true}, calls, false, "eu"},
+		[]any{testBox, reads, noRoute, w.plugin.tests.Load(), holdsMarker(answers, w.token),
 			w.text(`SELECT name FROM fleet_connections WHERE id = $1 AND deleted_at IS NULL`, w.id)},
 		writes)
+}
+
+// A token that the owner made with only the test box runs the test of a
+// saved connection inside the test budget of the project, and does not
+// list the connections or read their health.
+func TestFleetOwner_token_with_the_test_box_should_test_inside_the_test_budget(t *testing.T) {
+	// Arrange
+	// The create of the connection used one test of the two.
+	w := newOperatorWorld(t, 2)
+	status, tok := w.pageToken(t, w.owner, w.ownerCSRF, url.Values{"access_fleet_connections": {"none"}, "risky": {managementtoken.ScopeFleetConnectionsTest}})
+	require.NotEmpty(t, tok, "the page shows the new token: %d", status)
+	calls := w.plugin.tests.Load()
+	rec := &recorder{}
+	one := "/v1/project/fleet-connections/" + idString(w.id)
+
+	// Act
+	got := []int{
+		rec.api(t, w.agonesWorld, "list", tok, http.MethodGet, "/v1/project/fleet-connections", "").status,
+		rec.api(t, w.agonesWorld, "health", tok, http.MethodGet, one+"/health", "").status,
+		rec.api(t, w.agonesWorld, "test", tok, http.MethodPost, one+"/test", "").status,
+		rec.api(t, w.agonesWorld, "test over the budget", tok, http.MethodPost, one+"/test", "").status,
+	}
+
+	// Assert
+	assert.Equal(t, []any{[]int{403, 403, 200, 429}, calls + 1}, []any{got, w.plugin.tests.Load()})
 }
 
 // grantWorld is an agonesWorld with a connection, a fleet on it and one
