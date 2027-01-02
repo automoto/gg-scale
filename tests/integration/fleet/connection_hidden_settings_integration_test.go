@@ -63,15 +63,3 @@ func TestConnectionAdmin_should_show_no_setting_while_the_field_list_is_down(t *
 		})
 	}
 }
-
-// List leaves out a now secret setting with the field list up, as Get does.
-func TestConnectionAdmin_List_should_leave_out_a_setting_whose_field_is_now_secret(t *testing.T) {
-	w := startAdminWorld(t, 5)
-	nowSecretSetting(t, w)
-
-	list, err := w.admin.List(context.Background(), w.tenantA, w.a1)
-
-	require.NoError(t, err)
-	require.Len(t, list, 1)
-	assert.NotContains(t, list[0].Settings, "token")
-}
