@@ -192,10 +192,22 @@ func (r countingResolver) LookupNetIP(context.Context, string, string) ([]netip.
 	return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
 }
 
-// A caller for a project of another tenant, or with no grant, is refused
-// before the test limit, the plugin and the address lookup: it uses no test
-// budget of the project and causes no call.
-func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_call(t *testing.T) {
+// beforeCallCase is a write or a test that the admin refuses before any
+// call. arrange sets up the refusal and returns the connection that run
+// uses; refused tells the expected error.
+type beforeCallCase struct {
+	arrange func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection
+	run     func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error
+	refused func(err error) bool
+}
+
+// Each refusal comes before the address lookup, the test limit and the
+// plugin call: it uses no test budget of the project and causes no call, so
+// the plugin never gets a new address or new credentials.
+func TestConnectionAdmin_should_refuse_before_any_call(t *testing.T) {
+	cases := map[string]beforeCallCase{}
+
+	// A caller for a project of another tenant, or with no grant.
 	type call func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error
 	calls := map[string]call{
 		"create": func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
@@ -244,31 +256,87 @@ func TestConnectionAdmin_should_refuse_another_project_or_no_grant_before_any_ca
 			return c
 		},
 	}
+	failed := func(err error) bool { return err != nil }
 	for callName, run := range calls {
 		for refusalName, refuse := range refusals {
-			t.Run(callName+" with "+refusalName, func(t *testing.T) {
-				// Arrange
-				w := startAdminWorld(t, 5)
-				c := w.create(t, "own")
-				lookups := &atomic.Int32{}
-				admin := fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
-					Plugins: w.opts.ProjectBackends, Grants: w.authz, MaxPerProject: 5, TestTimeout: 10 * time.Second,
-					TestsPerMinute: 1, Resolver: countingResolver{n: lookups},
-					Policy: netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
-				})
-				target := refuse(t, w, c)
-				callsBefore := len(w.calls(t))
-
-				// Act
-				err := run(w, admin, target)
-
-				// Assert
-				w.asOwner(t, `UPDATE feature_grants SET enabled = true WHERE tenant_id = $1 AND feature IN ('fleet_connections', 'dedicated_servers')`, w.tenantA)
-				_, budgetErr := admin.TestSavedConnection(context.Background(), w.tenantA, w.a1, c.ID)
-				assert.Equal(t, []any{true, int32(0), callsBefore + 1, nil},
-					[]any{err != nil, lookups.Load(), len(w.calls(t)), budgetErr})
-			})
+			cases[callName+" with "+refusalName] = beforeCallCase{refuse, run, failed}
 		}
+	}
+
+	// A change of a field that is locked while a server runs, in the save and
+	// in the test of the change.
+	serverRuns := func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
+		w.insertRow(t, c.ID, "ready", false)
+		return c
+	}
+	inUse := func(err error) bool { return errors.Is(err, fleet.ErrConnectionInUse) }
+	locked := fleet.ConnectionChange{
+		Settings: map[string]string{"api_url": "https://backend.example.net"}, Secrets: fleet.Secrets{"token": replacedToken},
+	}
+	cases["locked change while a server runs: update"] = beforeCallCase{serverRuns, func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+		_, _, err := admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version, locked, w.actor)
+		return err
+	}, inUse}
+	cases["locked change while a server runs: test of change values"] = beforeCallCase{serverRuns, func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+		_, err := admin.TestChangeValues(context.Background(), w.tenantA, w.a1, c.ID, locked)
+		return err
+	}, inUse}
+
+	// A change of the address never sends a stored secret to the new address:
+	// each required secret must be typed again in the same change.
+	keep := func(_ *testing.T, _ adminWorld, c *fleet.Connection) *fleet.Connection { return c }
+	retype := func(err error) bool { return fieldErrorText(err) == retypeText }
+	moved := fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://backend.example.net"}}
+	cases["address change with no secret: update"] = beforeCallCase{keep, func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+		_, _, err := admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version, moved, w.actor)
+		return err
+	}, retype}
+	cases["address change with no secret: test of change values"] = beforeCallCase{keep, func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+		_, err := admin.TestChangeValues(context.Background(), w.tenantA, w.a1, c.ID, moved)
+		return err
+	}, retype}
+
+	// A name that a live connection of the project has.
+	nameTaken := func(t *testing.T, w adminWorld, c *fleet.Connection) *fleet.Connection {
+		w.create(t, "taken")
+		return c
+	}
+	cases["taken name: create"] = beforeCallCase{nameTaken, func(w adminWorld, admin *fleet.ConnectionAdmin, _ *fleet.Connection) error {
+		in := exampleCreate(w.a1, "taken")
+		in.Settings["api_url"] = "https://backend.example.net"
+		_, _, err := admin.CreateConnection(context.Background(), w.tenantA, in, w.actor)
+		return err
+	}, errorIsNameTaken}
+	cases["taken name: rename"] = beforeCallCase{nameTaken, func(w adminWorld, admin *fleet.ConnectionAdmin, c *fleet.Connection) error {
+		name := "taken"
+		_, _, err := admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
+			fleet.ConnectionChange{Name: &name, Settings: map[string]string{"api_url": "https://backend.example.net"}}, w.actor)
+		return err
+	}, errorIsNameTaken}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			w := startAdminWorld(t, 5)
+			c := w.create(t, "own")
+			lookups := &atomic.Int32{}
+			admin := fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
+				Plugins: w.opts.ProjectBackends, Grants: w.authz, MaxPerProject: 5, TestTimeout: 10 * time.Second,
+				TestsPerMinute: 1, Resolver: countingResolver{n: lookups},
+				Policy: netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
+			})
+			target := tc.arrange(t, w, c)
+			callsBefore := len(w.calls(t))
+
+			// Act
+			err := tc.run(w, admin, target)
+
+			// Assert
+			w.asOwner(t, `UPDATE feature_grants SET enabled = true WHERE tenant_id = $1 AND feature IN ('fleet_connections', 'dedicated_servers')`, w.tenantA)
+			_, budgetErr := admin.TestSavedConnection(context.Background(), w.tenantA, w.a1, c.ID)
+			assert.Equal(t, []any{true, int32(0), callsBefore + 1, nil},
+				[]any{tc.refused(err), lookups.Load(), len(w.calls(t)), budgetErr}, err)
+		})
 	}
 }
 
