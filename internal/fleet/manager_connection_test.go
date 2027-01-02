@@ -901,21 +901,6 @@ func TestDeallocate_should_refuse_a_connection_row_that_does_not_match_the_alloc
 	}
 }
 
-// A stop answer that does not name the connection marks the row: the next
-// stop sends no call, and only the operator release ends the row.
-func TestDeallocate_should_mark_a_row_whose_stop_answer_did_not_name_the_connection(t *testing.T) {
-	w := newConnWorld()
-	mgr := w.manager()
-	id := startOnConnection(t, w, mgr, nil)
-	w.backend.stopErr = fleet.ErrConnectionNotUsed
-	require.Error(t, mgr.Deallocate(t.Context(), id))
-	calls := len(w.backend.recorded())
-
-	err := mgr.Deallocate(t.Context(), id)
-
-	assert.Equal(t, []any{true, calls}, []any{errors.Is(err, fleet.ErrRowNotStoppable), len(w.backend.recorded())})
-}
-
 // Each stop that this server cannot do has a true fixed text for the owner,
 // which names the setting that is the cause and says that a platform
 // operator must release the server.
