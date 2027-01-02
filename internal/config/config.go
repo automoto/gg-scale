@@ -156,14 +156,10 @@ type Config struct {
 	// stays. 0 keeps it.
 	FleetAllocationRetention time.Duration `env:"FLEET_ALLOCATION_RETENTION" envDefault:"720h"`
 	// FleetStartTimeout limits the backend calls of one game server start,
-	// its tries included. At most 30m, and with two minutes for the cleanup
-	// after a start it must stay below FLEET_STALE_START_AGE.
+	// its tries included. At most 30m. Five minutes after this time no live
+	// host still runs the start of a pending row, so a stop may release the
+	// row.
 	FleetStartTimeout time.Duration `env:"FLEET_START_TIMEOUT" envDefault:"5m"`
-	// FleetStaleStartAge is the age of a pending row after which no live host
-	// still runs its start, so a stop may release the row. The cleanup job
-	// adds five minutes for clock difference between a host and the
-	// database. At most 2h.
-	FleetStaleStartAge time.Duration `env:"FLEET_STALE_START_AGE" envDefault:"10m"`
 
 	// Fleet backend connections of each project. A project with the
 	// fleet_connections grant can use its own backend connection of one of

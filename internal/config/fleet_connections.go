@@ -56,13 +56,7 @@ const (
 	maxFleetReleaseAfterFailedStops    = 1000
 	maxFleetReleaseCandidates          = 10000
 	maxFleetStartTimeout               = 30 * time.Minute
-	maxFleetStaleStartAge              = 2 * time.Hour
 )
-
-// fleetStartCleanupTime is the time of the cleanup steps after a start: a
-// start with its cleanup must end before FLEET_STALE_START_AGE, after which a
-// stop may release its row.
-const fleetStartCleanupTime = 2 * time.Minute
 
 // maxFleetCleanupRun is the longest connection work of one run of the fleet
 // cleanup job, its budget and the writes after the end of the last part
@@ -148,14 +142,10 @@ func (c *Config) checkFleetConnectionFields() error {
 		{"FLEET_PLUGIN_MANIFEST_TIMEOUT", c.FleetPluginManifestTimeout, maxFleetPluginManifestTimeout},
 		{"FLEET_CONNECTION_PROBE_AGE", c.FleetConnectionProbeAge, maxFleetConnectionProbeAge},
 		{"FLEET_START_TIMEOUT", c.FleetStartTimeout, maxFleetStartTimeout},
-		{"FLEET_STALE_START_AGE", c.FleetStaleStartAge, maxFleetStaleStartAge},
 	} {
 		if d.val > d.max {
 			return fmt.Errorf("%s %q: must be %s or less", d.name, d.val, d.max)
 		}
-	}
-	if c.FleetStartTimeout+fleetStartCleanupTime >= c.FleetStaleStartAge {
-		return fmt.Errorf("FLEET_START_TIMEOUT %q: with %s for the cleanup after a start it must be below FLEET_STALE_START_AGE (%s), or a stop could release the row of a start that still runs", c.FleetStartTimeout, fleetStartCleanupTime, c.FleetStaleStartAge)
 	}
 	return c.checkFleetConnectionJobTimes()
 }

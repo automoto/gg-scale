@@ -33,7 +33,7 @@ var fleetConnectionVars = []string{
 	"FLEET_CONNECTION_CALL_TIMEOUT", "FLEET_CONNECTION_TEST_TIMEOUT", "FLEET_CONNECTION_TESTS_PER_MINUTE",
 	"FLEET_CONNECTION_JOB_CALL_TIMEOUT", "FLEET_CONNECTION_JOB_CONCURRENCY", "FLEET_CONNECTION_PROBES_PER_RUN",
 	"FLEET_CONNECTION_STOPS_PER_RUN", "FLEET_CONNECTION_JOB_BUDGET", "FLEET_CONNECTION_RESULT_WRITE_TIMEOUT",
-	"FLEET_CONNECTION_FAILURE_MEMORY", "FLEET_START_TIMEOUT", "FLEET_STALE_START_AGE",
+	"FLEET_CONNECTION_FAILURE_MEMORY", "FLEET_START_TIMEOUT",
 	"FLEET_PLUGIN_CLIENT_CACHE_SIZE", "FLEET_PLUGIN_CLIENT_IDLE_TTL",
 }
 
@@ -61,39 +61,8 @@ func TestLoad_should_default_the_start_and_job_result_times(t *testing.T) {
 	cfg, err := config.Load()
 
 	require.NoError(t, err)
-	assert.Equal(t, []time.Duration{5 * time.Minute, 10 * time.Minute, 2 * time.Second, time.Hour},
-		[]time.Duration{cfg.FleetStartTimeout, cfg.FleetStaleStartAge, cfg.FleetConnectionResultWriteTimeout, cfg.FleetConnectionFailureMemory})
-}
-
-// A start with its cleanup (two minutes) must end before the stale start
-// age, after which a stop may release its row.
-func TestLoad_start_timeout_should_stay_below_the_stale_start_age(t *testing.T) {
-	tests := []struct {
-		start, stale string
-		ok           bool
-	}{
-		{"5m", "10m", true},
-		{"7m59s", "10m", true},
-		{"8m", "10m", false},
-		{"10m", "10m", false},
-		{"15m", "10m", false},
-		{"20m", "30m", true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.start+"_"+tt.stale, func(t *testing.T) {
-			fleetEnv(t)
-			t.Setenv("FLEET_START_TIMEOUT", tt.start)
-			t.Setenv("FLEET_STALE_START_AGE", tt.stale)
-
-			_, err := config.Load()
-
-			if tt.ok {
-				assert.NoError(t, err)
-				return
-			}
-			assert.ErrorContains(t, err, "FLEET_START_TIMEOUT")
-		})
-	}
+	assert.Equal(t, []time.Duration{5 * time.Minute, 2 * time.Second, time.Hour},
+		[]time.Duration{cfg.FleetStartTimeout, cfg.FleetConnectionResultWriteTimeout, cfg.FleetConnectionFailureMemory})
 }
 
 // The writes after a plugin call can run past the end of a part: two of
@@ -221,8 +190,6 @@ func TestLoad_should_refuse_a_connection_job_limit_out_of_range(t *testing.T) {
 		"concurrency 65":           {"FLEET_CONNECTION_JOB_CONCURRENCY", "65"},
 		"start timeout zero":       {"FLEET_START_TIMEOUT", "0s"},
 		"start timeout 31m":        {"FLEET_START_TIMEOUT", "31m"},
-		"stale start age zero":     {"FLEET_STALE_START_AGE", "0s"},
-		"stale start age 121m":     {"FLEET_STALE_START_AGE", "121m"},
 	}
 	for name, kv := range cases {
 		t.Run(name, func(t *testing.T) {

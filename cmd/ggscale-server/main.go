@@ -1072,7 +1072,6 @@ func fleetParts(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 		ConnectionCallTimeout:      cfg.FleetConnectionCallTimeout,
 		MaxConnectionCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
 		StartTimeout:               cfg.FleetStartTimeout,
-		StaleStartAge:              cfg.FleetStaleStartAge,
 	}
 	fleets := fleet.NewPostgresFleetStore(pool, cipher)
 	fleets.AgonesProjectIsolation = cfg.AgonesProjectIsolation

@@ -577,7 +577,6 @@ func (c *Config) checkFields() error {
 		{"FLEET_CONNECTION_JOB_BUDGET", c.FleetConnectionJobBudget},
 		{"FLEET_CONNECTION_PROBE_AGE", c.FleetConnectionProbeAge},
 		{"FLEET_START_TIMEOUT", c.FleetStartTimeout},
-		{"FLEET_STALE_START_AGE", c.FleetStaleStartAge},
 		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL},
 		{"FLEET_PLUGIN_MANIFEST_TIMEOUT", c.FleetPluginManifestTimeout},
 		{"MATCHMAKER_INTERVAL", c.MatchmakerInterval},
