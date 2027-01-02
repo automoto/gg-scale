@@ -174,9 +174,9 @@ func (h *Handler) featureGate(ctx context.Context, tenantID, projectID int64, fe
 	return reasonGrant, nil
 }
 
-// featureGrants are the grants that a feature needs. Each request with the
+// featureGrants are the grants that a feature needs. Each request with a
 // fleet_connections scope needs the dedicated_servers grant too, so the
-// fleet connection pages and token row need both.
+// fleet connection pages, the token row and the test box need both.
 func featureGrants(feature rbac.Feature) []rbac.Feature {
 	if feature == rbac.FeatureFleetConnections {
 		return []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetConnections}

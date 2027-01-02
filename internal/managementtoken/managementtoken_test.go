@@ -77,6 +77,9 @@ func TestScopes_risky_scopes_should_have_their_pair_and_dependency(t *testing.T)
 		ScopePlayersInvite:    {rbac.ProjectPlayersObject(42), rbac.ActionManage, "players", ScopePlayersRead},
 		ScopePlayersWrite:     {rbac.ProjectPlayersObject(42), rbac.ActionManage, "players", ScopePlayersRead},
 		ScopeAllocationsWrite: {rbac.ProjectAllocationObject(42), rbac.ActionAllocate, "fleets", ScopeFleetRead},
+		// The connection page runs the test only with the manage pair. The
+		// token can have the test without the read scope.
+		ScopeFleetConnectionsTest: {rbac.ProjectFleetConnectionObject(42), rbac.ActionManage, "fleet_connections", ""},
 	}
 	for scope, want := range cases {
 		t.Run(scope, func(t *testing.T) {

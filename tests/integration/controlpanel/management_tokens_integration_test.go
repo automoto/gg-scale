@@ -258,17 +258,35 @@ func TestManagementTokens_fleet_connections_row_should_refuse_its_read_when_one_
 		{"no dedicated_servers grant", true, []string{"agones"}, []string{"fleet_connections"}},
 		{"no fleet_connections grant", true, []string{"agones"}, []string{"dedicated_servers"}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			p := newTokenPanelWithPlugins(t, true, tc.fleetEnabled, tc.plugins)
-			p.grant(t, tc.grants...)
-			c, csrf, _ := p.member(t, "owner@example.com", "owner")
-
-			resp, _ := p.create(t, c, csrf, url.Values{"access_fleet_connections": {"read"}})
-
-			assert.Equal(t, []int{http.StatusForbidden, 0}, []int{resp.StatusCode, p.tokenCount(t)})
-		})
+	forms := map[string]url.Values{
+		"read":     {"access_fleet_connections": {"read"}},
+		"test box": {"risky": {managementtoken.ScopeFleetConnectionsTest}},
 	}
+	for _, tc := range cases {
+		for formName, form := range forms {
+			t.Run(tc.name+" "+formName, func(t *testing.T) {
+				p := newTokenPanelWithPlugins(t, true, tc.fleetEnabled, tc.plugins)
+				p.grant(t, tc.grants...)
+				c, csrf, _ := p.member(t, "owner@example.com", "owner")
+
+				resp, _ := p.create(t, c, csrf, form)
+
+				assert.Equal(t, []int{http.StatusForbidden, 0}, []int{resp.StatusCode, p.tokenCount(t)})
+			})
+		}
+	}
+}
+
+// The test box gives fleet_connections:test alone: the token can test a
+// connection without reading the list.
+func TestManagementTokens_fleet_connections_test_box_should_give_the_test_scope_alone(t *testing.T) {
+	p := newTokenPanelWithPlugins(t, true, true, []string{"agones"})
+	p.grant(t, "dedicated_servers", "fleet_connections")
+	c, csrf, _ := p.member(t, "owner@example.com", "owner")
+
+	p.create(t, c, csrf, url.Values{"access_fleet_connections": {"none"}, "risky": {managementtoken.ScopeFleetConnectionsTest}})
+
+	assert.ElementsMatch(t, []string{managementtoken.ScopeFleetConnectionsTest}, p.onlyTokenScopes(t))
 }
 
 func TestManagementTokens_fleets_row_should_give_fleet_read_with_the_switch_and_the_grant(t *testing.T) {
