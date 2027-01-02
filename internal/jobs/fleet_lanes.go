@@ -62,11 +62,10 @@ type laneSettings struct {
 	// workers is the number of lanes that run at the same time.
 	workers int
 	// callTimeout limits each plugin call. One call of a lane gets
-	// rowPluginCalls of it. Zero means no limit.
+	// rowPluginCalls of it.
 	callTimeout time.Duration
 	// calls is the largest number of calls of all lanes of the part
-	// together; each lane also gets at most an equal share of it. Zero means
-	// no limit.
+	// together; each lane also gets at most an equal share of it.
 	calls int
 }
 
@@ -106,10 +105,7 @@ func runLanes(ctx context.Context, lanes []lane, s laneSettings, book turnBook) 
 	}
 	workers := max(s.workers, 1)
 	perTenant := max(1, workers/tenantWorkerDivisor)
-	share := 0
-	if s.calls > 0 {
-		share = max(minLaneShare, s.calls/min(workers, len(lanes)))
-	}
+	share := max(minLaneShare, s.calls/min(workers, len(lanes)))
 	total := newCallBudget(s.calls)
 	tenants, queues := orderLanes(lanes, book.turns(ctx, lanes))
 	var (
@@ -158,9 +154,6 @@ func newCallBudget(calls int) *callBudget { return &callBudget{max: int64(calls)
 
 // take reports whether one more call may run, and counts it.
 func (b *callBudget) take() bool {
-	if b.max <= 0 {
-		return true
-	}
 	if b.used.Add(1) <= b.max {
 		return true
 	}
@@ -209,7 +202,7 @@ func runLane(ctx context.Context, l lane, callTimeout time.Duration, share int, 
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("%w: %w", errPartEnded, err)
 		}
-		if share > 0 && calls >= share {
+		if calls >= share {
 			return errLaneFull
 		}
 		if !total.take() {
@@ -219,10 +212,7 @@ func runLane(ctx context.Context, l lane, callTimeout time.Duration, share int, 
 			book.attempted(ctx, l)
 		}
 		calls++
-		cctx, cancel := ctx, context.CancelFunc(func() {})
-		if callTimeout > 0 {
-			cctx, cancel = context.WithTimeout(ctx, rowPluginCalls*callTimeout)
-		}
+		cctx, cancel := context.WithTimeout(ctx, rowPluginCalls*callTimeout)
 		defer cancel()
 		cctx, started := fleet.WithJobCall(cctx, callTimeout)
 		err := fn(cctx)

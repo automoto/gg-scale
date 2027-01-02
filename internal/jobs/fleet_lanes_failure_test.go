@@ -43,7 +43,7 @@ func TestRunLanes_should_not_count_a_database_timeout_after_a_plugin_call_that_w
 		})
 	}}
 
-	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1, callTimeout: time.Second}, book)
+	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, book)
 
 	assert.Equal(t, []bool{false}, book.results)
 }
@@ -52,7 +52,7 @@ func TestRunLanes_should_not_count_a_database_timeout_after_a_plugin_call_that_w
 func TestRunLanes_should_count_a_plugin_call_that_failed(t *testing.T) {
 	book := &resultBook{}
 
-	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1, callTimeout: time.Second}, book)
+	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, book)
 
 	assert.Equal(t, []bool{true}, book.results)
 }

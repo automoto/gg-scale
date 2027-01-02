@@ -323,7 +323,28 @@ func (w *connWorld) sweep(t *testing.T, o jobs.FleetConnectionOptions) error {
 	if o.Grants == nil {
 		o.Grants = w.authz
 	}
-	return jobs.SweepFleetWith(t.Context(), w.pool, w.manager, 0, o)
+	return jobs.SweepFleetWith(t.Context(), w.pool, w.manager, 0, withLimits(o))
+}
+
+// withLimits sets each limit of o that a test leaves at zero to a value that
+// the test does not reach. Config always sets them.
+func withLimits(o jobs.FleetConnectionOptions) jobs.FleetConnectionOptions {
+	if o.Budget == 0 {
+		o.Budget = 45 * time.Second
+	}
+	if o.StopsPerRun == 0 {
+		o.StopsPerRun = 1000
+	}
+	if o.CallTimeout == 0 {
+		o.CallTimeout = 20 * time.Second
+	}
+	if o.ProbeAge == 0 {
+		o.ProbeAge = 5 * time.Minute
+	}
+	if o.FailureMemory == 0 {
+		o.FailureMemory = time.Hour
+	}
+	return o
 }
 
 func TestStopRevokedConnections_should_stop_each_running_server(t *testing.T) {

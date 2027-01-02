@@ -139,7 +139,7 @@ func (w *fleetWorld) status(t *testing.T, id int64) string {
 
 func (w *fleetWorld) sweep(t *testing.T) error {
 	t.Helper()
-	return jobs.SweepFleetWith(t.Context(), w.pool, w.manager, 5*time.Minute, jobs.FleetConnectionOptions{})
+	return jobs.SweepFleetWith(t.Context(), w.pool, w.manager, 5*time.Minute, withLimits(jobs.FleetConnectionOptions{}))
 }
 
 func (w *fleetWorld) running() []string { return slices.Sorted(maps.Keys(w.cluster.servers)) }
@@ -317,7 +317,7 @@ func TestAllocate_should_count_the_unreleased_servers_of_another_backend(t *test
 	_, err := w.raw.Exec(t.Context(), `UPDATE game_server_allocations SET backend = 'plugin:other'`)
 	require.NoError(t, err)
 	m := fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), w.cluster, fleet.ManagerOptions{MaxLiveAllocations: 1, Grants: testgrants.Allow{}})
-	require.NoError(t, jobs.SweepFleetWith(t.Context(), w.pool, m, 5*time.Minute, jobs.FleetConnectionOptions{})) // the sweep does not end a row of another backend
+	require.NoError(t, jobs.SweepFleetWith(t.Context(), w.pool, m, 5*time.Minute, withLimits(jobs.FleetConnectionOptions{}))) // the sweep does not end a row of another backend
 
 	_, err = m.Allocate(db.WithTenant(t.Context(), w.tenant), fleet.AllocationRequest{TenantID: w.tenant, ProjectID: w.project, FleetID: w.fleet, Region: "eu"})
 

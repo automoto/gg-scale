@@ -28,7 +28,7 @@ func (w *connWorld) sweepOn(t *testing.T, m *fleet.Manager, o jobs.FleetConnecti
 	if o.Grants == nil {
 		o.Grants = w.authz
 	}
-	return jobs.SweepFleetWith(t.Context(), w.pool, m, 0, o)
+	return jobs.SweepFleetWith(t.Context(), w.pool, m, 0, withLimits(o))
 }
 
 // turnColumns returns which job failure columns of conn are set: stop,

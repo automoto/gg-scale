@@ -20,6 +20,7 @@ import (
 // FleetConnectionOptions are the settings of the connection work of the
 // cleanup job. With no Grants, no server on a connection is stopped after a
 // grant removal and no connection is probed; the reconcile still runs.
+// Config refuses a value below one for each number and time.
 type FleetConnectionOptions struct {
 	// Grants reads the fleet_connections grant with no cache.
 	Grants fleet.TxGrantReader
@@ -27,11 +28,11 @@ type FleetConnectionOptions struct {
 	Connections *fleet.ConnectionAdmin
 	// Budget is the time of the connection work in one run
 	// (FLEET_CONNECTION_JOB_BUDGET). Each of its three parts gets one third
-	// (budgetParts). Zero means no limit.
+	// (budgetParts).
 	Budget time.Duration
 	// StopsPerRun is FLEET_CONNECTION_STOPS_PER_RUN: the calls of all lanes
 	// together of the stops after a grant removal in one run, and the same
-	// again for the reconcile. Zero means no limit.
+	// again for the reconcile.
 	StopsPerRun int
 	// ProbesPerRun is FLEET_CONNECTION_PROBES_PER_RUN.
 	ProbesPerRun int
@@ -40,20 +41,13 @@ type FleetConnectionOptions struct {
 	Workers int
 	// CallTimeout is FLEET_CONNECTION_JOB_CALL_TIMEOUT: the time of each
 	// plugin call of the connection work (stop, state, list and probe). One
-	// call of a lane gets rowPluginCalls of it. Zero means no limit.
+	// call of a lane gets rowPluginCalls of it.
 	CallTimeout time.Duration
 	// ProbeAge is FLEET_CONNECTION_PROBE_AGE: the age of the stored health
-	// after which a connection is probed again. Zero means five minutes.
+	// after which a connection is probed again.
 	ProbeAge time.Duration
-	// FailureMemory is FLEET_CONNECTION_FAILURE_MEMORY. Zero means one hour.
+	// FailureMemory is FLEET_CONNECTION_FAILURE_MEMORY.
 	FailureMemory time.Duration
-}
-
-func (o FleetConnectionOptions) probeAge() time.Duration {
-	if o.ProbeAge > 0 {
-		return o.ProbeAge
-	}
-	return 5 * time.Minute
 }
 
 func (o FleetConnectionOptions) lanes(calls int) laneSettings {
@@ -62,11 +56,7 @@ func (o FleetConnectionOptions) lanes(calls int) laneSettings {
 
 // book returns the turns of one part, kept in the database.
 func (o FleetConnectionOptions) book(pool *db.Pool, part string) turnBook {
-	memory := o.FailureMemory
-	if memory <= 0 {
-		memory = time.Hour
-	}
-	return dbTurns{pool: pool, part: part, memory: memory, write: fleet.ResultWriteTimeout}
+	return dbTurns{pool: pool, part: part, memory: o.FailureMemory, write: fleet.ResultWriteTimeout}
 }
 
 // budgetParts is the number of parts of the connection work; each gets
@@ -101,26 +91,22 @@ func sweepConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager, o Fl
 	}
 	ends := partEnds(time.Now(), o.Budget)
 	tried := newRowSet()
-	stopErr := runPart(ctx, o.Budget, ends[0], func(ctx context.Context) error {
+	stopErr := runPart(ctx, ends[0], func(ctx context.Context) error {
 		return stopRevokedConnections(ctx, pool, m, tenants, o, tried)
 	})
-	reconcileErr := runPart(ctx, o.Budget, ends[1], func(ctx context.Context) error {
+	reconcileErr := runPart(ctx, ends[1], func(ctx context.Context) error {
 		return reconcileConnections(ctx, pool, m, tenants, o, tried)
 	})
-	probeErr := runPart(ctx, o.Budget, ends[2], func(ctx context.Context) error {
+	probeErr := runPart(ctx, ends[2], func(ctx context.Context) error {
 		return probeConnections(ctx, pool, tenants, o)
 	})
 	return errors.Join(stopErr, reconcileErr, probeErr)
 }
 
-// runPart runs one part of the connection work until end. With no budget it
-// has no end.
-func runPart(ctx context.Context, budget time.Duration, end time.Time, fn func(context.Context) error) error {
-	if budget > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, end)
-		defer cancel()
-	}
+// runPart runs one part of the connection work until end.
+func runPart(ctx context.Context, end time.Time, fn func(context.Context) error) error {
+	ctx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
 	return fn(ctx)
 }
 
@@ -521,7 +507,7 @@ func probeConnections(ctx context.Context, pool *db.Pool, tenants []int64, o Fle
 		if err := pool.Q(tctx, func(tx pgx.Tx) error {
 			var err error
 			conns, err = sqlcgen.New(tx).ListConnectionsToProbe(tctx, sqlcgen.ListConnectionsToProbeParams{
-				CheckedBefore: pgtype.Timestamptz{Time: time.Now().Add(-o.probeAge()), Valid: true},
+				CheckedBefore: pgtype.Timestamptz{Time: time.Now().Add(-o.ProbeAge), Valid: true},
 				RowLimit:      int32(min(left, 1000)), // #nosec G115 -- bounded
 			})
 			return err

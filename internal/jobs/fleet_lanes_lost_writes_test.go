@@ -45,7 +45,7 @@ func servedRunWith(t *testing.T, hangers int64, s laneSettings, part time.Durati
 func TestRunLanes_should_serve_the_healthy_tenant_when_the_result_writes_are_lost(t *testing.T) {
 	book := lossyTurns{memPart: memPart{m: newMemTurns(), part: partStop}}
 
-	run := servedRunWith(t, 8, laneSettings{workers: 8, callTimeout: 100 * time.Millisecond}, 200*time.Millisecond, book)
+	run := servedRunWith(t, 8, laneSettings{workers: 8, callTimeout: 100 * time.Millisecond, calls: 100}, 200*time.Millisecond, book)
 
 	assert.Equal(t, 2, run)
 }
@@ -55,7 +55,7 @@ func TestRunLanes_should_serve_the_healthy_tenant_when_the_result_writes_are_los
 func TestRunLanes_should_keep_the_order_when_all_writes_are_lost(t *testing.T) {
 	book := lossyTurns{memPart: memPart{m: newMemTurns(), part: partStop}, noAttempt: true}
 
-	run := servedRunWith(t, 8, laneSettings{workers: 8, callTimeout: 100 * time.Millisecond}, 200*time.Millisecond, book)
+	run := servedRunWith(t, 8, laneSettings{workers: 8, callTimeout: 100 * time.Millisecond, calls: 100}, 200*time.Millisecond, book)
 
 	assert.Equal(t, 0, run)
 }

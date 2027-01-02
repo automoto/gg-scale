@@ -166,7 +166,7 @@ func TestRunLanes_should_end_a_hanging_call_at_the_row_call_timeouts(t *testing.
 	log := newCallLog()
 	begin := time.Now()
 
-	err := runLanes(t.Context(), []lane{hanging(log, 1, 10)}, laneSettings{workers: 4, callTimeout: 50 * time.Millisecond}, noTurns{})
+	err := runLanes(t.Context(), []lane{hanging(log, 1, 10)}, laneSettings{workers: 4, callTimeout: 50 * time.Millisecond, calls: 100}, noTurns{})
 
 	took := time.Since(begin)
 	assert.Equal(t, []bool{true, true, true}, []bool{errors.Is(err, context.DeadlineExceeded), took >= rowPluginCalls*50*time.Millisecond, took < time.Second}, took)
@@ -185,7 +185,7 @@ func TestRunLanes_should_give_each_call_of_a_lane_three_call_timeouts(t *testing
 		})
 	}}
 
-	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1, callTimeout: time.Second}, noTurns{})
+	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, noTurns{})
 
 	assert.InDelta(t, float64(3*time.Second), float64(limit), float64(100*time.Millisecond))
 }
@@ -206,7 +206,7 @@ func TestRunLanes_should_end_a_lane_after_its_first_failed_call(t *testing.T) {
 		return nil
 	}}
 
-	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1}, noTurns{})
+	_ = runLanes(t.Context(), []lane{l}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, noTurns{})
 
 	assert.Equal(t, []int64{10}, log.order())
 }
@@ -250,7 +250,7 @@ func TestRunLanes_should_give_one_tenant_at_most_half_of_the_workers(t *testing.
 		lanes = append(lanes, other.lane(2, 100+i, 100*time.Millisecond))
 	}
 
-	_ = runLanes(t.Context(), lanes, laneSettings{workers: 8}, noTurns{})
+	_ = runLanes(t.Context(), lanes, laneSettings{workers: 8, callTimeout: time.Second, calls: 100}, noTurns{})
 
 	assert.Equal(t, int32(4), p.max.Load())
 }
@@ -259,7 +259,7 @@ func TestRunLanes_should_take_the_tenants_in_turn(t *testing.T) {
 	log := newCallLog()
 	lanes := []lane{oneCall(log, 1, 10), oneCall(log, 1, 11), oneCall(log, 1, 12), oneCall(log, 2, 20)}
 
-	_ = runLanes(t.Context(), lanes, laneSettings{workers: 1}, noTurns{})
+	_ = runLanes(t.Context(), lanes, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, noTurns{})
 
 	assert.Equal(t, []int64{10, 20, 11, 12}, log.order())
 }
@@ -267,7 +267,7 @@ func TestRunLanes_should_take_the_tenants_in_turn(t *testing.T) {
 func TestRunLanes_should_give_each_lane_its_share_of_the_calls(t *testing.T) {
 	log := newCallLog()
 
-	_ = runLanes(t.Context(), []lane{many(log, 10, 5), many(log, 20, 5)}, laneSettings{workers: 2, calls: 4}, noTurns{})
+	_ = runLanes(t.Context(), []lane{many(log, 10, 5), many(log, 20, 5)}, laneSettings{workers: 2, callTimeout: time.Second, calls: 4}, noTurns{})
 
 	assert.Equal(t, []int{2, 2}, []int{count(log.order(), 10), count(log.order(), 20)})
 }
@@ -277,7 +277,7 @@ func TestRunLanes_should_give_each_lane_its_share_of_the_calls(t *testing.T) {
 func TestRunLanes_should_give_each_lane_at_least_two_calls(t *testing.T) {
 	log := newCallLog()
 
-	_ = runLanes(t.Context(), []lane{many(log, 10, 5), many(log, 20, 5)}, laneSettings{workers: 2, calls: 3}, noTurns{})
+	_ = runLanes(t.Context(), []lane{many(log, 10, 5), many(log, 20, 5)}, laneSettings{workers: 2, callTimeout: time.Second, calls: 3}, noTurns{})
 
 	assert.Len(t, log.order(), 3)
 }
@@ -302,7 +302,7 @@ func TestRunLanes_should_make_at_most_calls_in_all_lanes(t *testing.T) {
 		lanes = append(lanes, many(log, conn, 5))
 	}
 
-	_ = runLanes(t.Context(), lanes, laneSettings{workers: 2, calls: 4}, noTurns{})
+	_ = runLanes(t.Context(), lanes, laneSettings{workers: 2, callTimeout: time.Second, calls: 4}, noTurns{})
 
 	assert.Len(t, log.order(), 4)
 }
@@ -312,7 +312,7 @@ func TestRunLanes_should_start_no_lane_after_the_part_ends(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	_ = runLanes(ctx, []lane{hanging(log, 1, 10), oneCall(log, 2, 20)}, laneSettings{workers: 1, callTimeout: 5 * time.Second}, noTurns{})
+	_ = runLanes(ctx, []lane{hanging(log, 1, 10), oneCall(log, 2, 20)}, laneSettings{workers: 1, callTimeout: 5 * time.Second, calls: 100}, noTurns{})
 
 	assert.Equal(t, []int64{10}, log.order())
 }
@@ -321,20 +321,20 @@ func TestRunLanes_should_start_no_lane_after_the_part_ends(t *testing.T) {
 // its tenant, and the tenant takes the turn of its best connection.
 func TestRunLanes_should_put_a_connection_that_failed_after_the_others(t *testing.T) {
 	turns := newMemTurns()
-	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 	log := newCallLog()
 
-	_ = runLanes(t.Context(), []lane{oneCall(log, 1, 10), oneCall(log, 1, 11), oneCall(log, 2, 20)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{oneCall(log, 1, 10), oneCall(log, 1, 11), oneCall(log, 2, 20)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 
 	assert.Equal(t, []int64{11, 20, 10}, log.order())
 }
 
 func TestRunLanes_should_put_a_tenant_whose_connections_failed_after_the_others(t *testing.T) {
 	turns := newMemTurns()
-	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 	log := newCallLog()
 
-	_ = runLanes(t.Context(), []lane{oneCall(log, 1, 10), oneCall(log, 2, 20)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{oneCall(log, 1, 10), oneCall(log, 2, 20)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 
 	assert.Equal(t, []int64{20, 10}, log.order())
 }
@@ -344,10 +344,10 @@ func TestRunLanes_should_put_a_tenant_whose_connections_failed_after_the_others(
 // next.
 func TestRunLanes_should_put_a_connection_never_tried_first(t *testing.T) {
 	turns := newMemTurns()
-	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 	log := newCallLog()
 
-	_ = runLanes(t.Context(), []lane{oneCall(log, 1, 10), oneCall(log, 2, 20)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{oneCall(log, 1, 10), oneCall(log, 2, 20)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 
 	assert.Equal(t, []int64{20, 10}, log.order())
 }
@@ -355,9 +355,9 @@ func TestRunLanes_should_put_a_connection_never_tried_first(t *testing.T) {
 // A call of the same part that works ends the failure at once.
 func TestRunLanes_should_clear_the_failure_of_a_part_after_a_call_that_works(t *testing.T) {
 	turns := newMemTurns()
-	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 
-	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 
 	assert.True(t, turns.turnOf(10).failedAt.IsZero())
 }
@@ -366,9 +366,9 @@ func TestRunLanes_should_clear_the_failure_of_a_part_after_a_call_that_works(t *
 // a probe of the same connection that works.
 func TestRunLanes_should_keep_a_failed_stop_after_a_probe_of_the_same_connection(t *testing.T) {
 	turns := newMemTurns()
-	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 
-	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1}, turns.part(partProbe))
+	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partProbe))
 
 	assert.False(t, turns.turnOf(10).failedAt.IsZero())
 }
@@ -377,12 +377,12 @@ func TestRunLanes_should_keep_a_failed_stop_after_a_probe_of_the_same_connection
 // this host, a busy connection) records the attempt but no result.
 func TestRunLanes_should_record_no_result_for_a_lane_that_reached_no_plugin(t *testing.T) {
 	turns := newMemTurns()
-	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{failing(1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 	idle := lane{tenant: 1, conn: 10, run: func(call laneCall) error {
 		return call(func(context.Context) error { return fleet.ErrConnectionBusy })
 	}}
 
-	_ = runLanes(t.Context(), []lane{idle}, laneSettings{workers: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{idle}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partStop))
 
 	assert.False(t, turns.turnOf(10).failedAt.IsZero())
 }
@@ -392,7 +392,7 @@ func TestRunLanes_should_record_no_result_for_a_lane_that_reached_no_plugin(t *t
 func TestRunLanes_should_record_a_failed_lookup_with_no_plugin_call(t *testing.T) {
 	turns := newMemTurns()
 
-	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionUnreachable)}, laneSettings{workers: 1}, turns.part(partProbe))
+	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionUnreachable)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partProbe))
 
 	assert.False(t, turns.turnOf(10).failedAt.IsZero())
 }
@@ -412,9 +412,9 @@ func lookupFailure(tenant, conn int64, err error) lane {
 // part, so the connection comes forward again.
 func TestRunLanes_should_clear_a_failed_lookup_after_a_probe_that_works(t *testing.T) {
 	turns := newMemTurns()
-	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionUnreachable)}, laneSettings{workers: 1}, turns.part(partProbe))
+	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionUnreachable)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partProbe))
 
-	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1}, turns.part(partProbe))
+	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partProbe))
 
 	assert.True(t, turns.turnOf(10).failedAt.IsZero())
 }
@@ -423,7 +423,7 @@ func TestRunLanes_should_clear_a_failed_lookup_after_a_probe_that_works(t *testi
 // not fail.
 func TestRunLanes_should_order_a_failed_lookup_after_a_connection_that_did_not_fail(t *testing.T) {
 	turns := newMemTurns()
-	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionTimeout), oneCall(newCallLog(), 2, 20)}, laneSettings{workers: 1}, turns.part(partProbe))
+	_ = runLanes(t.Context(), []lane{lookupFailure(1, 10, fleet.ErrConnectionTimeout), oneCall(newCallLog(), 2, 20)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 100}, turns.part(partProbe))
 
 	tenants, _ := orderLanes([]lane{{tenant: 1, conn: 10}, {tenant: 2, conn: 20}}, turns.part(partProbe).turns(t.Context(), []lane{{conn: 10}, {conn: 20}}))
 
@@ -445,7 +445,7 @@ func TestNoteLookupFailure_should_not_make_a_failed_plugin_call(t *testing.T) {
 func TestRunLanes_should_record_no_attempt_for_a_lane_with_no_call(t *testing.T) {
 	turns := newMemTurns()
 
-	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10), oneCall(newCallLog(), 2, 20)}, laneSettings{workers: 1, calls: 1}, turns.part(partStop))
+	_ = runLanes(t.Context(), []lane{oneCall(newCallLog(), 1, 10), oneCall(newCallLog(), 2, 20)}, laneSettings{workers: 1, callTimeout: time.Second, calls: 1}, turns.part(partStop))
 
 	assert.Equal(t, []bool{false, true}, []bool{turns.turnOf(10).attemptedAt.IsZero(), turns.turnOf(20).attemptedAt.IsZero()})
 }
@@ -456,7 +456,7 @@ func TestRunLanes_should_record_a_hanging_connection_cut_by_the_part_end(t *test
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 
-	_ = runLanes(ctx, []lane{hanging(newCallLog(), 1, 10)}, laneSettings{workers: 1, callTimeout: 100 * time.Millisecond}, turns.part(partStop))
+	_ = runLanes(ctx, []lane{hanging(newCallLog(), 1, 10)}, laneSettings{workers: 1, callTimeout: 100 * time.Millisecond, calls: 100}, turns.part(partStop))
 
 	assert.False(t, turns.turnOf(10).failedAt.IsZero())
 }
@@ -494,7 +494,7 @@ func servedRun(t *testing.T, hangers int64, s laneSettings, part time.Duration) 
 // timeout of half the part) that is the next run up to 15 hanging
 // connections.
 func TestRunLanes_should_serve_a_healthy_tenant_at_the_latest_in_run_ceil_h_plus_one_over_c_at_the_default_ratio(t *testing.T) {
-	s := laneSettings{workers: 8, callTimeout: 100 * time.Millisecond}
+	s := laneSettings{workers: 8, callTimeout: 100 * time.Millisecond, calls: 100}
 	tests := []struct {
 		hangers int64
 		run     int
@@ -509,7 +509,7 @@ func TestRunLanes_should_serve_a_healthy_tenant_at_the_latest_in_run_ceil_h_plus
 // The same at the largest call timeout (one third of the budget, so equal
 // to the part): a hanging call holds its worker to the end of the part.
 func TestRunLanes_should_serve_a_healthy_tenant_at_the_latest_in_run_ceil_h_plus_one_over_c_at_the_largest_call_timeout(t *testing.T) {
-	s := laneSettings{workers: 8, callTimeout: 200 * time.Millisecond}
+	s := laneSettings{workers: 8, callTimeout: 200 * time.Millisecond, calls: 100}
 	tests := []struct {
 		hangers int64
 		run     int
