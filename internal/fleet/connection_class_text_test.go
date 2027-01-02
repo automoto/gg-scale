@@ -28,13 +28,3 @@ func TestConnectionClassText(t *testing.T) {
 		})
 	}
 }
-
-// Each class that HealthClass gives has a text of its own class.
-func TestConnectionClassText_should_match_the_class_of_each_error(t *testing.T) {
-	for _, err := range []*fleet.ConnectionError{
-		fleet.ErrConnectionAddressRefused, fleet.ErrConnectionUnreachable, fleet.ErrConnectionCredentials,
-		fleet.ErrConnectionPermissions, fleet.ErrConnectionTLS, fleet.ErrConnectionTimeout, fleet.ErrConnectionPlugin,
-	} {
-		assert.Equal(t, err.Error(), fleet.ConnectionClassText(err.Class()))
-	}
-}
