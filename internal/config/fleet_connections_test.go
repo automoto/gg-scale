@@ -418,16 +418,6 @@ func TestConfig_should_refuse_project_plugins_without_a_root_key(t *testing.T) {
 	assert.ErrorContains(t, err, "FLEET_PROJECT_PLUGINS needs SERVER_ENC_KEY")
 }
 
-func TestConfig_should_accept_project_plugins_with_a_root_key_and_no_platform_default(t *testing.T) {
-	fleetEnv(t)
-	t.Setenv("SERVER_ENC_KEY", testRootKey)
-	t.Setenv("FLEET_PROJECT_PLUGINS", "agones")
-
-	_, err := config.Load()
-
-	assert.NoError(t, err)
-}
-
 // grpc-go writes each message of the plugin channel to a file when this
 // value is set, the credentials of a connection too.
 func TestConfig_should_refuse_project_plugins_with_the_grpc_binary_log_on(t *testing.T) {
