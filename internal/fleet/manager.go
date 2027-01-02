@@ -642,11 +642,13 @@ func (m *Manager) stopByLabel(ctx context.Context, t target, a *Allocation, labe
 		if err != nil {
 			return err
 		}
-		if f.ConnectionID != nil {
-			return ErrUnsupported
-		}
-		if cfg, err = f.OpenedConfig(ctx); err != nil {
-			return err
+		// A fleet that moved to a connection has a sealed config for that
+		// connection only: the platform backend searches by project and
+		// label with no config. A plain config goes as before.
+		if f.ConnectionID == nil || !ConfigIsSecret(f.Backend) {
+			if cfg, err = f.OpenedConfig(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	err := m.limited(ctx, t, func(ctx context.Context) error {

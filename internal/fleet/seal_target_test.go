@@ -195,30 +195,56 @@ func TestAllocate_should_refuse_when_the_second_read_of_the_connection_has_anoth
 	assert.Equal(t, []any{true, []string(nil), 0}, []any{errors.Is(err, fleet.ErrConfigForOtherTarget), w.backend.callNames(), len(w.store.allocations)})
 }
 
-// A server that started on the platform default is stopped after its fleet
-// moved to a connection. The config is now for the connection, so the label
-// search on the platform default does not get it.
+// A server that started on the platform default, whose start answer was
+// lost, is stopped by its label after its fleet moved to a connection. A
+// sealed config is now for the connection, so the label search on the
+// platform default gets no config. A plain config goes as before.
 func TestManagerDeallocate_should_not_send_the_config_of_a_fleet_that_moved_to_a_connection(t *testing.T) {
-	// Arrange
-	c := testDataCipher(t)
-	target := fleet.ConnectionSealTargetForTest(7, addressA)
-	raw, err := fleet.EncodeFleetConfigForTargetForTest(c, 2, 1, target, "plugin:x", map[string]string{"api_token": sealMarker})
-	require.NoError(t, err)
-	row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: "plugin:x", Config: raw, ConnectionID: ptr(int64(7))}
-	store := newFakeStore()
-	backend := &recordingCleaner{fakeBackend: &fakeBackend{name: "plugin:x"}}
-	mgr := fleet.NewManager(store, targetFleetStore{rowFleetStore: rowFleetStore{cipher: c, row: row}, target: target}, backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
-	req := sampleReq()
-	req.Labels = map[string]string{"ggscale.dev/resolution-id": "manual-sealed"}
-	id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
-	require.NoError(t, err)
-	store.allocations[id].RequestedAt = staleStart
+	cases := []struct {
+		name    string
+		backend string
+		config  map[string]string
+		want    map[string]string
+	}{
+		{"should_send_no_sealed_config", "plugin:x", map[string]string{"api_token": sealMarker}, nil},
+		{"should_send_the_plain_config", fleet.AgonesBackend, map[string]string{"fleet_name": "gs"}, map[string]string{"fleet_name": "gs"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			c := testDataCipher(t)
+			target := fleet.ConnectionSealTargetForTest(7, addressA)
+			raw, err := fleet.EncodeFleetConfigForTargetForTest(c, 2, 1, target, tc.backend, tc.config)
+			require.NoError(t, err)
+			row := sqlcgen.Fleet{ID: 1, ProjectID: 2, Backend: tc.backend, Config: raw, ConnectionID: ptr(int64(7))}
+			store := newFakeStore()
+			backend := &configCleaner{fakeBackend: &fakeBackend{name: tc.backend}}
+			mgr := fleet.NewManager(store, targetFleetStore{rowFleetStore: rowFleetStore{cipher: c, row: row}, target: target}, backend, fleet.ManagerOptions{Clock: zeroClock, Grants: &fakeGrants{}})
+			req := sampleReq()
+			req.Labels = map[string]string{"ggscale.dev/resolution-id": "mm_moved"}
+			id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
+			require.NoError(t, err)
+			store.allocations[id].RequestedAt = staleStart
 
-	// Act
-	_ = mgr.Deallocate(t.Context(), id)
+			// Act
+			err = mgr.Deallocate(t.Context(), id)
 
-	// Assert
-	assert.False(t, backend.called)
+			// Assert
+			assert.Equal(t, []any{nil, fleet.StatusShutdown, []map[string]string{tc.want}},
+				[]any{err, store.allocations[id].Status, backend.configs})
+		})
+	}
+}
+
+// configCleaner records the config of each cleanup call.
+type configCleaner struct {
+	*fakeBackend
+	configs []map[string]string
+}
+
+func (b *configCleaner) CleanupResolution(_ context.Context, _ *fleet.Connection, _ int64, _ string, config map[string]string) error {
+	b.configs = append(b.configs, config)
+	return nil
 }
 
 // targetFleetStore serves one row opened for target.
