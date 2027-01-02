@@ -12564,7 +12564,7 @@ func pluginFleetFields(vm NewFleetView) templ.Component {
 			}
 		}
 		if vm.Saved && len(vm.Config) > 0 {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1075, "<small class=\"muted\">Values are saved and not shown. An empty value keeps the saved value. Clear a key to remove it.</small>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1075, "<small class=\"muted\">Values are saved and not shown. An empty value keeps the saved value. Clear a key to remove it. When you change where the fleet runs, enter each value again.</small>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

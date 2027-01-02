@@ -2897,7 +2897,7 @@ templ pluginFleetFields(vm NewFleetView) {
 			<small class="muted">Values are not shown again. Enter each value again.</small>
 		}
 		if vm.Saved && len(vm.Config) > 0 {
-			<small class="muted">Values are saved and not shown. An empty value keeps the saved value. Clear a key to remove it.</small>
+			<small class="muted">Values are saved and not shown. An empty value keeps the saved value. Clear a key to remove it. When you change where the fleet runs, enter each value again.</small>
 		}
 		@fieldError(vm.FieldErrors, "config_key")
 	</label>
