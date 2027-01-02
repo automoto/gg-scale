@@ -44,7 +44,7 @@ func TestOperatorRelease_two_releases_at_once_whose_stop_works_should_write_one_
 	}
 	require.Eventually(t, func() bool {
 		var n int
-		err := w.owner.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%game_server_allocations%'`).Scan(&n)
+		err := w.owner.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%game_server_allocations%'`).Scan(&n)
 		return err == nil && n == 2
 	}, 60*time.Second, 20*time.Millisecond, "the two release writes did not wait for the row lock")
 	require.NoError(t, tx.Rollback(ctx))
