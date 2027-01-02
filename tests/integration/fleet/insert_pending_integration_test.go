@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -186,36 +185,6 @@ func TestInsertPending_should_count_rows_of_every_backend_and_connection(t *test
 	assert.ErrorIs(t, err, fleet.ErrLiveAllocationLimit)
 }
 
-// holdProjectLock takes the project lock in a transaction of the migration
-// role and returns it open. fn runs in it after the lock, as a connection
-// write of the owner would.
-func (s pendingSetup) holdProjectLock(t *testing.T, fn func(tx pgx.Tx)) pgx.Tx {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := s.owner.Begin(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('fleet_live_alloc_cap', $1))`, s.a1)
-	require.NoError(t, err)
-	if fn != nil {
-		fn(tx)
-	}
-	return tx
-}
-
-// waitForLockWait returns when one statement of the app role waits for an
-// advisory lock. The limit is short: an insert that does not take the lock
-// never waits.
-func (s pendingSetup) waitForLockWait(t *testing.T) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		var n int
-		err := s.owner.QueryRow(context.Background(),
-			`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&n)
-		return err == nil && n == 1
-	}, 10*time.Second, 10*time.Millisecond, "the insert did not wait for the project lock")
-}
-
 type insertResult struct {
 	conn *fleet.Connection
 	err  error
@@ -235,11 +204,11 @@ func (s pendingSetup) insertInBackground(maxLive int, ref *fleet.ConnectionRef) 
 func TestInsertPending_should_take_the_project_lock_with_no_live_limit(t *testing.T) {
 	// Arrange
 	s := startPendingSetup(t)
-	holder := s.holdProjectLock(t, nil)
+	holder := s.holdLock(t)
 
 	// Act
 	result := s.insertInBackground(0, nil)
-	s.waitForLockWait(t)
+	s.waitForLockWaits(t, 1)
 	returnedEarly := len(result) == 1
 	require.NoError(t, holder.Commit(context.Background()))
 	got := <-result
@@ -253,14 +222,13 @@ func TestInsertPending_should_take_the_project_lock_with_no_live_limit(t *testin
 func TestInsertPending_should_see_a_delete_that_held_the_project_lock(t *testing.T) {
 	// Arrange
 	s := startPendingSetup(t)
-	holder := s.holdProjectLock(t, func(tx pgx.Tx) {
-		_, err := tx.Exec(context.Background(), `UPDATE fleet_connections SET deleted_at = now(), credentials = '{}', version = version + 1 WHERE id = $1`, s.conn.ID)
-		require.NoError(t, err)
-	})
+	holder := s.holdLock(t)
+	_, err := holder.Exec(context.Background(), `UPDATE fleet_connections SET deleted_at = now(), credentials = '{}', version = version + 1 WHERE id = $1`, s.conn.ID)
+	require.NoError(t, err)
 
 	// Act
 	result := s.insertInBackground(0, s.ref())
-	s.waitForLockWait(t)
+	s.waitForLockWaits(t, 1)
 	require.NoError(t, holder.Commit(context.Background()))
 	got := <-result
 
@@ -273,16 +241,11 @@ func TestInsertPending_should_see_a_delete_that_held_the_project_lock(t *testing
 func TestInsertPending_should_keep_the_limit_with_two_starts_at_once(t *testing.T) {
 	// Arrange
 	s := startPendingSetup(t)
-	holder := s.holdProjectLock(t, nil)
+	holder := s.holdLock(t)
 	first := s.insertInBackground(1, s.ref())
-	s.waitForLockWait(t)
+	s.waitForLockWaits(t, 1)
 	second := s.insertInBackground(1, nil)
-	require.Eventually(t, func() bool {
-		var n int
-		err := s.owner.QueryRow(context.Background(),
-			`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&n)
-		return err == nil && n == 2
-	}, 10*time.Second, 10*time.Millisecond)
+	s.waitForLockWaits(t, 2)
 
 	// Act
 	require.NoError(t, holder.Commit(context.Background()))

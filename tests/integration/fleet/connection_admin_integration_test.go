@@ -90,24 +90,24 @@ func (w adminWorld) insertRow(t *testing.T, connID int64, status string, release
 
 // holdLock takes the project lock of a1 in a transaction of the migration
 // role and returns it open.
-func (w adminWorld) holdLock(t *testing.T) pgx.Tx {
+func (d connectionsDB) holdLock(t *testing.T) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := w.owner.Begin(ctx)
+	tx, err := d.owner.Begin(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('fleet_live_alloc_cap', $1))`, w.a1)
+	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('fleet_live_alloc_cap', $1))`, d.a1)
 	require.NoError(t, err)
 	return tx
 }
 
 // waitForLockWaits returns when n statements of the app role wait for an
 // advisory lock.
-func (w adminWorld) waitForLockWaits(t *testing.T, n int) {
+func (d connectionsDB) waitForLockWaits(t *testing.T, n int) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		var got int
-		err := w.owner.QueryRow(context.Background(),
+		err := d.owner.QueryRow(context.Background(),
 			`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&got)
 		return err == nil && got == n
 	}, 20*time.Second, 10*time.Millisecond, "the write did not wait for the project lock")
