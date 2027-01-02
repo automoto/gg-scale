@@ -1035,8 +1035,6 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 			TestTimeout:    cfg.FleetConnectionTestTimeout,
 			TestsPerMinute: cfg.FleetConnectionTestsPerMinute,
 			Policy:         fleetConnectionPolicy(cfg),
-			// NewManager shares its own limit of the same value.
-			MaxCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
 		})
 	}
 	return fleet.NewManager(store, fleets, backends.Default, opts), backends, nil

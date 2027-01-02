@@ -133,10 +133,6 @@ type ConnectionAdminOptions struct {
 	Resolver netguard.Resolver
 	// Now is the clock of the test limit. nil is time.Now.
 	Now func() time.Time
-	// MaxCallsInFlight is FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT: the test and
-	// forget calls that run at one time on each connection. A manager that
-	// gets this admin shares its own limit with it. Zero means no limit.
-	MaxCallsInFlight int
 }
 
 // ResultWriteTimeout limits each write of a result of the fleet cleanup job
@@ -159,7 +155,9 @@ type ConnectionAdmin struct {
 	opts  ConnectionAdminOptions
 	tests *testLimiter
 	// limiter holds the test and forget calls of each connection. NewManager
-	// sets the limiter of the manager here.
+	// sets the limiter of the manager here
+	// (FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT); an admin with no manager has no
+	// limit.
 	limiter *connLimiter
 }
 
@@ -171,7 +169,7 @@ func NewConnectionAdmin(store *ConnectionStore, opts ConnectionAdminOptions) *Co
 	return &ConnectionAdmin{
 		store: store, opts: opts,
 		tests:   newTestLimiter(opts.TestsPerMinute, opts.Now),
-		limiter: newConnLimiter(opts.MaxCallsInFlight),
+		limiter: newConnLimiter(0),
 	}
 }
 

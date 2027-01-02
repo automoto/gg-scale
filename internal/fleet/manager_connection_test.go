@@ -1364,7 +1364,11 @@ func TestLimiter_should_hold_the_test_and_the_forget_of_a_connection(t *testing.
 // The test of values that are not saved yet has no connection id: it takes
 // a slot of its project, so the tests of one project are limited too.
 func TestLimiter_should_hold_the_test_of_an_unsaved_connection_by_project(t *testing.T) {
-	admin := fleet.NewConnectionAdmin(nil, fleet.ConnectionAdminOptions{MaxCallsInFlight: 1})
+	w := newConnWorld()
+	w.opts.MaxConnectionCallsInFlight = 1
+	admin := fleet.NewConnectionAdmin(nil, fleet.ConnectionAdminOptions{})
+	w.opts.ConnectionAdmin = admin
+	w.manager()
 	cb := &slotConnBackend{block: make(chan struct{}), started: make(chan struct{})}
 	done := make(chan struct{})
 	go func() {
