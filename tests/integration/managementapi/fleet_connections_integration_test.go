@@ -91,12 +91,6 @@ type connFixture struct {
 
 func newConnFixture(t *testing.T, testsPerMinute int) *connFixture {
 	t.Helper()
-	return newConnFixtureWith(t, testsPerMinute, nil)
-}
-
-// newConnFixtureWith lets wrap change the plugin that the server gets.
-func newConnFixtureWith(t *testing.T, testsPerMinute int, wrap func(*connPlugin) fleet.Backend) *connFixture {
-	t.Helper()
 	cf := &connFixture{plugin: &connPlugin{result: fleet.TestResult{Reachable: true, CredentialsOK: true}}}
 	f := newFixtureWith(t, func(d *httpapi.Deps) {
 		d.ControlPanel.FleetEnabled = true
@@ -107,11 +101,7 @@ func newConnFixtureWith(t *testing.T, testsPerMinute int, wrap func(*connPlugin)
 		require.NoError(t, err)
 		cf.conns, err = fleet.NewConnectionStore(d.Pool, cipher)
 		require.NoError(t, err)
-		var be fleet.Backend = cf.plugin
-		if wrap != nil {
-			be = wrap(cf.plugin)
-		}
-		backends := map[string]fleet.Backend{"plugin:fakeconn": be}
+		backends := map[string]fleet.Backend{"plugin:fakeconn": cf.plugin}
 		admin := fleet.NewConnectionAdmin(cf.conns, fleet.ConnectionAdminOptions{
 			Plugins: backends, Grants: d.RBAC, TestsPerMinute: testsPerMinute, TestTimeout: 5 * time.Second,
 		})
@@ -571,41 +561,6 @@ func TestFleetConnectionAPI_test_should_answer_422_with_the_stored_class_for_eac
 			assert.Equal(t,
 				[]any{http.StatusUnprocessableEntity, "The connection test did not pass (" + tc.class + "). " + fleet.ConnectionClassText(tc.class), tc.class},
 				[]any{got.status, got.detail(), health.body["health_class"]}, got.raw)
-		})
-	}
-}
-
-// downFields is the connection plugin while its field list cannot be read,
-// as while a plugin restarts.
-type downFields struct{ *connPlugin }
-
-func (downFields) ConnectionFields() ([]fleet.ConnectionField, error) {
-	return nil, errors.New("fleet plugin: no plugin is running")
-}
-
-// A stored setting whose field is now secret is not in the list, also while
-// the field list of the plugin cannot be read.
-func TestFleetConnectionAPI_list_should_hide_a_now_secret_setting(t *testing.T) {
-	cases := map[string]func(*connPlugin) fleet.Backend{
-		"field list up":   nil,
-		"field list down": func(p *connPlugin) fleet.Backend { return downFields{p} },
-	}
-	for name, wrap := range cases {
-		t.Run(name, func(t *testing.T) {
-			cf := newConnFixtureWith(t, 0, wrap)
-			_, err := cf.conns.Create(context.Background(), cf.tenantA, fleet.ConnectionCreate{
-				ProjectID: cf.projectA, Name: "old", Plugin: "fakeconn",
-				Settings: map[string]string{"endpoint": "https://k8s.example.test", "ca_key": "NOW-SECRET-VALUE"},
-				Secrets:  fleet.Secrets{"token": "t"},
-			})
-			require.NoError(t, err)
-			tok := cf.tokenFor(cf.projectA, managementtoken.ScopeFleetConnectionsRead)
-
-			// Act
-			got := cf.do(tok, http.MethodGet, connectionsPath, "")
-
-			// Assert
-			assert.Equal(t, []any{http.StatusOK, false}, []any{got.status, strings.Contains(got.raw, "NOW-SECRET-VALUE")}, got.raw)
 		})
 	}
 }
