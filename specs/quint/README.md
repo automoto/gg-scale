@@ -26,7 +26,7 @@ is a small model to start from.
 | `secret_seal.qnt` | `internal/secretseal/store.go`, `datakey.go`, `internal/secretconvert/secretconvert.go`, `tables.go`, `internal/db/queries/server_secrets.sql`, `secret_conversion.sql` | The first start of the release that seals the secrets: two new hosts, one host of the old release, requests, crashes, a wrong root key and a backup. |
 | `key_rotation.qnt` | `internal/secretseal/store.go` (`checkRootKey`, `reseal`), `internal/db/queries/server_secrets.sql` (`ResealServerSecret`) | A change of the root key in two deploys, with the same or another new key on the second host, and the design choices that the code did not take. |
 | `account_link.qnt` | `internal/httpapi/auth.go`, `auth_link.go`, `auth_password_reset.go`, `internal/players/invite.go`, `account.go`, `internal/controlpanel/players.go`, `internal/db/queries/player_accounts.sql`, `player_bans.sql` | The link between a player and a player account for one address: the verify of a code in a game, the accept of an invite, the verify of the player website and a tenant ban, as interleaved READ COMMITTED transactions. |
-| `fleet_connection.qnt` | `internal/fleet/manager.go` (`Allocate`, `endNotUsed`, `openForStart`, `cleanupTry`, `cleanupAfterMarkReadyFailure`, `markFailed`, `Deallocate`, `stopServer`, `release`), `target.go` (`startTarget`, `checkGrant`, `stopTarget`), `store.go` (`InsertPending`, `recheckConnection`, `MarkFailed`, `MarkNotUsed`), `plugin/errors.go` (`checkEcho`), `internal/rbac/rbac.go` (`FeatureEnabled`, `FeatureGrantedTx`), `connection_admin.go` (`UpdateConnection`, `TestChangeValues`, `checkLockedFree`, `DeleteConnection`, `lockForChange`), `admin.go` (`UpdateFleetWithConnection`, `checkConnectionTarget`, `DeleteFleet`, `RestoreFleet`), `operator_release.go` (`OperatorRelease.Release`), `internal/jobs/fleet_connections.go` (`stopRevokedConnections`, `revokedRows`), `internal/db/queries/fleet.sql`, `fleet_connections.sql` | Two starts on a project fleet connection, the stop of the allocation row, lost and unnamed plugin answers, the two grants and their cache, the change and the delete of the connection, the move, delete and restore of the fleet, the stop after the removal of the fleet_connections grant and the release of a row that did not use its connection. |
+| `fleet_connection.qnt` | `internal/fleet/manager.go` (`Allocate`, `endNotUsed`, `openForStart`, `cleanupTry`, `cleanupAfterMarkReadyFailure`, `markFailed`, `Deallocate`, `stopServer`, `release`), `target.go` (`startTarget`, `checkGrant`, `stopTarget`), `store.go` (`InsertPending`, `recheckConnection`, `MarkFailed`, `MarkNotUsed`), `plugin/errors.go` (`checkEcho`), `internal/rbac/rbac.go` (`FeatureEnabled`, `FeatureGrantedTx`), `connection_admin.go` (`UpdateConnection`, `TestChangeValues`, `checkLockedFree`, `DeleteConnection`, `lockForChange`, `ConnectionGrantOff`), `admin.go` (`UpdateFleetWithConnection`, `checkConnectionTarget`, `DeleteFleet`, `RestoreFleet`), `operator_release.go` (`OperatorRelease.Release`), `internal/jobs/fleet_connections.go` (`stopRevokedConnections`, `revokedRows`), `internal/db/queries/fleet.sql`, `fleet_connections.sql` | Two starts on a project fleet connection, the stop of the allocation row, lost and unnamed plugin answers, the two grants and their cache, the change and the delete of the connection, the move, delete and restore of the fleet, the stop after the removal of either grant and the release of a row that did not use its connection. |
 | `fleet_release.qnt` | `internal/fleet/manager.go` (`Deallocate`, `stopServer`, `release`), `store.go` (`Release`, `runCommitHook`), `admin.go` (`DeallocateServer`), `operator_release.go` (`OperatorRelease.Release`, `tryStop`, `stillUnstoppable`, `unstoppable`), `job_calls.go` (`noted`, `notePluginEnd`, `JobPluginCallFailed`), `internal/jobs/fleet_connections.go` (`stopRow`), `internal/db/queries/fleet.sql` (`ReleaseAllocation`, `MarkAllocationNotUsed`, `ReleaseAllocationByOperator`), `fleet_connections.sql` (`RecordAllocationStopFailure`, `ResetConnectionStopFailures`) | The end of one allocation row: two owners and the cleanup job stop it, a platform admin releases it, the cluster stops answering, and a plugin update makes the stored values unfit. |
 | `connection_secret.qnt` | `internal/fleet/connection_admin.go` (`UpdateConnection`, `TestChangeValues`, `prepareChange`, `mergeConnectionValues`, `settingChanged`, `secretsForAddress`, `checkClearSecrets`), `internal/db/queries/fleet_connections.sql` (`UpdateFleetConnection`) | The secret rule of a change of a connection: two owners change one connection at the same time. |
 | `fleet_lanes.qnt` | `internal/jobs/fleet_lanes.go` (`runLanes`, `pickTenant`, `othersWait`, `runLane`, `orderLanes`, `compareTurns`), `fleet_connections.go` (`sweepConnections`, `partEnds`), `tenants.go` (`shuffledTenantIDs`) | The order of the connection work of the cleanup job in one part, over three runs, with clusters that do not answer. |
@@ -588,17 +588,20 @@ guard. Tests:
   (7 steps): a grant removal commits between the grant reads of
   `InsertPending` (`FeatureGrantedTx`) and the commit, because no grant
   writer takes the project lock. The start then runs after the removal.
-  `revokedRows` reads the grant again under the project lock, so it waits
+  `revokedRows` reads both grants again under the project lock, so it waits
   for that commit and finds the row: `noInsertAfterSweepRead` and
   `noServerAfterRevokeSweep` hold. By design: a grant removal takes no
   project lock, so the start that was in its insert still commits, and the
   next run of the cleanup job stops its server.
-- No job stops a server when only the dedicated_servers grant is removed.
-  A start reads both grants, but `stopRevokedConnections` reads only
-  fleet_connections. `noServerAfterDedicatedServersRemoval` fails in 7
-  steps (a server starts, then `revokeDs`). This is a known property that
-  does not hold; the server runs until a stop or the fleet_connections
-  removal.
+- A server on a connection still runs just after the removal of the
+  dedicated_servers grant. `noServerAfterDedicatedServersRemoval` fails in 7
+  steps (a server starts, then `revokeDs`). By design: the grant removal
+  takes no lock and calls no plugin. `revokedRows` reads both grants, so the
+  next run of the cleanup job stops the server, as after the removal of
+  fleet_connections (`noSkipWhileGrantOff` holds, and `neverSweptWithFcOn`
+  shows a run with no more work after the removal of dedicated_servers
+  alone). Servers on the platform default are not in the model and are not
+  stopped.
 - The fleet config does not follow a move. `UpdateFleetWithConnection`
   moves the fleet in one transaction; a change with no new config keeps the
   stored sealed config, which was written for the old connection, with no
@@ -732,7 +735,7 @@ and finds no violation of these properties in the current code:
   The modules reach a completed setup, a refused request and a served setup
   page (finding 22).
 - Fleet connections (`fleet_connection_current`, 328,256 states, about 1
-  minute; `fleet_connection_current_grants`, 8,142 states;
+  minute; `fleet_connection_current_grants`, 9,496 states;
   `fleet_connection_current_no_limit`, 832 states): each invariant in one
   line.
   - `noCallOnConnectionGoneBeforeInsert`: no start call goes to a connection
@@ -761,6 +764,9 @@ and finds no violation of these properties in the current code:
   - `noInsertAfterSweepRead`, `noServerAfterRevokeSweep` (grants module):
     no insert commits after the locked grant read of the cleanup job, and
     after a run with no more work no server runs on a connection.
+  - `noSkipWhileGrantOff` (grants module): the cleanup job does not skip a
+    project whose dedicated_servers or fleet_connections grant is off while
+    a server of it can run on a connection.
 
   The modules reach a ready server, a failed row that may run, a row marked
   not used (by a start and by a stop), a delete, a move and a change while a
@@ -1138,6 +1144,7 @@ counterexample needs.
 | `fleet_connection_owner_no_lock` | `DeleteConnection` and the save of `UpdateConnection` take the project lock (`lockForChange`, `OWNER_TAKES_PROJECT_LOCK`) | `liveRowHasConnection`, `addressLockedWhileActive` |
 | `fleet_connection_owner_counts_ready_rows` | the delete and the locked change count each row with `released_at IS NULL` (`CountUnreleasedAllocationsForConnection`, `OWNER_COUNTS_UNRELEASED`) | `liveRowHasConnection`, `addressLockedWhileActive` |
 | `fleet_connection_sweep_no_lock` | `revokedRows` reads the grant and lists the rows under the project lock (`SWEEP_TAKES_PROJECT_LOCK`) | `noInsertAfterSweepRead`, `noServerAfterRevokeSweep` |
+| `fleet_connection_sweep_fc_only` | `revokedRows` reads dedicated_servers and fleet_connections (`ConnectionGrantOff`, `SWEEP_READS_BOTH_GRANTS`) | `noSkipWhileGrantOff` |
 | `fleet_connection_before_start_guard` | `ErrStartInProgress` and the revive of a released row | `serverOnConnectionHasLiveRow`, `serversUnderLimit` |
 | `fleet_connection_revive_only` | `ErrStartInProgress` | `serverOnConnectionHasLiveRow`, `noCallOnGoneConnection`, `eachServerCanBeEnded`, `serverHasConnection` |
 | `fleet_release_count_without_started_call` | the cleanup job counts a failed stop only when a plugin call started (`noted`, `JobPluginCallFailed`, `COUNT_NEEDS_STARTED_CALL`) | `failuresOnlyFromPluginCalls` |
