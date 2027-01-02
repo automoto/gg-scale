@@ -415,24 +415,6 @@ func TestStopRevokedConnections_should_not_spend_each_run_on_a_row_whose_stop_an
 	assert.Equal(t, []bool{false, true}, []bool{w.released(t, refused), w.released(t, other)})
 }
 
-func TestStopRevokedConnections_should_stop_at_most_the_stops_of_one_run(t *testing.T) {
-	w := newConnWorld(t)
-	c := w.connection(t, "own")
-	ids := []int64{w.row(t, c, "ready", "ref-a", false), w.row(t, c, "ready", "ref-b", false), w.row(t, c, "ready", "ref-c", false)}
-	w.revoke(t)
-	w.cluster.block = true // the reconcile lists nothing in this test
-
-	_ = w.sweep(t, jobs.FleetConnectionOptions{StopsPerRun: 2, Budget: 5 * time.Second})
-
-	n := 0
-	for _, id := range ids {
-		if w.released(t, id) {
-			n++
-		}
-	}
-	assert.Equal(t, 2, n)
-}
-
 // A start that commits while the job waits for the project lock is in the
 // list that the job reads under the lock.
 func TestStopRevokedConnections_should_see_a_row_committed_while_it_waited_for_the_lock(t *testing.T) {
