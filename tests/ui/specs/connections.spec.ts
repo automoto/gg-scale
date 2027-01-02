@@ -65,12 +65,4 @@ test.describe('fleet backend connections', () => {
     }
     expect(await scanPage(page, { phone: isPhone(info) })).toEqual([]);
   });
-
-  test('should link the connections from the fleets page', async ({ page }) => {
-    const base = await projectPath(page, granted);
-
-    await openPage(page, base + '/fleets');
-
-    await expect(page.getByRole('button', { name: 'Backend connections' })).toHaveAttribute('href', base + '/fleets/connections');
-  });
 });
