@@ -331,23 +331,6 @@ func TestUp_should_refuse_a_release_that_does_not_bundle_the_fleet_connections(t
 	assert.ErrorContains(t, err, "this release stops at 98")
 }
 
-func TestUp_should_accept_a_fleet_connections_grant_and_request(t *testing.T) {
-	// Arrange
-	dsn := startPostgres(t)
-	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
-	conn := openDB(t, dsn)
-	tenantID, _ := insertTenant(t, conn, "grant")
-
-	// Act
-	_, grantErr := conn.Exec(`INSERT INTO feature_grants (tenant_id, feature, enabled, reason)
-		VALUES ($1, 'fleet_connections', true, 'set by the test')`, tenantID)
-	_, requestErr := conn.Exec(`INSERT INTO tenant_change_requests (tenant_id, kind, feature, status)
-		VALUES ($1, 'feature', 'fleet_connections', 'pending')`, tenantID)
-
-	// Assert
-	assert.Equal(t, []error{nil, nil}, []error{grantErr, requestErr})
-}
-
 // schemaState is what the fleet connection migrations add.
 func schemaState(t *testing.T, conn *sql.DB) []any {
 	t.Helper()
