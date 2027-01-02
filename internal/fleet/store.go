@@ -414,17 +414,18 @@ func toInt32(n int) int32 {
 }
 
 // StartNamespaceKey is a row metadata key: the namespace of the plain
-// config that the start sent. The label search of the platform default
-// looks there, also after the fleet moved or its namespace changed. It is
-// never a label of the server.
+// config that the start sent, empty when the config had none (the default
+// namespace of the backend). The label search of the platform default looks
+// there, also after the fleet moved or its namespace changed. A row of an
+// earlier release, or of a secret config, has no such key. It is never a
+// label of the server.
 const StartNamespaceKey = "ggscale.dev/start-namespace"
 
 // rowMetadata is the metadata of the row of a start: the labels of req, and
-// the namespace of its config when the config is plain. A request label never
-// sets StartNamespaceKey.
+// for a plain config the namespace of the config, also when it is empty. A
+// request label never sets StartNamespaceKey.
 func rowMetadata(req AllocationRequest) map[string]string {
-	ns, ok := req.Config["namespace"]
-	record := ok && !ConfigIsSecret(req.Backend)
+	record := !ConfigIsSecret(req.Backend)
 	if _, set := req.Labels[StartNamespaceKey]; !set && !record {
 		return req.Labels
 	}
@@ -434,7 +435,7 @@ func rowMetadata(req AllocationRequest) map[string]string {
 		if out == nil {
 			out = map[string]string{}
 		}
-		out[StartNamespaceKey] = ns
+		out[StartNamespaceKey] = req.Config["namespace"]
 	}
 	return out
 }

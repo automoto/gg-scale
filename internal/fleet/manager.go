@@ -665,14 +665,19 @@ func (m *Manager) stopByLabel(ctx context.Context, t target, a *Allocation, labe
 }
 
 // withStartNamespace returns cfg with the namespace of the start from the row
-// metadata, when the row has one. A row of an earlier release has none and
-// keeps cfg.
+// metadata. An empty recorded value is a start in the default namespace, so
+// cfg has no namespace. A row with no key (an earlier release, or a secret
+// config) keeps cfg.
 func withStartNamespace(cfg, metadata map[string]string) map[string]string {
 	ns, ok := metadata[StartNamespaceKey]
 	if !ok {
 		return cfg
 	}
 	out := maps.Clone(cfg)
+	if ns == "" {
+		delete(out, "namespace")
+		return out
+	}
 	if out == nil {
 		out = map[string]string{}
 	}

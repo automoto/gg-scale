@@ -58,11 +58,13 @@ func TestRowMetadata(t *testing.T) {
 	}{
 		{"should_record_the_namespace_of_a_plain_config", fleet.AgonesBackend, map[string]string{"namespace": "games-x"}, map[string]string{fleet.ResolutionLabel: "mm_1"},
 			map[string]string{fleet.ResolutionLabel: "mm_1", fleet.StartNamespaceKey: "games-x"}},
-		{"should_record_nothing_without_a_namespace", fleet.AgonesBackend, map[string]string{"fleet_name": "gs"}, map[string]string{fleet.ResolutionLabel: "mm_1"},
-			map[string]string{fleet.ResolutionLabel: "mm_1"}},
+		{"should_record_an_empty_namespace_for_a_plain_config_without_one", fleet.AgonesBackend, map[string]string{"fleet_name": "gs"}, map[string]string{fleet.ResolutionLabel: "mm_1"},
+			map[string]string{fleet.ResolutionLabel: "mm_1", fleet.StartNamespaceKey: ""}},
 		{"should_record_nothing_for_a_secret_backend", "plugin:x", map[string]string{"namespace": "games-x"}, map[string]string{fleet.ResolutionLabel: "mm_1"},
 			map[string]string{fleet.ResolutionLabel: "mm_1"}},
 		{"should_not_take_the_key_from_the_request_labels", fleet.AgonesBackend, nil, map[string]string{fleet.ResolutionLabel: "mm_1", fleet.StartNamespaceKey: "other"},
+			map[string]string{fleet.ResolutionLabel: "mm_1", fleet.StartNamespaceKey: ""}},
+		{"should_drop_the_key_of_the_request_labels_for_a_secret_backend", "plugin:x", nil, map[string]string{fleet.ResolutionLabel: "mm_1", fleet.StartNamespaceKey: "other"},
 			map[string]string{fleet.ResolutionLabel: "mm_1"}},
 	}
 	for _, tc := range cases {
@@ -87,14 +89,18 @@ func TestManagerDeallocate_should_search_the_namespace_of_the_start(t *testing.T
 		name  string
 		start map[string]string
 		now   sqlcgen.Fleet
-		want  map[string]string
+		// earlier: the row was written by an earlier release, with no key.
+		earlier bool
+		want    map[string]string
 	}{
 		{"should_use_the_start_namespace_after_a_move_to_a_connection", map[string]string{"fleet_name": "gs", "namespace": "games-x"},
-			agonesFleetRow(t, map[string]string{"fleet_name": "gs"}, ptr(int64(7))), map[string]string{"fleet_name": "gs", "namespace": "games-x"}},
+			agonesFleetRow(t, map[string]string{"fleet_name": "gs"}, ptr(int64(7))), false, map[string]string{"fleet_name": "gs", "namespace": "games-x"}},
 		{"should_use_the_start_namespace_after_an_edit_of_the_namespace", map[string]string{"fleet_name": "gs", "namespace": "games-x"},
-			agonesFleetRow(t, map[string]string{"fleet_name": "gs", "namespace": "games-y"}, nil), map[string]string{"fleet_name": "gs", "namespace": "games-x"}},
-		{"should_use_the_fleet_config_for_a_row_with_no_start_namespace", map[string]string{"fleet_name": "gs"},
-			agonesFleetRow(t, map[string]string{"fleet_name": "gs", "namespace": "games-y"}, nil), map[string]string{"fleet_name": "gs", "namespace": "games-y"}},
+			agonesFleetRow(t, map[string]string{"fleet_name": "gs", "namespace": "games-y"}, nil), false, map[string]string{"fleet_name": "gs", "namespace": "games-x"}},
+		{"should_search_the_default_namespace_after_an_edit_from_no_namespace", map[string]string{"fleet_name": "gs"},
+			agonesFleetRow(t, map[string]string{"fleet_name": "gs", "namespace": "games-y"}, nil), false, map[string]string{"fleet_name": "gs"}},
+		{"should_use_the_fleet_config_for_a_row_of_an_earlier_release", map[string]string{"fleet_name": "gs"},
+			agonesFleetRow(t, map[string]string{"fleet_name": "gs", "namespace": "games-y"}, nil), true, map[string]string{"fleet_name": "gs", "namespace": "games-y"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,6 +115,9 @@ func TestManagerDeallocate_should_search_the_namespace_of_the_start(t *testing.T
 			id, _, err := store.InsertPending(t.Context(), req, backend.name, nil)
 			require.NoError(t, err)
 			store.allocations[id].RequestedAt = staleStart
+			if tc.earlier {
+				delete(store.allocations[id].Metadata, fleet.StartNamespaceKey)
+			}
 
 			// Act
 			err = mgr.Deallocate(t.Context(), id)
