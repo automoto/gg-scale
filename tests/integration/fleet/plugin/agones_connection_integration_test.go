@@ -313,40 +313,43 @@ func TestAgonesPlugin_connection_test_should_name_a_missing_permission(t *testin
 	assert.Equal(t, []string{"delete gameservers.agones.dev"}, res.MissingPermissions)
 }
 
-// The port list of the host reaches the plugin: an address on a port that
-// the host does not allow is refused before any request. The cluster is on a
-// free port that the system gives; the host list holds only 443, which is
-// never that port. (The test that names a missing permission shows the
-// other side: with its port in the host list, the plugin connects.)
-func TestAgonesPlugin_should_refuse_a_port_outside_the_host_port_list_before_any_request(t *testing.T) {
+// Each address that the host refuses is refused before any request is sent.
+// The port list of the host reaches the plugin too: the cluster is on a free
+// port that the system gives, and a host list of only 443 never holds it.
+// (The test that names a missing permission shows the other side: with its
+// port in the host list, the plugin connects.)
+func TestAgonesPlugin_should_refuse_each_refused_address_before_any_request(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test; -short set")
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	tenant := startTenantCluster(t, l)
-	require.NotEqual(t, uint16(443), tenant.port())
-	be := projectAgones(t, nil, []uint16{443}, "127.0.0.0/8")
-
-	err = be.HealthCheck(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
-
-	conns, requests := tenant.counts()
-	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
-}
-
-// Each address that the policy refuses is refused before any request is
-// sent.
-func TestAgonesPlugin_should_refuse_an_address_outside_the_allow_list_before_any_request(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integration test; -short set")
+	ownPort := func(c *tenantCluster) []uint16 { return []uint16{c.port()} }
+	ownURL := func(_ *testing.T, c *tenantCluster) string { return c.srv.URL }
+	cases := map[string]struct {
+		ports   func(c *tenantCluster) []uint16
+		allowed []string
+		url     func(t *testing.T, c *tenantCluster) string
+	}{
+		"port outside the host port list":  {func(*tenantCluster) []uint16 { return []uint16{443} }, []string{"127.0.0.0/8"}, ownURL},
+		"address outside the allow list":   {ownPort, nil, ownURL},
+		"address that no allow list opens": {ownPort, []string{"0.0.0.0/8", "127.0.0.0/8"}, unspecifiedURL},
+		"name that resolves to a private address": {ownPort, nil, func(t *testing.T, c *tenantCluster) string {
+			u, err := url.Parse(c.srv.URL)
+			require.NoError(t, err)
+			return "https://localhost:" + u.Port()
+		}},
 	}
-	tenant := newTenantCluster(t)
-	be := projectAgones(t, nil, []uint16{tenant.port()})
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tenant := newTenantCluster(t)
+			require.NotEqual(t, uint16(443), tenant.port())
+			be := projectAgones(t, nil, tc.ports(tenant), tc.allowed...)
 
-	err := be.HealthCheck(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
+			err := be.HealthCheck(t.Context(), agonesConn(tc.url(t, tenant), tenant.caPEM(), markerToken(t)))
 
-	conns, requests := tenant.counts()
-	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
+			conns, requests := tenant.counts()
+			assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
+		})
+	}
 }
 
 // unspecifiedURL is the URL of the cluster c with the unspecified address
@@ -359,34 +362,6 @@ func unspecifiedURL(t *testing.T, c *tenantCluster) string {
 	u, err := url.Parse(c.srv.URL)
 	require.NoError(t, err)
 	return "https://0.0.0.0:" + u.Port()
-}
-
-func TestAgonesPlugin_should_refuse_an_address_that_no_allow_list_opens(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integration test; -short set")
-	}
-	tenant := newTenantCluster(t)
-	be := projectAgones(t, nil, []uint16{tenant.port()}, "0.0.0.0/8", "127.0.0.0/8")
-
-	err := be.HealthCheck(t.Context(), agonesConn(unspecifiedURL(t, tenant), tenant.caPEM(), markerToken(t)))
-
-	conns, requests := tenant.counts()
-	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
-}
-
-func TestAgonesPlugin_should_refuse_a_name_that_resolves_to_a_private_address(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integration test; -short set")
-	}
-	tenant := newTenantCluster(t)
-	u, err := url.Parse(tenant.srv.URL)
-	require.NoError(t, err)
-	be := projectAgones(t, nil, []uint16{tenant.port()})
-
-	err = be.HealthCheck(t.Context(), agonesConn("https://localhost:"+u.Port(), tenant.caPEM(), markerToken(t)))
-
-	conns, requests := tenant.counts()
-	assert.Equal(t, []any{true, 0, 0}, []any{errors.Is(err, fleet.ErrConnectionAddressRefused), conns, requests})
 }
 
 // The cluster on 127.0.0.1 (allowed) redirects to a server on ::1, which
