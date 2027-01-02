@@ -89,7 +89,11 @@ can skip tags, so it is not always the tag before yours.
   the same newest migration as R, set N to the number of your contract
   migration instead. A release that bundles less than N then
   refuses to start against the database, so a rollback past the contract fails
-  at boot and not at runtime. Say so in the PR description.
+  at boot and not at runtime. Say so in the PR description. When only a new
+  feature writes data that an earlier release handles wrongly, the server can
+  raise the floor at startup when the feature switch is on (`RaiseFloor` in
+  `internal/migrate`), so a rollback stays possible until the operator turns
+  the feature on.
 - Other contracts between releases follow the same rule. River job arguments
   only get new optional fields. A new job kind ships its worker one release
   before the first insert of that kind. A removed job kind keeps a worker that
