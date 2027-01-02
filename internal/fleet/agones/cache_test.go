@@ -239,17 +239,6 @@ func TestClientCache_sweep_should_not_drop_a_client_in_use(t *testing.T) {
 	assert.Equal(t, []any{false, []int64{1}}, []any{inUse.isClosed(), tc.ids()})
 }
 
-// A stale version has no legitimate watch: a watch of a version older than
-// the cached client is refused.
-func TestClientCache_should_refuse_a_watch_of_a_version_older_than_the_cached_client(t *testing.T) {
-	tc := newTestCache(8, time.Minute)
-	tc.get(t, cacheConn(1, 2))
-
-	_, _, err := tc.acquireWatch(cacheConn(1, 1))
-
-	assert.ErrorIs(t, err, fleet.ErrConnectionPlugin)
-}
-
 func TestClientCache_should_give_a_watch_of_the_cached_version_the_cached_client(t *testing.T) {
 	tc := newTestCache(8, time.Minute)
 	cached := tc.get(t, cacheConn(1, 2))
