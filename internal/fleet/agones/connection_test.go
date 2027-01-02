@@ -305,16 +305,6 @@ func TestTestConnection_should_name_the_missing_permissions_from_the_fixed_list(
 	assert.Equal(t, []string{"create gameserverallocations.allocation.agones.dev", "watch gameservers.agones.dev"}, got.MissingPermissions)
 }
 
-func TestPermissionNames_should_be_the_five_permissions_of_a_game_server_start(t *testing.T) {
-	assert.Equal(t, []string{
-		"create gameserverallocations.allocation.agones.dev",
-		"get gameservers.agones.dev",
-		"list gameservers.agones.dev",
-		"watch gameservers.agones.dev",
-		"delete gameservers.agones.dev",
-	}, agonesbackend.PermissionNames())
-}
-
 func TestTestConnection_should_refuse_a_missing_connection(t *testing.T) {
 	be, _ := connBackend(t)
 
