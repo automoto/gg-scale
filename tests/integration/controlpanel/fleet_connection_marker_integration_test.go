@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -321,10 +322,10 @@ func TestFleetConnection_marker_secret_should_not_leave_the_seal(t *testing.T) {
 		})
 	})
 	t.Run("should_send_the_token_and_the_replaced_token_in_the_calls_that_work", func(t *testing.T) {
-		assert.Equal(t, []bool{true, true}, []bool{contains(okAuths, "Bearer "+token), contains(okAuths, "Bearer "+replaced)})
+		assert.Equal(t, []bool{true, true}, []bool{slices.Contains(okAuths, "Bearer "+token), slices.Contains(okAuths, "Bearer "+replaced)})
 	})
 	t.Run("should_send_the_wrong_token_to_the_cluster", func(t *testing.T) {
-		assert.True(t, contains(allAuths, "Bearer "+wrong))
+		assert.True(t, slices.Contains(allAuths, "Bearer "+wrong))
 	})
 	t.Run("should_send_nothing_to_the_redirect_target", func(t *testing.T) {
 		assert.Equal(t, []int{0, 0}, []int{targetConns, targetRequests})
@@ -387,13 +388,4 @@ func stderrOfStoppedPlugin(logs string) string {
 		}
 	}
 	return strings.Join(out, "\n")
-}
-
-func contains(list []string, v string) bool {
-	for _, s := range list {
-		if s == v {
-			return true
-		}
-	}
-	return false
 }

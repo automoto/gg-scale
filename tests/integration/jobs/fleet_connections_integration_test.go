@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -478,7 +479,7 @@ func TestEndGoneServer_should_use_the_connection_of_the_row(t *testing.T) {
 
 	require.NoError(t, w.sweep(t, jobs.FleetConnectionOptions{}))
 
-	assert.Equal(t, []any{true, true}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("status:%d", c))})
+	assert.Equal(t, []any{true, true}, []any{w.released(t, id), slices.Contains(w.cluster.called(), fmt.Sprintf("status:%d", c))})
 }
 
 // The gRPC client gives a not found answer with no echo as
@@ -519,7 +520,7 @@ func TestReconcile_should_send_no_call_for_a_row_that_did_not_use_its_connection
 
 	require.NoError(t, w.sweep(t, jobs.FleetConnectionOptions{}))
 
-	assert.Equal(t, []any{false, false}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("stop:%d", c))})
+	assert.Equal(t, []any{false, false}, []any{w.released(t, id), slices.Contains(w.cluster.called(), fmt.Sprintf("stop:%d", c))})
 }
 
 func TestSweepFleet_should_end_the_connection_work_at_the_budget(t *testing.T) {
@@ -688,7 +689,7 @@ func TestStopRevokedConnections_should_not_stop_when_the_grant_returns_before_th
 
 	_ = w.sweep(t, jobs.FleetConnectionOptions{Grants: &flipGrant{}})
 
-	assert.Equal(t, []any{false, false}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("stop:%d", c))})
+	assert.Equal(t, []any{false, false}, []any{w.released(t, id), slices.Contains(w.cluster.called(), fmt.Sprintf("stop:%d", c))})
 }
 
 // After a grant removal, a row whose server can run with no reference (a
@@ -704,7 +705,7 @@ func TestStopRevokedConnections_should_stop_a_row_with_no_reference_by_its_label
 
 	_ = w.sweep(t, jobs.FleetConnectionOptions{Budget: 3 * time.Second})
 
-	assert.Equal(t, []any{true, true}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("cleanup-mm_lost:%d", c))})
+	assert.Equal(t, []any{true, true}, []any{w.released(t, id), slices.Contains(w.cluster.called(), fmt.Sprintf("cleanup-mm_lost:%d", c))})
 }
 
 // A pending row whose start is stale is ended by its label on the connection
@@ -718,16 +719,7 @@ func TestReconcile_should_end_a_stale_pending_row_by_its_label(t *testing.T) {
 
 	require.NoError(t, w.sweep(t, jobs.FleetConnectionOptions{}))
 
-	assert.Equal(t, []any{true, true}, []any{w.released(t, id), contains(w.cluster.called(), fmt.Sprintf("cleanup-mm_stale:%d", c))})
-}
-
-func contains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
+	assert.Equal(t, []any{true, true}, []any{w.released(t, id), slices.Contains(w.cluster.called(), fmt.Sprintf("cleanup-mm_stale:%d", c))})
 }
 
 func deref(s *string) string {
