@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/a-h/templ"
+
 	"github.com/automoto/gg-scale/internal/fleet"
 	"github.com/automoto/gg-scale/internal/projectadmin"
 	"github.com/automoto/gg-scale/internal/rbac"
@@ -362,13 +364,13 @@ func (h *Handler) connectionCreateHandler(w http.ResponseWriter, r *http.Request
 	}
 	view, in, err := h.createForm(r, s)
 	if err != nil {
-		h.renderConnectionForm(w, r, view, connOutcome{err: err}, true)
+		renderConnectionOutcome(w, r, NewConnectionPage, view, connOutcome{err: err}, true)
 		return
 	}
 	ctx, called := fleet.WithJobCall(r.Context(), 0)
 	c, res, err := s.admin.CreateConnection(ctx, s.tenantID, in, s.actor())
 	if err != nil {
-		h.renderConnectionForm(w, r, view, connOutcome{res, err, called()}, true)
+		renderConnectionOutcome(w, r, NewConnectionPage, view, connOutcome{res, err, called()}, true)
 		return
 	}
 	redirectFlash(w, r, connectionPath(s.tenantID, s.projectID, c.ID), flashConnectionSaved)
@@ -383,7 +385,7 @@ func (h *Handler) connectionTestValuesHandler(w http.ResponseWriter, r *http.Req
 	}
 	view, in, err := h.createForm(r, s)
 	if err != nil {
-		h.renderConnectionForm(w, r, view, connOutcome{err: err}, false)
+		renderConnectionOutcome(w, r, NewConnectionPage, view, connOutcome{err: err}, false)
 		return
 	}
 	ctx, called := fleet.WithJobCall(r.Context(), 0)
@@ -393,7 +395,7 @@ func (h *Handler) connectionTestValuesHandler(w http.ResponseWriter, r *http.Req
 		webutil.Render(r, w, NewConnectionPage(view))
 		return
 	}
-	h.renderConnectionForm(w, r, view, connOutcome{res, err, called()}, false)
+	renderConnectionOutcome(w, r, NewConnectionPage, view, connOutcome{res, err, called()}, false)
 }
 
 // changeForm reads the change form of connection id: the version, the name,
@@ -440,7 +442,7 @@ func (h *Handler) connectionUpdateHandler(w http.ResponseWriter, r *http.Request
 	ctx, called := fleet.WithJobCall(r.Context(), 0)
 	_, res, err := s.admin.UpdateConnection(ctx, s.tenantID, s.projectID, id, version, ch, s.actor())
 	if err != nil {
-		h.renderConnectionDetail(w, r, view, connOutcome{res, err, called()}, true)
+		renderConnectionOutcome(w, r, ConnectionDetailPage, view, connOutcome{res, err, called()}, true)
 		return
 	}
 	redirectFlash(w, r, connectionPath(s.tenantID, s.projectID, id), flashConnectionSaved)
@@ -464,7 +466,7 @@ func (h *Handler) connectionTestChangeHandler(w http.ResponseWriter, r *http.Req
 		webutil.Render(r, w, ConnectionDetailPage(view))
 		return
 	}
-	h.renderConnectionDetail(w, r, view, connOutcome{res, err, called()}, false)
+	renderConnectionOutcome(w, r, ConnectionDetailPage, view, connOutcome{res, err, called()}, false)
 }
 
 // connectionTestHandler tests the stored values of a connection and stores
@@ -517,30 +519,19 @@ func (h *Handler) renderSavedConnectionError(w http.ResponseWriter, r *http.Requ
 		h.connectionFailure(w, r, gerr)
 		return
 	}
-	h.renderConnectionDetail(w, r, h.detailView(r, s, c), o, false)
+	renderConnectionOutcome(w, r, ConnectionDetailPage, h.detailView(r, s, c), o, false)
 }
 
-// renderConnectionForm shows the create form again with the fixed text of
-// the outcome. The secret inputs are empty: a typed secret is never shown
-// again.
-func (h *Handler) renderConnectionForm(w http.ResponseWriter, r *http.Request, view ConnectionFormView, o connOutcome, saving bool) {
+// renderConnectionOutcome shows page (the create form or the detail page)
+// again with the fixed text of the outcome. The secret inputs are empty: a
+// typed secret is never shown again.
+func renderConnectionOutcome(w http.ResponseWriter, r *http.Request, page func(ConnectionFormView) templ.Component, view ConnectionFormView, o connOutcome, saving bool) {
 	if isConnectionNotFound(o.err) {
 		http.NotFound(w, r)
 		return
 	}
 	status := fillFormError(r, &view, o, saving)
-	webutil.RenderStatus(r, w, status, NewConnectionPage(view))
-}
-
-// renderConnectionDetail shows the detail page with the fixed text of the
-// outcome.
-func (h *Handler) renderConnectionDetail(w http.ResponseWriter, r *http.Request, view ConnectionFormView, o connOutcome, saving bool) {
-	if isConnectionNotFound(o.err) {
-		http.NotFound(w, r)
-		return
-	}
-	status := fillFormError(r, &view, o, saving)
-	webutil.RenderStatus(r, w, status, ConnectionDetailPage(view))
+	webutil.RenderStatus(r, w, status, page(view))
 }
 
 // fillFormError puts the fixed text of the outcome in the form: next to its
