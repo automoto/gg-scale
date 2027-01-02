@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -492,30 +493,22 @@ func servedRun(t *testing.T, hangers int64, s laneSettings, part time.Duration) 
 // hanging connections of other tenants with no recorded failure is served
 // in run ceil((H + 1) / C). With the default ratio (eight workers, a call
 // timeout of half the part) that is the next run up to 15 hanging
-// connections.
-func TestRunLanes_should_serve_a_healthy_tenant_at_the_latest_in_run_ceil_h_plus_one_over_c_at_the_default_ratio(t *testing.T) {
-	s := laneSettings{workers: 8, callTimeout: 100 * time.Millisecond, calls: 100}
+// connections. The same holds at the largest call timeout (one third of the
+// budget, so equal to the part): a hanging call holds its worker to the end
+// of the part.
+func TestRunLanes_should_serve_a_healthy_tenant_at_the_latest_in_run_ceil_h_plus_one_over_c(t *testing.T) {
 	tests := []struct {
-		hangers int64
-		run     int
-	}{{8, 2}, {15, 2}, {16, 3}}
-	for _, tt := range tests {
-		t.Run(time.Duration(tt.hangers).String(), func(t *testing.T) {
-			assert.Equal(t, tt.run, servedRun(t, tt.hangers, s, 200*time.Millisecond))
-		})
+		callTimeout time.Duration
+		hangers     int64
+		run         int
+	}{
+		{100 * time.Millisecond, 8, 2}, {100 * time.Millisecond, 15, 2}, {100 * time.Millisecond, 16, 3},
+		{200 * time.Millisecond, 8, 2}, {200 * time.Millisecond, 15, 2}, {200 * time.Millisecond, 16, 3},
 	}
-}
-
-// The same at the largest call timeout (one third of the budget, so equal
-// to the part): a hanging call holds its worker to the end of the part.
-func TestRunLanes_should_serve_a_healthy_tenant_at_the_latest_in_run_ceil_h_plus_one_over_c_at_the_largest_call_timeout(t *testing.T) {
-	s := laneSettings{workers: 8, callTimeout: 200 * time.Millisecond, calls: 100}
-	tests := []struct {
-		hangers int64
-		run     int
-	}{{8, 2}, {15, 2}, {16, 3}}
 	for _, tt := range tests {
-		t.Run(time.Duration(tt.hangers).String(), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%d_hangers_call_timeout_%s", tt.hangers, tt.callTimeout), func(t *testing.T) {
+			s := laneSettings{workers: 8, callTimeout: tt.callTimeout, calls: 100}
+
 			assert.Equal(t, tt.run, servedRun(t, tt.hangers, s, 200*time.Millisecond))
 		})
 	}
