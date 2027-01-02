@@ -624,8 +624,10 @@ func (m *Manager) Deallocate(ctx context.Context, id AllocationID) error {
 
 // stopByLabel stops each server that carries the label of the allocation. It
 // returns ErrUnsupported when there is no such search: the backend has none, or
-// the fleet template is gone and the row has a reference instead. On a
-// connection it reads no fleet: the plugin searches the connection of the row.
+// the fleet template is gone and the row has a reference instead, or the
+// fleet moved to a connection: its config is then for the connection and
+// never goes to the platform default. On a connection it reads no fleet: the
+// plugin searches the connection of the row.
 func (m *Manager) stopByLabel(ctx context.Context, t target, a *Allocation, label string) error {
 	cleaner, ok := t.backend.(ResolutionCleaner)
 	if !ok {
@@ -639,6 +641,9 @@ func (m *Manager) stopByLabel(ctx context.Context, t target, a *Allocation, labe
 		}
 		if err != nil {
 			return err
+		}
+		if f.ConnectionID != nil {
+			return ErrUnsupported
 		}
 		if cfg, err = f.OpenedConfig(ctx); err != nil {
 			return err

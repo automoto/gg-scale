@@ -4,13 +4,27 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	sqlcgen "github.com/automoto/gg-scale/internal/db/sqlc"
+	"github.com/automoto/gg-scale/internal/secretseal"
 )
 
 var ValidateBackendForTest = validateBackend
 
+// EncodeFleetConfigForTest and FleetRowToModelForTest seal and open for the
+// platform default.
+func EncodeFleetConfigForTest(cipher *secretseal.Cipher, projectID, fleetID int64, backend string, m map[string]string) ([]byte, error) {
+	return encodeFleetConfig(cipher, projectID, fleetID, "", backend, m)
+}
+
+func FleetRowToModelForTest(cipher *secretseal.Cipher, row sqlcgen.Fleet) (*Fleet, error) {
+	return fleetRowToModel(cipher, row, "")
+}
+
 var (
-	EncodeFleetConfigForTest = encodeFleetConfig
-	FleetRowToModelForTest   = fleetRowToModel
+	EncodeFleetConfigForTargetForTest = encodeFleetConfig
+	FleetRowToModelForTargetForTest   = fleetRowToModel
+	ConnectionSealTargetForTest       = connectionSealTarget
 )
 
 var (

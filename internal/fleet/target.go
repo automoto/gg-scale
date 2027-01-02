@@ -107,7 +107,7 @@ var knownErrors = []error{
 	ErrCapacity, ErrNotFound, ErrUnsupported, ErrLiveAllocationLimit,
 	ErrConnectionBusy, ErrConnectionGone, ErrConnectionChanged, ErrDedicatedServersOff, ErrFeatureRevoked,
 	ErrPluginNotAllowed, ErrPluginTooOld, ErrCredentialsNotOpened, ErrServerSetKeyOnConnection,
-	context.DeadlineExceeded, context.Canceled,
+	ErrConfigForOtherTarget, context.DeadlineExceeded, context.Canceled,
 }
 
 // fixedError maps an error of a connection call to an error with a fixed
@@ -290,13 +290,18 @@ func servesConnections(be Backend) error {
 
 // checkConnection checks a connection row against the fleet and the tenant of
 // the start: row level security already scopes the read, and this compares
-// the tenant and the project again.
+// the tenant and the project again. The sealed config of the fleet must have
+// been opened for this connection with these settings: the first read and
+// the second read of a start both check it, so a value opened for an old
+// address never goes to a new one.
 func checkConnection(c *Connection, tenantID int64, f *Fleet) error {
 	switch {
 	case c == nil, c.DeletedAt != nil, c.TenantID != tenantID, c.ProjectID != f.ProjectID:
 		return ErrConnectionGone
 	case "plugin:"+c.Plugin != f.Backend:
 		return fmt.Errorf("%w: the connection of fleet %q is of another plugin", ErrFleetBackendMismatch, f.Name)
+	case ConfigIsSecret(f.Backend) && len(f.Config) > 0 && f.sealTarget != connectionSealTarget(c.ID, c.Settings):
+		return ErrConfigForOtherTarget
 	}
 	return checkConnectionConfig(f.Config)
 }
