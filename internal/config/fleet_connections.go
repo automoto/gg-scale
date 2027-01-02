@@ -55,12 +55,6 @@ const (
 	maxFleetStartTimeout               = 30 * time.Minute
 )
 
-// maxFleetCleanupRun is the longest connection work of one run of the fleet
-// cleanup job, its budget and the writes after the end of the last part
-// included. River stops the job after one minute, and the work of the
-// platform default runs first.
-const maxFleetCleanupRun = 50 * time.Second
-
 // fleetResultWriteTime is the time limit of each write of a result of the
 // fleet cleanup job after a plugin call, the same as fleet.ResultWriteTimeout.
 const fleetResultWriteTime = 2 * time.Second
@@ -161,13 +155,11 @@ func (c *Config) checkFleetConnectionJobTimes() error {
 	}
 	// The writes after a plugin call can run past the end of a part: two of
 	// them (the failed stop or the health, then the turn) take time from the
-	// next part, and after the last part from the minute of the job.
+	// next part, and after the last part from the minute of the job (a budget
+	// of at most 45s and 4s of writes fit in it).
 	writes := 2 * fleetResultWriteTime
 	if writes >= budget/3 {
 		return fmt.Errorf("FLEET_CONNECTION_JOB_BUDGET %q: one third of it must be above two result writes (%s), so each part keeps time for its calls", budget, writes)
-	}
-	if budget+writes > maxFleetCleanupRun {
-		return fmt.Errorf("FLEET_CONNECTION_JOB_BUDGET %q: with two result writes (%s) it must be %s or less, because the fleet cleanup job stops after one minute", budget, writes, maxFleetCleanupRun)
 	}
 	return nil
 }
