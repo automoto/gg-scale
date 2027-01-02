@@ -22,7 +22,8 @@ import (
 // grant removal and no connection is probed; the reconcile still runs.
 // Config refuses a value below one for each number and time.
 type FleetConnectionOptions struct {
-	// Grants reads the fleet_connections grant with no cache.
+	// Grants reads the dedicated_servers and fleet_connections grants with
+	// no cache.
 	Grants fleet.TxGrantReader
 	// Connections runs the health probes. nil: no probe.
 	Connections *fleet.ConnectionAdmin
@@ -136,8 +137,9 @@ func (s *rowSet) has(id int64) bool {
 }
 
 // stopRevokedConnections stops the servers on the connections of projects
-// whose fleet_connections grant is off. For each project a transaction takes
-// the project lock, reads the grant again with no cache, and lists the rows
+// whose dedicated_servers or fleet_connections grant is off. Servers on the
+// platform default are not stopped. For each project a transaction takes
+// the project lock, reads the grants again with no cache, and lists the rows
 // on a connection whose server can run; after the commit each row is stopped
 // (by its reference or by its label). A start after the removal is refused
 // under the same lock. A pending row whose start can still run is not in the
@@ -165,12 +167,12 @@ func stopRevokedConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager
 			continue
 		}
 		for _, project := range projects {
-			rows, err := revokedRows(tctx, pool, o.Grants, tenant, project, m.StaleRowAge())
+			rows, off, err := revokedRows(tctx, pool, o.Grants, tenant, project, m.StaleRowAge())
 			if err != nil {
 				errs = append(errs, fmt.Errorf("fleet connections: project %d: %w", project, err))
 				continue
 			}
-			lanes = append(lanes, stopLanes(tctx, pool, m, o, tenant, project, rows, tried)...)
+			lanes = append(lanes, stopLanes(tctx, pool, m, o, tenant, project, off, rows, tried)...)
 		}
 	}
 	errs = append(errs, runLanes(ctx, lanes, o.lanes(o.StopsPerRun), o.book(pool, partStop)))
@@ -178,8 +180,8 @@ func stopRevokedConnections(ctx context.Context, pool *db.Pool, m *fleet.Manager
 }
 
 // stopLanes makes one lane for the rows of each connection, in the order of
-// the rows.
-func stopLanes(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnectionOptions, tenant, project int64, rows []sqlcgen.ListConnectionAllocationsOfProjectRow, tried *rowSet) []lane {
+// the rows. off is the grant that is off, for the log.
+func stopLanes(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnectionOptions, tenant, project int64, off rbac.Feature, rows []sqlcgen.ListConnectionAllocationsOfProjectRow, tried *rowSet) []lane {
 	var order []int64
 	byConn := map[int64][]sqlcgen.ListConnectionAllocationsOfProjectRow{}
 	for _, r := range rows {
@@ -198,7 +200,7 @@ func stopLanes(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConn
 		lanes = append(lanes, lane{tenant: tenant, conn: conn, run: func(call laneCall) error {
 			var errs []error
 			for _, r := range connRows {
-				slog.InfoContext(ctx, "fleet connections: stop a server after the grant removal", "allocation_id", r.ID, "project_id", project, "connection_id", conn)
+				slog.InfoContext(ctx, "fleet connections: stop a server after the grant removal", "allocation_id", r.ID, "project_id", project, "connection_id", conn, "grant_off", string(off))
 				err := stopRow(ctx, pool, m, o, tenant, conn, r.ID, call, tried, false)
 				if laneEnded(err) {
 					break
@@ -329,19 +331,20 @@ func recordStopFailure(ctx context.Context, pool *db.Pool, write time.Duration, 
 	slog.WarnContext(ctx, "fleet connections: a stop on a connection failed", "tenant_id", tenant, "connection_id", conn, "allocation_id", id, "failed_stops", failures)
 }
 
-// revokedRows returns the rows to stop of one project: none while the grant
-// is on. A grant read with no lock skips a granted project; a project that
-// is not granted is read again under the project lock, so a start that
-// commits after the list is refused, and a start that committed before is
-// in the list.
-func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader, tenant, project int64, staleAge time.Duration) ([]sqlcgen.ListConnectionAllocationsOfProjectRow, error) {
-	var granted bool
+// revokedRows returns the rows to stop of one project and the grant that is
+// off: no rows while dedicated_servers and fleet_connections are both on. A
+// grant read with no lock skips a granted project; a project with a grant
+// off is read again under the project lock. The insert of a start reads both
+// grants under the same lock (InsertPending), so a start that commits after
+// the list is refused, and a start that committed before is in the list.
+func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader, tenant, project int64, staleAge time.Duration) ([]sqlcgen.ListConnectionAllocationsOfProjectRow, rbac.Feature, error) {
+	var off rbac.Feature
 	if err := pool.Q(ctx, func(tx pgx.Tx) error {
 		var err error
-		granted, err = grants.FeatureGrantedTx(ctx, tx, tenant, project, rbac.FeatureFleetConnections)
+		off, err = fleet.ConnectionGrantOff(ctx, tx, grants, tenant, project)
 		return err
-	}); err != nil || granted {
-		return nil, err
+	}); err != nil || off == "" {
+		return nil, "", err
 	}
 	var rows []sqlcgen.ListConnectionAllocationsOfProjectRow
 	err := pool.Q(ctx, func(tx pgx.Tx) error {
@@ -349,14 +352,14 @@ func revokedRows(ctx context.Context, pool *db.Pool, grants fleet.TxGrantReader,
 		if err := q.LockProjectForAllocationCap(ctx, project); err != nil {
 			return err
 		}
-		granted, err := grants.FeatureGrantedTx(ctx, tx, tenant, project, rbac.FeatureFleetConnections)
-		if err != nil || granted {
+		var err error
+		if off, err = fleet.ConnectionGrantOff(ctx, tx, grants, tenant, project); err != nil || off == "" {
 			return err
 		}
 		rows, err = q.ListConnectionAllocationsOfProject(ctx, sqlcgen.ListConnectionAllocationsOfProjectParams{ProjectID: project, StaleAge: interval(staleAge)})
 		return err
 	})
-	return rows, err
+	return rows, off, err
 }
 
 // reconcileConnections makes the rows on each connection and the servers of

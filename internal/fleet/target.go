@@ -208,7 +208,9 @@ func ConnectionRefusalText(err error) (text string, status int, ok bool) {
 func (m *Manager) startTarget(ctx context.Context, req AllocationRequest, f *Fleet) (target, *ConnectionRef, error) {
 	onConnection := f.ConnectionID != nil
 	// Every start needs the fleets of the project. A removal refuses new
-	// starts and stops no running server.
+	// starts. The cleanup job then stops the servers on a connection
+	// (stopRevokedConnections); a server on the platform default keeps
+	// running.
 	if err := m.checkGrant(ctx, req, rbac.FeatureDedicatedServers); err != nil {
 		return target{}, nil, err
 	}

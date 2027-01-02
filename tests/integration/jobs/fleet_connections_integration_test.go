@@ -233,7 +233,7 @@ func newConnWorld(t *testing.T) *connWorld {
 	t.Cleanup(w.authz.Close)
 	w.tenant = w.scalar(t, `INSERT INTO tenants (name) VALUES ('conn-cleanup') RETURNING id`)
 	w.project = w.scalar(t, `INSERT INTO projects (tenant_id, name) VALUES ($1, 'game') RETURNING id`, w.tenant)
-	w.exec(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'fleet_connections', true, 'set by the test')`, w.tenant)
+	w.grantBoth(t, w.tenant)
 	backends := map[string]fleet.Backend{"plugin:fakeconn": w.cluster}
 	w.manager = fleet.NewManager(fleet.NewPostgresStore(w.pool), fleet.NewPostgresFleetStore(w.pool, nil), nil, fleet.ManagerOptions{
 		ProjectBackends: backends, Connections: w.conns, Grants: w.authz,
@@ -270,13 +270,21 @@ func (w *connWorld) connectionOf(t *testing.T, tenant, project int64, name strin
 	return c.ID
 }
 
-// otherTenant adds a tenant with a project that has the fleet_connections
-// grant.
+// grantBoth gives the tenant the two grants that a server on a connection
+// needs: dedicated_servers and fleet_connections.
+func (w *connWorld) grantBoth(t *testing.T, tenant int64) {
+	t.Helper()
+	w.exec(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason)
+		VALUES ($1, 'fleet_connections', true, 'set by the test'), ($1, 'dedicated_servers', true, 'set by the test')`, tenant)
+}
+
+// otherTenant adds a tenant with a project that has the dedicated_servers
+// and fleet_connections grants.
 func (w *connWorld) otherTenant(t *testing.T, name string) (int64, int64) {
 	t.Helper()
 	tenant := w.scalar(t, `INSERT INTO tenants (name) VALUES ($1) RETURNING id`, name)
 	project := w.scalar(t, `INSERT INTO projects (tenant_id, name) VALUES ($1, 'game') RETURNING id`, tenant)
-	w.exec(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'fleet_connections', true, 'set by the test')`, tenant)
+	w.grantBoth(t, tenant)
 	return tenant, project
 }
 
@@ -316,7 +324,12 @@ func (w *connWorld) released(t *testing.T, id int64) bool {
 
 func (w *connWorld) revoke(t *testing.T) {
 	t.Helper()
-	w.exec(t, `UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = 'fleet_connections'`, w.tenant)
+	w.revokeFeature(t, rbac.FeatureFleetConnections)
+}
+
+func (w *connWorld) revokeFeature(t *testing.T, feature rbac.Feature) {
+	t.Helper()
+	w.exec(t, `UPDATE feature_grants SET enabled = false WHERE tenant_id = $1 AND feature = $2`, w.tenant, string(feature))
 }
 
 func (w *connWorld) sweep(t *testing.T, o jobs.FleetConnectionOptions) error {
@@ -416,31 +429,35 @@ func TestStopRevokedConnections_should_not_spend_each_run_on_a_row_whose_stop_an
 }
 
 // A start that commits while the job waits for the project lock is in the
-// list that the job reads under the lock.
+// list that the job reads under the lock, for the removal of each grant.
 func TestStopRevokedConnections_should_see_a_row_committed_while_it_waited_for_the_lock(t *testing.T) {
-	w := newConnWorld(t)
-	c := w.connection(t, "own")
-	w.row(t, c, "ready", "ref-a", false)
-	w.revoke(t)
-	lock, err := w.raw.Begin(t.Context())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
-	_, err = lock.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtextextended('fleet_live_alloc_cap', $1))`, w.project)
-	require.NoError(t, err)
-	done := make(chan error, 1)
-	go func() { done <- w.sweep(t, jobs.FleetConnectionOptions{}) }()
-	require.Eventually(t, func() bool {
-		var n int
-		err := w.raw.QueryRow(context.Background(),
-			advisoryWaitsSQL).Scan(&n)
-		return err == nil && n == 1
-	}, 20*time.Second, 10*time.Millisecond, "the job did not wait for the project lock")
-	late := w.row(t, c, "ready", "ref-late", false)
+	for _, feature := range []rbac.Feature{rbac.FeatureFleetConnections, rbac.FeatureDedicatedServers} {
+		t.Run(string(feature), func(t *testing.T) {
+			w := newConnWorld(t)
+			c := w.connection(t, "own")
+			w.row(t, c, "ready", "ref-a", false)
+			w.revokeFeature(t, feature)
+			lock, err := w.raw.Begin(t.Context())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+			_, err = lock.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtextextended('fleet_live_alloc_cap', $1))`, w.project)
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() { done <- w.sweep(t, jobs.FleetConnectionOptions{}) }()
+			require.Eventually(t, func() bool {
+				var n int
+				err := w.raw.QueryRow(context.Background(),
+					advisoryWaitsSQL).Scan(&n)
+				return err == nil && n == 1
+			}, 20*time.Second, 10*time.Millisecond, "the job did not wait for the project lock")
+			late := w.row(t, c, "ready", "ref-late", false)
 
-	require.NoError(t, lock.Commit(t.Context()))
-	require.NoError(t, <-done)
+			require.NoError(t, lock.Commit(t.Context()))
+			require.NoError(t, <-done)
 
-	assert.True(t, w.released(t, late))
+			assert.True(t, w.released(t, late))
+		})
+	}
 }
 
 func TestReconcile_should_list_the_servers_of_each_connection(t *testing.T) {

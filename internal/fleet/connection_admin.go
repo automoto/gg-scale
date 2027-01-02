@@ -958,6 +958,22 @@ func (a *ConnectionAdmin) checkProjectAndGrant(ctx context.Context, tenantID, pr
 // the fleets of the project and the connections of the tenant.
 var connectionFeatures = []rbac.Feature{rbac.FeatureDedicatedServers, rbac.FeatureFleetConnections}
 
+// ConnectionGrantOff reads each grant of connectionFeatures in tx, with no
+// cache, and returns the first one that is off, or "" when all are on. A
+// server on a connection needs all of them.
+func ConnectionGrantOff(ctx context.Context, tx pgx.Tx, grants TxGrantReader, tenantID, projectID int64) (rbac.Feature, error) {
+	for _, feature := range connectionFeatures {
+		ok, err := grants.FeatureGrantedTx(ctx, tx, tenantID, projectID, feature)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return feature, nil
+		}
+	}
+	return "", nil
+}
+
 // checkGrant reads each grant of connectionFeatures in tx, with no cache.
 func (a *ConnectionAdmin) checkGrant(ctx context.Context, tx pgx.Tx, tenantID, projectID int64) error {
 	if a.opts.Grants == nil {

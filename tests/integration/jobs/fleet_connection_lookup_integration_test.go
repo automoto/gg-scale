@@ -109,7 +109,6 @@ func TestProbeConnections_should_treat_an_empty_field_list_as_a_plugin_that_is_d
 func TestSavedConnectionTest_should_treat_an_empty_field_list_as_a_plugin_that_is_down(t *testing.T) {
 	// Arrange
 	w := newConnWorld(t)
-	w.exec(t, `INSERT INTO feature_grants (tenant_id, feature, enabled, reason) VALUES ($1, 'dedicated_servers', true, 'set by the test')`, w.tenant)
 	c := w.connection(t, "own")
 	w.cluster.mu.Lock()
 	w.cluster.noFields = true
