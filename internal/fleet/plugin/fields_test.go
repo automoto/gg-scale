@@ -122,15 +122,10 @@ func TestPermissionNames_should_keep_a_failed_test_when_the_plugin_has_no_host_l
 }
 
 // The list is keyed by the name that the plugin itself answers, not by the
-// launch name that an operator chose for the binary.
-func TestKnownPermissions_should_list_the_five_permissions_of_an_agones_start(t *testing.T) {
-	assert.Equal(t, []any{[]string{
-		"create gameserverallocations.allocation.agones.dev",
-		"get gameservers.agones.dev",
-		"list gameservers.agones.dev",
-		"watch gameservers.agones.dev",
-		"delete gameservers.agones.dev",
-	}, []string(nil)}, []any{knownPermissions["plugin:agones"], knownPermissions["agones"]})
+// launch name that an operator chose for the binary. The ggscale-fleet-agones
+// command checks that the list equals the list of the plugin.
+func TestKnownPermissions_should_not_be_keyed_by_the_launch_name(t *testing.T) {
+	assert.Nil(t, knownPermissions["agones"])
 }
 
 // A field list is small. A larger GetManifest answer is refused by the
