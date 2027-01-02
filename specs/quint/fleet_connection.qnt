@@ -11,6 +11,7 @@
 //   stopServer, release),
 // internal/fleet/target.go (startTarget, checkGrant, checkConnection,
 //   stopTarget),
+// internal/fleet/fleets.go (configAD, connectionSealTarget, fleetRowToModel),
 // internal/fleet/store.go (InsertPending, recheckConnection, MarkReady,
 //   MarkFailed, MarkNotUsed, Release, ReleasePendingWithoutRef),
 // internal/fleet/plugin/errors.go (checkEcho),
@@ -68,6 +69,13 @@
 // given back, the fleet config values themselves. The grant cache is one
 // value for all hosts; refreshCache can run at any time, so one start can
 // read it stale and the other fresh.
+//
+// The sealed fleet config is bound to one target: the connection and a
+// digest of its plain settings (connectionSealTarget). The model takes each
+// saved change of a connection as a change of its settings, so the target is
+// the connection and the version of its row. setFleetConnectionTx refuses a
+// move with no new config; moveFleet keeps that move, so the start check
+// alone must keep the config on its target.
 module fleet_connection {
   // true: InsertPending reads the connection again under the project lock
   // and refuses a deleted connection or a changed locked version
@@ -116,6 +124,10 @@ module fleet_connection {
   // fleet_connections is off (revokedRows, ConnectionGrantOff). false: only
   // when fleet_connections is off.
   const SWEEP_READS_BOTH_GRANTS: bool
+  // true: the sealed config is bound to its target (configAD), and a start
+  // whose connection row of the second read is not that target stops
+  // (checkConnection in openForStart, ErrConfigForOtherTarget).
+  const SEAL_BINDS_TARGET: bool
   // FLEET_MAX_LIVE_ALLOCATIONS_PER_PROJECT. 0: no limit.
   const MAX_LIVE: int
   // Scenario: the owner changes and deletes connections and moves the
@@ -151,8 +163,10 @@ module fleet_connection {
     // The version of the row that the start call will send. 0 after the
     // insert.
     credVer: int,
-    // The connection that the fleet config was written for.
+    // The connection, and the version of its row, that the fleet config was
+    // written for.
     cfgConn: str,
+    cfgVer: int,
     status: Status,
     live: bool,
     hasRef: bool,
@@ -172,6 +186,9 @@ module fleet_connection {
     // History: the start call sends an older row version than the one that
     // was stored when the insert committed.
     staleCreds: bool,
+    // History: the second read passed with a fleet config written for
+    // another connection or another version of its row.
+    cfgOther: bool,
     // History: the start call was sent.
     called: bool,
     // History: when the start call was sent, the connection was deleted or
@@ -195,8 +212,10 @@ module fleet_connection {
     conns: str -> Conn,
     fleetConn: str,
     fleetLive: bool,
-    // The connection that the fleet config was last written for.
+    // The connection, and the version of its row, that the fleet config was
+    // last written for.
     fleetCfgConn: str,
+    fleetCfgVer: int,
     grantDs: bool,
     grantFc: bool,
     cacheDs: bool,
@@ -220,10 +239,10 @@ module fleet_connection {
   }
 
   pure val IDLE: Alloc = {
-    pc: Idle, conn: "", lockedVer: 0, credVer: 0, cfgConn: "", status: NoRow, live: false, hasRef: false,
+    pc: Idle, conn: "", lockedVer: 0, credVer: 0, cfgConn: "", cfgVer: 0, status: NoRow, live: false, hasRef: false,
     notUsed: false, srv: "",
     afterRevoke: false, revokedAtGrantRead: false, revokedAtCommit: false, goneAtInsert: false,
-    staleCreds: false, called: false, calledGone: false, refusedBy: "", fleetChanged: "",
+    staleCreds: false, cfgOther: false, called: false, calledGone: false, refusedBy: "", fleetChanged: "",
     insertAfterSweepRead: false, adminReleased: false,
   }
 
@@ -236,7 +255,7 @@ module fleet_connection {
   action init = all {
     env' = {
       conns: CONNS.mapBy(_ => { live: true, ver: 1, lockedVer: 1 }),
-      fleetConn: "c1", fleetLive: true, fleetCfgConn: "c1",
+      fleetConn: "c1", fleetLive: true, fleetCfgConn: "c1", fleetCfgVer: 1,
       grantDs: true, grantFc: true, cacheDs: true, cacheFc: true,
       sweepDone: false, sweepReadOff: false, sweepSkippedOff: false,
       ownerPc: OIdle, ownerConn: "", ownerVer: 0, ownerLocked: false, lockedTestWhileRowLive: false,
@@ -258,7 +277,7 @@ module fleet_connection {
     if (me.pc == Done and not(me.live) and me.srv == "")
       { ...IDLE, pc: Done, afterRevoke: me.afterRevoke, revokedAtGrantRead: me.revokedAtGrantRead,
         revokedAtCommit: me.revokedAtCommit, goneAtInsert: me.goneAtInsert, staleCreds: me.staleCreds,
-        called: me.called, calledGone: me.calledGone, refusedBy: me.refusedBy,
+        cfgOther: me.cfgOther, called: me.called, calledGone: me.calledGone, refusedBy: me.refusedBy,
         fleetChanged: me.fleetChanged, insertAfterSweepRead: me.insertAfterSweepRead,
         adminReleased: me.adminReleased, cfgConn: me.cfgConn, conn: me.conn }
     else me
@@ -293,7 +312,8 @@ module fleet_connection {
       cachedGrants,
       c.live,
       allocs' = setAlloc(a, IDLE.with("pc", Resolved).with("conn", env.fleetConn).with("lockedVer", c.lockedVer)
-        .with("credVer", c.ver).with("cfgConn", env.fleetCfgConn).with("afterRevoke", not(granted))),
+        .with("credVer", c.ver).with("cfgConn", env.fleetCfgConn).with("cfgVer", env.fleetCfgVer)
+        .with("afterRevoke", not(granted))),
       env' = env, lock' = lock, faults' = faults,
     }
   }
@@ -311,17 +331,24 @@ module fleet_connection {
   }
 
   // recheckConnection, first part: GetFleetConnection and checkRechecked.
-  // A refusal rolls back and frees the lock.
+  // A refusal rolls back and frees the lock. With SEAL_BINDS_TARGET the start
+  // also stops when the fleet config was written for another connection or
+  // another version of the row that the call sends (checkConnection in
+  // openForStart; the code deletes the new row with no server, and the model
+  // refuses before the insert, which has the same effect on each property).
   action readConn(a: str): bool = {
     val me = allocs.get(a)
     val c = env.conns.get(me.conn)
     val ok = not(RECHECK_CONNECTION) or (c.live and c.lockedVer == me.lockedVer)
     val credVer = if (RECHECK_CONNECTION and START_USES_SECOND_READ) c.ver else me.credVer
+    val cfgOther = me.cfgConn != me.conn or me.cfgVer != credVer
+    val sealOk = not(SEAL_BINDS_TARGET) or not(cfgOther)
     all {
       me.pc == Locked,
       allocs' = setAlloc(a,
-        if (ok) me.with("pc", ConnRead).with("credVer", credVer)
-        else me.with("pc", Done).with("refusedBy", "conn")),
+        if (not(ok)) me.with("pc", Done).with("refusedBy", "conn")
+        else if (not(sealOk)) me.with("pc", Done).with("refusedBy", "seal")
+        else me.with("pc", ConnRead).with("credVer", credVer).with("cfgOther", cfgOther)),
       lock' = if (ok) lock else freeLock(a),
       env' = env, faults' = faults,
     }
@@ -545,15 +572,29 @@ module fleet_connection {
   // UpdateFleetWithConnection: in one transaction, setFleetConnectionTx
   // (checkConnectionTarget: fleet_connections with no cache, the target
   // live with a share lock) and updateFleetTx. withConfig: the change
-  // writes a new config; else the stored config follows the fleet with no
-  // second check. No project lock.
+  // writes a new config, sealed for the target row that the share lock
+  // holds; else the stored config stays as it was written. No project lock.
   action moveFleet(c: str, withConfig: bool): bool = all {
     OWNER_ACTIONS,
     env.fleetLive,
     c != env.fleetConn,
     env.grantFc,
     env.conns.get(c).live,
-    env' = env.with("fleetConn", c).with("fleetCfgConn", if (withConfig) c else env.fleetCfgConn),
+    env' = env.with("fleetConn", c)
+      .with("fleetCfgConn", if (withConfig) c else env.fleetCfgConn)
+      .with("fleetCfgVer", if (withConfig) env.conns.get(c).ver else env.fleetCfgVer),
+    allocs' = allocs, lock' = lock, faults' = faults,
+  }
+
+  // UpdateFleet with a new config (updateFleetTx): the values are sealed for
+  // the connection of the fleet, read with a share lock, so for the row that
+  // is stored when the write commits.
+  action enterConfig: bool = all {
+    OWNER_ACTIONS,
+    env.fleetLive,
+    env.conns.get(env.fleetConn).live,
+    env.fleetCfgConn != env.fleetConn or env.fleetCfgVer != env.conns.get(env.fleetConn).ver,
+    env' = env.with("fleetCfgConn", env.fleetConn).with("fleetCfgVer", env.conns.get(env.fleetConn).ver),
     allocs' = allocs, lock' = lock, faults' = faults,
   }
 
@@ -653,7 +694,7 @@ module fleet_connection {
       stop(a, ok), adminRelease(a),
       // Only c1 changes: the fleet starts on c1, and a move to c2 and back
       // covers the second connection.
-      deleteConn(c), ownerPrepare("c1", ok), ownerTest, ownerSave, moveFleet(c, ok),
+      deleteConn(c), ownerPrepare("c1", ok), ownerTest, ownerSave, moveFleet(c, ok), enterConfig,
       deleteFleet, restoreFleet,
       revokeDs, revokeFc, refreshCache, sweepRead, sweepSkip, sweepStop(a),
     }
@@ -763,11 +804,12 @@ module fleet_connection {
   // connection.
   val noSkipWhileGrantOff = not(env.sweepSkippedOff)
 
-  // Known properties that do not hold (the README says why).
-
-  // A start sends the fleet config that was written for its connection.
+  // A start sends the fleet config only to the connection, and the version
+  // of its row, that the config was written for.
   val fleetConfigWrittenForConnection = ACTORS.forall(a =>
-    not(allocs.get(a).called and allocs.get(a).cfgConn != allocs.get(a).conn))
+    not(allocs.get(a).called and allocs.get(a).cfgOther))
+
+  // Known properties that do not hold (the README says why).
 
   // At once after the removal of dedicated_servers no server runs. The
   // cleanup job stops the server only in its next run.
@@ -793,6 +835,7 @@ module fleet_connection {
     isConn(allocs.get(a).srv) and allocs.get(a).live and env.conns.get(allocs.get(a).srv).ver > 1))
   val neverStaleCachePass = not(ACTORS.exists(a => allocs.get(a).afterRevoke))
   val neverRecheckRefused = not(ACTORS.exists(a => allocs.get(a).refusedBy == "conn"))
+  val neverSealRefused = not(ACTORS.exists(a => allocs.get(a).refusedBy == "seal"))
   val neverGrantRefused = not(ACTORS.exists(a => allocs.get(a).refusedBy == "grant"))
   val neverLimitRefused = not(ACTORS.exists(a => allocs.get(a).refusedBy == "limit"))
   val neverSwept = not(env.sweepDone)
@@ -812,7 +855,7 @@ module fleet_connection_current {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -822,7 +865,7 @@ module fleet_connection_current_grants {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = false, FLEET_DELETE = false, GRANT_ACTIONS = true).*
 }
 
@@ -833,7 +876,7 @@ module fleet_connection_current_no_limit {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 0, OWNER_ACTIONS = false, FLEET_DELETE = true, GRANT_ACTIONS = false).*
 }
 
@@ -847,7 +890,7 @@ module fleet_connection_before_start_guard {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = false, REVIVE_RELEASED_ROW = false,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = false, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -858,7 +901,7 @@ module fleet_connection_revive_only {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = false, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -867,7 +910,7 @@ module fleet_connection_no_recheck {
   import fleet_connection(RECHECK_CONNECTION = false, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -876,7 +919,7 @@ module fleet_connection_cached_grant_read {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = false, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = false, FLEET_DELETE = false, GRANT_ACTIONS = true).*
 }
 
@@ -886,7 +929,7 @@ module fleet_connection_lock_only_with_limit {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = false,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 0, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -895,7 +938,7 @@ module fleet_connection_limit_counts_ready_rows {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = false, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = false, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -904,7 +947,7 @@ module fleet_connection_first_read_row {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = false, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -913,7 +956,7 @@ module fleet_connection_stop_by_fleet {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = false,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -922,7 +965,7 @@ module fleet_connection_no_echo_check {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = false, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = false, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -931,7 +974,7 @@ module fleet_connection_not_used_released {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = false, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = false, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -940,7 +983,7 @@ module fleet_connection_owner_no_lock {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = false, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = false, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -949,7 +992,17 @@ module fleet_connection_owner_counts_ready_rows {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = false, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = false, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
+    SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
+}
+
+// The sealed config is not bound to its target: a move with no new config,
+// or a change of the connection, sends the stored config to the new target.
+module fleet_connection_no_seal_binding {
+  import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
+    LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
+    ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = false,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = true, FLEET_DELETE = false, GRANT_ACTIONS = false).*
 }
 
@@ -959,7 +1012,7 @@ module fleet_connection_sweep_no_lock {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = false,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = false, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = true, MAX_LIVE = 1, OWNER_ACTIONS = false, FLEET_DELETE = false, GRANT_ACTIONS = true).*
 }
 
@@ -969,6 +1022,6 @@ module fleet_connection_sweep_fc_only {
   import fleet_connection(RECHECK_CONNECTION = true, UNCACHED_SECOND_READ = true, ALWAYS_LOCK = true,
     LIMIT_COUNTS_UNRELEASED = true, START_USES_SECOND_READ = true, STOP_USES_ROW_CONNECTION = true,
     ECHO_CHECK = true, NOT_USED_KEEPS_ROW = true, START_IN_PROGRESS_REFUSED = true, REVIVE_RELEASED_ROW = true,
-    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true,
+    OWNER_TAKES_PROJECT_LOCK = true, OWNER_COUNTS_UNRELEASED = true, SWEEP_TAKES_PROJECT_LOCK = true, SEAL_BINDS_TARGET = true,
     SWEEP_READS_BOTH_GRANTS = false, MAX_LIVE = 1, OWNER_ACTIONS = false, FLEET_DELETE = false, GRANT_ACTIONS = true).*
 }
