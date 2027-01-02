@@ -172,13 +172,3 @@ func PluginCallFailed(err error) bool {
 	var ce *ConnectionError
 	return errors.As(err, &ce) || errors.Is(err, context.DeadlineExceeded)
 }
-
-// StopFailedAtPlugin reports a stop that returned err and whose plugin call
-// failed, timed out, or was cut by the end of its context. callCtx is the
-// context of WithJobCall that the stop ran under. A stop whose plugin call
-// worked is no failed stop, also when a database step after it failed. The
-// fleet cleanup job counts these stops on the row (stop_failures), and the
-// operator release takes a row only when its own last stop is one too.
-func StopFailedAtPlugin(callCtx context.Context, err error) bool {
-	return err != nil && JobPluginCallFailed(callCtx)
-}

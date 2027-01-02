@@ -278,7 +278,7 @@ func (r *OperatorRelease) tryStop(ctx context.Context, tenantID int64, id Alloca
 	}
 	// The same rule as the count of the cleanup job. A request that ended
 	// is no answer of a platform admin: nothing is released for it.
-	if ctx.Err() != nil || !StopFailedAtPlugin(callCtx, stopErr) {
+	if ctx.Err() != nil || !JobPluginCallFailed(callCtx) {
 		return "", fmt.Errorf("fleet: operator release of allocation %d: the stop did not reach the plugin: %w", id, stopErr)
 	}
 	slog.Warn("fleet: the stop before a release failed again", "allocation_id", int64(id), "tenant_id", tenantID, "failed_stops", failures)

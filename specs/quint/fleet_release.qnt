@@ -9,7 +9,7 @@
 // internal/fleet/admin.go (DeallocateServer), internal/fleet/
 // operator_release.go (OperatorRelease.Release, tryStop, stillUnstoppable,
 // Manager.unstoppable, connectionFit), internal/fleet/job_calls.go (noted,
-// notePluginEnd, StopFailedAtPlugin), internal/jobs/fleet_connections.go
+// notePluginEnd, JobPluginCallFailed), internal/jobs/fleet_connections.go
 // (stopRow, recordStopFailure), internal/fleet/connection_admin.go
 // (UpdateConnection: ResetConnectionStopFailures), internal/db/queries/
 // fleet.sql (ReleaseAllocation, MarkAllocationNotUsed,
@@ -167,7 +167,7 @@ module fleet_release {
 
   // The release transaction fails after a plugin call that worked (a
   // database timeout): the row stays live, and the stop returns an error.
-  // The plugin call worked, so StopFailedAtPlugin is false: no failed stop
+  // The plugin call worked, so JobPluginCallFailed is false: no failed stop
   // counts, and the operator release ends with the error.
   action stopReleaseFails(k: str): bool = all {
     actors.get(k).pc == Called,
@@ -179,12 +179,12 @@ module fleet_release {
     rowEnds' = rowEnds, audits' = audits, hookedEnds' = hookedEnds, failedPluginStops' = failedPluginStops, opBad' = opBad, opEnded' = opEnded,
   }
 
-  // StopFailedAtPlugin for the result of a stop.
+  // JobPluginCallFailed after a stop that returned an error.
   pure def failedAtPlugin(r: CallResult, needsStart: bool): bool =
     r == PluginFailed or (not(needsStart) and r == HostRefusedLate)
 
   // stopRow of the cleanup job after a failed stop: recordStopFailure when
-  // StopFailedAtPlugin (RecordAllocationStopFailure, only a live row). The
+  // JobPluginCallFailed (RecordAllocationStopFailure, only a live row). The
   // job can run again.
   action jobCount: bool = {
     val r = actors.get("j").result

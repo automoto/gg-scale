@@ -83,5 +83,5 @@ func TestStopFailedAtPlugin_should_not_count_a_host_refusal_when_the_context_end
 	err = mgr.Deallocate(callCtx, alloc.ID)
 
 	// Assert
-	assert.Equal(t, []bool{false, false}, []bool{started(), fleet.StopFailedAtPlugin(callCtx, err)})
+	assert.Equal(t, []bool{false, false}, []bool{started(), err != nil && fleet.JobPluginCallFailed(callCtx)})
 }

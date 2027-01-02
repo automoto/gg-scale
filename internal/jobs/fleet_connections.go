@@ -301,8 +301,9 @@ func stopRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnec
 		return nil
 	}
 	// Counted also when the end of the part cut the stop: the stop reached
-	// the plugin and did not end the server in time.
-	if fleet.StopFailedAtPlugin(callCtx, err) {
+	// the plugin and did not end the server in time. A stop whose plugin call
+	// worked is no failed stop, also when a database step after it failed.
+	if fleet.JobPluginCallFailed(callCtx) {
 		recordStopFailure(ctx, pool, o.writeTimeout(), tenant, conn, id)
 	}
 	return fmt.Errorf("fleet connections: stop allocation %d: %w", id, err)

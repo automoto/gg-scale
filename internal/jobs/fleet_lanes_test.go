@@ -437,7 +437,7 @@ func TestNoteLookupFailure_should_not_make_a_failed_plugin_call(t *testing.T) {
 
 	fleet.NoteLookupFailure(ctx)
 
-	assert.Equal(t, []bool{false, false, false}, []bool{started(), fleet.JobPluginCallFailed(ctx), fleet.StopFailedAtPlugin(ctx, fleet.ErrConnectionUnreachable)})
+	assert.Equal(t, []bool{false, false}, []bool{started(), fleet.JobPluginCallFailed(ctx)})
 }
 
 // A lane that got no call (the calls of the part were made) keeps its

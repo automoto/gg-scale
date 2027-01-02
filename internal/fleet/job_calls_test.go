@@ -128,7 +128,7 @@ func TestStopFailedAtPlugin_should_be_true_for_a_stop_that_the_end_of_the_caller
 
 	err := mgr.Deallocate(ctx, id)
 
-	assert.True(t, fleet.StopFailedAtPlugin(ctx, err), "%v", err)
+	assert.True(t, err != nil && fleet.JobPluginCallFailed(ctx), "%v", err)
 }
 
 // A database step that times out after a stop that worked is no failed
@@ -142,12 +142,12 @@ func TestStopFailedAtPlugin_should_be_false_for_a_database_timeout_after_a_stop_
 
 	err := mgr.Deallocate(ctx, id)
 
-	assert.Equal(t, []bool{true, false}, []bool{err != nil, fleet.StopFailedAtPlugin(ctx, err)})
+	assert.Equal(t, []bool{true, false}, []bool{err != nil, fleet.JobPluginCallFailed(ctx)})
 }
 
 func TestStopFailedAtPlugin_should_be_false_when_the_caller_has_ended(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	assert.False(t, fleet.StopFailedAtPlugin(ctx, fleet.ErrConnectionPlugin))
+	assert.False(t, fleet.JobPluginCallFailed(ctx))
 }
