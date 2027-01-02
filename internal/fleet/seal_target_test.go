@@ -86,6 +86,21 @@ func TestFleetRowToModel_should_refuse_a_connection_fleet_with_the_error_of_anot
 	assert.ErrorIs(t, err, fleet.ErrConfigForOtherTarget)
 }
 
+// The conversion does not list a fleet on a connection, so a value with no
+// data prefix can stay there. The read never takes it as plain text.
+func TestFleetRowToModel_should_refuse_a_plain_value_of_a_connection_fleet(t *testing.T) {
+	// Arrange
+	c := testDataCipher(t)
+	f, err := fleet.FleetRowToModelForTargetForTest(c, targetRow([]byte(`{"api_token":"plain-token"}`), ptr(int64(7))), fleet.ConnectionSealTargetForTest(7, addressA))
+	require.NoError(t, err)
+
+	// Act
+	cfg, err := f.OpenedConfig(t.Context())
+
+	// Assert
+	assert.Equal(t, []any{true, map[string]string(nil)}, []any{errors.Is(err, fleet.ErrConfigForOtherTarget), cfg})
+}
+
 // A platform default value that the release before this one sealed: the row
 // data is the project, the fleet and the key, with nothing more.
 func TestFleetRowToModel_should_open_a_platform_default_value_of_the_previous_release(t *testing.T) {

@@ -178,7 +178,7 @@ func (q *Queries) GetControlPanelTOTPSecrets(ctx context.Context, ids []int64) (
 }
 
 const getFleetConfigs = `-- name: GetFleetConfigs :many
-SELECT id, project_id, backend, config FROM fleets WHERE id = ANY($1::bigint[])
+SELECT id, project_id, backend, config FROM fleets WHERE id = ANY($1::bigint[]) AND connection_id IS NULL
 `
 
 type GetFleetConfigsRow struct {
@@ -188,6 +188,7 @@ type GetFleetConfigsRow struct {
 	Config    []byte
 }
 
+// A fleet that moved to a connection after the list is left as it is.
 func (q *Queries) GetFleetConfigs(ctx context.Context, ids []int64) ([]GetFleetConfigsRow, error) {
 	rows, err := q.db.Query(ctx, getFleetConfigs, ids)
 	if err != nil {
@@ -328,6 +329,7 @@ const listFleetConfigsToConvert = `-- name: ListFleetConfigsToConvert :many
 SELECT id, project_id, backend, config
 FROM fleets
 WHERE id > $1
+  AND connection_id IS NULL
   AND backend NOT IN ('agones', 'plugin:agones')
   AND jsonb_typeof(config) = 'object'
   AND EXISTS (SELECT 1 FROM jsonb_each_text(config) AS e WHERE e.value NOT LIKE 'ggseal2:%')
@@ -348,7 +350,9 @@ type ListFleetConfigsToConvertRow struct {
 }
 
 // The Agones config stays plain, under the backend name of the plugin and
-// under the old name: the same rule as fleet.ConfigIsSecret.
+// under the old name: the same rule as fleet.ConfigIsSecret. A fleet on a
+// connection is not listed: the server writes each of its values in the data
+// format for the connection, and the read refuses any other value.
 func (q *Queries) ListFleetConfigsToConvert(ctx context.Context, arg ListFleetConfigsToConvertParams) ([]ListFleetConfigsToConvertRow, error) {
 	rows, err := q.db.Query(ctx, listFleetConfigsToConvert, arg.AfterID, arg.BatchSize)
 	if err != nil {

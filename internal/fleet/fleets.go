@@ -496,11 +496,10 @@ func openSealed(cipher *secretseal.Cipher, encoded string, ad []byte) (string, e
 // changed is false when it already is, and for an Agones plugin config, which
 // stays plain. A value sealed under a legacy key must open with legacy; a value
 // with no prefix is plain. A value that does not open is an error and is
-// never taken as plain. It uses the row data of the platform default: rows
-// of earlier releases have no connection, and this release writes each value
-// of a fleet on a connection in the data format, which the conversion does
-// not list. A value that it seals for a fleet on a connection does not open
-// there, so the fleet refuses to start until the config is entered again.
+// never taken as plain. It uses the row data of the platform default, so it
+// is only for fleets with no connection: the conversion does not list a fleet
+// on a connection (ListFleetConfigsToConvert, GetFleetConfigs). Its values are
+// sealed for the connection, and the read refuses any other value.
 func ConvertConfig(legacy, data *secretseal.Cipher, projectID, fleetID int64, backend string, raw []byte) (converted []byte, changed bool, err error) {
 	if !ConfigIsSecret(backend) {
 		return raw, false, nil
