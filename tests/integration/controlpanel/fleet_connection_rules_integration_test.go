@@ -44,30 +44,36 @@ func newCAPEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
-// A change of a setting that the plugin does not mark not_address needs each
-// secret again, not only a change of the URL: an empty secret input is a
-// field error next to the secret, with no plugin call and no change.
-func TestChangeForm_with_the_namespace_changed_and_an_empty_secret_should_show_the_secret_error(t *testing.T) {
-	cases := map[string]string{"test only": "/test-values", "save": ""}
-	for name, rest := range cases {
-		t.Run(name, func(t *testing.T) {
-			p := newConnPanel(t, defaultConnOptions())
-			c, csrf := p.owner(t)
-			id := p.create(t, c, csrf, "eu", "tok-STORED")
-			before, calls := p.connState(t, id), p.plugin.calls()
-			form := changeForm(csrf, 1, "eu")
-			form.Set("setting_namespace", "other-games")
-			form.Set("secret_token", "")
+// A change of the URL, or of any other setting that the plugin does not mark
+// not_address, needs each secret again: an empty secret input is a field
+// error next to the secret, with no plugin call and no change.
+func TestChangeForm_with_a_changed_setting_and_an_empty_secret_should_show_the_secret_error(t *testing.T) {
+	settings := map[string][2]string{
+		"address":   {"setting_api_url", "https://203.0.113.99"},
+		"namespace": {"setting_namespace", "other-games"},
+	}
+	routes := map[string]string{"test only": "/test-values", "save": ""}
+	for settingName, setting := range settings {
+		for routeName, rest := range routes {
+			t.Run(settingName+" changed, "+routeName, func(t *testing.T) {
+				p := newConnPanel(t, defaultConnOptions())
+				c, csrf := p.owner(t)
+				id := p.create(t, c, csrf, "eu", "tok-STORED")
+				before, calls := p.connState(t, id), p.plugin.calls()
+				form := changeForm(csrf, 1, "eu")
+				form.Set(setting[0], setting[1])
+				form.Set("secret_token", "")
 
-			// Act
-			resp, body := tfPostForm(t, c, p.url(p.tenantA, p.a1, "/"+idString(id)+rest), form)
+				// Act
+				resp, body := tfPostForm(t, c, p.url(p.tenantA, p.a1, "/"+idString(id)+rest), form)
 
-			// Assert
-			assert.Equal(t,
-				[]any{http.StatusUnprocessableEntity, true, false, calls, before},
-				[]any{resp.StatusCode, strings.Contains(body, fieldErrorHTML("secret_token", "Field token: "+secretAgainText)),
-					strings.Contains(body, "tok-STORED"), p.plugin.calls(), p.connState(t, id)})
-		})
+				// Assert
+				assert.Equal(t,
+					[]any{http.StatusUnprocessableEntity, true, false, calls, before},
+					[]any{resp.StatusCode, strings.Contains(body, fieldErrorHTML("secret_token", "Field token: "+secretAgainText)),
+						strings.Contains(body, "tok-STORED"), p.plugin.calls(), p.connState(t, id)})
+			})
+		}
 	}
 }
 
