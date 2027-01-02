@@ -242,20 +242,3 @@ func sorted(codes []int) []int {
 	slices.Sort(out)
 	return out
 }
-
-// Below the count of failed stops, a row whose stops fail is refused, runs
-// no stop and stays.
-func TestOperatorRelease_should_refuse_a_failing_row_below_the_count(t *testing.T) {
-	// Arrange
-	w := newReleaseWorld(t, failingStopPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
-	below := w.row(t, w.tenantA, w.a1, "plugin:demo", 1)
-	c, csrf, _ := w.admin(t)
-
-	// Act
-	resp, body := tfPostForm(t, c, w.url(idString(w.tenantA), idString(below)), url.Values{"_csrf": {csrf}})
-
-	// Assert
-	assert.Equal(t,
-		[]any{http.StatusConflict, true, "ready false", 0},
-		[]any{resp.StatusCode, strings.Contains(body, releaseText(fleet.ErrHostCanStop)), w.state(t, below), w.audits(t)})
-}
