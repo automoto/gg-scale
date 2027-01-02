@@ -52,7 +52,7 @@ func (w *releaseWorld) postTwice(t *testing.T, c *http.Client, csrf string, id i
 // allocation of tenant B under the URL of tenant A, or under a tenant that
 // does not exist, is not found and stays live.
 func TestOperatorRelease_should_answer_404_for_an_allocation_of_another_tenant_in_the_url(t *testing.T) {
-	w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
+	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	b1 := w.row(t, w.tenantB, w.b1, "plugin:gone", 0)
 	c, csrf, _ := w.admin(t)
 	cases := map[string]string{"tenant A": idString(w.tenantA), "missing tenant": "999999"}
@@ -71,7 +71,7 @@ func TestOperatorRelease_should_answer_404_for_an_allocation_of_another_tenant_i
 // An id in the URL that is not a valid id is a client error and releases
 // nothing.
 func TestOperatorRelease_should_refuse_a_bad_id_in_the_url(t *testing.T) {
-	w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
+	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	a1 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
 	c, csrf, _ := w.admin(t)
 	var bad []string
@@ -96,7 +96,7 @@ func TestOperatorRelease_should_refuse_a_bad_id_in_the_url(t *testing.T) {
 // the list leaves out can still be released by its URL.
 func TestOperatorReleasePage_should_take_the_tenants_in_turn_and_say_the_list_is_cut(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 2})
+	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 2})
 	a1 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
 	a2 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
 	b1 := w.row(t, w.tenantB, w.b1, "plugin:gone", 0)
@@ -117,7 +117,7 @@ func TestOperatorReleasePage_should_take_the_tenants_in_turn_and_say_the_list_is
 // The page shows the count of failed stops of each row.
 func TestOperatorReleasePage_should_show_the_count_of_failed_stops(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
+	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
 	w.row(t, w.tenantA, w.a1, "plugin:demo", 7)
 	c, _, _ := w.admin(t)
 
@@ -131,7 +131,7 @@ func TestOperatorReleasePage_should_show_the_count_of_failed_stops(t *testing.T)
 // A GET of the release URL releases nothing.
 func TestOperatorRelease_should_refuse_a_get(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
+	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	a1 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
 	c, _, _ := w.admin(t)
 
@@ -145,7 +145,7 @@ func TestOperatorRelease_should_refuse_a_get(t *testing.T) {
 // The CSRF token of another session is refused.
 func TestOperatorRelease_should_refuse_the_csrf_token_of_another_session(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
+	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	a1 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
 	c, _, _ := w.admin(t)
 	_, otherCSRF, _ := w.namedAdmin(t, "padmin2@example.com")
@@ -170,7 +170,7 @@ func TestOperatorRelease_should_refuse_a_live_session_after_the_admin_changes(t 
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
+			w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 			a1 := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
 			c, csrf, id := w.namedAdmin(t, "padmin@example.com")
 			_, err := w.raw.Exec(context.Background(), tc.change, id)
@@ -190,7 +190,7 @@ func TestOperatorRelease_should_refuse_a_live_session_after_the_admin_changes(t 
 // other finds the row ended (404).
 func TestOperatorRelease_should_release_once_for_two_releases_at_once(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
+	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1000})
 	id := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
 	c, csrf, _ := w.admin(t)
 
@@ -207,7 +207,7 @@ func TestOperatorRelease_should_release_once_for_two_releases_at_once(t *testing
 // normally".
 func TestOperatorRelease_should_stop_once_for_two_releases_at_the_count(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t,panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
+	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
 	id := w.row(t, w.tenantA, w.a1, "plugin:demo", 2)
 	c, csrf, _ := w.admin(t)
 
@@ -224,7 +224,7 @@ func TestOperatorRelease_should_stop_once_for_two_releases_at_the_count(t *testi
 // finds the row ended (404).
 func TestOperatorRelease_should_release_once_a_failing_row_at_the_count_for_two_releases_at_once(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t,failingStopPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
+	w := newReleaseWorld(t, failingStopPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
 	id := w.row(t, w.tenantA, w.a1, "plugin:demo", 2)
 	c, csrf, _ := w.admin(t)
 
@@ -247,7 +247,7 @@ func sorted(codes []int) []int {
 // no stop and stays.
 func TestOperatorRelease_should_refuse_a_failing_row_below_the_count(t *testing.T) {
 	// Arrange
-	w := newReleaseWorld(t,failingStopPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
+	w := newReleaseWorld(t, failingStopPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 2, CandidatesMax: 1000})
 	below := w.row(t, w.tenantA, w.a1, "plugin:demo", 1)
 	c, csrf, _ := w.admin(t)
 
