@@ -205,11 +205,6 @@ type Config struct {
 	// fleet cleanup job works on at the same time; one tenant gets at most
 	// half of them while another tenant waits.
 	FleetConnectionJobConcurrency int `env:"FLEET_CONNECTION_JOB_CONCURRENCY" envDefault:"8"`
-	// FleetConnectionResultWriteTimeout limits each write of a result of the
-	// fleet cleanup job after a plugin call (a failed stop, the health, the
-	// turn of the connection), which also runs when the part of the run has
-	// just ended. At most 5s.
-	FleetConnectionResultWriteTimeout time.Duration `env:"FLEET_CONNECTION_RESULT_WRITE_TIMEOUT" envDefault:"2s"`
 	// FleetConnectionFailureMemory is how long a connection whose job call
 	// failed comes after the connections that did not fail, in each run on
 	// every host. At most 24h.

@@ -32,7 +32,7 @@ var fleetConnectionVars = []string{
 	"FLEET_MAX_CONNECTIONS_PER_PROJECT", "FLEET_CONNECTION_MAX_CALLS_IN_FLIGHT",
 	"FLEET_CONNECTION_CALL_TIMEOUT", "FLEET_CONNECTION_TEST_TIMEOUT", "FLEET_CONNECTION_TESTS_PER_MINUTE",
 	"FLEET_CONNECTION_JOB_CALL_TIMEOUT", "FLEET_CONNECTION_JOB_CONCURRENCY", "FLEET_CONNECTION_PROBES_PER_RUN",
-	"FLEET_CONNECTION_STOPS_PER_RUN", "FLEET_CONNECTION_JOB_BUDGET", "FLEET_CONNECTION_RESULT_WRITE_TIMEOUT",
+	"FLEET_CONNECTION_STOPS_PER_RUN", "FLEET_CONNECTION_JOB_BUDGET",
 	"FLEET_CONNECTION_FAILURE_MEMORY", "FLEET_START_TIMEOUT",
 	"FLEET_PLUGIN_CLIENT_CACHE_SIZE", "FLEET_PLUGIN_CLIENT_IDLE_TTL",
 }
@@ -61,31 +61,26 @@ func TestLoad_should_default_the_start_and_job_result_times(t *testing.T) {
 	cfg, err := config.Load()
 
 	require.NoError(t, err)
-	assert.Equal(t, []time.Duration{5 * time.Minute, 2 * time.Second, time.Hour},
-		[]time.Duration{cfg.FleetStartTimeout, cfg.FleetConnectionResultWriteTimeout, cfg.FleetConnectionFailureMemory})
+	assert.Equal(t, []time.Duration{5 * time.Minute, time.Hour},
+		[]time.Duration{cfg.FleetStartTimeout, cfg.FleetConnectionFailureMemory})
 }
 
 // The writes after a plugin call can run past the end of a part: two of
-// them take time from the next part and, after the last part, from the
-// minute of the job.
-func TestLoad_result_write_timeout_should_fit_the_job_budget(t *testing.T) {
+// them (2s each) take time from the next part.
+func TestLoad_result_writes_should_fit_the_job_budget(t *testing.T) {
 	tests := []struct {
-		budget, write, name string
-		ok                  bool
+		budget string
+		ok     bool
 	}{
-		{"30s", "2s", "", true},
-		{"30s", "4900ms", "", true},
-		{"30s", "5s", "FLEET_CONNECTION_RESULT_WRITE_TIMEOUT", false},
-		{"12s", "2s", "FLEET_CONNECTION_RESULT_WRITE_TIMEOUT", false},
-		{"45s", "2500ms", "", true},
-		{"45s", "2600ms", "FLEET_CONNECTION_JOB_BUDGET", false},
+		{"30s", true},
+		{"12300ms", true},
+		{"12s", false},
 	}
 	for _, tt := range tests {
-		t.Run(tt.budget+"_"+tt.write, func(t *testing.T) {
+		t.Run(tt.budget, func(t *testing.T) {
 			fleetEnv(t)
 			t.Setenv("FLEET_CONNECTION_JOB_BUDGET", tt.budget)
 			t.Setenv("FLEET_CONNECTION_JOB_CALL_TIMEOUT", "2s")
-			t.Setenv("FLEET_CONNECTION_RESULT_WRITE_TIMEOUT", tt.write)
 
 			_, err := config.Load()
 
@@ -93,7 +88,7 @@ func TestLoad_result_write_timeout_should_fit_the_job_budget(t *testing.T) {
 				assert.NoError(t, err)
 				return
 			}
-			assert.ErrorContains(t, err, tt.name+` "`)
+			assert.ErrorContains(t, err, `FLEET_CONNECTION_JOB_BUDGET "`)
 		})
 	}
 }
@@ -161,8 +156,6 @@ func TestLoad_should_refuse_a_connection_job_limit_out_of_range(t *testing.T) {
 		"failed stops 1001":        {"FLEET_CONNECTION_RELEASE_AFTER_FAILED_STOPS", "1001"},
 		"release candidates zero":  {"FLEET_RELEASE_CANDIDATES_MAX", "0"},
 		"release candidates 10001": {"FLEET_RELEASE_CANDIDATES_MAX", "10001"},
-		"write timeout zero":       {"FLEET_CONNECTION_RESULT_WRITE_TIMEOUT", "0s"},
-		"write timeout 6s":         {"FLEET_CONNECTION_RESULT_WRITE_TIMEOUT", "6s"},
 		"failure memory zero":      {"FLEET_CONNECTION_FAILURE_MEMORY", "0s"},
 		"failure memory 25h":       {"FLEET_CONNECTION_FAILURE_MEMORY", "25h"},
 		"concurrency 65":           {"FLEET_CONNECTION_JOB_CONCURRENCY", "65"},

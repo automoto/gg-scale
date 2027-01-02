@@ -131,11 +131,11 @@ func TestFleetConnectionJobs_should_take_the_job_settings_of_the_config(t *testi
 	cfg := &config.Config{
 		FleetConnectionJobBudget: 30 * time.Second, FleetConnectionStopsPerRun: 21, FleetConnectionProbesPerRun: 22,
 		FleetConnectionJobConcurrency: 9, FleetConnectionJobCallTimeout: 4 * time.Second, FleetConnectionProbeAge: 6 * time.Minute,
-		FleetConnectionResultWriteTimeout: 3 * time.Second, FleetConnectionFailureMemory: 2 * time.Hour,
+		FleetConnectionFailureMemory: 2 * time.Hour,
 	}
 
 	o := fleetConnectionJobs(cfg, nil, denyGrants{})
 
-	assert.Equal(t, []any{30 * time.Second, 21, 22, 9, 4 * time.Second, 6 * time.Minute, 3 * time.Second, 2 * time.Hour},
-		[]any{o.Budget, o.StopsPerRun, o.ProbesPerRun, o.Workers, o.CallTimeout, o.ProbeAge, o.WriteTimeout, o.FailureMemory})
+	assert.Equal(t, []any{30 * time.Second, 21, 22, 9, 4 * time.Second, 6 * time.Minute, 2 * time.Hour},
+		[]any{o.Budget, o.StopsPerRun, o.ProbesPerRun, o.Workers, o.CallTimeout, o.ProbeAge, o.FailureMemory})
 }

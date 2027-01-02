@@ -47,7 +47,6 @@ const (
 	maxFleetConnectionTestTimeout      = time.Minute
 	maxFleetConnectionJobCallTimeout   = 15 * time.Second
 	maxFleetConnectionJobConcurrency   = 64
-	maxFleetConnectionResultWrite      = 5 * time.Second
 	maxFleetConnectionFailureMemory    = 24 * time.Hour
 	maxFleetPluginClientIdleTTL        = 24 * time.Hour
 	maxFleetPluginManifestTimeout      = time.Minute
@@ -62,6 +61,10 @@ const (
 // included. River stops the job after one minute, and the work of the
 // platform default runs first.
 const maxFleetCleanupRun = 50 * time.Second
+
+// fleetResultWriteTime is the time limit of each write of a result of the
+// fleet cleanup job after a plugin call, the same as fleet.ResultWriteTimeout.
+const fleetResultWriteTime = 2 * time.Second
 
 // fleetPluginName is the form of a plugin name in FLEET_PROJECT_PLUGINS, the
 // same as the plugin column of fleet_connections. The name is part of the
@@ -134,7 +137,6 @@ func (c *Config) checkFleetConnectionFields() error {
 		{"FLEET_CONNECTION_CALL_TIMEOUT", c.FleetConnectionCallTimeout, maxFleetConnectionCallTimeout},
 		{"FLEET_CONNECTION_TEST_TIMEOUT", c.FleetConnectionTestTimeout, maxFleetConnectionTestTimeout},
 		{"FLEET_CONNECTION_JOB_CALL_TIMEOUT", c.FleetConnectionJobCallTimeout, maxFleetConnectionJobCallTimeout},
-		{"FLEET_CONNECTION_RESULT_WRITE_TIMEOUT", c.FleetConnectionResultWriteTimeout, maxFleetConnectionResultWrite},
 		{"FLEET_CONNECTION_FAILURE_MEMORY", c.FleetConnectionFailureMemory, maxFleetConnectionFailureMemory},
 		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL, maxFleetPluginClientIdleTTL},
 		{"FLEET_PLUGIN_MANIFEST_TIMEOUT", c.FleetPluginManifestTimeout, maxFleetPluginManifestTimeout},
@@ -162,12 +164,12 @@ func (c *Config) checkFleetConnectionJobTimes() error {
 	// The writes after a plugin call can run past the end of a part: two of
 	// them (the failed stop or the health, then the turn) take time from the
 	// next part, and after the last part from the minute of the job.
-	writes := 2 * c.FleetConnectionResultWriteTimeout
+	writes := 2 * fleetResultWriteTime
 	if writes >= budget/3 {
-		return fmt.Errorf("FLEET_CONNECTION_RESULT_WRITE_TIMEOUT %q: two of it must be below one third of FLEET_CONNECTION_JOB_BUDGET (%s), so each part keeps time for its calls", c.FleetConnectionResultWriteTimeout, budget)
+		return fmt.Errorf("FLEET_CONNECTION_JOB_BUDGET %q: one third of it must be above two result writes (%s), so each part keeps time for its calls", budget, writes)
 	}
 	if budget+writes > maxFleetCleanupRun {
-		return fmt.Errorf("FLEET_CONNECTION_JOB_BUDGET %q: with two FLEET_CONNECTION_RESULT_WRITE_TIMEOUT (%s) it must be %s or less, because the fleet cleanup job stops after one minute", budget, c.FleetConnectionResultWriteTimeout, maxFleetCleanupRun)
+		return fmt.Errorf("FLEET_CONNECTION_JOB_BUDGET %q: with two result writes (%s) it must be %s or less, because the fleet cleanup job stops after one minute", budget, writes, maxFleetCleanupRun)
 	}
 	return nil
 }

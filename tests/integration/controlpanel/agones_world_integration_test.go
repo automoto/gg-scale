@@ -475,7 +475,7 @@ func newAgonesWorld(t *testing.T, o agonesWorldOptions) *agonesWorld {
 
 	w.startRiver(jobs.FleetConnectionOptions{
 		Grants: w.authz, Connections: admin, StopsPerRun: 20, ProbesPerRun: 20, Workers: 4,
-		CallTimeout: 20 * time.Second, ProbeAge: time.Millisecond, WriteTimeout: 5 * time.Second,
+		CallTimeout: 20 * time.Second, ProbeAge: time.Millisecond,
 	})
 	return w
 }

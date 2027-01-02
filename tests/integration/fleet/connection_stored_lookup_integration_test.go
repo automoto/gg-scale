@@ -45,9 +45,8 @@ func newLookupWorld(t *testing.T, r netguard.Resolver, testTimeout time.Duration
 	w := startExampleWorld(t)
 	admin := fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
 		Plugins: w.opts.ProjectBackends, Grants: w.authz, TestTimeout: testTimeout,
-		HealthWriteTimeout: 5 * time.Second,
-		Policy:             netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
-		Resolver:           r,
+		Policy:   netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
+		Resolver: r,
 	})
 	c, err := w.conns.Create(context.Background(), w.tenantA, fleet.ConnectionCreate{
 		ProjectID: w.a1, Name: "named", Plugin: "example",
@@ -139,8 +138,7 @@ func TestSavedConnectionTest_should_not_look_up_a_name_over_the_test_budget(t *t
 	r := countingResolver{n: &atomic.Int32{}}
 	w := startExampleWorld(t)
 	admin := fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
-		Plugins: w.opts.ProjectBackends, Grants: w.authz, TestTimeout: 10 * time.Second,
-		HealthWriteTimeout: 5 * time.Second, TestsPerMinute: 1,
+		Plugins: w.opts.ProjectBackends, Grants: w.authz, TestTimeout: 10 * time.Second, TestsPerMinute: 1,
 		Policy:   netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
 		Resolver: r,
 	})

@@ -137,14 +137,13 @@ type ConnectionAdminOptions struct {
 	// forget calls that run at one time on each connection. A manager that
 	// gets this admin shares its own limit with it. Zero means no limit.
 	MaxCallsInFlight int
-	// HealthWriteTimeout limits the write of the health after a probe
-	// (FLEET_CONNECTION_RESULT_WRITE_TIMEOUT). Zero means
-	// defaultHealthWriteTimeout.
-	HealthWriteTimeout time.Duration
 }
 
-// defaultHealthWriteTimeout is the HealthWriteTimeout of a zero option.
-const defaultHealthWriteTimeout = 2 * time.Second
+// ResultWriteTimeout limits each write of a result of the fleet cleanup job
+// after a plugin call (a failed stop, the health, the turn of the
+// connection). These writes also run when the part of the run has just
+// ended.
+const ResultWriteTimeout = 2 * time.Second
 
 // connectionForgetTimeout limits the call that drops the client of the
 // plugin after a change or a delete.
@@ -168,9 +167,6 @@ type ConnectionAdmin struct {
 func NewConnectionAdmin(store *ConnectionStore, opts ConnectionAdminOptions) *ConnectionAdmin {
 	if opts.Now == nil {
 		opts.Now = time.Now
-	}
-	if opts.HealthWriteTimeout <= 0 {
-		opts.HealthWriteTimeout = defaultHealthWriteTimeout
 	}
 	return &ConnectionAdmin{
 		store: store, opts: opts,
@@ -804,7 +800,7 @@ func (a *ConnectionAdmin) ProbeConnection(ctx context.Context, tenantID, project
 	}
 	// The health of a probe that timed out is stored too, also when the job
 	// ended the context of the call at the same time.
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.HealthWriteTimeout)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ResultWriteTimeout)
 	defer cancel()
 	storeErr := a.storeHealth(wctx, c, HealthClass(res, testErr))
 	return errors.Join(probeError(res, testErr), storeErr)

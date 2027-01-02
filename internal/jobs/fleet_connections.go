@@ -45,10 +45,6 @@ type FleetConnectionOptions struct {
 	// ProbeAge is FLEET_CONNECTION_PROBE_AGE: the age of the stored health
 	// after which a connection is probed again. Zero means five minutes.
 	ProbeAge time.Duration
-	// WriteTimeout is FLEET_CONNECTION_RESULT_WRITE_TIMEOUT: the time of each
-	// write after a plugin call (a failed stop, a turn). Zero means two
-	// seconds.
-	WriteTimeout time.Duration
 	// FailureMemory is FLEET_CONNECTION_FAILURE_MEMORY. Zero means one hour.
 	FailureMemory time.Duration
 }
@@ -58,13 +54,6 @@ func (o FleetConnectionOptions) probeAge() time.Duration {
 		return o.ProbeAge
 	}
 	return 5 * time.Minute
-}
-
-func (o FleetConnectionOptions) writeTimeout() time.Duration {
-	if o.WriteTimeout > 0 {
-		return o.WriteTimeout
-	}
-	return 2 * time.Second
 }
 
 func (o FleetConnectionOptions) lanes(calls int) laneSettings {
@@ -77,7 +66,7 @@ func (o FleetConnectionOptions) book(pool *db.Pool, part string) turnBook {
 	if memory <= 0 {
 		memory = time.Hour
 	}
-	return dbTurns{pool: pool, part: part, memory: memory, write: o.writeTimeout()}
+	return dbTurns{pool: pool, part: part, memory: memory, write: fleet.ResultWriteTimeout}
 }
 
 // budgetParts is the number of parts of the connection work; each gets
@@ -294,7 +283,7 @@ func stopRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnec
 		// A state call that failed at the plugin moves the row back in the
 		// order, so the rows behind it get their turn.
 		if fleet.JobPluginCallFailed(callCtx) {
-			recordRowCallFailure(ctx, pool, o.writeTimeout(), tenant, id)
+			recordRowCallFailure(ctx, pool, fleet.ResultWriteTimeout, tenant, id)
 		}
 		return fmt.Errorf("fleet connections: state of allocation %d: %w", id, err)
 	case err == nil || skipRow(err):
@@ -304,7 +293,7 @@ func stopRow(ctx context.Context, pool *db.Pool, m *fleet.Manager, o FleetConnec
 	// the plugin and did not end the server in time. A stop whose plugin call
 	// worked is no failed stop, also when a database step after it failed.
 	if fleet.JobPluginCallFailed(callCtx) {
-		recordStopFailure(ctx, pool, o.writeTimeout(), tenant, conn, id)
+		recordStopFailure(ctx, pool, fleet.ResultWriteTimeout, tenant, conn, id)
 	}
 	return fmt.Errorf("fleet connections: stop allocation %d: %w", id, err)
 }

@@ -1030,13 +1030,12 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 		opts.ProjectBackends = backends.Project
 		opts.Connections = conns
 		opts.ConnectionAdmin = fleet.NewConnectionAdmin(conns, fleet.ConnectionAdminOptions{
-			Plugins:            backends.Project,
-			Grants:             grants,
-			MaxPerProject:      cfg.FleetMaxConnectionsPerProject,
-			TestTimeout:        cfg.FleetConnectionTestTimeout,
-			TestsPerMinute:     cfg.FleetConnectionTestsPerMinute,
-			HealthWriteTimeout: cfg.FleetConnectionResultWriteTimeout,
-			Policy:             fleetConnectionPolicy(cfg),
+			Plugins:        backends.Project,
+			Grants:         grants,
+			MaxPerProject:  cfg.FleetMaxConnectionsPerProject,
+			TestTimeout:    cfg.FleetConnectionTestTimeout,
+			TestsPerMinute: cfg.FleetConnectionTestsPerMinute,
+			Policy:         fleetConnectionPolicy(cfg),
 			// NewManager shares its own limit of the same value.
 			MaxCallsInFlight: cfg.FleetConnectionMaxCallsInFlight,
 		})
@@ -1089,7 +1088,6 @@ func fleetConnectionJobs(cfg *config.Config, fleetMgr *fleet.Manager, grants fle
 		Workers:       cfg.FleetConnectionJobConcurrency,
 		CallTimeout:   cfg.FleetConnectionJobCallTimeout,
 		ProbeAge:      cfg.FleetConnectionProbeAge,
-		WriteTimeout:  cfg.FleetConnectionResultWriteTimeout,
 		FailureMemory: cfg.FleetConnectionFailureMemory,
 	}
 	if fleetMgr != nil {

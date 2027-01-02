@@ -37,7 +37,7 @@ func (w *connWorld) lookupAdmin(r netguard.Resolver) *fleet.ConnectionAdmin {
 	return fleet.NewConnectionAdmin(w.conns, fleet.ConnectionAdminOptions{
 		Plugins: map[string]fleet.Backend{"plugin:fakeconn": w.cluster}, Grants: w.authz,
 		Policy:   netguard.Policy{Allowed: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}},
-		Resolver: r, HealthWriteTimeout: 5 * time.Second,
+		Resolver: r,
 	})
 }
 

@@ -310,8 +310,8 @@ type dbTurns struct {
 	// memory is how long a failure keeps its connection after the others
 	// (FLEET_CONNECTION_FAILURE_MEMORY).
 	memory time.Duration
-	// write limits each write (FLEET_CONNECTION_RESULT_WRITE_TIMEOUT); it
-	// runs also after the part has ended.
+	// write limits each write (fleet.ResultWriteTimeout); it runs also after
+	// the part has ended.
 	write time.Duration
 }
 
