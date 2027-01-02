@@ -41,6 +41,11 @@ const (
 // this guard an approval would silently downgrade the tenant's quotas/caps.
 var errNotAnUpgrade = errors.New("requested tier is not above the current tier")
 
+// errFeatureSwitchOff refuses a grant of fleet_connections while its switch
+// is off on this server. Only a server with the switch on raised the release
+// floor, so only such a server writes the grant.
+var errFeatureSwitchOff = errors.New("the server switch of the feature is off")
+
 var errFeatureAlreadyEnabled = errors.New("requested feature is already enabled")
 
 // tierIsUpgrade reports whether requested is a strictly higher class than the
@@ -523,6 +528,10 @@ func (h *Handler) approveChangeRequestHandler(w http.ResponseWriter, r *http.Req
 			h.redirectChangeAdmin(w, r, flashRequestCapNotApproved)
 			return
 		}
+		if errors.Is(err, errFeatureSwitchOff) {
+			h.redirectChangeAdmin(w, r, flashFeatureSwitchOff)
+			return
+		}
 		webutil.InternalError(w, "change request: approve", err)
 		return
 	}
@@ -549,6 +558,9 @@ func (h *Handler) applyChangeRequest(ctx context.Context, tx sqlcgen.DBTX, req s
 		}
 		return cacheinvalidation.NotifyAPIKeys(ctx, tx, req.TenantID)
 	case req.Kind == changeKindFeature && req.Feature != nil:
+		if *req.Feature == string(rbac.FeatureFleetConnections) && !h.featureEnabledByEnv(*req.Feature) {
+			return errFeatureSwitchOff
+		}
 		return q.UpsertTenantFeatureGrant(ctx, sqlcgen.UpsertTenantFeatureGrantParams{
 			Feature:    *req.Feature,
 			ApprovedBy: &actorID,
