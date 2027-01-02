@@ -214,7 +214,7 @@ func TestConnection_should_refuse_an_answer_of_one_object_over_one_mebibyte(t *t
 
 			err := tc.call(t.Context(), be, connTo(c, 9, 1, tenantToken, "tenant-ns"))
 
-			assert.Equal(t, fleet.ErrConnectionPlugin, classOf(err))
+			assert.Equal(t, []any{fleet.ErrConnectionPlugin, true}, []any{classOf(err), strings.Contains(errString(err), "too long")}, errString(err))
 		})
 	}
 }

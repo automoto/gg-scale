@@ -1,6 +1,7 @@
 package agones
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"testing"
@@ -136,4 +138,51 @@ func TestGuardedTransport_should_refuse_a_request_to_another_host(t *testing.T) 
 	_, err = c.http.Transport.RoundTrip(req)
 
 	assert.ErrorIs(t, err, errOtherHost)
+}
+
+// sizedAnswer answers each request with a body of size bytes, with a
+// Content-Length or chunked.
+type sizedAnswer struct {
+	size    int
+	chunked bool
+}
+
+func (a sizedAnswer) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(make([]byte, a.size))), Request: req, ContentLength: int64(a.size)}
+	if a.chunked {
+		resp.ContentLength = -1
+		resp.TransferEncoding = []string{"chunked"}
+	}
+	return resp, nil
+}
+
+// One byte over the limit of its kind of answer is too long, also with no
+// Content-Length.
+func TestGuardedTransport_should_refuse_an_answer_one_byte_over_its_limit(t *testing.T) {
+	object := "https://api.example/apis/agones.dev/v1/namespaces/n/gameservers/gs-1"
+	list := "https://api.example/apis/agones.dev/v1/namespaces/n/gameservers"
+	cases := map[string]struct {
+		url     string
+		size    int
+		chunked bool
+	}{
+		"object":         {object, maxObjectBytes + 1, false},
+		"object chunked": {object, maxObjectBytes + 1, true},
+		"list chunked":   {list, maxListBytes + 1, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tr := &guardedTransport{next: sizedAnswer{size: tc.size, chunked: tc.chunked}, host: "api.example", token: "t"}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, nil)
+			require.NoError(t, err)
+			resp, err := tr.RoundTrip(req)
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+
+			_, err = io.ReadAll(resp.Body)
+
+			reason, class := classify(fmt.Errorf("read: %w", err))
+			assert.Equal(t, []any{"the answer of the API server is too long", fleet.ErrConnectionPlugin}, []any{reason, class})
+		})
+	}
 }
