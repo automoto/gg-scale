@@ -844,55 +844,47 @@ func (p connPanel) fleetOn(t *testing.T, name string, connID *int64) int64 {
 	return id
 }
 
-func TestFleetPage_should_show_the_backend_and_its_health(t *testing.T) {
-	// Arrange
-	p := newConnPanel(t, defaultConnOptions())
-	c, csrf := p.owner(t)
-	id := p.create(t, c, csrf, "eu-cluster", "tok-1")
-	p.setHealth(t, id, "unreachable")
-	p.fleetOn(t, "on-connection", &id)
-	p.fleetOn(t, "on-default", nil)
+// The fleets page, the fleet edit page and the backends page show the
+// connection of a fleet and its stored health.
+func TestFleetPages_should_show_the_backend_and_its_health(t *testing.T) {
+	cases := map[string]struct {
+		class string
+		page  func(p connPanel, fleetID int64) string
+		want  []string
+	}{
+		"fleets page": {"unreachable", func(p connPanel, _ int64) string {
+			return "/tenants/" + idString(p.tenantA) + "/projects/" + idString(p.a1) + "/fleets"
+		}, []string{"eu-cluster", fleet.ErrConnectionUnreachable.Error(), "Platform default"}},
+		"fleet edit page": {"credentials", func(p connPanel, fleetID int64) string {
+			return "/tenants/" + idString(p.tenantA) + "/projects/" + idString(p.a1) + "/fleets/" + idString(fleetID)
+		}, []string{"eu-cluster", fleet.ErrConnectionCredentials.Error()}},
+		"backends page": {"tls", func(p connPanel, _ int64) string {
+			return "/tenants/" + idString(p.tenantA) + "/fleet/backends"
+		}, []string{"eu-cluster", fleet.ErrConnectionTLS.Error()}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			p := newConnPanel(t, defaultConnOptions())
+			c, csrf := p.owner(t)
+			id := p.create(t, c, csrf, "eu-cluster", "tok-1")
+			p.setHealth(t, id, tc.class)
+			fleetID := p.fleetOn(t, "on-connection", &id)
+			p.fleetOn(t, "on-default", nil)
 
-	// Act
-	_, body := tfGet(t, c, p.srv.URL+pathControlPanel+"/tenants/"+idString(p.tenantA)+"/projects/"+idString(p.a1)+"/fleets")
+			// Act
+			_, body := tfGet(t, c, p.srv.URL+pathControlPanel+tc.page(p, fleetID))
 
-	// Assert
-	assert.Equal(t,
-		[]bool{true, true, true},
-		[]bool{strings.Contains(body, "eu-cluster"), strings.Contains(body, fleet.ErrConnectionUnreachable.Error()), strings.Contains(body, "Platform default")})
-}
-
-func TestFleetEditPage_should_show_the_backend_and_its_health(t *testing.T) {
-	// Arrange
-	p := newConnPanel(t, defaultConnOptions())
-	c, csrf := p.owner(t)
-	id := p.create(t, c, csrf, "eu-cluster", "tok-1")
-	p.setHealth(t, id, "credentials")
-	fleetID := p.fleetOn(t, "on-connection", &id)
-
-	// Act
-	_, body := tfGet(t, c, p.srv.URL+pathControlPanel+"/tenants/"+idString(p.tenantA)+"/projects/"+idString(p.a1)+"/fleets/"+idString(fleetID))
-
-	// Assert
-	assert.Equal(t,
-		[]bool{true, true},
-		[]bool{strings.Contains(body, "eu-cluster"), strings.Contains(body, fleet.ErrConnectionCredentials.Error())})
-}
-
-func TestFleetBackendsPage_should_show_each_connection_and_its_health(t *testing.T) {
-	// Arrange
-	p := newConnPanel(t, defaultConnOptions())
-	c, csrf := p.owner(t)
-	id := p.create(t, c, csrf, "eu-cluster", "tok-1")
-	p.setHealth(t, id, "tls")
-
-	// Act
-	_, body := tfGet(t, c, p.srv.URL+pathControlPanel+"/tenants/"+idString(p.tenantA)+"/fleet/backends")
-
-	// Assert
-	assert.Equal(t,
-		[]bool{true, true},
-		[]bool{strings.Contains(body, "eu-cluster"), strings.Contains(body, fleet.ErrConnectionTLS.Error())})
+			// Assert
+			var missing []string
+			for _, text := range tc.want {
+				if !strings.Contains(body, text) {
+					missing = append(missing, text)
+				}
+			}
+			assert.Empty(t, missing)
+		})
+	}
 }
 
 func TestFleetCreate_should_save_the_chosen_connection(t *testing.T) {
