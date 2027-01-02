@@ -54,9 +54,8 @@ A Go plugin implements `fleet.ConnectionBackend`: `Fields`,
 `GetManifest` RPC.
 
 - The host calls `GetManifest` one time after each start of the plugin
-  process, also after a restart. The call has the time limit
-  `FLEET_PLUGIN_MANIFEST_TIMEOUT` (10 seconds by default), and the answer can
-  have at most 1048576 bytes.
+  process, also after a restart. The call has a time limit of 10 seconds, and
+  the answer can have at most 1048576 bytes.
 - The host refuses the whole list when one of these rules fails:
   - The list has at most 32 fields.
   - Each key matches `^[a-z][a-z0-9_]{0,63}$` and is unique in the list.

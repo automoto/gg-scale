@@ -1015,7 +1015,6 @@ func buildFleet(cfg *config.Config, pool *db.Pool, cipher *secretseal.Cipher, gr
 		AllowedPorts:           cfg.FleetConnectionAllowedPortList(),
 		ClientCacheSize:        cfg.FleetPluginClientCacheSize,
 		ClientIdleTTL:          cfg.FleetPluginClientIdleTTL,
-		ManifestTimeout:        cfg.FleetPluginManifestTimeout,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("fleet: %w", err)

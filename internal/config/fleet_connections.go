@@ -49,7 +49,6 @@ const (
 	maxFleetConnectionJobConcurrency   = 64
 	maxFleetConnectionFailureMemory    = 24 * time.Hour
 	maxFleetPluginClientIdleTTL        = 24 * time.Hour
-	maxFleetPluginManifestTimeout      = time.Minute
 	maxFleetConnectionProbeAge         = 24 * time.Hour
 	maxFleetReleaseAfterFailedStops    = 1000
 	maxFleetReleaseCandidates          = 10000
@@ -139,7 +138,6 @@ func (c *Config) checkFleetConnectionFields() error {
 		{"FLEET_CONNECTION_JOB_CALL_TIMEOUT", c.FleetConnectionJobCallTimeout, maxFleetConnectionJobCallTimeout},
 		{"FLEET_CONNECTION_FAILURE_MEMORY", c.FleetConnectionFailureMemory, maxFleetConnectionFailureMemory},
 		{"FLEET_PLUGIN_CLIENT_IDLE_TTL", c.FleetPluginClientIdleTTL, maxFleetPluginClientIdleTTL},
-		{"FLEET_PLUGIN_MANIFEST_TIMEOUT", c.FleetPluginManifestTimeout, maxFleetPluginManifestTimeout},
 		{"FLEET_CONNECTION_PROBE_AGE", c.FleetConnectionProbeAge, maxFleetConnectionProbeAge},
 		{"FLEET_START_TIMEOUT", c.FleetStartTimeout, maxFleetStartTimeout},
 	} {

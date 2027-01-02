@@ -425,7 +425,7 @@ func newAgonesWorld(t *testing.T, o agonesWorldOptions) *agonesWorld {
 	backends, err := fleetbuild.NewBackends(fleetbuild.Config{
 		PluginDir: dir, ProjectPlugins: []string{"agones"},
 		AllowedCIDRs: w.cidrs, AllowedPorts: w.allPorts,
-		ClientCacheSize: 16, ClientIdleTTL: time.Minute, ManifestTimeout: 10 * time.Second,
+		ClientCacheSize: 16, ClientIdleTTL: time.Minute,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backends.Close() })

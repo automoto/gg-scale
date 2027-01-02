@@ -27,6 +27,10 @@ import (
 // defence-in-depth, not a request-boundary check.
 var validPluginName = fleet.PluginNamePattern
 
+// manifestTimeout bounds the Name and GetManifest calls after the start of a
+// plugin.
+const manifestTimeout = 10 * time.Second
+
 // LaunchConfig resolves to the binary path "<Dir>/ggscale-fleet-<Name>".
 type LaunchConfig struct {
 	Dir  string   // default /etc/ggscale/plugins
@@ -42,9 +46,6 @@ type LaunchConfig struct {
 	// AllowedPorts is FLEET_CONNECTION_ALLOWED_PORTS, sent in each project
 	// connection.
 	AllowedPorts []uint16
-	// ManifestTimeout bounds the GetManifest call after the start. Default
-	// 10s.
-	ManifestTimeout time.Duration
 	// Logger gets the plugin text of a failed connection call and a refused
 	// field list. Default slog.Default().
 	Logger *slog.Logger
@@ -205,11 +206,7 @@ func Launch(cfg LaunchConfig) (*Plugin, error) {
 // it in c. A plugin that does not answer has no name ("") and so no known
 // permission: each name that its test reports is unknown.
 func loadName(cfg LaunchConfig, c *grpcClient) string {
-	timeout := cfg.ManifestTimeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), manifestTimeout)
 	defer cancel()
 	resp, err := c.client.Name(ctx, &fleetpb.NameRequest{})
 	if err != nil {
@@ -229,11 +226,7 @@ func loadFields(cfg LaunchConfig, c *grpcClient) ([]fleet.ConnectionField, error
 	if c.version < ProtocolV2 {
 		return nil, fleet.ErrPluginTooOld
 	}
-	timeout := cfg.ManifestTimeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), manifestTimeout)
 	defer cancel()
 	fields, err := c.fetchFields(ctx)
 	if err == nil || errors.Is(err, ErrNoConnectionFields) {

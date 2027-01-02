@@ -174,28 +174,6 @@ func TestLoad_should_refuse_a_connection_job_limit_out_of_range(t *testing.T) {
 	}
 }
 
-func TestLoad_should_give_the_plugin_field_list_timeout_a_default(t *testing.T) {
-	fleetEnv(t)
-
-	cfg, err := config.Load()
-
-	require.NoError(t, err)
-	assert.Equal(t, 10*time.Second, cfg.FleetPluginManifestTimeout)
-}
-
-func TestLoad_should_refuse_a_plugin_field_list_timeout_out_of_range(t *testing.T) {
-	for _, v := range []string{"0s", "-1s", "2m"} {
-		t.Run(v, func(t *testing.T) {
-			fleetEnv(t)
-			t.Setenv("FLEET_PLUGIN_MANIFEST_TIMEOUT", v)
-
-			_, err := config.Load()
-
-			assert.ErrorContains(t, err, "FLEET_PLUGIN_MANIFEST_TIMEOUT")
-		})
-	}
-}
-
 func TestLoad_should_read_the_project_plugins_and_the_allowed_cidrs(t *testing.T) {
 	// Arrange
 	fleetEnv(t)

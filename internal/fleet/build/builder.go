@@ -48,8 +48,6 @@ type Config struct {
 	// project plugin keeps.
 	ClientCacheSize int
 	ClientIdleTTL   time.Duration
-	// ManifestTimeout bounds the field list call after a plugin starts.
-	ManifestTimeout time.Duration
 }
 
 // Backends are the plugin processes of the server: the platform default and
@@ -156,7 +154,7 @@ func New(c Config) (fleet.Backend, error) {
 // platform default also gets GGSCALE_PLATFORM_DEFAULT=false and none of the
 // platform cluster values. Only the Agones plugin gets the Agones settings.
 func launchConfig(c Config, name string) pluginbackend.LaunchConfig {
-	launch := pluginbackend.LaunchConfig{Dir: c.PluginDir, Name: name, ManifestTimeout: c.ManifestTimeout}
+	launch := pluginbackend.LaunchConfig{Dir: c.PluginDir, Name: name}
 	platform := c.Backend == "plugin:"+name
 	if slices.Contains(c.ProjectPlugins, name) {
 		launch.AllowedCIDRs = c.AllowedCIDRs

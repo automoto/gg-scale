@@ -238,9 +238,6 @@ type Config struct {
 	// that no call used. The server passes it to the plugin as
 	// GGSCALE_PLUGIN_CLIENT_IDLE_TTL.
 	FleetPluginClientIdleTTL time.Duration `env:"FLEET_PLUGIN_CLIENT_IDLE_TTL" envDefault:"10m"`
-	// FleetPluginManifestTimeout is the time limit of the field list call
-	// after a plugin starts. At most 1m.
-	FleetPluginManifestTimeout time.Duration `env:"FLEET_PLUGIN_MANIFEST_TIMEOUT" envDefault:"10s"`
 
 	// Agones plugin host-wide tunables. The server passes them, and the K3S_*
 	// values below, to the plugin (FLEET_BACKEND=plugin:agones) in its
