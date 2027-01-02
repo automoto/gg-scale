@@ -92,10 +92,16 @@ A Go plugin implements `fleet.ConnectionBackend`: `Fields`,
   secret field, for example a kubeconfig or a connection string. When an
   owner changes one secret, the host keeps the other stored secrets, so an
   address in a secret could send them to a new target.
+- Make each field that chooses where the plugin connects (an address, a
+  namespace or an endpoint) a plain setting, not a secret field. The host
+  binds the secret config values of a fleet to the plain settings of its
+  connection, so it sees only a change of a plain setting.
 - A project plugin must implement `CleanupResolution`, which finds and ends a
   game server by the label of its start. The host uses it to end a server
-  whose start did not write its reference. The Go adapter sets
-  `label_search` in the `GetManifest` answer when the backend implements it.
+  whose start did not write its reference. The call can come with no fleet
+  config, so find the server by the project and the label only. The Go
+  adapter sets `label_search` in the `GetManifest` answer when the backend
+  implements it.
   The host does not start a plugin in `FLEET_PROJECT_PLUGINS` that answers
   `label_search` false.
 - The host sets `allowed_ports` from `FLEET_CONNECTION_ALLOWED_PORTS`. Dial
