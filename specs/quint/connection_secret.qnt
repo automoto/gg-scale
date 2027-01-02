@@ -4,7 +4,7 @@
 // change keeps, drops or must get again.
 //
 // Sources: internal/fleet/connection_admin.go (UpdateConnection,
-// TestChangeValues, mergeConnectionValues, settingChanged,
+// TestChangeValues, prepareChange, mergeConnectionValues, settingChanged,
 // secretsForAddress, checkClearSecrets), internal/fleet/connection_backend.go
 // (MarkAllowed, notAddress), internal/fleet/plugin/fields.go (validateField),
 // internal/db/queries/fleet_connections.sql (LockFleetConnectionForChange,
@@ -113,8 +113,8 @@ module connection_secret {
   }
 
   // UpdateConnection up to the transaction: read the connection, merge the
-  // change and apply the secret rule. checkClearSecrets refuses a clear of a
-  // secret that the change also sets.
+  // change and apply the secret rule (prepareChange). checkClearSecrets
+  // refuses a clear of a secret that the change also sets.
   action read(o: str): bool = {
     nondet addr = VALUES.oneOf()
     nondet note = VALUES.oneOf()

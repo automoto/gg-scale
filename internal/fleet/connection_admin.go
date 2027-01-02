@@ -454,31 +454,11 @@ func (a *ConnectionAdmin) UpdateConnection(ctx context.Context, tenantID, projec
 			return nil, TestResult{}, err
 		}
 	}
-	cb, fields, err := a.plugin(cur.Plugin)
+	cb, candidate, locked, err := a.prepareChange(ctx, tenantID, projectID, cur, name, ch)
 	if err != nil {
 		return nil, TestResult{}, err
 	}
-	if err := checkClearSecrets(fields, ch); err != nil {
-		return nil, TestResult{}, err
-	}
-	if err := a.store.Open(cur); err != nil {
-		return nil, TestResult{}, err
-	}
-	settings, secrets := mergeConnectionValues(fields, cur, ch)
-	if secrets, err = secretsForAddress(fields, cur, settings, secrets, ch); err != nil {
-		return nil, TestResult{}, err
-	}
-	locked := lockedFieldChanged(fields, cur, settings, secrets)
-	if err := a.checkLockedFree(ctx, tenantID, id, locked); err != nil {
-		return nil, TestResult{}, err
-	}
-	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
-		return nil, TestResult{}, err
-	}
-	candidate := &Connection{
-		ID: cur.ID, Version: cur.Version, TenantID: tenantID, ProjectID: projectID,
-		Name: name, Plugin: cur.Plugin, Settings: settings, Secrets: secrets,
-	}
+	settings, secrets := candidate.Settings, candidate.Secrets
 	res, err := a.testValues(ctx, cb, candidate)
 	if err != nil {
 		return nil, res, err
@@ -725,30 +705,44 @@ func (a *ConnectionAdmin) TestChangeValues(ctx context.Context, tenantID, projec
 	if err != nil {
 		return TestResult{}, err
 	}
-	cb, fields, err := a.plugin(cur.Plugin)
+	cb, candidate, _, err := a.prepareChange(ctx, tenantID, projectID, cur, cur.Name, ch)
 	if err != nil {
 		return TestResult{}, err
 	}
+	return a.testUnsaved(ctx, cb, candidate)
+}
+
+// prepareChange is the part of UpdateConnection and TestChangeValues before
+// the test: it merges the change over the stored values with the secret rule
+// of secretsForAddress, and runs the checks. It returns the plugin, the values
+// to test, and whether a locked field changed.
+func (a *ConnectionAdmin) prepareChange(ctx context.Context, tenantID, projectID int64, cur *Connection, name string, ch ConnectionChange) (ConnectionCaller, *Connection, bool, error) {
+	cb, fields, err := a.plugin(cur.Plugin)
+	if err != nil {
+		return nil, nil, false, err
+	}
 	if err := checkClearSecrets(fields, ch); err != nil {
-		return TestResult{}, err
+		return nil, nil, false, err
 	}
 	if err := a.store.Open(cur); err != nil {
-		return TestResult{}, err
+		return nil, nil, false, err
 	}
 	settings, secrets := mergeConnectionValues(fields, cur, ch)
 	if secrets, err = secretsForAddress(fields, cur, settings, secrets, ch); err != nil {
-		return TestResult{}, err
+		return nil, nil, false, err
 	}
-	if err := a.checkLockedFree(ctx, tenantID, id, lockedFieldChanged(fields, cur, settings, secrets)); err != nil {
-		return TestResult{}, err
+	locked := lockedFieldChanged(fields, cur, settings, secrets)
+	if err := a.checkLockedFree(ctx, tenantID, cur.ID, locked); err != nil {
+		return nil, nil, false, err
 	}
 	if err := checkConnectionValues(ctx, fields, settings, secrets, a.opts.Policy, a.opts.Resolver); err != nil {
-		return TestResult{}, err
+		return nil, nil, false, err
 	}
-	return a.testUnsaved(ctx, cb, &Connection{
+	candidate := &Connection{
 		ID: cur.ID, Version: cur.Version, TenantID: tenantID, ProjectID: projectID,
-		Name: cur.Name, Plugin: cur.Plugin, Settings: settings, Secrets: secrets,
-	})
+		Name: name, Plugin: cur.Plugin, Settings: settings, Secrets: secrets,
+	}
+	return cb, candidate, locked, nil
 }
 
 // testUnsaved runs the test of values that are not saved, with the test

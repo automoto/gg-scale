@@ -17,7 +17,8 @@
 // internal/rbac/rbac.go (FeatureEnabled, which answers from the cache of
 //   the process, and FeatureGrantedTx, which reads the row),
 // internal/fleet/connection_admin.go (UpdateConnection, TestChangeValues,
-//   checkLockedFree, DeleteConnection, lockForChange, checkProjectAndGrant),
+//   prepareChange, checkLockedFree, DeleteConnection, lockForChange,
+//   checkProjectAndGrant),
 // internal/fleet/admin.go (UpdateFleetWithConnection, setFleetConnectionTx,
 //   checkConnectionTarget, updateFleetTx, DeleteFleet, RestoreFleet),
 // internal/fleet/operator_release.go (OperatorRelease.Release for a row that
