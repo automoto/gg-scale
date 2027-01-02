@@ -28,7 +28,10 @@ func connError(op string, err error) error {
 
 // classify returns a fixed reason and the connection error of err.
 func classify(err error) (string, *fleet.ConnectionError) {
-	var ce *fleet.ConnectionError
+	var (
+		ce      *fleet.ConnectionError
+		tooLong *http.MaxBytesError
+	)
 	switch {
 	case errors.As(err, &ce):
 		return "the connection is not usable", ce
@@ -42,7 +45,7 @@ func classify(err error) (string, *fleet.ConnectionError) {
 		return "the API server answered with a redirect, which is not followed", fleet.ErrConnectionAddressRefused
 	case errors.Is(err, errOtherHost):
 		return "a request to another host was refused", fleet.ErrConnectionAddressRefused
-	case errors.Is(err, errTooLong):
+	case errors.As(err, &tooLong):
 		return "the answer of the API server is too long", fleet.ErrConnectionPlugin
 	case isTLSError(err):
 		return "the TLS check of the API server failed", fleet.ErrConnectionTLS

@@ -128,7 +128,6 @@ var (
 	errBadAllowList = fmt.Errorf("agones: the address allow-list of the host does not parse: %w", fleet.ErrConnectionPlugin)
 	errRedirect     = errors.New("agones: the API server answered with a redirect, which is not followed")
 	errOtherHost    = errors.New("agones: a request to another host than the API server of the connection")
-	errTooLong      = errors.New("agones: the answer of the API server is too long")
 )
 
 // errNoConnection is a connection test without a connection.
@@ -391,7 +390,7 @@ func (t *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if isListOrWatch(req) {
 		limit = maxListBytes
 	}
-	resp.Body = &cappedBody{rc: resp.Body, left: limit}
+	resp.Body = http.MaxBytesReader(nil, resp.Body, limit)
 	return resp, nil
 }
 
@@ -405,23 +404,3 @@ func isListOrWatch(req *http.Request) bool {
 func (t *guardedTransport) Format(f fmt.State, _ rune) {
 	_, _ = io.WriteString(f, "agones connection transport")
 }
-
-// cappedBody fails a read past its limit.
-type cappedBody struct {
-	rc   io.ReadCloser
-	left int64
-}
-
-func (b *cappedBody) Read(p []byte) (int, error) {
-	if b.left <= 0 {
-		return 0, errTooLong
-	}
-	if int64(len(p)) > b.left {
-		p = p[:b.left]
-	}
-	n, err := b.rc.Read(p)
-	b.left -= int64(n)
-	return n, err
-}
-
-func (b *cappedBody) Close() error { return b.rc.Close() }
