@@ -6,12 +6,14 @@ package migrate_test
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -302,21 +304,20 @@ func TestUp_should_migrate_the_rows_of_the_previous_release_to_the_platform_defa
 		[]any{err, fleetConn.Valid, allocConn.Valid, version, dirty})
 }
 
-// A host of the previous release ignores fleets.connection_id and would start
-// the server of a connection fleet on the platform cluster, so the first
-// file raises the floor past every release before it.
-func TestUp_should_raise_the_release_floor_with_the_fleet_connections_table(t *testing.T) {
+// The migrations do not raise the floor past the Agones conversion rule: a
+// rollback stays possible until a server turns the fleet connections on.
+func TestUp_should_keep_the_release_floor_of_the_agones_conversion_rule(t *testing.T) {
 	// Arrange
 	dsn := startPostgres(t)
 
 	// Act
-	migrateBefore(t, dsn, "0100")
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
 
 	// Assert
-	assert.Equal(t, 101, releaseFloor(t, openDB(t, dsn)))
+	assert.Equal(t, 98, releaseFloor(t, openDB(t, dsn)))
 }
 
-func TestUp_should_refuse_a_release_that_does_not_bundle_the_fleet_connections(t *testing.T) {
+func TestUp_should_start_a_release_that_does_not_bundle_the_fleet_connections(t *testing.T) {
 	// Arrange
 	dsn := startPostgres(t)
 	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
@@ -328,7 +329,81 @@ func TestUp_should_refuse_a_release_that_does_not_bundle_the_fleet_connections(t
 	err = old.Up()
 
 	// Assert
+	assert.NoError(t, err)
+}
+
+// A host of the previous release ignores fleets.connection_id and would start
+// the server of a connection fleet on the platform cluster. A server with the
+// fleet connections on raises the floor, so such a host refuses to start.
+func TestRaiseFloor_should_refuse_a_release_that_does_not_bundle_the_fleet_connections(t *testing.T) {
+	// Arrange
+	dsn := startPostgres(t)
+	raiseFleetConnectionsFloor(t, dsn)
+	old, err := migrate.New(dsn, migrationsUpTo(t, 98))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = old.Close() })
+
+	// Act
+	err = old.Up()
+
+	// Assert
 	assert.ErrorContains(t, err, "this release stops at 98")
+}
+
+func TestRaiseFloor_should_not_lower_a_higher_floor(t *testing.T) {
+	// Arrange
+	dsn := startPostgres(t)
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+	conn := openDB(t, dsn)
+	_, err := conn.Exec(`UPDATE schema_compat SET min_bundled_version = $1`, migrate.FleetConnectionsFloor+5)
+	require.NoError(t, err)
+	r, err := migrate.New(dsn, migrationsDir(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+
+	// Act
+	err = r.RaiseFloor(migrate.FleetConnectionsFloor)
+
+	// Assert
+	assert.Equal(t, []any{nil, migrate.FleetConnectionsFloor + 5}, []any{err, releaseFloor(t, conn)})
+}
+
+// A fleet or a row names a connection only through the key to
+// fleet_connections, and only a server with the fleet connections on writes
+// that table. So a server with them off cannot write a connection_id.
+func TestFleetConnectionsMigration_should_refuse_a_connection_id_with_no_connection(t *testing.T) {
+	// Arrange
+	dsn := startPostgres(t)
+	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+	conn := openDB(t, dsn)
+	tenantID, projectID := insertTenant(t, conn, "no-conn")
+	var fleetID int64
+	require.NoError(t, conn.QueryRow(`INSERT INTO fleets (tenant_id, project_id, name, backend)
+		VALUES ($1, $2, 'plain', 'plugin:example') RETURNING id`, tenantID, projectID).Scan(&fleetID))
+
+	// Act
+	_, fleetErr := conn.Exec(`UPDATE fleets SET connection_id = 4242 WHERE id = $1`, fleetID)
+	_, allocErr := conn.Exec(`INSERT INTO game_server_allocations (tenant_id, project_id, fleet_id, backend, region, status, connection_id)
+		VALUES ($1, $2, $3, 'plugin:example', 'eu', 'pending', 4242)`, tenantID, projectID, fleetID)
+
+	// Assert
+	assert.Equal(t, []bool{true, true}, []bool{isForeignKeyViolation(fleetErr), isForeignKeyViolation(allocErr)}, fmt.Sprint(fleetErr, allocErr))
+}
+
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+// raiseFleetConnectionsFloor migrates the database and raises the floor as a
+// server with the fleet connections on does at its start.
+func raiseFleetConnectionsFloor(t *testing.T, dsn string) {
+	t.Helper()
+	r, err := migrate.New(dsn, migrationsDir(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+	require.NoError(t, r.Up())
+	require.NoError(t, r.RaiseFloor(migrate.FleetConnectionsFloor))
 }
 
 // schemaState is what the fleet connection migrations add.
@@ -383,11 +458,11 @@ func TestFleetConnectionsMigration_should_add_the_project_keys_not_valid(t *test
 }
 
 // The down files are for development and the migration tests, not a way back
-// to an earlier release: the floor stays.
+// to an earlier release: the floor that a server raised stays.
 func TestFleetConnectionsMigration_down_should_remove_the_schema_and_keep_the_floor(t *testing.T) {
 	// Arrange
 	dsn := startPostgres(t)
-	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
+	raiseFleetConnectionsFloor(t, dsn)
 	conn := openDB(t, dsn)
 	r := insertConnectionRows(t, conn, "down")
 	_, err := conn.Exec(`UPDATE game_server_allocations SET released_at = now() WHERE id = $1`, r.allocID)

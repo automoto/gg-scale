@@ -2,13 +2,14 @@
 -- and for the migration tests. It is not a way back to an earlier release:
 -- the connections and their sealed credentials are lost.
 --
--- The release floor stays at 101 (this file does not lower it), but the
--- floor is read only when the database version is above the newest
--- migration of the release. After the down files and "migrate force 98", a
--- release that stops at 98 starts. It ignores connection_id, so a fleet or a
--- live server of a connection would become a platform default one. So this
--- file refuses, and changes nothing, while any fleet names a connection or
--- any allocation that is not released does.
+-- This file does not lower the release floor, which a server with
+-- FLEET_PROJECT_PLUGINS set raised to 101. But the floor is read only when
+-- the database version is above the newest migration of the release. After
+-- the down files and "migrate force 98", a release that stops at 98 starts.
+-- It ignores connection_id, so a fleet or a live server of a connection
+-- would become a platform default one. So this file refuses, and changes
+-- nothing, while any fleet names a connection or any allocation that is not
+-- released does.
 --
 -- The grants and requests of fleet_connections are deleted before the CHECK
 -- lists drop the name, as 0035 did for another feature.

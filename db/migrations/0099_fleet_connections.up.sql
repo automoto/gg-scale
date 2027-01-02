@@ -28,7 +28,16 @@
 --    projects (id, tenant_id), so a platform default fleet or row is on a
 --    project of its own tenant too. Both are NOT VALID: the rows of earlier
 --    releases are not scanned here; new and changed rows are checked.
--- 6. The release floor goes to 101.
+--
+-- This file does not raise the release floor, so an earlier release still
+-- starts and a rollback stays possible. An earlier release ignores
+-- fleets.connection_id and would start the server of a fleet that uses a
+-- project connection on the platform default cluster. So a server with the
+-- fleet connections on (FLEET_PROJECT_PLUGINS set) raises the floor to 101,
+-- the version of 0101, the last file of this change, at its start, before it
+-- can write a connection (raiseFleetConnectionsFloor in cmd/ggscale-server).
+-- A server with them off writes no connection, and a fleet or a row can name
+-- a connection only through the foreign keys below.
 --
 -- id has no default. The server takes it with nextval before it seals the
 -- credentials, because each sealed value is bound to the id of its row; an
@@ -67,12 +76,6 @@
 -- ones, and a foreign key on a new column that is NULL in each row has
 -- nothing to check. The keys to projects (id, tenant_id) are NOT VALID, so
 -- they read no row that exists.
---
--- The release floor goes to 101, the version of 0101, the last file of this
--- change, in this first file: a host of an earlier release ignores fleets.connection_id and
--- would start the server of a fleet that uses a project connection on the
--- platform default cluster. So such a host must not start at any version
--- from this one on. The two index files that follow change no behavior.
 
 SET LOCAL lock_timeout = '10s';
 
@@ -158,5 +161,3 @@ INSERT INTO casbin_rule (ptype, v0, v1, v2, v3) VALUES
     ('p', 'role:tenant_owner', '*', 'project:*:fleet_connection', '*'),
     ('p', 'role:fleet_operator', '*', 'project:*:fleet_connection', 'read')
 ON CONFLICT DO NOTHING;
-
-UPDATE schema_compat SET min_bundled_version = GREATEST(min_bundled_version, 101);

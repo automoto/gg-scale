@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -36,7 +37,7 @@ func newStubRunnerWith(t *testing.T, files []string, dbVersion int, dirty bool) 
 	m, err := migrate.NewWithInstance("file", src, "stub", db)
 	require.NoError(t, err)
 	r := &Runner{m: m, src: src, minBundled: func() (uint, error) { return 0, nil }, invalidIndexes: func() ([]string, error) { return nil, nil },
-		lock: func() (func(), error) { return func() {}, nil }}
+		lock: func() (func(), error) { return func() {}, nil }, raiseFloor: func(uint) (bool, error) { return true, nil }}
 	t.Cleanup(func() { _ = r.Close() })
 	return r, db
 }
@@ -98,9 +99,10 @@ func TestUp_should_fail_when_db_version_is_missing_below_newest(t *testing.T) {
 
 func TestRunner_should_wait_for_other_servers_before_each_change(t *testing.T) {
 	for name, change := range map[string]func(*Runner) error{
-		"up":    (*Runner).Up,
-		"down":  (*Runner).Down,
-		"force": func(r *Runner) error { return r.Force(1) },
+		"up":          (*Runner).Up,
+		"down":        (*Runner).Down,
+		"force":       func(r *Runner) error { return r.Force(1) },
+		"raise floor": func(r *Runner) error { return r.RaiseFloor(3) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, _ := newStubRunner(t, 2, false)
@@ -110,4 +112,36 @@ func TestRunner_should_wait_for_other_servers_before_each_change(t *testing.T) {
 			assert.ErrorIs(t, change(r), refused)
 		})
 	}
+}
+
+func TestRaiseFloor_should_write_the_floor_while_it_holds_the_lock(t *testing.T) {
+	r, _ := newStubRunner(t, 2, false)
+	var steps []string
+	r.lock = func() (func(), error) {
+		steps = append(steps, "lock")
+		return func() { steps = append(steps, "unlock") }, nil
+	}
+	r.raiseFloor = func(v uint) (bool, error) {
+		steps = append(steps, "raise "+strconv.FormatUint(uint64(v), 10))
+		return true, nil
+	}
+
+	require.NoError(t, r.RaiseFloor(101))
+
+	assert.Equal(t, []string{"lock", "raise 101", "unlock"}, steps)
+}
+
+func TestRaiseFloor_should_return_the_error_of_the_write(t *testing.T) {
+	r, _ := newStubRunner(t, 2, false)
+	refused := errors.New("permission denied for table schema_compat")
+	r.raiseFloor = func(uint) (bool, error) { return false, refused }
+
+	assert.ErrorIs(t, r.RaiseFloor(101), refused)
+}
+
+func TestRaiseFloor_should_succeed_when_the_floor_is_already_higher(t *testing.T) {
+	r, _ := newStubRunner(t, 2, false)
+	r.raiseFloor = func(uint) (bool, error) { return false, nil }
+
+	assert.NoError(t, r.RaiseFloor(101))
 }

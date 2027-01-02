@@ -290,6 +290,10 @@ func run() error {
 		_ = mr.Close()
 		return fmt.Errorf("migrate up: %w", err)
 	}
+	if err := raiseFleetConnectionsFloor(cfg, mr.RaiseFloor); err != nil {
+		_ = mr.Close()
+		return fmt.Errorf("migrate: %w", err)
+	}
 	_ = mr.Close()
 	logger.Info("migrations applied", "dir", cfg.MigrationsDir)
 
@@ -948,6 +952,17 @@ func startRiverJobs(ctx context.Context, pool *pgxpool.Pool, appPool *db.Pool, f
 			logger.Warn("river: graceful stop failed", "error", err)
 		}
 	}
+}
+
+// raiseFleetConnectionsFloor raises the release floor when the fleet
+// connections are on (the same switch as the control panel), before this
+// server can write a fleet on a project connection. While they are off, an
+// earlier release still starts, so a rollback stays possible.
+func raiseFleetConnectionsFloor(cfg *config.Config, raise func(version uint) error) error {
+	if !cfg.FeatureFleetEnabled || len(cfg.FleetProjectPlugins) == 0 {
+		return nil
+	}
+	return raise(migraterunner.FleetConnectionsFloor)
 }
 
 func migrationURL(cfg *config.Config) string {
