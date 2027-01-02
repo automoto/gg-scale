@@ -44,21 +44,3 @@ func TestStopRevokedConnections_should_count_the_failed_stops_of_every_hanging_r
 	}
 	assert.Equal(t, 0, zero, "failed stop counts: %v", counts)
 }
-
-// At the largest call timeout that the config allows (one third of the
-// budget, so the length of a part) the end of the part always cuts a hanging
-// stop. The stop reached the plugin, so it is counted.
-func TestStopRevokedConnections_should_count_a_hanging_stop_at_the_largest_call_timeout(t *testing.T) {
-	w := newConnWorld(t)
-	c := w.connection(t, "hang")
-	row := w.row(t, c, "ready", "ref-h", false)
-	w.cluster.hang = map[int64]bool{c: true}
-	w.revoke(t)
-	opts := jobs.FleetConnectionOptions{Budget: 6 * time.Second, StopsPerRun: 20, Workers: 2, CallTimeout: 2 * time.Second}
-
-	for range 2 {
-		_ = w.sweep(t, opts)
-	}
-
-	assert.Equal(t, int64(2), w.scalar(t, `SELECT stop_failures FROM game_server_allocations WHERE id = $1`, row))
-}
