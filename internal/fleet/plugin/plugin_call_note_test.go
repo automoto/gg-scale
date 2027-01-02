@@ -46,7 +46,7 @@ func TestPluginCall_should_not_be_noted_when_the_host_refuses(t *testing.T) {
 	for name, backend := range refusals {
 		t.Run(name, func(t *testing.T) {
 			b := backend(t)
-			ctx, started := fleet.WatchPluginCall(context.Background())
+			ctx, started := fleet.WithJobCall(context.Background(), 0)
 
 			err := b.Deallocate(ctx, markerConnection(), 1, "ref-1")
 
@@ -94,7 +94,7 @@ func TestPluginCall_should_be_noted_when_the_request_goes_to_the_plugin(t *testi
 				healthCheck: func() error { return refused },
 			})
 			t.Cleanup(cleanup)
-			ctx, started := fleet.WatchPluginCall(context.Background())
+			ctx, started := fleet.WithJobCall(context.Background(), 0)
 
 			call(ctx, c)
 

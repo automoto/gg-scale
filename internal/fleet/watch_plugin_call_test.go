@@ -20,7 +20,7 @@ func TestWatchPluginCall_should_report_a_stop_on_the_platform_default(t *testing
 	w.backend.mu.Lock()
 	w.backend.calls = nil
 	w.backend.mu.Unlock()
-	ctx, started := fleet.WatchPluginCall(t.Context())
+	ctx, started := fleet.WithJobCall(t.Context(), 0)
 
 	require.NoError(t, mgr.Deallocate(ctx, alloc.ID))
 
@@ -45,7 +45,7 @@ func TestWatchPluginCall_should_not_report_a_stop_that_the_host_refuses(t *testi
 	require.NoError(t, err)
 	w.opts.ProjectBackends = map[string]fleet.Backend{"plugin:agones": hostRefusingBackend{w.backend}}
 	mgr := w.manager()
-	ctx, started := fleet.WatchPluginCall(t.Context())
+	ctx, started := fleet.WithJobCall(t.Context(), 0)
 
 	err = mgr.Deallocate(ctx, alloc.ID)
 

@@ -84,7 +84,7 @@ func TestProbeConnection_should_store_unreachable_during_a_dns_outage(t *testing
 func TestSavedConnectionTest_should_store_unreachable_during_a_dns_outage(t *testing.T) {
 	// Arrange
 	w := newLookupWorld(t, outageResolver{}, 10*time.Second)
-	ctx, started := fleet.WatchPluginCall(context.Background())
+	ctx, started := fleet.WithJobCall(context.Background(), 0)
 
 	// Act
 	_, err := w.admin.TestSavedConnection(ctx, w.tenantA, w.a1, w.id)

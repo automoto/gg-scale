@@ -365,7 +365,7 @@ func (h *Handler) connectionCreateHandler(w http.ResponseWriter, r *http.Request
 		h.renderConnectionForm(w, r, view, connOutcome{err: err}, true)
 		return
 	}
-	ctx, called := pluginCall(r.Context())
+	ctx, called := fleet.WithJobCall(r.Context(), 0)
 	c, res, err := s.admin.CreateConnection(ctx, s.tenantID, in, s.actor())
 	if err != nil {
 		h.renderConnectionForm(w, r, view, connOutcome{res, err, called()}, true)
@@ -386,7 +386,7 @@ func (h *Handler) connectionTestValuesHandler(w http.ResponseWriter, r *http.Req
 		h.renderConnectionForm(w, r, view, connOutcome{err: err}, false)
 		return
 	}
-	ctx, called := pluginCall(r.Context())
+	ctx, called := fleet.WithJobCall(r.Context(), 0)
 	res, err := s.admin.TestCreateValues(ctx, s.tenantID, in)
 	if err == nil && res.Passed() {
 		view.Message = textValuesPassed
@@ -437,7 +437,7 @@ func (h *Handler) connectionUpdateHandler(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	ctx, called := pluginCall(r.Context())
+	ctx, called := fleet.WithJobCall(r.Context(), 0)
 	_, res, err := s.admin.UpdateConnection(ctx, s.tenantID, s.projectID, id, version, ch, s.actor())
 	if err != nil {
 		h.renderConnectionDetail(w, r, view, connOutcome{res, err, called()}, true)
@@ -457,7 +457,7 @@ func (h *Handler) connectionTestChangeHandler(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	ctx, called := pluginCall(r.Context())
+	ctx, called := fleet.WithJobCall(r.Context(), 0)
 	res, err := s.admin.TestChangeValues(ctx, s.tenantID, s.projectID, id, ch)
 	if err == nil && res.Passed() {
 		view.Message = textValuesPassed
@@ -478,7 +478,7 @@ func (h *Handler) connectionTestHandler(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	ctx, called := pluginCall(r.Context())
+	ctx, called := fleet.WithJobCall(r.Context(), 0)
 	res, err := s.admin.TestSavedConnection(ctx, s.tenantID, s.projectID, id)
 	if err == nil && res.Passed() {
 		redirectFlash(w, r, connectionPath(s.tenantID, s.projectID, id), flashConnectionTestPassed)
@@ -578,14 +578,6 @@ func logConnectionError(r *http.Request, status int, err error) {
 
 func isConnectionNotFound(err error) bool {
 	return errors.Is(err, fleet.ErrConnectionNotFound) || errors.Is(err, fleet.ErrProjectNotFound)
-}
-
-// pluginCall returns ctx for one call of the connection admin and a
-// function that reports whether a plugin call started under it. A refusal
-// before the plugin call (the grant, the test limit, a busy connection) keeps its own
-// status; each error after the call is the class of the test.
-func pluginCall(ctx context.Context) (context.Context, func() bool) {
-	return fleet.WatchPluginCall(ctx)
 }
 
 // connectionError returns the fixed text and HTTP status of an error of a

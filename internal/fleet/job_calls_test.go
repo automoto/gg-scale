@@ -58,7 +58,7 @@ func TestWatchPluginCall_should_report_a_plugin_call_and_keep_the_call_timeout(t
 		deadline, _ := ctx.Deadline()
 		limit = time.Until(deadline)
 	}
-	ctx, started := fleet.WatchPluginCall(t.Context())
+	ctx, started := fleet.WithJobCall(t.Context(), 0)
 
 	require.NoError(t, mgr.Deallocate(ctx, id))
 
@@ -70,7 +70,7 @@ func TestWatchPluginCall_should_report_no_plugin_call_when_none_started(t *testi
 	mgr := w.manager()
 	id := startOnConnection(t, w, mgr, nil)
 	w.store.allocations[id].Status = fleet.StatusShutdown
-	ctx, started := fleet.WatchPluginCall(t.Context())
+	ctx, started := fleet.WithJobCall(t.Context(), 0)
 
 	require.NoError(t, mgr.Deallocate(ctx, id))
 

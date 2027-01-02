@@ -25,18 +25,12 @@ type jobCallKey struct{}
 // wait for a call slot of the connection. The returned function reports
 // whether a plugin call started under ctx, so the job can tell a call that
 // reached the plugin from one that ended before it (a row with nothing to
-// stop, a refusal of this host, a busy connection).
+// stop, a refusal of this host, a busy connection). A request handler that
+// must tell a plugin error from an error before the plugin passes a zero
+// timeout, which changes no time limit of a call.
 func WithJobCall(ctx context.Context, timeout time.Duration) (context.Context, func() bool) {
 	jc := &jobCall{timeout: timeout}
 	return context.WithValue(ctx, jobCallKey{}, jc), func() bool { return jc.started.Load() > 0 }
-}
-
-// WatchPluginCall returns ctx for a request handler that must tell a plugin
-// error from an error before the plugin (a request error): the returned
-// function reports whether a plugin call started under ctx. It changes no
-// time limit of a call.
-func WatchPluginCall(ctx context.Context) (context.Context, func() bool) {
-	return WithJobCall(ctx, 0)
 }
 
 func jobCallOf(ctx context.Context) *jobCall {

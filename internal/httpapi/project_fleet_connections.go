@@ -257,7 +257,7 @@ func testFleetConnection(ctx context.Context, d Deps, p managementtoken.Principa
 	if err != nil {
 		return projectConnectionTest{}, err
 	}
-	ctx, called := fleet.WatchPluginCall(ctx)
+	ctx, called := fleet.WithJobCall(ctx, 0)
 	res, err := admin.TestSavedConnection(ctx, p.TenantID, p.ProjectID, in.ConnectionID)
 	switch {
 	case err == nil && res.Passed():
