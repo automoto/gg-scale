@@ -95,15 +95,30 @@ type TestResult struct {
 }
 
 // ConnectionBackend is a Backend that can serve project connections. A plugin
-// implements it to give its field list and to test and forget a connection;
-// the host side implements it only for a plugin that speaks plugin protocol
-// version 2 and gave a valid field list.
+// implements it to give its field list and to test and forget a connection.
 type ConnectionBackend interface {
 	Fields() []ConnectionField
 	// TestConnection checks a connection without a cached client. The
 	// connection can have id 0 before its first save.
 	TestConnection(ctx context.Context, conn *Connection) (TestResult, error)
 	// ForgetConnection drops the cached client of a connection.
+	ForgetConnection(ctx context.Context, id int64) error
+}
+
+// ConnectionFielder is a host backend that can say whether it serves project
+// connections. *plugin.Supervisor is one: its error is ErrPluginTooOld or
+// the error of a field list that it refused.
+type ConnectionFielder interface {
+	ConnectionFields() ([]ConnectionField, error)
+}
+
+// ConnectionCaller is the host side of a plugin that serves project
+// connections: the checked field list, and the test and forget calls. The
+// host serves these calls only for a plugin that speaks plugin protocol
+// version 2 and gave a valid field list.
+type ConnectionCaller interface {
+	ConnectionFielder
+	TestConnection(ctx context.Context, conn *Connection) (TestResult, error)
 	ForgetConnection(ctx context.Context, id int64) error
 }
 

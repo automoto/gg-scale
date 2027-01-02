@@ -115,9 +115,7 @@ func NewBackends(c Config) (*Backends, error) {
 
 // checkProjectPlugin refuses a plugin that cannot serve project connections.
 func checkProjectPlugin(name string, be fleet.Backend) error {
-	cf, ok := be.(interface {
-		ConnectionFields() ([]fleet.ConnectionField, error)
-	})
+	cf, ok := be.(fleet.ConnectionFielder)
 	if !ok {
 		return fmt.Errorf("plugin %q in FLEET_PROJECT_PLUGINS serves no project connection", name)
 	}

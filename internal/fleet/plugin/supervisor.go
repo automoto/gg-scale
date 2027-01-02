@@ -413,19 +413,14 @@ func (s *Supervisor) CleanupResolution(ctx context.Context, conn *fleet.Connecti
 	return cleaner.CleanupResolution(ctx, conn, projectID, id, config)
 }
 
-// connectionCaller is the host side of the connection RPCs; *grpcClient
-// implements it.
-type connectionCaller interface {
-	fleet.ConnectionBackend
-	ConnectionFields() ([]fleet.ConnectionField, error)
-}
-
-func (s *Supervisor) connectionCaller() (connectionCaller, error) {
+// connectionCaller returns the host side of the connection RPCs of the live
+// plugin; *grpcClient implements it.
+func (s *Supervisor) connectionCaller() (fleet.ConnectionCaller, error) {
 	b, err := s.backend()
 	if err != nil {
 		return nil, err
 	}
-	cc, ok := b.(connectionCaller)
+	cc, ok := b.(fleet.ConnectionCaller)
 	if !ok {
 		return nil, fleet.ErrPluginTooOld
 	}
@@ -442,7 +437,7 @@ func (s *Supervisor) ProtocolVersion() int {
 
 // ConnectionFields returns the checked connection fields of the live plugin,
 // or the reason why it cannot serve a project connection. The supervisor has
-// the methods of fleet.ConnectionBackend in each case: check this error, not
+// the methods of fleet.ConnectionCaller in each case: check this error, not
 // a type assertion, to know whether the plugin serves project connections.
 func (s *Supervisor) ConnectionFields() ([]fleet.ConnectionField, error) {
 	cc, err := s.connectionCaller()
@@ -450,15 +445,6 @@ func (s *Supervisor) ConnectionFields() ([]fleet.ConnectionField, error) {
 		return nil, err
 	}
 	return cc.ConnectionFields()
-}
-
-// Fields returns the connection fields of the live plugin, or nil.
-func (s *Supervisor) Fields() []fleet.ConnectionField {
-	fields, err := s.ConnectionFields()
-	if err != nil {
-		return nil
-	}
-	return fields
 }
 
 // TestConnection forwards a connection test to the live plugin.

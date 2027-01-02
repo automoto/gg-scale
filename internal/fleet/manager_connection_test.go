@@ -1395,7 +1395,7 @@ type slotConnBackend struct {
 	started chan struct{}
 }
 
-func (b *slotConnBackend) Fields() []fleet.ConnectionField { return nil }
+func (b *slotConnBackend) ConnectionFields() ([]fleet.ConnectionField, error) { return nil, nil }
 
 func (b *slotConnBackend) TestConnection(ctx context.Context, _ *fleet.Connection) (fleet.TestResult, error) {
 	b.mu.Lock()

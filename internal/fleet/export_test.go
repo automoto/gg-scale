@@ -55,12 +55,12 @@ func HoldConnectionSlotForTest(t *testing.T, m *Manager, id int64) func() {
 }
 
 // RunTestForTest runs the connection test of a with its limit and timeout.
-func RunTestForTest(ctx context.Context, a *ConnectionAdmin, cb ConnectionBackend, c *Connection) (TestResult, error) {
+func RunTestForTest(ctx context.Context, a *ConnectionAdmin, cb ConnectionCaller, c *Connection) (TestResult, error) {
 	return a.runTest(ctx, cb, c, a.opts.TestTimeout)
 }
 
 // ForgetForTest runs the forget call of a.
-func ForgetForTest(ctx context.Context, a *ConnectionAdmin, cb ConnectionBackend, id int64) {
+func ForgetForTest(ctx context.Context, a *ConnectionAdmin, cb ConnectionCaller, id int64) {
 	a.forget(ctx, cb, id)
 }
 

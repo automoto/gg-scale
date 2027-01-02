@@ -562,9 +562,7 @@ func fieldsReason(a *Allocation, t target) (ReleaseReason, error) {
 // c goes out, the stop included. Any other error of the field list is
 // returned.
 func connectionFit(be Backend, c *Connection) (ReleaseReason, string, error) {
-	lister, ok := be.(interface {
-		ConnectionFields() ([]ConnectionField, error)
-	})
+	lister, ok := be.(ConnectionFielder)
 	if !ok {
 		return "", "", nil
 	}

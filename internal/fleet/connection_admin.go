@@ -208,7 +208,7 @@ func (a *ConnectionAdmin) Fields(plugin string) ([]ConnectionField, error) {
 	return fields, err
 }
 
-func (a *ConnectionAdmin) plugin(plugin string) (ConnectionBackend, []ConnectionField, error) {
+func (a *ConnectionAdmin) plugin(plugin string) (ConnectionCaller, []ConnectionField, error) {
 	be, ok := a.opts.Plugins["plugin:"+plugin]
 	if !ok {
 		return nil, nil, ErrPluginNotAllowed
@@ -218,16 +218,18 @@ func (a *ConnectionAdmin) plugin(plugin string) (ConnectionBackend, []Connection
 		slog.Warn("fleet: a project plugin cannot serve connections", "plugin", plugin, "error", err)
 		return nil, nil, ErrPluginNotAllowed
 	}
-	return cb, cb.Fields(), nil
+	// A plugin that restarted since the check has no field list now: nil.
+	fields, _ := cb.ConnectionFields()
+	return cb, fields, nil
 }
 
 // connectionPlugin returns be as a backend that serves connections, or the
 // reason that it does not.
-func connectionPlugin(be Backend) (ConnectionBackend, error) {
+func connectionPlugin(be Backend) (ConnectionCaller, error) {
 	if err := servesConnections(be); err != nil {
 		return nil, err
 	}
-	cb, ok := be.(ConnectionBackend)
+	cb, ok := be.(ConnectionCaller)
 	if !ok {
 		return nil, ErrPluginNotAllowed
 	}
@@ -293,7 +295,7 @@ func (a *ConnectionAdmin) currentFields(plugin string) ([]ConnectionField, bool)
 	if !ok {
 		return nil, false
 	}
-	cf, ok := be.(connectionFielder)
+	cf, ok := be.(ConnectionFielder)
 	if !ok {
 		return nil, false
 	}
@@ -751,7 +753,7 @@ func (a *ConnectionAdmin) TestChangeValues(ctx context.Context, tenantID, projec
 
 // testUnsaved runs the test of values that are not saved, with the test
 // limit and timeout, and stores nothing.
-func (a *ConnectionAdmin) testUnsaved(ctx context.Context, cb ConnectionBackend, c *Connection) (TestResult, error) {
+func (a *ConnectionAdmin) testUnsaved(ctx context.Context, cb ConnectionCaller, c *Connection) (TestResult, error) {
 	if !a.tests.allow(c.ProjectID) {
 		return TestResult{}, ErrConnectionTestLimit
 	}
@@ -825,7 +827,7 @@ func probeError(res TestResult, testErr error) error {
 // so a probe can store the health. An empty field list means that the plugin
 // cannot answer now (a supervisor with no live plugin gives none), so it is
 // ErrPluginNotAllowed, as for a plugin that is down.
-func (a *ConnectionAdmin) openSaved(ctx context.Context, tenantID, projectID, id int64) (*Connection, ConnectionBackend, []ConnectionField, error) {
+func (a *ConnectionAdmin) openSaved(ctx context.Context, tenantID, projectID, id int64) (*Connection, ConnectionCaller, []ConnectionField, error) {
 	c, err := a.store.Get(db.WithTenant(ctx, tenantID), projectID, id)
 	if err != nil {
 		return nil, nil, nil, err
@@ -882,7 +884,7 @@ func HealthClass(res TestResult, err error) string {
 
 // testValues runs the test of values that are not saved yet, with the test
 // limit and timeout. An error or a result that did not pass stops the save.
-func (a *ConnectionAdmin) testValues(ctx context.Context, cb ConnectionBackend, c *Connection) (TestResult, error) {
+func (a *ConnectionAdmin) testValues(ctx context.Context, cb ConnectionCaller, c *Connection) (TestResult, error) {
 	if !a.tests.allow(c.ProjectID) {
 		return TestResult{}, ErrConnectionTestLimit
 	}
@@ -899,7 +901,7 @@ func (a *ConnectionAdmin) testValues(ctx context.Context, cb ConnectionBackend, 
 // runTest runs one test with timeout, in a call slot of the connection. A
 // connection with no free slot is refused at once with ErrConnectionBusy.
 // The error is a fixed error: a text of the plugin never reaches the caller.
-func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *Connection, timeout time.Duration) (TestResult, error) {
+func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionCaller, c *Connection, timeout time.Duration) (TestResult, error) {
 	release, ok := a.limiter.tryAcquire(slotKey(c))
 	if !ok {
 		return TestResult{}, ErrConnectionBusy
@@ -926,7 +928,7 @@ func (a *ConnectionAdmin) runTest(ctx context.Context, cb ConnectionBackend, c *
 // forget timeout, also when the caller's context has ended. It is best
 // effort: a client that the plugin keeps has the old version, and the plugin
 // closes it when a newer version arrives.
-func (a *ConnectionAdmin) forget(ctx context.Context, cb ConnectionBackend, id int64) {
+func (a *ConnectionAdmin) forget(ctx context.Context, cb ConnectionCaller, id int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionForgetTimeout)
 	defer cancel()
 	release, err := a.limiter.acquire(ctx, id)

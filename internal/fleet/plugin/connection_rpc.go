@@ -238,15 +238,6 @@ func (c *grpcClient) fetchFields(ctx context.Context) ([]fleet.ConnectionField, 
 // did not write its reference that way, so it refuses such a project plugin.
 var ErrNoLabelSearch = errors.New("fleet plugin: the plugin cannot end a server by the label of its start (no CleanupResolution)")
 
-// Fields returns the checked connection fields of the plugin, or nil when it
-// cannot serve a project connection.
-func (c *grpcClient) Fields() []fleet.ConnectionField {
-	if c.fieldsErr != nil {
-		return nil
-	}
-	return slices.Clone(c.fields)
-}
-
 // ConnectionFields returns the checked connection fields of the plugin, or a
 // fixed error when it cannot serve a project connection. The cause is in the
 // launch log only.

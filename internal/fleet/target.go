@@ -76,13 +76,6 @@ type ConnectionSource interface {
 	Open(c *Connection) error
 }
 
-// connectionFielder is a backend that can say whether it serves project
-// connections. *plugin.Supervisor is one: its error is ErrPluginTooOld or
-// the error of a field list that it refused.
-type connectionFielder interface {
-	ConnectionFields() ([]ConnectionField, error)
-}
-
 // target is where one call goes: a backend and the connection of the call,
 // nil for the platform default. name is the backend name that the row
 // records.
@@ -283,7 +276,7 @@ func featureOff(feature rbac.Feature) error {
 }
 
 func servesConnections(be Backend) error {
-	cf, ok := be.(connectionFielder)
+	cf, ok := be.(ConnectionFielder)
 	if !ok {
 		return fmt.Errorf("%w: the plugin serves no project connection", ErrPluginNotAllowed)
 	}

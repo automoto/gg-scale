@@ -241,7 +241,7 @@ func agonesCalls(ctx context.Context, be fleet.Backend, conn *fleet.Connection) 
 			return err
 		},
 		"test connection": func() error {
-			_, err := be.(fleet.ConnectionBackend).TestConnection(ctx, conn)
+			_, err := be.(fleet.ConnectionCaller).TestConnection(ctx, conn)
 			return err
 		},
 	}
@@ -307,7 +307,7 @@ func TestAgonesPlugin_connection_test_should_name_a_missing_permission(t *testin
 	tenant.set(func(c *tenantCluster) { c.denyVerb = "delete" })
 	be := projectAgones(t, nil, []uint16{tenant.port()}, "127.0.0.0/8")
 
-	res, err := be.(fleet.ConnectionBackend).TestConnection(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
+	res, err := be.(fleet.ConnectionCaller).TestConnection(t.Context(), agonesConn(tenant.srv.URL, tenant.caPEM(), markerToken(t)))
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"delete gameservers.agones.dev"}, res.MissingPermissions)
