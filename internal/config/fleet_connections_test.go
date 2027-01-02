@@ -47,22 +47,15 @@ func TestLoad_should_default_the_fleet_connection_values(t *testing.T) {
 	// Assert
 	require.NoError(t, err)
 	assert.Equal(t,
-		[]any{[]string(nil), []string(nil), 5, 2, 30 * time.Second, 15 * time.Second, 6, 5 * time.Second, 8, 20, 20, 30 * time.Second, 256, 10 * time.Minute},
+		[]any{[]string(nil), []string(nil), 5, 2, 30 * time.Second, 15 * time.Second, 6, 5 * time.Second, 8, 20, 20, 30 * time.Second, 256, 10 * time.Minute,
+			5 * time.Minute, time.Hour, 5 * time.Minute, 10, 1000},
 		[]any{cfg.FleetProjectPlugins, cfg.FleetConnectionAllowedCIDRs, cfg.FleetMaxConnectionsPerProject,
 			cfg.FleetConnectionMaxCallsInFlight, cfg.FleetConnectionCallTimeout, cfg.FleetConnectionTestTimeout,
 			cfg.FleetConnectionTestsPerMinute, cfg.FleetConnectionJobCallTimeout, cfg.FleetConnectionJobConcurrency,
 			cfg.FleetConnectionProbesPerRun, cfg.FleetConnectionStopsPerRun, cfg.FleetConnectionJobBudget,
-			cfg.FleetPluginClientCacheSize, cfg.FleetPluginClientIdleTTL})
-}
-
-func TestLoad_should_default_the_start_and_job_result_times(t *testing.T) {
-	fleetEnv(t)
-
-	cfg, err := config.Load()
-
-	require.NoError(t, err)
-	assert.Equal(t, []time.Duration{5 * time.Minute, time.Hour},
-		[]time.Duration{cfg.FleetStartTimeout, cfg.FleetConnectionFailureMemory})
+			cfg.FleetPluginClientCacheSize, cfg.FleetPluginClientIdleTTL,
+			cfg.FleetStartTimeout, cfg.FleetConnectionFailureMemory,
+			cfg.FleetConnectionProbeAge, cfg.FleetConnectionReleaseAfterFailedStops, cfg.FleetReleaseCandidatesMax})
 }
 
 // The writes after a plugin call can run past the end of a part: two of
@@ -136,16 +129,6 @@ func TestLoad_should_refuse_a_bad_allowed_connection_port(t *testing.T) {
 			assert.ErrorContains(t, err, "FLEET_CONNECTION_ALLOWED_PORTS")
 		})
 	}
-}
-
-func TestLoad_should_give_the_connection_job_limits_a_default(t *testing.T) {
-	fleetEnv(t)
-
-	cfg, err := config.Load()
-
-	require.NoError(t, err)
-	assert.Equal(t, []any{5 * time.Minute, 10, 1000},
-		[]any{cfg.FleetConnectionProbeAge, cfg.FleetConnectionReleaseAfterFailedStops, cfg.FleetReleaseCandidatesMax})
 }
 
 func TestLoad_should_refuse_a_connection_job_limit_out_of_range(t *testing.T) {
