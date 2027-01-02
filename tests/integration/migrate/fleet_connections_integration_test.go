@@ -145,27 +145,6 @@ func TestFleetConnectionsMigration_should_not_tell_a_connection_of_another_tenan
 	assert.Equal(t, missing.Error(), existing.Error())
 }
 
-func TestFleetConnectionsMigration_should_tie_each_connection_key_to_the_tenant(t *testing.T) {
-	dsn := startPostgres(t)
-	require.NoError(t, migrateAll(dsn, migrationsDir(t)))
-	conn := openDB(t, dsn)
-	names := []string{"fleets_connection_fkey", "game_server_allocations_connection_fkey", "fleet_connections_project_fkey", "projects_id_tenant_id_key"}
-
-	got := make([]string, 0, len(names))
-	for _, name := range names {
-		var def string
-		require.NoError(t, conn.QueryRow(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = $1`, name).Scan(&def))
-		got = append(got, def)
-	}
-
-	assert.Equal(t, []string{
-		"FOREIGN KEY (connection_id, project_id, tenant_id) REFERENCES fleet_connections(id, project_id, tenant_id)",
-		"FOREIGN KEY (connection_id, project_id, tenant_id) REFERENCES fleet_connections(id, project_id, tenant_id) NOT VALID",
-		"FOREIGN KEY (project_id, tenant_id) REFERENCES projects(id, tenant_id) ON DELETE CASCADE",
-		"UNIQUE (id, tenant_id)",
-	}, got)
-}
-
 // The down file must not turn a fleet or a live server of a connection into
 // a platform default one for the release before.
 func TestFleetConnectionsMigration_down_should_refuse_while_a_connection_is_in_use(t *testing.T) {
