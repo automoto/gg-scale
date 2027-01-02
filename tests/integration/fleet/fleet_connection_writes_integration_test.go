@@ -128,7 +128,9 @@ func TestUpdateFleetWithConnection_should_refuse_a_fleet_with_the_namespace_key(
 	f, err := w.createFleetOn(t, nil, map[string]string{"namespace": "other"})
 	require.NoError(t, err)
 
-	_, err = w.fleets().UpdateFleetWithConnection(context.Background(), w.tenantA, w.a1, f.ID, nil, nil, &c.ID, w.actor)
+	// The move carries the config: a move with no config keeps saved secret
+	// values, which is refused before this check.
+	_, err = w.fleets().UpdateFleetWithConnection(context.Background(), w.tenantA, w.a1, f.ID, nil, map[string]string{"namespace": "other"}, &c.ID, w.actor)
 
 	assert.ErrorIs(t, err, fleet.ErrServerSetKeyOnConnection)
 }
