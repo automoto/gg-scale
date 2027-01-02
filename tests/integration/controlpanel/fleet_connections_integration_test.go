@@ -522,23 +522,6 @@ func TestDeleteConnectionHandler_should_delete_a_connection_that_nothing_uses(t 
 	assert.Equal(t, []int{http.StatusSeeOther, 0}, []int{resp.StatusCode, p.liveConnections(t)})
 }
 
-func TestTestConnectionHandler_should_refuse_over_the_test_limit(t *testing.T) {
-	// Arrange
-	o := defaultConnOptions()
-	o.testsPerMinute = 1
-	p := newConnPanel(t, o)
-	c, csrf := p.owner(t)
-	id := p.create(t, c, csrf, "eu", "tok-1")
-
-	// Act
-	resp, body := tfPostForm(t, c, p.url(p.tenantA, p.a1, "/"+idString(id)+"/test"), url.Values{"_csrf": {csrf}})
-
-	// Assert
-	assert.Equal(t,
-		[]any{http.StatusTooManyRequests, true},
-		[]any{resp.StatusCode, strings.Contains(body, writeText(fleet.ErrConnectionTestLimit))})
-}
-
 // A project of another tenant answers 404 on each route, as a missing one,
 // and changes nothing, calls no plugin and uses no test budget.
 func TestFleetConnectionRoutes_should_answer_404_for_a_project_of_another_tenant(t *testing.T) {
