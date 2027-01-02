@@ -241,7 +241,7 @@ func loadFields(cfg LaunchConfig, c *grpcClient) ([]fleet.ConnectionField, error
 	}
 	// The cause can hold text that the plugin chose: only a short form goes
 	// to the log, and no caller sees it.
-	c.logger.Warn("fleet plugin: the plugin cannot serve a project connection", "plugin", cfg.Name, "cause", shortText(err.Error()))
+	c.logger.Warn("fleet plugin: the plugin cannot serve a project connection", "plugin", cfg.Name, "cause", scrubText(err.Error(), nil))
 	return nil, fmt.Errorf("fleet plugin %q: the connection field list is refused: %w", cfg.Name, ErrCannotServeConnections)
 }
 

@@ -293,7 +293,7 @@ func (s *grpcServer) connection(p *fleetpb.Connection) (*fleet.Connection, error
 	if !ok {
 		return nil, status.Error(codes.FailedPrecondition, "fleet plugin: this backend does not serve a project connection")
 	}
-	if missingSecret(cb.Fields(), p.GetSecrets()) {
+	if _, missing := fleet.MissingRequiredSecret(cb.Fields(), p.GetSecrets()); missing {
 		return nil, connErrToStatus(fleet.ErrConnectionSecretMissing, ErrMissingSecret.Error())
 	}
 	return connFromProto(p), nil
@@ -462,12 +462,12 @@ func (c *grpcClient) connection(conn *fleet.Connection) (*fleetpb.Connection, er
 	if c.fieldsErr != nil {
 		return nil, ErrCannotServeConnections
 	}
-	if key, changed := changedKey(c.fields, conn.Settings, conn.Secrets); changed {
+	if key, changed := fleet.ChangedFieldKey(c.fields, conn.Settings, conn.Secrets); changed {
 		c.logger.Error("fleet plugin: a stored key of the connection has another type in the field list of the plugin; the connection is not used until an owner saves it again",
 			"connection_id", conn.ID, "project_id", conn.ProjectID, "key", key)
 		return nil, ErrFieldTypeChanged
 	}
-	if missingSecret(c.fields, conn.Secrets) {
+	if _, missing := fleet.MissingRequiredSecret(c.fields, conn.Secrets); missing {
 		return nil, ErrMissingSecret
 	}
 	return connToProto(conn, c.allowedCIDRs, c.allowedPorts), nil

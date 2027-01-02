@@ -44,12 +44,6 @@ var ErrNoConnectionFields = errors.New("fleet plugin: the plugin gave no connect
 // only to the launch log, in a short form.
 var ErrCannotServeConnections = fmt.Errorf("fleet plugin: the plugin cannot serve a project connection: %w", fleet.ErrPluginNotAllowed)
 
-// shortText is a text of the plugin in the short form that an error or a log
-// line quotes.
-func shortText(s string) string {
-	return scrubText(s, nil)
-}
-
 // ErrMissingSecret means that a connection lacks a value for a required
 // secret or key pair field. The host does not send such a connection, and a
 // plugin refuses it: a plugin could serve it with other credentials, such as
@@ -63,19 +57,6 @@ var ErrMissingSecret = fmt.Errorf("fleet plugin: the connection lacks a required
 // connection until an owner saves it again.
 var ErrFieldTypeChanged = fmt.Errorf("fleet plugin: a stored key of the connection has another type in the field list of the plugin: %w", fleet.ErrPluginNotAllowed)
 
-// changedKey is fleet.ChangedFieldKey: the host runs the same check before
-// the operator release.
-func changedKey(fields []fleet.ConnectionField, settings, secrets map[string]string) (string, bool) {
-	return fleet.ChangedFieldKey(fields, settings, secrets)
-}
-
-// missingSecret reports whether secrets lacks a value for a required secret
-// or key pair field of fields (fleet.MissingRequiredSecret).
-func missingSecret(fields []fleet.ConnectionField, secrets map[string]string) bool {
-	_, missing := fleet.MissingRequiredSecret(fields, secrets)
-	return missing
-}
-
 // validateFields checks the connection field list of a plugin. Labels and help
 // are text from an operator-installed binary; the pages escape them.
 func validateFields(fields []fleet.ConnectionField) error {
@@ -85,7 +66,7 @@ func validateFields(fields []fleet.ConnectionField) error {
 	seen := make(map[string]bool, len(fields))
 	for _, f := range fields {
 		if !fleet.ValidConnectionFieldKey(f.Key) {
-			return fmt.Errorf("fleet plugin: connection field key %q is not of the form ^[a-z][a-z0-9_]{0,63}$", shortText(f.Key))
+			return fmt.Errorf("fleet plugin: connection field key %q is not of the form ^[a-z][a-z0-9_]{0,63}$", scrubText(f.Key, nil))
 		}
 		if seen[f.Key] {
 			return fmt.Errorf("fleet plugin: connection field %q is in the list twice", f.Key)
