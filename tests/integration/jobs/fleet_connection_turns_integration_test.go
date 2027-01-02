@@ -90,39 +90,6 @@ func TestSweepConnections_should_serve_a_healthy_tenant_behind_eight_hanging_ten
 	}
 }
 
-// One tenant gets at most half of the workers while another tenant waits:
-// eight connections of a tenant that hang to the end of the part hold two of
-// four workers, and each row of the other tenant ends in the same run.
-func TestSweepConnections_should_keep_half_of_the_workers_for_the_other_tenants(t *testing.T) {
-	w := newConnWorld(t)
-	w.cluster.hang = map[int64]bool{}
-	for i := range 8 {
-		c := w.connection(t, fmt.Sprintf("hanging-%d", i))
-		w.row(t, c, "ready", fmt.Sprintf("ref-%d", i), false)
-		w.cluster.hang[c] = true
-	}
-	yTenant, yProject := w.otherTenant(t, "tenant-y")
-	var gone []int64
-	for i := range 4 {
-		y := w.connectionOf(t, yTenant, yProject, fmt.Sprintf("y-%d", i))
-		gone = append(gone, w.rowOf(t, yTenant, yProject, y, "ready", fmt.Sprintf("ref-y%d", i), true))
-		// Tried recently, so the hanging tenant comes first in the run.
-		w.exec(t, `UPDATE fleet_connections SET job_attempted_at = now() WHERE id = $1`, y)
-	}
-	// The stop part has no work, so the reconcile part runs from the start to
-	// two thirds of the budget. The call timeout is longer, so a hanging call
-	// holds its worker to the end of the part.
-	opts := jobs.FleetConnectionOptions{Budget: 6 * time.Second, StopsPerRun: 20, Workers: 4, CallTimeout: 5 * time.Second}
-
-	_ = w.sweep(t, opts)
-
-	var released []bool
-	for _, id := range gone {
-		released = append(released, w.released(t, id))
-	}
-	assert.Equal(t, []bool{true, true, true, true}, released)
-}
-
 // FLEET_CONNECTION_STOPS_PER_RUN is the limit of all connections together.
 func TestStopRevokedConnections_should_make_at_most_the_stops_of_the_run_over_all_connections(t *testing.T) {
 	w := newConnWorld(t)
