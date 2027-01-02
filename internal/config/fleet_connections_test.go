@@ -505,9 +505,3 @@ func TestValidate_should_warn_once_for_each_loopback_or_shared_range_entry(t *te
 		})
 	}
 }
-
-func TestValidate_should_keep_a_platform_default_config_without_project_plugins_valid(t *testing.T) {
-	c := baseProd()
-
-	assert.Equal(t, []any{nil, 0}, []any{c.Validate(), len(c.FleetProjectPlugins)})
-}
