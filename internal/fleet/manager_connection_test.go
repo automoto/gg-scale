@@ -1298,38 +1298,50 @@ func TestLimiter_should_give_the_watch_slot_back_when_the_stream_ends(t *testing
 	assert.NoError(t, err)
 }
 
-// The test, the health probe and the forget call of a connection take a
-// slot of the same limit as the calls of the manager.
-func TestLimiter_should_hold_the_test_and_the_forget_of_a_connection(t *testing.T) {
-	cases := map[string]func(a *fleet.ConnectionAdmin, cb *slotConnBackend, c *fleet.Connection) error{
-		"test": func(a *fleet.ConnectionAdmin, cb *slotConnBackend, c *fleet.Connection) error {
-			_, err := fleet.RunTestForTest(t.Context(), a, cb, c)
-			return err
-		},
-		"forget": func(a *fleet.ConnectionAdmin, cb *slotConnBackend, c *fleet.Connection) error {
-			fleet.ForgetForTest(t.Context(), a, cb, c.ID)
-			if cb.forgets > 0 {
-				return nil
-			}
-			return fleet.ErrConnectionBusy
-		},
-	}
-	for name, call := range cases {
-		t.Run(name, func(t *testing.T) {
-			w := newConnWorld()
-			w.opts.MaxConnectionCallsInFlight = 1
-			admin := fleet.NewConnectionAdmin(nil, fleet.ConnectionAdminOptions{})
-			w.opts.ConnectionAdmin = admin
-			mgr := w.manager()
-			release := fleet.HoldConnectionSlotForTest(t, mgr, 7)
-			defer release()
-			cb := &slotConnBackend{}
+// slotWorld is a manager with one call slot for each connection, and its
+// connection admin.
+func slotWorld() (*fleet.Manager, *fleet.ConnectionAdmin) {
+	w := newConnWorld()
+	w.opts.MaxConnectionCallsInFlight = 1
+	admin := fleet.NewConnectionAdmin(nil, fleet.ConnectionAdminOptions{})
+	w.opts.ConnectionAdmin = admin
+	return w.manager(), admin
+}
 
-			err := call(admin, cb, &fleet.Connection{ID: 7, ProjectID: 2})
+// The test and the health probe of a connection take a slot of the same
+// limit as the calls of the manager.
+func TestLimiter_should_hold_the_test_of_a_connection(t *testing.T) {
+	mgr, admin := slotWorld()
+	release := fleet.HoldConnectionSlotForTest(t, mgr, 7)
+	defer release()
+	cb := &slotConnBackend{}
 
-			assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrConnectionBusy), cb.tests})
-		})
+	_, err := fleet.RunTestForTest(t.Context(), admin, cb, &fleet.Connection{ID: 7, ProjectID: 2})
+
+	assert.Equal(t, []any{true, 0}, []any{errors.Is(err, fleet.ErrConnectionBusy), cb.tests})
+}
+
+// The forget call of a connection waits for a slot of the same limit: it
+// calls the plugin only after the held call gives its slot back.
+func TestLimiter_should_make_the_forget_of_a_connection_wait_for_its_slot(t *testing.T) {
+	mgr, admin := slotWorld()
+	release := fleet.HoldConnectionSlotForTest(t, mgr, 7)
+	cb := &slotConnBackend{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fleet.ForgetForTest(t.Context(), admin, cb, 7)
+	}()
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
 	}
+	waited := cb.forgetCount() == 0
+
+	release()
+	<-done
+
+	assert.Equal(t, []any{true, 1}, []any{waited, cb.forgetCount()})
 }
 
 // The test of values that are not saved yet has no connection id: it takes
@@ -1384,6 +1396,12 @@ func (b *slotConnBackend) ForgetConnection(context.Context, int64) error {
 	defer b.mu.Unlock()
 	b.forgets++
 	return nil
+}
+
+func (b *slotConnBackend) forgetCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.forgets
 }
 
 // The limiter keeps an entry only while a call uses the connection, so the
