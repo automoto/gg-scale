@@ -244,6 +244,22 @@ func TestSealedConfig_should_mark_the_fleet_after_a_new_address_of_the_connectio
 	assert.True(t, got.NeedsConfigEntry())
 }
 
+func TestSealedConfig_should_mark_a_restored_fleet_after_a_new_address_of_the_connection(t *testing.T) {
+	// Arrange
+	w := startSealedWorld(t)
+	c := w.create(t, "moved")
+	f := w.sealedFleet(t, c.ID)
+	require.NoError(t, w.fleets.DeleteFleet(context.Background(), w.tenantA, w.a1, f.ID, w.actor))
+	w.changeAddress(t, c)
+
+	// Act
+	got, err := w.fleets.RestoreFleet(context.Background(), w.tenantA, w.a1, f.ID, w.actor)
+
+	// Assert
+	require.NoError(t, err)
+	assert.True(t, got.NeedsConfigEntry())
+}
+
 func TestSealedConfig_should_start_at_the_new_address_after_the_value_is_entered_again(t *testing.T) {
 	// Arrange
 	w := startSealedWorld(t)
