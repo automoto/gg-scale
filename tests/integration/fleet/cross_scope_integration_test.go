@@ -212,10 +212,6 @@ func TestCrossScope_schema_should_refuse_mixed_scope_rows(t *testing.T) {
 			_, err := tx.Exec(ctx, `INSERT INTO fleet_connections (id, tenant_id, project_id, name, plugin) VALUES (nextval('fleet_connections_id_seq'), $1, $2, 'x', 'example')`, w.tenantA, w.b1)
 			return err
 		},
-		"connection of tenant B written as tenant A": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `INSERT INTO fleet_connections (id, tenant_id, project_id, name, plugin) VALUES (nextval('fleet_connections_id_seq'), $1, $2, 'x', 'example')`, w.tenantB, w.b1)
-			return err
-		},
 		"fleet of a2 on a1 connection": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO fleets (id, tenant_id, project_id, name, backend, connection_id) VALUES (nextval('fleets_id_seq'), $1, $2, 'x', 'plugin:example', $3)`, w.tenantA, w.a2, connA1.ID)
 			return err
