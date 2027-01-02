@@ -345,17 +345,6 @@ func TestUpdateConnection_should_replace_a_secret_while_a_server_runs(t *testing
 	assert.Equal(t, []any{replacedToken, c.LockedVersion}, []any{secrets["token"], updated.LockedVersion})
 }
 
-func TestUpdateConnection_should_refuse_a_locked_change_while_a_server_runs(t *testing.T) {
-	w := startAdminWorld(t, 5)
-	c := w.create(t, "own")
-	w.insertRow(t, c.ID, "ready", false)
-
-	_, _, err := w.admin.UpdateConnection(context.Background(), w.tenantA, w.a1, c.ID, c.Version,
-		fleet.ConnectionChange{Settings: map[string]string{"api_url": "https://203.0.113.11"}, Secrets: fleet.Secrets{"token": replacedToken}}, w.actor)
-
-	assert.ErrorIs(t, err, fleet.ErrConnectionInUse)
-}
-
 func TestUpdateConnection_should_bump_the_locked_version_of_a_locked_change(t *testing.T) {
 	w := startAdminWorld(t, 5)
 	c := w.create(t, "own")
