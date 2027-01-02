@@ -778,7 +778,8 @@ func TestDeallocate_of_a_connection_row_should_refuse_when_its_plugin_does_not_r
 
 // The plugin answered a start but did not use the connection: the server can
 // run on another cluster. The row never becomes ready, keeps the reference
-// for an operator, and no more call goes out for it.
+// for an operator, and no more call goes out for it. The row carries a mark,
+// so the cleanup job and the stop after a grant removal leave it.
 func TestAllocate_should_stop_after_an_answer_that_did_not_use_the_connection(t *testing.T) {
 	// Arrange
 	w := newConnWorld()
@@ -799,6 +800,7 @@ func TestAllocate_should_stop_after_an_answer_that_did_not_use_the_connection(t 
 	assert.Equal(t, fleet.StatusFailed, row.Status)
 	assert.Equal(t, "ns/elsewhere-1", row.BackendRef, "the reference is kept for an operator")
 	assert.True(t, w.store.markFailedMayRun, "the row is kept unreleased")
+	assert.Equal(t, "true", row.Metadata[fleet.ConnectionNotUsedLabel], "the row is marked")
 }
 
 func TestDeallocate_should_keep_the_row_when_the_plugin_did_not_use_the_connection(t *testing.T) {
@@ -827,22 +829,6 @@ func TestWatch_should_use_the_connection_of_the_row(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []connCall{{call: "watch", connID: 7, version: 1, token: conMarker + "-7"}}, w.backend.recorded())
-}
-
-// The row of a start that the plugin did not run on its connection carries a
-// mark, so the cleanup job and the stop after a grant removal leave it.
-func TestAllocate_should_mark_the_row_of_an_answer_that_did_not_use_the_connection(t *testing.T) {
-	w := newConnWorld()
-	w.backend.allocate = func(context.Context, *fleet.Connection) (*fleet.Allocation, error) {
-		return &fleet.Allocation{BackendRef: "ns/elsewhere-1"}, fleet.ErrConnectionNotUsed
-	}
-
-	_, _ = w.manager().Allocate(t.Context(), connReq(connFleetID))
-
-	require.Len(t, w.store.markFailedIDs, 1)
-	row, err := w.store.Get(t.Context(), w.store.markFailedIDs[0])
-	require.NoError(t, err)
-	assert.Equal(t, "true", row.Metadata[fleet.ConnectionNotUsedLabel])
 }
 
 // No stop goes out for a marked row: its reference can name a server of
