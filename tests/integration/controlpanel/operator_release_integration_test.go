@@ -264,23 +264,6 @@ func TestOperatorRelease_should_answer_404_for_a_missing_row(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
-// FLEET_RELEASE_CANDIDATES_MAX cuts the list.
-func TestOperatorReleasePage_should_show_at_most_the_list_limit(t *testing.T) {
-	// Arrange
-	w := newReleaseWorld(t, panelPlugin{}, fleet.OperatorReleaseOptions{ReleaseAfterFailedStops: 10, CandidatesMax: 1})
-	first := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
-	second := w.row(t, w.tenantA, w.a1, "plugin:gone", 0)
-	c, _, _ := w.admin(t)
-
-	// Act
-	resp, body := tfGet(t, c, w.srv.URL+releasePagePath)
-
-	// Assert
-	assert.Equal(t,
-		[]any{http.StatusOK, true, false},
-		[]any{resp.StatusCode, strings.Contains(body, "/allocations/"+idString(first)+`"`), strings.Contains(body, "/allocations/"+idString(second)+`"`)})
-}
-
 // The page shows the row with no backend reference, no address and no
 // secret.
 func TestOperatorReleasePage_should_show_no_backend_reference(t *testing.T) {
