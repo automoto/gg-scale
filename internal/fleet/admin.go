@@ -317,11 +317,11 @@ func (s *PostgresFleetStore) UpdateFleet(ctx context.Context, tenantID, projectI
 	return out, nil
 }
 
-// UpdateFleetWithConnection is UpdateFleet and SetFleetConnection in one
-// transaction: a refused move or change writes nothing. The move runs first
-// and checks the new config when one is given, and the change then checks
-// the config against the new connection, so each check sees the state after
-// the call.
+// UpdateFleetWithConnection is UpdateFleet and a move to connectionID (nil:
+// the platform default) in one transaction: a refused move or change writes
+// nothing. The move runs first and checks the new config when one is given,
+// and the change then checks the config against the new connection, so each
+// check sees the state after the call.
 func (s *PostgresFleetStore) UpdateFleetWithConnection(ctx context.Context, tenantID, projectID, id int64, name *string, config map[string]string, connectionID *int64, actor projectadmin.Actor) (*Fleet, error) {
 	if s == nil {
 		return nil, errNoFleetStore
@@ -473,29 +473,12 @@ func (s *PostgresFleetStore) RestoreFleet(ctx context.Context, tenantID, project
 	return out, nil
 }
 
-// SetFleetConnection moves a live fleet of the project to a connection, or to
-// the platform default with a nil connectionID. The backend stays, so a fleet
-// moves between the platform default and connections of its plugin. A server
-// that runs stays on the connection of its row. The move takes no project
-// lock: it reads the target connection with a share lock, which waits for a
-// delete in progress and then sees the delete.
-func (s *PostgresFleetStore) SetFleetConnection(ctx context.Context, tenantID, projectID, id int64, connectionID *int64, actor projectadmin.Actor) (*Fleet, error) {
-	if s == nil {
-		return nil, errNoFleetStore
-	}
-	var out *Fleet
-	err := s.pool.Q(db.WithTenant(ctx, tenantID), func(tx pgx.Tx) error {
-		var err error
-		out, err = s.setFleetConnectionTx(ctx, tx, tenantID, projectID, id, connectionID, nil, actor)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("fleet: set fleet connection: %w", err)
-	}
-	return out, nil
-}
-
-// setFleetConnectionTx is the write of SetFleetConnection in tx. The target
+// setFleetConnectionTx moves a live fleet of the project to a connection, or
+// to the platform default with a nil connectionID, in tx. The backend stays,
+// so a fleet moves between the platform default and connections of its
+// plugin. A server that runs stays on the connection of its row. The move
+// takes no project lock: it reads the target connection with a share lock,
+// which waits for a delete in progress and then sees the delete. The target
 // is checked with cfg, or with the stored config when cfg is nil.
 func (s *PostgresFleetStore) setFleetConnectionTx(ctx context.Context, tx pgx.Tx, tenantID, projectID, id int64, connectionID *int64, cfg map[string]string, actor projectadmin.Actor) (*Fleet, error) {
 	q := sqlcgen.New(tx)

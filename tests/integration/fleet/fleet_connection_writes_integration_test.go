@@ -85,9 +85,9 @@ func TestSetFleetConnection_should_move_a_fleet_to_a_connection_and_back(t *test
 	f, err := w.createFleetOn(t, nil, nil)
 	require.NoError(t, err)
 
-	moved, err := w.fleets().SetFleetConnection(context.Background(), w.tenantA, w.a1, f.ID, &c.ID, w.actor)
+	moved, err := w.fleets().UpdateFleetWithConnection(context.Background(), w.tenantA, w.a1, f.ID, nil, nil, &c.ID, w.actor)
 	require.NoError(t, err)
-	back, err := w.fleets().SetFleetConnection(context.Background(), w.tenantA, w.a1, f.ID, nil, w.actor)
+	back, err := w.fleets().UpdateFleetWithConnection(context.Background(), w.tenantA, w.a1, f.ID, nil, nil, nil, w.actor)
 	require.NoError(t, err)
 
 	assert.Equal(t, []any{&c.ID, (*int64)(nil)}, []any{moved.ConnectionID, back.ConnectionID})
@@ -108,7 +108,7 @@ func TestSetFleetConnection_should_not_move_to_a_connection_deleted_at_the_same_
 	require.NoError(t, err)
 	errs := make(chan error, 1)
 	go func() {
-		_, err := w.fleets().SetFleetConnection(ctx, w.tenantA, w.a1, f.ID, &c.ID, w.actor)
+		_, err := w.fleets().UpdateFleetWithConnection(ctx, w.tenantA, w.a1, f.ID, nil, nil, &c.ID, w.actor)
 		errs <- err
 	}()
 	require.Eventually(t, func() bool {
@@ -128,7 +128,7 @@ func TestSetFleetConnection_should_refuse_a_fleet_with_the_namespace_key(t *test
 	f, err := w.createFleetOn(t, nil, map[string]string{"namespace": "other"})
 	require.NoError(t, err)
 
-	_, err = w.fleets().SetFleetConnection(context.Background(), w.tenantA, w.a1, f.ID, &c.ID, w.actor)
+	_, err = w.fleets().UpdateFleetWithConnection(context.Background(), w.tenantA, w.a1, f.ID, nil, nil, &c.ID, w.actor)
 
 	assert.ErrorIs(t, err, fleet.ErrServerSetKeyOnConnection)
 }

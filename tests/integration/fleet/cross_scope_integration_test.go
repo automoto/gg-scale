@@ -115,19 +115,19 @@ func TestCrossScope_entry_points_should_refuse_ids_of_another_scope(t *testing.T
 			return err
 		},
 		"move a1 fleet to a2 connection": func() error {
-			_, err := fleets.SetFleetConnection(ctx, w.tenantA, w.a1, fleetA1, &connA2.ID, w.actor)
+			_, err := fleets.UpdateFleetWithConnection(ctx, w.tenantA, w.a1, fleetA1, nil, nil, &connA2.ID, w.actor)
 			return err
 		},
 		"move a1 fleet to b1 connection": func() error {
-			_, err := fleets.SetFleetConnection(ctx, w.tenantA, w.a1, fleetA1, &connB1.ID, w.actor)
+			_, err := fleets.UpdateFleetWithConnection(ctx, w.tenantA, w.a1, fleetA1, nil, nil, &connB1.ID, w.actor)
 			return err
 		},
 		"move b1 fleet to a1 connection as B": func() error {
-			_, err := fleets.SetFleetConnection(ctx, w.tenantB, w.b1, fleetB1, &connA1.ID, w.actor)
+			_, err := fleets.UpdateFleetWithConnection(ctx, w.tenantB, w.b1, fleetB1, nil, nil, &connA1.ID, w.actor)
 			return err
 		},
 		"move a1 fleet through project a2": func() error {
-			_, err := fleets.SetFleetConnection(ctx, w.tenantA, w.a2, fleetA1, &connA2.ID, w.actor)
+			_, err := fleets.UpdateFleetWithConnection(ctx, w.tenantA, w.a2, fleetA1, nil, nil, &connA2.ID, w.actor)
 			return err
 		},
 		"allocate a1 fleet for project a2": func() error {

@@ -70,7 +70,7 @@ func TestSetFleetConnection_should_move_a_fleet_with_a_running_server(t *testing
 	alloc, err := w.allocate(t, w.tenantA, w.a1, f.ID)
 	require.NoError(t, err)
 
-	_, moveErr := w.fleets().SetFleetConnection(context.Background(), w.tenantA, w.a1, f.ID, &c2.ID, w.actor)
+	_, moveErr := w.fleets().UpdateFleetWithConnection(context.Background(), w.tenantA, w.a1, f.ID, nil, nil, &c2.ID, w.actor)
 
 	stopErr := w.mgr.Deallocate(db.WithTenant(context.Background(), w.tenantA), alloc.ID)
 
