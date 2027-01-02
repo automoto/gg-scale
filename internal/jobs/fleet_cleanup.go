@@ -57,11 +57,6 @@ func (w *FleetCleanupWorker) Work(ctx context.Context, _ *river.Job[FleetCleanup
 	return SweepFleetWith(ctx, w.pool, w.fleet, w.unclaimedTTL, w.conns)
 }
 
-// SweepFleet is SweepFleetWith with no grant reader, no probe and no budget.
-func SweepFleet(ctx context.Context, pool *db.Pool, m *fleet.Manager, unclaimedTTL time.Duration) error {
-	return SweepFleetWith(ctx, pool, m, unclaimedTTL, FleetConnectionOptions{})
-}
-
 // SweepFleetWith stops the match servers that no player asked for in
 // unclaimedTTL (0 keeps them for the life of the match), then makes the rows
 // and the servers agree: a row whose server is gone ends, and a server whose
